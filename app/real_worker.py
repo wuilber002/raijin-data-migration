@@ -1671,13 +1671,27 @@ def _wake_delayed_express_dispatcher(session, lane, source_id, now):
         return
     # A delayed P0 can be the source's only dispatcher even after rollback.
     # Never bypass worker backoff or move a task owned by another worker.
-    task = session.scalar(select(Task).where(
+    pristine = select(Task).where(
         Task.id == lane.id, Task.wave_id == lane.wave_id,
         Task.kind == 'TRANSFER_CONTINUOUS', Task.state == TaskState.READY,
         Task.available_at == lane.available_at, Task.worker_id.is_(None), Task.lease_expires_at.is_(None),
         Task.error.is_(None), Task.attempts == 0, Task.failure_count == 0,
-        express_priority.requires_window(Task.wave_id),
-    ).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    )
+    anchor_filter = express_priority.requires_window(Task.wave_id)
+    approved = express_priority.APPROVED_BATCH
+    if express_priority.PILOT_ENABLED and approved is not None and source_id == approved.source_id:
+        # A deferred ordinary retry can also own the source's only dispatcher.
+        # Probe before locking it; the actual claim still checks admission again.
+        is_express = session.scalar(pristine.with_only_columns(anchor_filter))
+        if is_express is None:
+            return
+        if not is_express:
+            item = express_priority.candidate(session, {source_id}, now)
+            if item is None or not approved.matches_item(session, item):
+                return
+            anchor_filter = ~anchor_filter
+    task = session.scalar(pristine.where(anchor_filter).with_for_update(skip_locked=True)
+                          .execution_options(populate_existing=True))
     if task and _continuous_ready_item_count(session, source_id, now):
         task.available_at = now
 

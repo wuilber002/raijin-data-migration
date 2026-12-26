@@ -10,6 +10,20 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Wake a waiting dispatcher for an eligible P0 file
+
+- EXPRESS-06.2e (isolated): reproduced the inverse one-hour delay on
+  SQLite and PostgreSQL 16. An ordinary retry owned the sole dispatcher
+  when a file in the approved STANDARD batch became ready.
+- Check the candidate and scope before locking an unclaimed task, then
+  recheck task identity and readiness. Retain the original wave anchor,
+  object retry time and all claim-time checks. No ad hoc archive support.
+- 16 targeted tests passed across both databases, including revoked
+  access, missing budget, mismatched scope, prior attempts, rollback
+  and setup failures. No cloud operations or production activation.
+  UI-ASYNC acceptance, first-file scope, live evidence, rehearsal and
+  pilot approval remain pending.
+
 ### 2026-12-26 — Respect delayed P0 work without blocking ordinary copies
 
 - EXPRESS-06.2d (isolated): reproduced a 64-task page hiding an ordinary

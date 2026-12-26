@@ -1203,6 +1203,57 @@ def test_ordinary_arrival_wakes_only_pristine_delayed_express_dispatcher(listing
     assert not item.lease_token and not item.attempts
 
 
+def test_eligible_express_arrival_wakes_dispatcher_without_advancing_ordinary_retry(listing, monkeypatch):
+    from datetime import timedelta
+    from app import real_worker as worker
+    from test_restored_transfer_priority import queued
+
+    db, source, stamp, items, _ = _parked_batch(listing, monkeypatch)
+    item = items[-1]
+    wave = db.get(main.Wave, item.wave_id)
+    _, ordinary, _, peer = queued(db, 'ordinary-retry', source=source)
+    peer.state = 'RETRY_WAIT'
+    peer.retry_at = stamp + timedelta(hours=1)
+    item.available_at = stamp + timedelta(hours=2)
+    db.commit()
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    assert worker.ensure_transfer_task(db, ordinary)
+    db.commit()
+    tasks = select(main.Task).where(main.Task.kind == 'TRANSFER_CONTINUOUS')
+    task = db.scalars(tasks).one()
+    assert task.wave_id == ordinary.id and main.utc_timestamp(task.available_at) == peer.retry_at
+    item.available_at = stamp
+    db.commit()
+    for target, field, value in [(express_priority, 'PILOT_ENABLED', False),
+                                 (express_priority, 'dispatch_revision', lambda *a, **kw: None),
+                                 (express_priority, 'published', lambda *a, **kw: None),
+                                 (ApprovedBatch, 'matches_item', lambda *a: False)]:
+        with monkeypatch.context() as denied:
+            denied.setattr(target, field, value)
+            assert not worker.ensure_transfer_task(db, wave)
+            db.commit()
+            db.refresh(task)
+            assert main.utc_timestamp(task.available_at) == peer.retry_at
+    assert express_priority.candidate(db, {source.id}, stamp) == item
+    task.attempts = 1
+    db.commit()
+    assert not worker.ensure_transfer_task(db, wave)
+    db.flush()
+    db.refresh(task)
+    assert main.utc_timestamp(task.available_at) == peer.retry_at
+    task.attempts = 0
+    db.commit()
+    assert not worker.ensure_transfer_task(db, wave)
+    db.commit()
+    db.refresh(task)
+    assert db.scalars(tasks).one() is task and task.wave_id == ordinary.id
+    assert main.utc_timestamp(task.available_at) == stamp
+    assert worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'})) == task
+    assert worker.claim_continuous_transfer_batch(db, source, main.runtime_settings(db), task) == [item]
+    assert peer.state == 'RETRY_WAIT' and peer.retry_at == stamp + timedelta(hours=1)
+    assert not peer.lease_token and not peer.attempts
+
+
 def test_contradictory_express_queue_expiry_is_not_future_copy_demand(listing, monkeypatch):
     from datetime import timedelta
     from app import express_admission, real_worker as worker
