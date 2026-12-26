@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Screen changed routes before paging P0 work
+
+- EXPRESS-02.21 (isolated): reproduced two scheduling failures despite
+  the final scope check correctly refusing the changed route. A stale
+  STANDARD preparation ran ahead of a restore poll, and 64 stale
+  transfer tasks hid an ordinary dispatcher on another source.
+- Check the frozen and live routes, literal configured S3 prefixes
+  (including legacy scope), pipeline selection and STANDARD class in
+  the shared wave query before paging and ready counts. An ineligible
+  task stays parked without spending attempts. Restoring the approved
+  route makes it visible again without recreating the task. The final
+  scope verification, grant checks and restore budget remain mandatory.
+- Passed 56 SQLite and 14 PostgreSQL 16 checks, including the four
+  PostgreSQL-only cases. No provider calls or pilot activation. UI-ASYNC
+  acceptance, exact operator-approved scope and live pilot gates remain
+  outstanding.
+
 ### 2026-12-26 — Keep unsettled P0 uploads out of dispatcher slots
 
 - EXPRESS-02.20 (isolated): after lease recovery, a pending part request

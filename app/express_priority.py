@@ -260,6 +260,21 @@ def active_wave(wave, *, preparation=False):
     return wave.status.in_(states) & wave.restore_reapproval_required.is_(False)
 
 
+def _covers_prefix(source, approved_prefix):
+    """Screen literal S3 prefixes, preferring configured rows over the legacy field."""
+    from app.main import SourcePrefix
+
+    def covers(column):
+        # The stored source scope is normalized, never the approved object prefix.
+        # LIKE would treat underscores and percent signs in S3 keys as wildcards.
+        prefix = func.ltrim(func.trim(column), '/')
+        return func.substr(approved_prefix, 1, func.length(prefix)) == prefix
+
+    prefixes = select(SourcePrefix.id).where(SourcePrefix.source_id == source.c.id).correlate(source)
+    return or_(prefixes.where(covers(SourcePrefix.prefix)).exists(),
+               ~prefixes.exists() & covers(source.c.s3_prefix))
+
+
 def _approved_waves(approved, *, preparation=False):
     from app.incremental_pipeline import batch_runs
     from app.main import Source, MigrationProject, DynamicPipelineRun, Wave
@@ -277,6 +292,11 @@ def _approved_waves(approved, *, preparation=False):
             wave.c.source_id == source.c.id, wave.c.creation_configuration_id == policies.c.configuration_id,
             active_owner(source.c, project.c), project.c.id == approved.project_id,
             policies.c.priority == 0, policies.c.source_id == approved.source_id,
+            run.c.selection_prefix == approved.prefix, run.c.selection_storage_class == 'STANDARD',
+            policies.c.prefix == approved.prefix, policies.c.bucket == source.c.s3_bucket,
+            policies.c.destination == approved.destination, policies.c.route == approved.route,
+            source.c.destination_bucket == approved.destination, source.c.destination_prefix == approved.route,
+            _covers_prefix(source, approved.prefix),
             batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
 
 

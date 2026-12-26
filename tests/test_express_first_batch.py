@@ -364,6 +364,78 @@ def ready_batch(first_batch, prepared, scheduled_batch):
     return db, db.get(main.Source, scope.source_id), item
 
 
+def test_route_drift_skips_standard_preparation_before_poll_selection(scheduled_batch, prepared):
+    db, _, task = scheduled_batch
+    source = db.get(main.Source, prepared.source_id)
+    task.available_at = main.utcnow() - timedelta(minutes=2)
+    source.destination_prefix = 'changed/'
+    poll = main.Task(wave=main.Wave(source=source, name='already-submitted', max_bytes=100,
+        restore_days=3, restore_tier='BULK', status='RESTORING'), kind='POLL_RESTORE')
+    db.add(poll)
+    db.commit()
+    assert not prepared.matches(db)
+    assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == poll
+    assert task.state == 'READY' and not task.attempts and not task.worker_id
+    assert not db.scalar(select(main.TransferQueueItem.id))
+    source.destination_prefix = prepared.route
+    db.commit()
+    assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == task
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
+def test_changed_approved_route_preserves_ordinary_dispatch_page(ready_batch, prepared):
+    from test_restored_transfer_priority import queued
+
+    db, source, item = ready_batch
+    task = db.scalars(select(main.Task).where(main.Task.kind == 'TRANSFER_CONTINUOUS')).one()
+    task.available_at = main.utcnow() - timedelta(minutes=2)
+    db.add_all(main.Task(wave_id=item.wave_id, kind=task.kind, available_at=task.available_at) for _ in range(63))
+    source.destination_bucket = 'other-destination'
+    peer, wave, _, normal = queued(db, 'ordinary')
+    db.add(main.Task(wave_id=wave.id, kind=task.kind))
+    db.commit()
+    assert not prepared.matches_item(db, item)
+    claimed = real_worker.claim_task(db, 300, frozenset({task.kind}))
+    assert claimed and claimed.wave_id == wave.id
+    assert real_worker._continuous_global_ready_item_count(db, main.utcnow()) == 1
+    assert real_worker.claim_continuous_transfer_batch(db, peer, main.runtime_settings(db), claimed) == [normal]
+    assert not task.attempts and not item.attempts and not item.lease_token
+    assert item.state == 'READY' and not db.scalar(select(main.RestoreAttempt.id))
+    source.destination_bucket = prepared.destination
+    db.commit()
+    assert prepared.matches_item(db, item)
+    assert real_worker._continuous_ready_item_count(db, source.id, main.utcnow()) == 1
+
+
+def test_dispatch_route_requires_literal_source_scope_and_frozen_selection(ready_batch):
+    db, source, item = ready_batch
+    run = db.get(main.DynamicPipelineRun, db.get(main.Wave, item.wave_id).pipeline_run_id)
+
+    def ready():
+        db.flush()
+        return real_worker._continuous_ready_item_count(db, source.id, main.utcnow())
+
+    assert ready() == 1
+    for owner, field, changed in ((source, 's3_bucket', 'other-bucket'),
+                                  (source, 's3_prefix', 'another/'),
+                                  (run, 'selection_prefix', 'another/'),
+                                  (run, 'selection_storage_class', 'GLACIER')):
+        setattr(owner, field, changed)
+        assert ready() == 0, field
+        db.rollback()
+    for field in ('prefix', 'bucket', 'destination', 'route'):
+        db.execute(priority.policies.update().where(priority.policies.c.wave_id == item.wave_id)
+                   .values({field: 'changed'}))
+        assert ready() == 0, field
+        db.rollback()
+    # Configured prefixes replace the legacy whole-bucket scope.
+    for prefix in ('Approved/', 'a_proved/', 'ap%/', 'approved/narrower/'):
+        db.add(main.SourcePrefix(source_id=source.id, prefix=prefix))
+    assert ready() == 0
+    db.add(main.SourcePrefix(source_id=source.id, prefix='approved/'))
+    assert ready() == 1
+
+
 def test_locked_express_resume_does_not_block_ordinary_claim(ready_batch, monkeypatch):
     from sqlalchemy import text
     from sqlalchemy.orm import sessionmaker

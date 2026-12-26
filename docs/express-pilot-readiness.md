@@ -29,6 +29,15 @@ and correcting the cause. An inconsistent queue expiry blocks admission
 even with the pilot disabled; reconcile its provenance separately.
 An uncertain OCI operation still requires the assisted recovery path.
 
+**Changed route:** A queued P0 task can remain READY without being
+runnable. Compare the current S3 bucket, configured source prefixes,
+STANDARD selection and OCI bucket/prefix with the frozen wave and the
+approved batch. A mismatch parks preparation and dispatch before paging,
+without spending retries or overwriting checkpoints. Do not edit the
+frozen policy to match a new destination. Restoring the approved route
+only restores eligibility; the final batch, grant and budget checks
+still apply.
+
 **Recovered lease with an unsettled window:** A P0 file may appear as
 `MULTIPART_RESUME` without being runnable. A reservation, including an
 expired window or a zero-byte commit, keeps P0 out of ready counts and
