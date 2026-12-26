@@ -162,7 +162,14 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
                   target_revision=execution[1],
                   baseline_coverage=coverage, resume_authorized=False)
     if include_execution:
-        report['_maintenance_execution'] = execution[0]
+        # Private pairing metadata, never part of the CLI or pilot report.
+        fence = original['express_lane_fence']
+        report['_maintenance_execution'] = dict(
+            identifier=execution[0], before=start, after=end, job=job,
+            generation=original['generation'], schema=original['schema_revision'],
+            lineage=original['schema_lineage_fingerprint'],
+            global_fence={key: value for key, value in fence.items() if key != 'in_batch'},
+            in_batch=fence['in_batch'])
     if require_checkpoint:
         report['missing_required_coverage'] = (
             [] if original['parked_parts'] and current['parked_parts'] else ['parked_multipart_parts'])

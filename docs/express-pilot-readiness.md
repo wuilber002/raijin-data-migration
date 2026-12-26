@@ -363,6 +363,12 @@ pass, `rollback_capture_pairing` distinguishes coverage in the same
 maintenance execution from coverage in two separate rehearsals, without
 exposing the execution IDs. Separate rehearsals can show preservation in
 each scenario, not that both scenarios survived one update together.
+For a single execution, use distinct jobs for discovery and parked
+multipart. Capture both baselines before either post-update snapshot.
+If the generation, schema history or global reservation differs, or both
+jobs claim the reservation, the checklist flags
+`INCONSISTENT_MAINTENANCE_EVIDENCE`. Check the original files and repeat
+the isolated rehearsal if needed; do not combine incompatible captures.
 The review also compares the rollback target with the revision common to
 the observer and bundle. A rollback to a different approved artifact can
 still be useful evidence, but requires separate review; the report flags

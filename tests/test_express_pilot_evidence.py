@@ -468,6 +468,45 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     report = review((before, after), (multipart_before, multipart_after))
     assert report['rollback_capture_pairing'] == 'SAME_MAINTENANCE_EXECUTION'
     assert not report['pilot_authorized']
+    assert 'rollback_database_evidence' not in report['operational_checklist']
+    for changes, offset in (
+        (dict(generation=3), 0),
+        (dict(schema_revision=166), 0),
+        (dict(schema_lineage_fingerprint='b'*64), 0),
+        (dict(express_lane_fence=json.dumps(dict(reserved=True, in_batch=False, commit_intent=False,
+                                               part_requests=0, fingerprint='b'*64))), 0),
+        (dict(job_id=2, requested_job_id=2), 0),
+        ({}, 1),  # The second baseline cannot coincide with an after-update snapshot.
+        ({}, 2),
+    ):
+        start = STAMP + timedelta(seconds=offset)
+        write(before, captured_at=start.isoformat(), maintenance_state='QUIESCENT',
+              expected_update_succeeded='', **changes)
+        write(after, captured_at=(start+timedelta(seconds=1)).isoformat(),
+              maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t', **changes)
+        report = review((before, after), (multipart_before, multipart_after))
+        assert report['rollback_capture_pairing'] == 'INCONSISTENT_MAINTENANCE_EVIDENCE'
+        assert report['operational_checklist']['rollback_database_evidence'] == {
+            'pairing': 'INCONSISTENT_MAINTENANCE_EVIDENCE'}
+        assert not report['pilot_authorized']
+
+    def capture_with_reservation(left, right, job, owns):
+        fence = json.dumps(dict(reserved=True, in_batch=owns, commit_intent=False,
+                                part_requests=1, fingerprint='f'*64))
+        fields = dict(job_id=job, requested_job_id=job, express_lane_fence=fence)
+        write(left, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT',
+              expected_update_succeeded='', **fields)
+        write(right, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
+              maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t', **fields)
+
+    capture_with_reservation(multipart_before, multipart_after, 2, True)
+    capture_with_reservation(before, after, 1, False)
+    report = review((before, after), (multipart_before, multipart_after))
+    assert report['rollback_capture_pairing'] == 'SAME_MAINTENANCE_EXECUTION'
+    assert 'f'*64 not in json.dumps(report)
+    capture_with_reservation(before, after, 1, True)
+    report = review((before, after), (multipart_before, multipart_after))
+    assert report['rollback_capture_pairing'] == 'INCONSISTENT_MAINTENANCE_EVIDENCE'
 
 
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):

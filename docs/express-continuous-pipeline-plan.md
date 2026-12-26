@@ -1903,6 +1903,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       mudar só o prefixo, adiar o retry ou trocar a versão associada a
       uma criação não confirmada mudou a impressão digital sem alterar os
       totais. Não comprova a reversão operacional nem autoriza retomada.
+- [x] EXPRESS-06.13 (isolado) — o relatório rejeita a associação de
+      evidências incompatíveis à mesma manutenção. Exige dois lotes
+      distintos, mesma geração, mesmo schema e histórico de migrações,
+      reserva global consistente e ambas as capturas iniciais anteriores
+      às duas finais. Uma reserva não pode pertencer aos dois lotes.
 - Triagem de reversão: os pares ausentes aparecem no checklist. Se os
   dois pares comprovarem preservação e coincidirem com a revisão em
   análise, o relatório distingue uma só atualização de dois ensaios

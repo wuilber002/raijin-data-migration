@@ -500,6 +500,22 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
     return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', inspected_at=at.isoformat())
 
 
+def rollback_pairing(executions):
+    if len(executions) != 2:
+        return 'COVERAGE_INCOMPLETE'
+    listing, parked = executions['staged_discovery'], executions['parked_multipart']
+    if listing['identifier'] != parked['identifier']:
+        return 'SEPARATE_MAINTENANCE_EXECUTIONS'
+    # Both baselines must precede both post-update captures. The single
+    # global reservation may belong to one of these batches, or neither.
+    if (listing['job'] == parked['job']
+            or max(listing['before'], parked['before']) >= min(listing['after'], parked['after'])
+            or any(listing[key] != parked[key] for key in ('generation', 'schema', 'lineage', 'global_fence'))
+            or (listing['in_batch'] and parked['in_batch'])):
+        return 'INCONSISTENT_MAINTENANCE_EVIDENCE'
+    return 'SAME_MAINTENANCE_EXECUTION'
+
+
 def rollback_evidence(discovery, multipart, *, reviewed_revision):
     compare = (runpy.run_path(str(Path(__file__).with_name('compare-express-rollback.py')))['compare']
                if discovery is not None or multipart is not None else None)
@@ -529,10 +545,7 @@ def rollback_evidence(discovery, multipart, *, reviewed_revision):
                             changed_fields=result['changed_fields'],
                             baseline_coverage=result['baseline_coverage'],
                             missing_coverage=result.get('missing_required_coverage', []))
-    paired_state = ('COVERAGE_INCOMPLETE' if len(executions) != 2 else
-                    'SAME_MAINTENANCE_EXECUTION' if len(set(executions.values())) == 1 else
-                    'SEPARATE_MAINTENANCE_EXECUTIONS')
-    return report, paired_state
+    return report, rollback_pairing(executions)
 
 
 def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidate_scope, *, ui_deferred):
@@ -609,6 +622,8 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
     binding['rollback_capture_pairing'] = pairing
     rollback_gaps = {name: result['state'] for name, result in rollback.items()
                      if result['state'] != 'PRESERVED'}
+    if pairing == 'INCONSISTENT_MAINTENANCE_EVIDENCE':
+        rollback_gaps['pairing'] = pairing
     if rollback_gaps:
         checklist['rollback_database_evidence'] = rollback_gaps
     if express_only:
