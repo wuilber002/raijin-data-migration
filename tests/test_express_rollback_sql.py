@@ -84,6 +84,62 @@ def install_schema_receipt(db):
     db.commit()
 
 
+def test_window_inspection_distinguishes_traces_from_checkpoints_without_ids(listing, schema_receipt):
+    db, _, _, _ = listing
+    listed_batch(listing, 'part-inspection', page('approved/private-key'))
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.is_not(None))).one()
+    obj.multipart_upload_id = 'private-upload'
+    item = main.TransferQueueItem(source_id=obj.source_id, wave_id=obj.wave_id, object_id=obj.id,
+                                  size_bytes=obj.size_bytes, state='MULTIPART_RESUME')
+    db.add(item)
+    db.flush()
+    script = Path('scripts/inspect-express-window.sql').read_text()
+    query = script.split('-- Local shape only.', 1)[1].split('SELECT r.item_id', 1)[1].split(';', 1)[0]
+    query = 'SELECT r.item_id' + query
+    assert script.index(query) < script.index('\\if :include_support_request_ids') < script.index('-- Explicit support')
+    token = 'private-token'
+
+    def inspect(state):
+        db.commit()
+        with db.bind.connect() as connection:
+            connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+            row = connection.exec_driver_sql(query).mappings().one()
+        assert row['part_trace_state'] == state
+        assert row['remote_settlement_verified'] is False and 'private-' not in repr(row)
+        return row
+
+    db.execute(windows.reservation.insert().values(id=1, item_id=item.id, token=token, lease_token='private-lease',
+        part_count=4, reserved_bytes=16, valid_until=main.utcnow()))
+    assert inspect('MISSING_REQUESTS')['sampled_requests'] == 0
+    requests = windows.part_requests
+    db.execute(requests.insert(), [dict(token=token, part_number=n, size_bytes=4,
+        upload_id=obj.multipart_upload_id, client_request_id=f'private-request-{n}') for n in range(1, 5)])
+    for n in (1, 3, 4):
+        db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=n, size_bytes=4,
+            etag='private-etag', checksum_sha256='private-checksum'))
+    row = inspect('LOCAL_SHAPE_MATCH')
+    assert row['sampled_requests'] == 4 and row['sampled_local_checkpoints'] == 3
+    assert row['sampled_parts_without_checkpoint'] == [2]
+    db.execute(requests.update().where(requests.c.part_number == 2).values(client_request_id='private-request-1'))
+    inspect('LOCAL_CONFLICT')
+    db.execute(requests.update().where(requests.c.part_number == 2).values(client_request_id='private-request-2',
+        upload_id='private-other'))
+    inspect('LOCAL_CONFLICT')
+    db.execute(requests.update().values(upload_id=obj.multipart_upload_id))
+    db.execute(windows.reservation.update().values(part_count=3))
+    inspect('EXTRA_REQUESTS')
+    db.execute(requests.insert(), [dict(token=token, part_number=n, size_bytes=4,
+        upload_id=obj.multipart_upload_id, client_request_id=f'private-request-{n}') for n in range(5, 15)])
+    assert inspect('PART_LIMIT_EXCEEDED')['sampled_requests'] == 5
+    db.execute(windows.commit_intent.insert().values(token=token, object_id=obj.id, upload_id=obj.multipart_upload_id,
+        upload_marker='a' * 32, endpoint='https://oci.test', namespace='test', bucket='test',
+        object_key=obj.object_key, size_bytes=obj.size_bytes, source_etag='private-etag', checksum='private-checksum'))
+    inspect('MIXED_COMMIT_AND_PARTS')
+    db.execute(requests.delete())
+    db.execute(windows.reservation.update().values(part_count=0, reserved_bytes=0))
+    inspect('NO_PART_BATCH')
+
+
 def test_targeted_window_inspection_reports_create_hold_without_reservation(listing, schema_receipt):
     db, _, _, _ = listing
     listed_batch(listing, 'create-inspection', page('approved/private-create-key'))

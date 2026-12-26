@@ -183,6 +183,18 @@ has no verifier that can automatically clear an uncertain part reservation.
 
 ### Evidence for an ambiguous part on OCI
 
+- Run `scripts/inspect-express-window.sql` read-only first. With the trace
+  schema installed, a reservation adds a redacted `part_trace_state` row.
+  `LOCAL_SHAPE_MATCH` checks the number of requests, distinct IDs, upload,
+  aggregate size and local checkpoint consistency. It cannot detect a
+  substitution with identical shape. `sampled_parts_without_checkpoint`
+  lists part numbers with no local receipt, not failed uploads. A local
+  checkpoint is not bound to a specific SDK attempt. `NO_PART_BATCH`
+  is not evidence of a completed commit. If requests are missing, extra,
+  mixed with an intent or otherwise inconsistent, keep the reservation and
+  investigate. Both views inspect at most five rows: four allowed parts
+  plus one overflow indicator. Never treat the sample as complete after
+  `PART_LIMIT_EXCEEDED`. No state authorizes replay or release.
 - The Python SDK accepts an `opc_client_request_id` for tracing. It is
   not an idempotency key or a status API. Express persists one ID per
   admitted part before starting the batch and disables automatic SDK

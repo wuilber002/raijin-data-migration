@@ -24,18 +24,60 @@ FROM (VALUES (1)) AS lane(id)
 LEFT JOIN express_multipart_window_reservations r USING (id)
 LEFT JOIN transfer_queue_items q ON q.id = r.item_id
 LEFT JOIN objects o ON o.id = q.object_id;
+SELECT to_regclass('express_multipart_part_requests') IS NOT NULL
+   AND to_regclass('express_multipart_commit_intents') IS NOT NULL
+   AND to_regclass('multipart_checkpoint_parts') IS NOT NULL AS trace_installed \gset
+\if :trace_installed
+-- Local shape only. Four requests are allowed; a fifth detects overflow.
+-- A checkpoint matches a part number, not a specific SDK attempt.
+SELECT r.item_id AS queue_item_id,
+       CASE
+           WHEN c.token IS NOT NULL AND (r.part_count <> 0 OR r.reserved_bytes <> 0 OR t.n > 0)
+               THEN 'MIXED_COMMIT_AND_PARTS'
+           WHEN r.part_count = 0 AND r.reserved_bytes = 0 AND t.n = 0
+               THEN 'NO_PART_BATCH'
+           WHEN t.n > 4 OR r.part_count > 4 THEN 'PART_LIMIT_EXCEEDED'
+           WHEN t.n < r.part_count THEN 'MISSING_REQUESTS'
+           WHEN t.n > r.part_count THEN 'EXTRA_REQUESTS'
+           WHEN t.distinct_ids <> t.n OR t.bytes IS DISTINCT FROM r.reserved_bytes
+               OR NOT t.same_upload OR t.invalid_checkpoint THEN 'LOCAL_CONFLICT'
+           ELSE 'LOCAL_SHAPE_MATCH'
+       END AS part_trace_state,
+       t.n AS sampled_requests,
+       t.checkpoints AS sampled_local_checkpoints,
+       coalesce(t.missing, ARRAY[]::integer[]) AS sampled_parts_without_checkpoint,
+       false AS remote_settlement_verified
+FROM express_multipart_window_reservations r
+LEFT JOIN express_multipart_commit_intents c ON c.token = r.token
+LEFT JOIN transfer_queue_items q ON q.id = r.item_id
+LEFT JOIN objects o ON o.id = q.object_id
+CROSS JOIN LATERAL (
+    SELECT count(*) AS n, sum(p.size_bytes) AS bytes,
+           count(DISTINCT nullif(trim(p.client_request_id), '')) AS distinct_ids,
+           bool_and(o.multipart_upload_id IS NOT NULL AND p.upload_id = o.multipart_upload_id
+                    AND trim(p.upload_id) <> '') AS same_upload,
+           count(k.part_number) AS checkpoints,
+           bool_or(k.part_number IS NOT NULL AND (k.size_bytes <> p.size_bytes
+                   OR trim(k.etag) = '' OR trim(k.checksum_sha256) = '')) AS invalid_checkpoint,
+           array_agg(p.part_number ORDER BY p.part_number) FILTER (WHERE k.part_number IS NULL) AS missing
+    FROM (SELECT part_number, size_bytes, upload_id, client_request_id
+          FROM express_multipart_part_requests WHERE token = r.token
+          ORDER BY part_number LIMIT 5) p
+    LEFT JOIN multipart_checkpoint_parts k ON k.object_id = o.id AND k.part_number = p.part_number
+) t
+WHERE r.id = 1;
 \if :{?include_support_request_ids}
 \if :include_support_request_ids
-SELECT to_regclass('express_multipart_part_requests') IS NOT NULL AS trace_installed \gset
-\if :trace_installed
 -- Explicit support-only output. Never collect this in a diagnostic bundle.
 SELECT r.item_id AS queue_item_id, p.part_number, p.size_bytes, p.client_request_id, p.upload_id
 FROM express_multipart_window_reservations r
 JOIN express_multipart_part_requests p ON p.token = r.token
 WHERE r.id = 1
-ORDER BY p.part_number;
+ORDER BY p.part_number LIMIT 5;
 \endif
 \endif
+\else
+SELECT 'TRACE_SCHEMA_NOT_INSTALLED' AS part_trace_state;
 \endif
 \else
 SELECT 'SCHEMA_NOT_INSTALLED' AS reservation_state;

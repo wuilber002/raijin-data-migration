@@ -1201,6 +1201,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   Com `-v queue_item_id=ID`, consulta também a criação sem confirmação
   do item, mesmo sem reserva global. O ID de rastreamento só aparece
   mediante opção explícita para suporte restrito.
+- [x] EXPRESS-02A.3e.1 (isolated) — distinguish local part-request shape
+  from checkpoint coverage in the read-only inspection. PostgreSQL and
+  psql rehearsals found part 2 missing from four requests with three
+  checkpoints. The default output omitted private identifiers, the explicit
+  support option revealed only synthetic IDs during testing, and both
+  reported no proof of remote settlement. Schema fallback also tested.
 - [x] EXPRESS-02A.4a — sumarizar telemetria sem chamadas ao provedor:
   executar python3 -m app.express_window_calibration bundle.zip.
   Bundle 20261224T123048Z-dc34cf1df97f: 64 lotes concluídos, 1.537
