@@ -1,5 +1,6 @@
 """One short-lived preparation grant. No dispatch, restore or provider calls."""
 from datetime import timedelta
+import json
 import re
 
 from fastapi import HTTPException
@@ -77,6 +78,54 @@ def status(session, source_id):
                 build=main.RAIJIN_BUILD_REVISION)
 
 
+def _checkpoint(session, scope):
+    """Only a revoked grant for this exact request can resume its own checkpoint."""
+    from app import incremental_pipeline as inc, main
+    source_id, fingerprint = scope.source_id, scope.request_id
+    grant = _read(session)
+    if not grant or grant.proposal or grant.source_id != source_id or grant.fingerprint != fingerprint:
+        return None, None
+    source = session.get(main.Source, source_id)
+    config = main.WaveCreationConfiguration
+    parents = session.scalars(select(config).where(config.source_id == source_id,
+        config.mode == inc.MODE).limit(101)).all()
+    if not source or len(parents) > 100:
+        return None, None
+    for parent in parents:
+        params = json.loads(parent.parameters_json)
+        if params.get('approved_prefix') != scope.prefix:
+            continue
+        if not scope.matches_configuration(source, params):
+            return None, None
+        batches = session.execute(select(inc.batches).where(
+            inc.batches.c.configuration_id == parent.id).limit(2)).all()
+        summary = session.execute(select(inc.summaries).where(
+            inc.summaries.c.configuration_id == parent.id)).first()
+        if not batches and not summary:
+            return parent.id, None
+        if len(batches) != 1 or not summary:
+            return None, None
+        batch = batches[0]
+        job = session.get(main.DiscoveryJob, batch.job_id)
+        if (batch.request_id != fingerprint or batch.revision != parent.revision
+                or batch.cursor is not None or summary.job_id != batch.job_id
+                or not job or job.mode != inc.JOB_MODE or job.source_id != source_id
+                or job.checkpoint_prefix != scope.prefix or job.worker_id or job.lease_expires_at
+                or (batch.state, job.state) not in (
+                    ('LISTING', 'READY'), ('PREVIEW', 'PAUSED'), ('LISTED', 'READY'))):
+            return None, None
+        rows = session.execute(select(inc.items).where(inc.items.c.job_id == job.id).limit(2)).mappings().all()
+        if batch.state == 'LISTING':
+            if rows or job.checkpoint_pages_completed:
+                return None, None
+        else:
+            if job.checkpoint_pages_completed != 1:
+                return None, None
+            scope.verify_observation(rows)
+        return parent.id, job.id
+    return None, None
+
+
 def review(session, source_id, raw, expected=None):
     if not isinstance(raw, str) or len(raw.encode()) > 16384:
         raise ValueError('Invalid proposal')
@@ -84,10 +133,23 @@ def review(session, source_id, raw, expected=None):
     if candidate.source_id != source_id:
         raise ValueError('Wrong source')
     bound_pilot_reads(session)
-    return inspect_candidate(session, candidate, expected, operational=express_priority.operational_build())
+    operational = express_priority.operational_build()
+    result = inspect_candidate(session, candidate, expected, operational=operational)
+    if operational and result['reason'] in ('DISCOVERY_BUSY', 'EXISTING_INCREMENTAL_SCOPE'):
+        from app import main
+        source = session.get(main.Source, source_id)
+        scope = first_batch(source, candidate, pipeline_prefixes.parse(candidate.prefix_uri, source.s3_bucket))
+        config, job = _checkpoint(session, scope)
+        if config is not None:
+            result = inspect_candidate(session, candidate, expected, operational=True,
+                                       resume_configuration=config, resume_job=job)
+            if result['local_checks_passed']:
+                result['resume_job'] = job
+    return result
 
 
-def change(session, source_id, actor_id, *, revision, build, revoke, proposal=None, fingerprint=None):
+def change(session, source_id, actor_id, *, revision, build, revoke, proposal=None, fingerprint=None,
+           resume_job=None):
     """Caller commits the change and audit together. No automatic renewal."""
     from app import main, maintenance, wave_configurations
     if (not express_priority.operational_build() or build != main.RAIJIN_BUILD_REVISION
@@ -113,14 +175,15 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
         if row and row.proposal:
             raise HTTPException(409, 'EXPRESS_REVOKE_FIRST')
         result = review(session, source_id, proposal, fingerprint)
-        if not result['local_checks_passed']:
+        if (not result['local_checks_passed'] or result.get('resume_job') != resume_job
+                or (resume_job is not None and type(resume_job) is not int)):
             raise HTTPException(409, 'EXPRESS_REVIEW_FAILED')
         values.update(build=build, proposal=proposal, fingerprint=fingerprint, expires_at=main.utcnow() + TTL)
-        event = 'EXPRESS_PREPARATION_AUTHORIZED'
+        event = 'EXPRESS_PREPARATION_RESUMED' if resume_job else 'EXPRESS_PREPARATION_AUTHORIZED'
     if row:
         session.execute(grants.update().where(grants.c.id == 1).values(**values))
     else:
         session.execute(grants.insert().values(id=1, **values))
     main.auth_audit(session, event, actor_user_id=actor_id, target=f'source:{source_id}',
-                    detail=dict(revision=revision + 1, build=build))
+                    detail=dict(revision=revision + 1, build=build, job_id=resume_job))
     return status(session, source_id)

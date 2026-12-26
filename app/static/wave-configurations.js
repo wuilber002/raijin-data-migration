@@ -88,7 +88,8 @@
     button('revoke').disabled=!!busy;
     const result=el('express-prep-result');
     result.className=prepError||review&&!review.local_checks_passed?'warning':'hint';
-    result.textContent=prepError?prepText(prepError):!review?'':review.local_checks_passed
+    result.textContent=prepError?prepText(prepError):!review?'':review.resume_job
+      ?prepText('resume',{job:review.resume_job}):review.local_checks_passed
       ?prepText('passed',{source:review.source_id,project:review.project_id,size:bytes(review.size_bytes)})
       :prepText('failed',{reason:review.reason});
   }
@@ -111,9 +112,11 @@
         if(!revoke){
           if(!review?.local_checks_passed||!snapshot.enabled)return;
           payload.fingerprint=review.candidate_fingerprint;
+          if(review.resume_job)payload.resume_job=review.resume_job;
         }
         Object.assign(payload,{revision:snapshot.revision,build:snapshot.build,confirm:true});
-        const prompt=()=>({message:prepText(revoke?'confirmRevoke':'confirmAuthorize',{source}),
+        const prompt=()=>({message:prepText(revoke?'confirmRevoke':payload.resume_job?'confirmResume':'confirmAuthorize',
+          {source,job:payload.resume_job}),
           confirmLabel:prepText(action)});
         if(!valid())return;
         const accepted=typeof confirmLocalizedAction==='function'

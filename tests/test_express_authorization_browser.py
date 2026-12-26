@@ -2,11 +2,15 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from test_incremental_pipeline_browser import configure, page
 
 
-def test_preparation_panel(page):
+@pytest.mark.parametrize('resume', [None, 45])
+def test_preparation_panel(page, resume):
     configure(page, 'ADMIN')
+    page.evaluate('value=>window.resume=value', resume)
     catalogs = {loc: json.loads(Path(f'app/static/locales/{loc}.json').read_text())
                 for loc in ('pt-BR', 'en-US')}
     page.evaluate(r"""async catalogs=>{
@@ -17,7 +21,7 @@ def test_preparation_panel(page):
         if(options.method==='POST'){
           writes.push({path,body:JSON.parse(options.body),csrf:options.headers.get('x-raijin-csrf-token')});
           if(path.endsWith('/review'))return new Response(JSON.stringify({local_checks_passed:true,
-            project_id:2,source_id:34,size_bytes:150,candidate_fingerprint:'f'.repeat(64)}));
+            project_id:2,source_id:34,size_bytes:150,candidate_fingerprint:'f'.repeat(64),resume_job:resume}));
           grant.state=path.endsWith('/authorize')?'AUTHORIZED':'OFF';grant.revision++;
           grant.expires_at='2026-12-26T15:00:00Z';
           return new Response(JSON.stringify(grant));
@@ -36,11 +40,14 @@ def test_preparation_panel(page):
     panel.locator('input').set_input_files(dict(name='proposal.json', mimeType='application/json', buffer=b'{}'))
     panel.locator('[data-prep-copy="review"]').click()
     page.wait_for_function("document.querySelector('[data-prep-copy=authorize]').disabled===false")
-    assert 'Local check passed' in panel.inner_text()
+    assert ('Local check passed' if not resume else 'discovery #45') in panel.inner_text()
     page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
-    assert 'Verificação local aprovada' in panel.inner_text()
-    page.evaluate("window.ask=async()=>false")
+    assert ('Verificação local aprovada' if not resume else 'checkpoint salvo') in panel.inner_text()
+    page.evaluate("window.ask=async message=>{window.lastPrompt=message;return false}")
     authorize.click()
+    page.wait_for_function("!!window.lastPrompt")
+    if resume:
+        assert 'Retomar o discovery #45' in page.evaluate('lastPrompt')
     assert len(page.evaluate('writes')) == 1
     page.evaluate("window.ask=async()=>true")
     authorize.click()
@@ -51,6 +58,7 @@ def test_preparation_panel(page):
     assert [row['path'].split('/')[-1] for row in posts] == ['review', 'authorize', 'revoke']
     assert all(row['csrf'] == 'csrf-removal-test' for row in posts)
     assert posts[1]['body']['fingerprint'] == 'f'*64
+    assert posts[1]['body'].get('resume_job') == resume
     assert posts[2]['body'] == dict(confirm=True, build='a'*40, revision=1)
     page.evaluate("raijinConsoleRole='OPERATOR';loadWaveConfigurations()")
     assert not panel.is_visible()

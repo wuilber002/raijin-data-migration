@@ -56,7 +56,8 @@ def first_batch(source, candidate, prefix):
         modified=candidate.last_modified)
 
 
-def inspect_candidate(session, candidate, expected=None, *, inventory_only=False, operational=False):
+def inspect_candidate(session, candidate, expected=None, *, inventory_only=False, operational=False,
+                      resume_configuration=None, resume_job=None):
     """No ownership, approval or remote observations are created here."""
     from app import express_priority, incremental_pipeline as inc, main, maintenance
 
@@ -112,16 +113,18 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
         return report('OUTSIDE_FIRST_FILE_SCOPE')
     if expected is not None and expected != scope.request_id:
         return report('CANDIDATE_CHANGED')
-    hold = source_hold(session, source)
+    hold = source_hold(session, source, own_job_id=resume_job if operational else None)
     if hold:
         return report(hold)
     config = main.WaveCreationConfiguration
-    configs = session.scalars(select(config.parameters_json).where(
+    configs = session.execute(select(config.id, config.parameters_json).where(
         config.source_id == source.id, config.mode == inc.MODE).limit(101)).all()
     if len(configs) > 100:
         return report('CONFIGURATION_LIMIT')
-    for raw in configs:
+    for config_id, raw in configs:
         prior = json.loads(raw)['approved_prefix']
+        if operational and config_id == resume_configuration and prefix == prior:
+            continue
         if prefix.startswith(prior) or prior.startswith(prefix):
             return report('EXISTING_INCREMENTAL_SCOPE')
     if not inventory_only:

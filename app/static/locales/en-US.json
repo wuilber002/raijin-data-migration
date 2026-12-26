@@ -1,4 +1,6 @@
 {
+  "expressPrep.resume": "Checked the original file. Reauthorizing discovery #{{job}} may resume it immediately from the saved checkpoint.",
+  "expressPrep.confirmResume": "Resume discovery #{{job}} for source #{{source}} with a new one-hour grant? No new job will be created. Transfer remains disabled.",
   "expressPrep.title": "P0 · Prepare one file",
   "expressPrep.note": "Use a private JSON proposal for one STANDARD file. The check reads local metadata only. Preparation does not authorize transfer.",
   "expressPrep.file": "First-file proposal (.json, up to 16 KiB)",

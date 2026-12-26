@@ -499,6 +499,15 @@ return to the same-schema observer release before collecting evidence.
 Never delete a parked job or clear prior checkpoints to repeat a listing.
 This control does not grant transfer permission or enable recurring batches.
 
+**Interrupted preparation.** Revoke the previous grant (including an
+expired one) and review the original file again before granting anything
+else. Only the most recently revoked identity can use this recovery.
+Verify the original job number in the confirmation. A ready job may run
+immediately; a paused preview still requires the operator's choice. If no
+page was committed, the same job must issue LIST again. A saved page
+is checked against the original file and is not listed again.
+An unrelated, changed, running or terminal job cannot be adopted.
+
 The normal build has neither preparation nor transfer approval. The
 isolated rehearsal in `tests/test_express_first_batch.py` simulates a
 separately authorized preparation build using a mock provider. Do not

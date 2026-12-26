@@ -10,6 +10,18 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Reauthorize an interrupted preparation
+
+- After the preparation control (0d6251eb), the same file can be
+  reviewed again after revocation. Pending work must match the original
+  grant, revision, job, prefix and staged observation. The admin must
+  confirm that specific job. No second batch or implicit transfer.
+- 22 first-file and grant tests passed (2 skipped); the expanded
+  interruption matrix passed 8/8 across PostgreSQL and SQLite. Both
+  browser scenarios passed in EN/PT. The preview and the saved choice
+  resumed without a second LIST. The pre-response interruption kept
+  its original job, with no unverified data or wave. All checks isolated.
+
 ### 2026-12-26 — Operational control, preparation only
 
 - Added the admin-only local review in Configure wave. Normal releases

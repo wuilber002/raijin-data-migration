@@ -1,4 +1,6 @@
 {
+  "expressPrep.resume": "Arquivo original verificado. Ao renovar a autorização, o discovery #{{job}} poderá retomar imediatamente do checkpoint salvo.",
+  "expressPrep.confirmResume": "Retomar o discovery #{{job}} da origem #{{source}} com nova autorização de uma hora? Nenhum novo job será criado. A transferência continua desabilitada.",
   "expressPrep.title": "P0 · Preparar um arquivo",
   "expressPrep.note": "Use uma proposta JSON privada para um arquivo STANDARD. A verificação só consulta metadados locais. A preparação não autoriza a transferência.",
   "expressPrep.file": "Proposta do primeiro arquivo (.json, até 16 KiB)",

@@ -115,10 +115,10 @@ def test_postgres_revocation_serializes_with_preparation(enabled):
     assert priority.preparation_scope(db) is None
 
 
-@pytest.mark.parametrize('revoke', [True, False])
+@pytest.mark.parametrize('revoke', ['during_list', 'at_preview', 'after_choice', None])
 def test_operational_single_listing(enabled, monkeypatch, revoke):
     db, source, post, body, _ = enabled
-    post('authorize', **body)
+    grant = post('authorize', **body)
     scope = priority.preparation_scope(db)
     with pytest.raises(HTTPException):
         main.create_incremental_pipeline(source.id, request_body(), db)
@@ -130,7 +130,7 @@ def test_operational_single_listing(enabled, monkeypatch, revoke):
 
     def fetch(**kwargs):
         assert kwargs == dict(Bucket=scope.bucket, Prefix=scope.prefix, MaxKeys=2)
-        if revoke:
+        if revoke == 'during_list':
             post('revoke', revision=1, build=body['build'], confirm=True)
         return dict(IsTruncated=False, KeyCount=1, Contents=[dict(Key=scope.key, Size=scope.size,
             ETag=scope.etag, LastModified=scope.modified, StorageClass='STANDARD')])
@@ -142,15 +142,40 @@ def test_operational_single_listing(enabled, monkeypatch, revoke):
         inc.run(db, source, None, job)
         db.expire_all()
         return job.state
-    if revoke:
+    if revoke == 'during_list':
         assert step() == 'READY'
         assert real_worker.claim_discovery_job(db, 300) is None
         assert not db.scalar(select(inc.items.c.job_id))
         assert not db.scalar(select(main.Wave.id))
-    else:
-        assert step() == 'PAUSED'
+    def accept():
         main.choose_incremental_scope(source.id, config['configuration_id'],
             inc.PreviewChoice(job_id=job_id, revision=config['revision'], choice='INCLUDE_LISTED'), db)
+
+    if revoke:
+        if revoke in ('at_preview', 'after_choice'):
+            assert step() == 'PAUSED'
+            if revoke == 'after_choice':
+                accept()
+                with monkeypatch.context() as clock:
+                    clock.setattr(main, 'utcnow', lambda: grant['expires_at'])
+                    assert real_worker.claim_discovery_job(db, 300) is None
+                db.rollback()
+            post('revoke', revision=1, build=body['build'], confirm=True)
+        changed = body['proposal'].replace('private-etag', 'new-etag')
+        assert not post('review', proposal=changed)['local_checks_passed']
+        result = post('review', proposal=body['proposal'])
+        assert result['local_checks_passed'] and result['resume_job'] == job_id
+        with pytest.raises(HTTPException):
+            post('authorize', **(body | dict(revision=2)))
+        db.rollback()
+        post('authorize', **(body | dict(revision=2, resume_job=job_id)))
+        assert db.scalars(select(inc.batches.c.job_id)).one() == job_id
+    else:
+        assert step() == 'PAUSED'
+    if revoke != 'during_list':
+        monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('No second listing'))
+        if revoke != 'after_choice':
+            accept()
         assert step() == 'SUCCEEDED'
         assert db.scalars(select(main.Wave.id)).one()
     for model in (main.Task, main.RestoreAttempt, main.TransferQueueItem):

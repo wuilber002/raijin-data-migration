@@ -19500,12 +19500,15 @@ def manage_express_preparation(source_id: int, action: str, payload: dict, reque
         required = {"revision", "build", "confirm"}
         if action == "authorize":
             required.update(("proposal", "fingerprint"))
+            if "resume_job" in payload:
+                required.add("resume_job")
         if (action not in ("authorize", "revoke") or payload.keys() != required
                 or payload["confirm"] is not True):
             raise ValueError("Invalid confirmation")
         result = express_authorization.change(session, source_id, principal["id"],
             revision=payload["revision"], build=payload["build"], revoke=action == "revoke",
-            proposal=payload.get("proposal"), fingerprint=payload.get("fingerprint"))
+            proposal=payload.get("proposal"), fingerprint=payload.get("fingerprint"),
+            resume_job=payload.get("resume_job"))
         session.commit()
         return result
     except (ValueError, OverflowError, RecursionError):
