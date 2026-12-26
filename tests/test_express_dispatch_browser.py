@@ -1,0 +1,68 @@
+"""Admin-only dispatch decisions, including language changes and uncertain replies."""
+import json
+from pathlib import Path
+
+from test_incremental_pipeline_browser import configure, page
+
+
+def test_dispatch_panel(page):
+    configure(page, 'ADMIN')
+    panel = page.locator('#express-dispatch')
+    assert not panel.is_visible()
+    catalogs = {loc: json.loads(Path(f'app/static/locales/{loc}.json').read_text())
+                for loc in ('pt-BR', 'en-US')}
+    page.evaluate(r"""async catalogs=>{
+      window.currentLocale='en-US';window.raijinLocale=()=>currentLocale;
+      window.t=(key,values={})=>(catalogs[currentLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      window.grant={revision:0,state:'OFF',build:'a'.repeat(40),source_id:34,project_id:2,
+        size_bytes:50000000000,job_id:91,boot:'test',generation:3};
+      window.ask=async()=>false;
+      window.fetch=async(path,options={})=>{
+        if(options.method==='POST'){
+          writes.push({path,body:JSON.parse(options.body),csrf:options.headers.get('x-raijin-csrf-token')});
+          if(window.dropReply)throw new Error();
+          grant.state=path.endsWith('/authorize')?'AUTHORIZED':'REVOKED';grant.revision++;
+          grant.expires_at='2026-12-26T15:00:00Z';
+          return new Response(JSON.stringify(grant));
+        }
+        return new Response(JSON.stringify({items:[],express_dispatch:grant,incremental_enabled:false}));
+      };
+      await loadWaveConfigurations();
+    }""", catalogs)
+    panel.locator('summary').click()
+    assert 'Job #91' in panel.inner_text()
+    assert 'Transfer is not authorized' in panel.inner_text()
+    authorize = panel.locator('[data-dispatch-copy="authorize"]')
+    assert authorize.is_disabled()
+    checks = panel.locator('input')
+    assert checks.count() == 5
+    for check in checks.all():
+        assert authorize.is_disabled()
+        check.check()
+    page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Autorizar por uma hora' in panel.inner_text()
+    authorize.click()
+    assert page.evaluate('writes.length') == 0
+    page.evaluate('window.ask=async()=>true')
+    authorize.click()
+    panel.get_by_text('Autorizada até', exact=False).wait_for()
+    panel.locator('[data-dispatch-copy="revoke"]').click()
+    panel.get_by_text('Autorização revogada.', exact=False).wait_for()
+    assert authorize.is_disabled()
+    posts = page.evaluate('writes')
+    assert [row['path'] for row in posts] == ['/api/express-dispatch/34/' + a for a in ('authorize','revoke')]
+    assert all(row['csrf'] == 'csrf-removal-test' for row in posts)
+    grant = dict(build='a'*40, confirm=True, job_id=91)
+    assert posts[0]['body'] == dict(**grant, revision=0, generation=3, boot='test',
+        gates_accepted=dict(ui_async=True, destination=True, capacity=True, rollback=True, attended_pilot=True))
+    assert posts[1]['body'] == dict(**grant, revision=1)
+    page.evaluate('window.dropReply=true')
+    for check in checks.all():
+        check.check()
+    authorize.click()
+    panel.get_by_text('Não foi possível confirmar a decisão.', exact=False).wait_for()
+    assert authorize.is_disabled()
+    page.evaluate("raijinConsoleRole='OPERATOR';loadWaveConfigurations()")
+    assert not panel.is_visible()
+    page.evaluate("raijinConsoleRole='ADMIN';grant.source_id=35;loadWaveConfigurations()")
+    assert not panel.is_visible()

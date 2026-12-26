@@ -659,6 +659,42 @@ the same arguments and `--expected-fingerprint` set to its
 binds the exact database object identities, frozen route and caps; it does
 not validate S3 remotely, acquire a lease, or authorize a dispatch.
 
+#### One-file dispatch authorization
+
+Schema 171 adds an empty, revocable transfer grant. It never seeds an
+approval. Keep the normal observer release until all entry criteria are
+met. A preparation grant is not a transfer grant; revoke preparation
+before switching artifacts. Never install a transfer build as a way to
+obtain missing observer evidence.
+
+Only in the separately approved transfer artifact, an ADMIN can open
+**Configure wave → P0 · Authorize one transfer** on the exact source.
+Check the project, source, job, bytes and build against the signed-off
+record. The five checkboxes are operator attestations, not automated
+tests. Keep the UI-ASYNC acceptance, destination check, measured spare
+capacity, rollback evidence and attended-pilot approval separately.
+The action does not perform discovery, check OCI or request a restore.
+It may let a queued worker start immediately. The first grant requires
+one unstarted multipart file with both matching fingerprints.
+
+The one-hour limit is wall time. A changed boot, build or maintenance
+generation invalidates the grant. Revocation blocks new work at the
+next check; it cannot recall a request already sent or past its final
+check. A dispatcher cannot inherit a later grant. Before creating an
+upload, sending parts or committing, Raiju checks authorization in
+the risk snapshot and once more in a separate short transaction.
+No database lock spans a cloud call. The isolated queue benchmark
+uses a simulated grant; the real grant adds two singleton lookups
+and a transaction-local timeout setup to successful write preflights.
+
+After a lost web response refresh the list and inspect the state before
+doing anything else. Revoke the old grant, including an expired one,
+using the artifact for that exact batch before changing scope. Confirm
+that leases have drained and all uncertain reservations are resolved
+before considering a new, independently reviewed grant. Keep the
+existing job and checkpoints. Do not delete a reservation to unblock
+authorization. No automatic renewal or expansion to another file.
+
 The normal artifact ships with no approved batch and no operator approval.
 An approved, already materialized batch is a transfer-only scope. Incremental
 configuration, preview choices and listing requests are read-only in this
@@ -1056,6 +1092,7 @@ even if it names the correct revision.
    prefix, destination and byte/object cap, plus the approved revision and
    disabled rollback artifact. Request separate authorization for the
    bounded pilot, its stop conditions and the operator attending it.
+   Only then follow [one-file dispatch authorization](#one-file-dispatch-authorization).
 5. **Review before expanding.** Compare ordinary throughput, restore
    deadline risk, waits, retries, occupancy and panel P95 against baseline.
    Check that the OCI receipts, object counts and durable checkpoints show

@@ -10,6 +10,34 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Separate dispatch authorization
+
+- Schema 171 (5bb65cbb) starts empty. A normal release still cannot authorize
+  transfer. The scoped artifact additionally needs an explicit, audited
+  ADMIN decision for the exact job and file. The one-hour grant is
+  invalidated by revocation, release, boot or maintenance changes.
+  A new grant cannot be used by a dispatcher holding the old revision.
+- Exercised the actual controller, Sei preparation, queue selection and
+  Raiju write checks with synthetic inputs. SQLite/PostgreSQL: 19 passed
+  and one SQLite skip for a PostgreSQL lock test. Three browser tests
+  passed in EN/PT, including confirmation, revocation and a lost web response.
+  The broader local suite recorded 295 passes and 436 skips. Separate
+  checks cover the empty migration and bounded SQL under long history.
+  The final multipart boundary run passed 37 cases (one SQLite skip).
+- With four simulated parts in flight, eight local ASGI clients reading
+  Queue five times each measured 501.64 ms P95 under concurrent test
+  load (above target) and 337.23 ms on repeat, both at 19 statements
+  per request. This is not sustained production performance or UI-ASYNC
+  acceptance. The restart benchmark simulates grant approval; the
+  separate control suite exercises real local grant reads. Both initially
+  failing scenarios passed on targeted rerun. All four cross-source
+  refill scenarios passed together after isolating the timing poller.
+- [Operator procedure](express-pilot-readiness.md#one-file-dispatch-authorization).
+  Evidence is still needed for the actual prefix and first STANDARD file,
+  destination, sustained spare capacity, UI-ASYNC acceptance, operational
+  rollback and explicit supervised pilot authorization. No production
+  operation, cloud request or pilot activation is part of this change.
+
 ### 2026-12-26 — Reauthorize an interrupted preparation
 
 - After the preparation control (0d6251eb), the same file can be

@@ -60,6 +60,66 @@
   const sameSource = () => context && String(selectedSource) === context;
   const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
   const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
+  const dispatchPanel=el('express-dispatch');
+  const checks=[...dispatchPanel.querySelectorAll('input')];
+  const dispatchText=(key,values={})=>window.t('expressDispatch.'+key,values);
+  let dispatch=null,dispatchBusy=false,dispatchError=false;
+  function resetDispatch(value){
+    dispatch=value;dispatchError=false;
+    for(const input of checks)input.checked=false;
+    if(!value)dispatchPanel.open=false;
+    renderDispatch();
+  }
+  function renderDispatch(){
+    const allowed=dispatch&&window.raijinConsoleRole==='ADMIN'&&sameSource()&&String(dispatch.source_id)===context;
+    dispatchPanel.classList.toggle('hidden',!allowed);
+    if(!allowed)return;
+    for(const node of dispatchPanel.querySelectorAll('[data-dispatch-copy]'))
+      node.textContent=dispatchText(node.dataset.dispatchCopy);
+    el('express-dispatch-scope').textContent=dispatchText('scope',{project:dispatch.project_id,source:context,
+      job:dispatch.job_id,size:bytes(dispatch.size_bytes),build:dispatch.build});
+    const state=el('express-dispatch-state');
+    state.className=dispatchError||!listTrusted?'warning':'hint';
+    state.textContent=dispatchText(dispatchError?'unknown':!listTrusted?'refresh':dispatch.state,
+      {date:date(dispatch.expires_at)});
+    const off=['OFF','REVOKED'].includes(dispatch.state);
+    const busy=dispatchBusy||!listTrusted||dispatchError||saving||Boolean(creationRequests);
+    const authorize=dispatchPanel.querySelector('[data-dispatch-copy="authorize"]');
+    const revoke=dispatchPanel.querySelector('[data-dispatch-copy="revoke"]');
+    dispatchPanel.querySelector('fieldset').classList.toggle('hidden',!off);
+    for(const input of checks)input.disabled=busy||!off;
+    authorize.classList.toggle('hidden',!off);
+    authorize.disabled=busy||!off||!canWrite()||!checks.every(input=>input.checked);
+    revoke.classList.toggle('hidden',off);
+    revoke.disabled=busy||off;
+  }
+  dispatchPanel.addEventListener('change',renderDispatch);
+  dispatchPanel.addEventListener('click',async event=>{
+    const button=event.target.closest('button');
+    const action=button?.dataset.dispatchCopy,source=context,snapshot=dispatch,token=requestId;
+    const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
+      &&dispatch===snapshot&&window.raijinConsoleRole==='ADMIN'&&!saving&&!creationRequests;
+    if(!action||button.disabled||!snapshot||dispatchBusy||dispatchError||!valid())return;
+    const authorize=action==='authorize';
+    const {revision,job_id,build,boot,generation}=snapshot;
+    const payload={revision,job_id,build,confirm:true};
+    if(authorize){
+      if(!canWrite()||!checks.every(input=>input.checked))return;
+      Object.assign(payload,{boot,generation,gates_accepted:Object.fromEntries(checks.map(i=>[i.value,i.checked]))});
+    }
+    dispatchBusy=true;renderDispatch();
+    try{
+      const prompt=()=>({message:dispatchText(authorize?'confirmAuthorize':'confirmRevoke',{source,job:job_id}),
+        confirmLabel:dispatchText(action)});
+      const accepted=typeof confirmLocalizedAction==='function'
+        ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
+      if(!accepted||!valid()||(authorize&&!canWrite()))return;
+      await api('/api/express-dispatch/'+source+'/'+action,{method:'POST',body:JSON.stringify(payload)});
+      if(valid())await loadWaveConfigurations(false,{postMutation:true});
+    }catch{
+      if(valid()){dispatchError=true;listTrusted=false;sync();}
+    }finally{dispatchBusy=false;renderDispatch();}
+  });
   const prep=el('express-preparation'), proposal=el('express-proposal');
   const prepText=(key,values={})=>window.t('expressPrep.'+key,values);
   let control=null, review=null, prepError=null, prepBusy=false;
@@ -398,6 +458,7 @@
   }
   let lastCreationState=null;
   function sync() {
+    renderDispatch();
     const source = currentSource();
     launch.disabled = !source || saving || Boolean(creationRequests);
     el('wave-configuration-new').disabled = !source || !canWrite() || saving || Boolean(creationRequests);
@@ -612,6 +673,7 @@
     if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
     const source = context, token = ++requestId;
     listController?.abort();listTrusted=false;
+    renderDispatch();
     renderPreparation();
     const controller=new AbortController();listController=controller;
     // A confirmed write must not keep the editor locked indefinitely while
@@ -641,7 +703,9 @@
       resetPreparation(data.express_control);
       nextIncremental=data.next_before_incremental===true;
       rows = append ? [...rows,...data.items] : data.items;
-      nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;readingLabels.delete(list);render();renderPreparation();syncIncremental();scheduleTotals(source,token);return true;
+      nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;
+      resetDispatch(data.express_dispatch);
+      readingLabels.delete(list);render();renderPreparation();syncIncremental();scheduleTotals(source,token);return true;
     } catch(error) {
       if(!controller.signal.aborted&&token===requestId&&sameSource()&&visible()) {
         if(!listLoaded)readLabel(list,'failed',{details:error.message});
@@ -659,6 +723,7 @@
     if(!selectedSource)return say('Selecione uma origem.',true);
     rememberDefaults();resetDraft();
     resetPreparation(null);
+    resetDispatch(null);
     incrementalEnabled=false;
     context = String(selectedSource);editing=null;syncSourceDependentControls();
     el('wave-configuration-removal-status').classList.add('hidden');
@@ -795,6 +860,7 @@
     } finally {saving=false;sync();}
   }
   document.addEventListener('raijin:language-changed',()=>{
+    renderDispatch();
     renderPreparation();
     if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)
       el('wave-configuration-removal-message').textContent=removalCopy();
