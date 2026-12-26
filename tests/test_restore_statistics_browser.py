@@ -357,15 +357,22 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
         workers:Array.from({length:8},(_,i)=>({slot:i+1,state:'TRANSFERRING',source_name:'Lab <A>',
           wave_id:i<6?31:32,wave_name:'batch "one"',object_key:'file',
           progress_bytes:Math.round(37.19*2**30),total_bytes:Math.round(40.62*2**30),
-          rate_mbps:286.33,priority_band:'CRITICAL'}))}};
+          source_id:i<6?123:45,rate_mbps:286.33,
+          priority_band:['CRITICAL','URGENT','ELEVATED'][i]||'NORMAL'}))}};
       renderTransferQueue(data);
     }""")
     panel = page.locator('.raikou-shin-domain .raiju-progress')
     cards = panel.locator('.raiju-card')
-    summary = panel.locator('summary')
+    summary = panel.locator('.lane-raijus')
+    assert page.locator('.raikou-shin-domain .queue-lane-details').count() == 1
+    assert page.locator('.queue-lane-details .lane-dispatches + .raiju-progress').count() == 1
     assert '8 em cópia agora · 3 livres' in summary.inner_text()
     assert 'teto seguro 11' in page.locator('.lane-flow-step.copying').inner_text()
-    assert panel.locator('li').first.is_hidden() and cards.first.is_visible()
+    assert panel.locator('li').first.is_visible() and cards.first.is_visible()
+    assert panel.locator('.raiju-sources:last-child h5').inner_text() == 'Origens em cópia'
+    assert cards.locator('.raiju-source-id').all_inner_texts() == ['#123']*6 + ['#45']*2
+    assert cards.evaluate_all("els=>els.slice(0,4).map(el=>getComputedStyle(el).borderTopColor)") == [
+        'rgb(248, 113, 113)', 'rgb(251, 146, 60)', 'rgb(250, 204, 21)', 'rgb(129, 140, 248)']
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
     assert cards.last.inner_text() == 'Raiju 11'
     idle_icon = cards.last.locator('.help')
@@ -400,15 +407,16 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
         renderTransferQueue(data);
         return document.querySelector('#raijin-context-tooltip').classList.contains('hidden');
     }""")
-    summary.click()
-    assert panel.locator('li').all_inner_texts() == ['Study - Lab <A>: 6', 'Other - Lab <A>: 2']
+    assert panel.locator('li').all_text_contents() == ['Study - Lab <A>: 6', 'Other - Lab <A>: 2']
     role = page.locator('#transfer-queue .raiju-role-tag')
     assert not role.get_attribute('title')
     role.hover()
     assert 'O Raiju copia os arquivos para o destino.' in popup.inner_text()
+    page.mouse.move(0, 0)
     page.evaluate("window.raijinLocale=()=> 'en-US';renderTransferQueue(data)")
     assert panel.count() == 1 and panel.locator('li').first.is_visible()
     assert '8 copying now · 3 free' in summary.inner_text()
+    assert panel.locator('.raiju-sources h5').inner_text() == 'Active sources'
     assert 'safe limit 11' in page.locator('.lane-flow-step.copying').inner_text()
     role.focus()
     assert 'Raiju copies files to the destination.' in popup.inner_text()
@@ -417,6 +425,22 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRITICAL','37.19 GB','40.62 GB','286.33 Mbps']
     page.mouse.move(0, 0)
     assert popup.is_visible()
+    page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{...data.continuous_lane,
+        worker_capacity:16,active_items:12,idle_workers:4,
+        workers:Array.from({length:12},(_,i)=>({...data.continuous_lane.workers[i%8],slot:i+1,
+          source_id:i===11?12345:123})),
+        copying_sources:Array.from({length:12},(_,i)=>({
+          project_name:'Project',source_name:'source-'+i+'x'.repeat(55),files:1}))}})""")
+    sources = panel.locator('.raiju-sources')
+    assert sources.bounding_box()['y'] == cards.last.bounding_box()['y']
+    assert sources.bounding_box()['width'] > 4 * cards.last.bounding_box()['width']
+    assert cards.locator('.raiju-source-id').evaluate_all("""ids=>ids.every(id=>
+        Math.abs(id.getBoundingClientRect().y-id.parentElement.querySelector('.help').getBoundingClientRect().y)<3)""")
+    for width in (1470, 1024, 390):
+        page.set_viewport_size({'width':width,'height':900})
+        assert sources.locator('li').count() == 12
+        assert panel.evaluate("""p=>[p,...p.querySelectorAll('.raiju-sources,.raiju-card,li')].every(
+          el=>el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1)""")
     page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{
         worker_capacity:11,active_items:0,workers:[],copying_sources:[]}})""")
     assert popup.is_hidden()
@@ -453,13 +477,12 @@ def test_raiju_partial_snapshot_keeps_slots_and_distinguishes_missing_details_fr
     panel = page.locator('.raiju-progress')
     cards = panel.locator('.raiju-card')
     assert cards.locator('b').all_inner_texts() == ['Raiju 1', 'Raiju 2', 'Raiju 3', 'Raiju 4']
-    assert '3 em cópia agora · 1 livre' in panel.locator('summary').inner_text()
+    assert '3 em cópia agora · 1 livre' in panel.locator('.lane-raijus').inner_text()
     assert panel.locator('.idle').all_inner_texts() == ['Raiju 4']
     assert 'First' in cards.first.locator('.help').get_attribute('data-popup-text')
     assert 'indisponíveis' in cards.nth(1).inner_text()
     assert cards.nth(2).locator('.raiju-stat').all_inner_texts() == ['NORMAL', '0 B', '1 KB', '0 Mbps']
-    panel.locator('summary').click()
-    assert panel.locator('li').inner_text() == 'Study - Lab: 3'
+    assert panel.locator('li').text_content() == 'Study - Lab: 3'
     page.evaluate("window.raijinLocale=()=> 'en-US';renderTransferQueue(partial)")
     assert 'Details unavailable' in cards.nth(1).inner_text()
     assert 'Third' in cards.nth(2).locator('.help').get_attribute('data-popup-text')

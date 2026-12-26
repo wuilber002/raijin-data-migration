@@ -2035,9 +2035,9 @@ def test_restore_and_continuous_lane_panels_share_the_top_row_and_details_span_b
     assert ".queue-lane-details{grid-column:1/-1" in page
     assert ".queue-lane-details .lane-dispatches .queue-table-wrap{max-height:none" in page
     assert "const dispatchesOpen=$('#transfer-queue .lane-dispatches')?.open??false" in page
-    assert "const raijusOpen=$('#transfer-queue .lane-raijus')?.open??false" in page
+    assert '<h4 class="lane-raijus">' in page
     assert "${dispatchesOpen?' open':''}" in page
-    assert "${raijusOpen?' open':''}" in page
+    assert '<div class="raiju-sources">' in page
     assert "Reservado / aguardando Raiju" in page
     assert "Capacidade alvo" in page
     assert "reference_mbps_basis" in page

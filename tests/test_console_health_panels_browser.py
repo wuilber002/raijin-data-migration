@@ -62,6 +62,12 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
     assert cards.last.locator(".activity-primary-unit").count() == 0
     for width in (1457, 1191, 1024, 691, 680, 511, 500, 385, 320):
         health.set_viewport_size({"width": width, "height": 1050})
+        assert cards.evaluate_all("""cards=>new Set(cards.map(card=>{
+          const value=card.querySelector('.activity-primary-value');
+          const style=getComputedStyle(value);
+          return [style.fontSize,style.fontWeight,Math.round(value.getBoundingClientRect().top-
+            card.getBoundingClientRect().top)].join(':');
+        })).size===1"""), width
         assert cards.evaluate_all("""cards=>cards.every(card=>{
           const box=card.getBoundingClientRect();
           const title=document.createRange();title.selectNodeContents(card.querySelector('.activity-title-label'));
