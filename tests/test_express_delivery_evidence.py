@@ -308,7 +308,7 @@ def test_first_dispatch_backlog_separates_holds_and_history(session, monkeypatch
         return evidence.measure_backlog(session.bind, wave_id=wave_id)
 
     with monkeypatch.context() as limits:
-        limits.setattr(evidence, 'MAX_OBJECTS', 1)
+        limits.setattr(evidence, 'MAX_BACKLOG', 1)
         capped = read()
         assert capped['status'] == 'OBJECT_LIMIT' and not capped['lanes']
         assert read(cold_wave.id)['pending_files'] == 1
@@ -348,6 +348,61 @@ def test_first_dispatch_backlog_separates_holds_and_history(session, monkeypatch
         with pytest.raises(SystemExit) as error:
             evidence.run()
         assert error.value.code == 2
+
+
+def test_backlog_pages_share_one_snapshot_and_fail_closed(session, monkeypatch, capsys):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires PostgreSQL read-only snapshots')
+    for i in range(4):
+        queued(session, f'private-{i}')
+    engine = session.bind
+    monkeypatch.setattr(evidence, 'BACKLOG_PAGE', 2)
+    monkeypatch.setattr(evidence, 'MAX_BACKLOG', 4)
+    original = evidence._summarize_backlog
+    fetched = []
+
+    def concurrent_change(pages, *args):
+        def stream():
+            for page in pages:
+                fetched.append(len(page))
+                if len(fetched) == 1:
+                    with engine.begin() as writer:
+                        writer.execute(text("UPDATE transfer_queue_items SET state = 'CANCELLED'"))
+                yield page
+        return original(stream(), *args)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(evidence, '_summarize_backlog', concurrent_change)
+        result = evidence.measure_backlog(engine)
+        assert result['pending_files'] == 4 and fetched == [2, 2]
+    assert evidence.measure_backlog(engine)['status'] == 'EMPTY'
+    with engine.begin() as writer:
+        writer.execute(text("UPDATE transfer_queue_items SET state = 'READY'"))
+    monkeypatch.setattr(evidence, 'MAX_BACKLOG', 3)
+    result = evidence.measure_backlog(engine)
+    assert result['status'] == 'OBJECT_LIMIT'
+    assert result['pending_files'] is result['previously_dispatched'] is None
+    assert not result['lanes'] and not result['excluded']
+    monkeypatch.setattr(main, 'engine', engine)
+    monkeypatch.setattr(sys, 'argv', ['measure', '--backlog'])
+    with monkeypatch.context() as scoped:
+        scoped.setattr(evidence, 'BACKLOG_BUDGET_SECONDS', 0)
+        with pytest.raises(SystemExit) as error:
+            evidence.run()
+        assert error.value.code == 2 and not capsys.readouterr().out
+    assert evidence.measure_backlog(engine)['status'] == 'OBJECT_LIMIT'
+
+
+def test_backlog_percentile_uses_all_waits_even_with_uneven_pages():
+    waits = [(2, 200, i, 'RESTORED', 'WAITING') for i in range(1, 101)]
+    pages = [waits[:95], [(1, 20, 5, 'ORDINARY', 'WAITING')], waits[95:],
+             [(1, 1000, 1000, 'RESTORED', 'PAUSED')]]
+    result = evidence._summarize_backlog(pages, main.utcnow(), None, float('inf'))
+    assert result['pending_files'] == 102
+    assert result['lanes']['RESTORED']['WAITING'] == dict(
+        files=100, bytes=200, max_age_s=200, max_due_s=100, p95_due_s=95)
+    assert result['lanes']['ORDINARY']['WAITING']['p95_due_s'] == 5
+    assert result['lanes']['RESTORED']['PAUSED']['p95_due_s'] is None
 
 
 def test_compare_three_reader_outputs_for_one_window(session, monkeypatch, capsys):
@@ -391,7 +446,8 @@ def test_compare_three_reader_outputs_for_one_window(session, monkeypatch, capsy
 def test_delivery_window_with_older_history(session):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
-    source, wave, _, _ = queued(session, 'scale')
+    source, wave, _, original = queued(session, 'scale')
+    original.state = 'CANCELLED'
     end = main.utcnow() - timedelta(minutes=1)
     start = end - timedelta(minutes=10)
 
@@ -446,3 +502,26 @@ def test_delivery_window_with_older_history(session):
         assert waiting['bytes'] == 400_000_000_000_000
         assert waiting['max_age_s'] - waiting['p95_due_s'] == pytest.approx(600)
     print(f'First dispatch backlog, 20 reads of 8,000 files: P95 {sorted(samples)[18]:.2f} ms')
+
+    # One consistent global snapshot across two waves and 21k historical rows.
+    _, cold_wave, _, cold = queued(session, 'restored', restored=True)
+    cold.state = 'CANCELLED'
+    i = func.generate_series(29100, 51099).column_valued('i')
+    common = dict(source_id=literal(cold_wave.source_id), wave_id=literal(cold_wave.id),
+                  size_bytes=literal(1024))
+    seed(main.ObjectRecord.__table__, **common, id=i, object_key=func.concat('private/', i),
+         storage_class=literal('DEEP_ARCHIVE'), state=literal('RESTORED'),
+         restore_requested_at=literal(start - timedelta(days=1)))
+    seed(main.TransferQueueItem.__table__, **common, id=i, object_id=i, state=literal('READY'),
+         available_at=literal(end), created_at=literal(start))
+    session.execute(text('ANALYZE objects, transfer_queue_items, transfer_lane_segments'))
+    session.commit()
+    samples = []
+    for _ in range(20):
+        before = perf_counter()
+        backlog = evidence.measure_backlog(session.bind)
+        samples.append((perf_counter() - before) * 1000)
+        assert backlog['status'] == 'OBSERVED' and backlog['pending_files'] == 30000
+        assert backlog['lanes']['RESTORED']['WAITING']['files'] == 22000
+        assert backlog['lanes']['ORDINARY']['WAITING']['bytes'] == 400_000_000_000_000
+    print(f'Global backlog, 20 reads of 30,000 files: P95 {sorted(samples)[18]:.2f} ms')

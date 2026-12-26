@@ -10,6 +10,24 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Capture a global backlog larger than 10,000 files
+
+- EXPRESS-06.34 (isolated): the [first-dispatch snapshot](express-pilot-readiness.md#first-dispatch-backlog)
+  streams a single consistent view of up to 32,768 open rows. The previous
+  cap could not cover a queue of 28,416. A synthetic 30,000-row global
+  read also timed out with the old query. Raising only its cap still
+  took 2.60 s with JIT and 416 ms without it in local EXPLAIN ANALYZE.
+- The new cursor probes object and history indexes, disables JIT only in
+  this read transaction and retains the existing per-statement limits.
+  No change to delivery or pilot caps. Nine focused checks passed,
+  including concurrent cancellation between pages, exact cross-page
+  percentiles, no partial totals on overflow, time budget and grant scope.
+- PostgreSQL 16, 21,000 historical segments, 20 reads each: scoped
+  8,000-file P95 231.37 ms; global 8,000 ordinary plus 22,000 restored
+  P95 727.06 ms for the entire diagnostic. These are synthetic operator
+  reads, not HTTP P95 or live worker performance. No change to the
+  dispatcher, production or pilot gates.
+
 ### 2026-12-26 — Compare global panel latency inside each lane window
 
 - EXPRESS-06.33 (isolated): optional [global panel P95](express-pilot-readiness.md#global-panel-p95)

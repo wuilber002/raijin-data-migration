@@ -1662,10 +1662,20 @@ sudo podman exec -e PYTHONPATH=/app raijin-app \
   python3 -m app.express_delivery_evidence --backlog
 ```
 
-For a large queue add `--wave-id ID`. The limit is 10,000 open entries
-**before** excluding work already dispatched. `OBJECT_LIMIT` never reports
-truncated totals. A timeout or limit is not evidence of an empty queue.
-Do not combine snapshots taken at different times as a global count.
+The global and single-wave readers support up to **32,768 open entries**
+before excluding previously dispatched work. This limit is separate from
+the delivery receipt limit. The operator command uses one read-only
+repeatable-read snapshot, fetching up to 2,048 rows at a time and computing
+the exact waiting percentile across all pages per lane. No per-file
+identifiers are returned. The 250 ms statement and 100 ms lock ceilings
+(or stricter local settings) still apply per fetch. A separate two-second
+cursor budget is checked between pages and before accepting a result.
+The total command time includes initialization and may exceed this budget.
+
+Above the cap, `OBJECT_LIMIT` withholds all counts. A timeout aborts
+the report (exit 2). Neither is evidence of an empty queue. For diagnosis
+only, add `--wave-id ID`; do not combine snapshots taken at different
+times as a global count. This command is not part of screen refresh.
 
 - The report covers AVAILABLE, READY, RETRY_WAIT, MULTIPART_RESUME and
   LEASED rows. Terminal work, including failures and reapproval outside

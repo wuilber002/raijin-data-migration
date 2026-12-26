@@ -1,6 +1,7 @@
 """Measure local deliveries, dispatch intervals or the current first-dispatch backlog."""
 import argparse
 import json
+from time import monotonic
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,6 +14,9 @@ from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 MAX_OBJECTS = 10000
 MAX_SEGMENTS = 20000
+MAX_BACKLOG = 32768
+BACKLOG_PAGE = 2048
+BACKLOG_BUDGET_SECONDS = 2
 
 # All cohorts use the same frozen lane identity, not today's source priority.
 LANE = """
@@ -272,7 +276,7 @@ def measure_dispatches(engine, start, end):
 # Current queue state cannot reconstruct prior holds. Measure queue age and
 # time since the latest known release separately, never as time eligible.
 BACKLOG = f"""
-WITH pending AS MATERIALIZED (
+WITH pending AS (
     SELECT id, source_id, project_id, wave_id, object_id, state, size_bytes, created_at,
            available_at, retry_at, restore_expires_at, last_dispatched_at, lease_expires_at,
            nullif(lease_token, '') IS NOT NULL AS has_lease
@@ -280,19 +284,14 @@ WITH pending AS MATERIALIZED (
      WHERE state IN ('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME', 'LEASED')
        {{wave_filter}}
      LIMIT :object_limit
-), sample AS MATERIALIZED (
-    SELECT q.*, EXISTS (SELECT 1 FROM transfer_lane_segments seg
-                         WHERE seg.queue_item_id = q.id) AS has_dispatch
-      FROM pending q
-     WHERE (SELECT count(*) FROM pending) < :object_limit
-), classified AS (
-    SELECT q.size_bytes, extract(epoch FROM :at - q.created_at) AS age_s,
-           extract(epoch FROM :at - greatest(q.created_at, q.available_at, q.retry_at)) AS due_s,
+)
+    SELECT q.size_bytes, extract(epoch FROM :at - q.created_at)::float8 AS age_s,
+           extract(epoch FROM :at - greatest(q.created_at, q.available_at, q.retry_at))::float8 AS due_s,
            CASE
-             WHEN q.has_dispatch <> (q.last_dispatched_at IS NOT NULL) THEN 'DISPATCH_MISMATCH'
+             WHEN (seg.found IS TRUE) <> (q.last_dispatched_at IS NOT NULL) THEN 'DISPATCH_MISMATCH'
              WHEN q.created_at > :at OR q.last_dispatched_at > :at
                OR q.last_dispatched_at < q.created_at THEN 'INVALID_CLOCK'
-             WHEN q.has_dispatch THEN 'PREVIOUSLY_DISPATCHED'
+             WHEN seg.found THEN 'PREVIOUSLY_DISPATCHED'
              WHEN (q.state = 'LEASED' AND (NOT q.has_lease OR q.lease_expires_at IS NULL
                                           OR q.lease_expires_at <= :at))
                OR (q.state <> 'LEASED' AND (q.has_lease OR q.lease_expires_at IS NOT NULL))
@@ -304,7 +303,7 @@ WITH pending AS MATERIALIZED (
                THEN 'UNMATCHED_QUEUE'
              WHEN o.multipart_upload_id IS NOT NULL OR o.multipart_upload_marker IS NOT NULL
                OR o.transfer_progress_bytes > 0 OR q.state = 'MULTIPART_RESUME'
-               OR EXISTS (SELECT 1 FROM multipart_checkpoint_parts part WHERE part.object_id = o.id)
+               OR part.found
                THEN 'UNCONFIRMED_HISTORY'
              {LANE}
            END AS lane,
@@ -327,22 +326,25 @@ WITH pending AS MATERIALIZED (
                     OR EXISTS (SELECT 1 FROM express_multipart_window_reservations)) THEN 'PILOT_HELD'
              ELSE 'WAITING'
            END AS reason
-      FROM sample q
-      LEFT JOIN objects o ON o.id = q.object_id
+      FROM pending q
+      -- Keep the cursor streaming: point probes rather than a history-wide
+      -- hash build or a merge scan through unrelated inventory.
+      LEFT JOIN LATERAL (SELECT true AS found FROM transfer_lane_segments
+                          WHERE queue_item_id = q.id LIMIT 1) seg ON true
+      LEFT JOIN LATERAL (
+          SELECT id, source_id, wave_id, size_bytes, is_current_revision, transferred_at,
+                 multipart_upload_id, multipart_upload_marker, transfer_progress_bytes,
+                 storage_class, archive_status, restore_requested_at, restore_attempt_id,
+                 restore_expires_at, state
+            FROM objects WHERE id = q.object_id LIMIT 1
+      ) o ON true
+      LEFT JOIN LATERAL (SELECT true AS found FROM multipart_checkpoint_parts
+                          WHERE object_id = o.id LIMIT 1) part ON true
       LEFT JOIN waves w ON w.id = q.wave_id
       LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
       LEFT JOIN incremental_batch_runs b ON b.run_id = w.pipeline_run_id
       LEFT JOIN sources s ON s.id = q.source_id
       LEFT JOIN migration_projects project ON project.id = s.migration_project_id
-)
-SELECT lane, reason, count(*) AS files, sum(size_bytes) AS bytes,
-       max(age_s) AS max_age_s, max(due_s) AS max_due_s,
-       percentile_disc(0.95) WITHIN GROUP (ORDER BY due_s) AS p95_due_s
-  FROM classified GROUP BY lane, reason
-UNION ALL
-SELECT 'OBJECT_LIMIT', NULL, count(*), NULL, NULL, NULL, NULL
-  FROM pending HAVING count(*) >= :object_limit
-ORDER BY lane, reason
 """
 
 
@@ -355,6 +357,9 @@ def measure_backlog(engine, *, wave_id=None):
     with Session(engine) as session:
         session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
         bound_pilot_reads(session, ordered_joins=True)
+        # Avoid compiling the entire plan before a short-lived cursor can
+        # return its first page. This setting ends with this transaction.
+        session.execute(text('SET LOCAL jit = off'))
         captured = session.scalar(text('SELECT statement_timestamp()'))
         # A persisted grant alone cannot establish that the frozen batch
         # still matches. Check the single approved scope once per snapshot.
@@ -363,26 +368,52 @@ def measure_backlog(engine, *, wave_id=None):
         if (approval and control.active_revision(session) is not None
                 and approval.matches(session, propagate_database_error=True)):
             job = approval.job_id
-        rows = session.execute(query, dict(at=captured, wave_id=wave_id, approved_job=job,
-                                           object_limit=MAX_OBJECTS + 1)).mappings().all()
+        # One server cursor, one repeatable-read snapshot. Bound each FETCH
+        # by the existing statement timeout and the entire read by a deadline.
+        deadline = monotonic() + BACKLOG_BUDGET_SECONDS
+        with session.execute(query.execution_options(yield_per=BACKLOG_PAGE),
+                             dict(at=captured, wave_id=wave_id, approved_job=job,
+                                  object_limit=MAX_BACKLOG + 1)) as result:
+            return _summarize_backlog(result.partitions(BACKLOG_PAGE), captured, wave_id, deadline)
+
+
+def _summarize_backlog(pages, captured, wave_id, deadline):
     report = dict(measurement='LOCAL_FIRST_DISPATCH_BACKLOG', captured_at=captured.isoformat(),
                   wave_id=wave_id, pilot_authorized=False, previously_dispatched=0,
                   pending_files=0, excluded={}, lanes={})
-    for row in rows:
-        if row.lane == 'OBJECT_LIMIT':
-            return dict(report, status='OBJECT_LIMIT', pending_files=None, previously_dispatched=None)
-        if row.lane == 'PREVIOUSLY_DISPATCHED':
-            report['previously_dispatched'] += row.files
-        elif row.lane not in ('ORDINARY', 'RESTORED', 'EXPRESS'):
-            excluded = report['excluded']
-            excluded[row.lane] = excluded.get(row.lane, 0) + row.files
-        else:
-            report['pending_files'] += row.files
-            waiting = row.reason == 'WAITING'
-            report['lanes'].setdefault(row.lane, {})[row.reason] = dict(
-                files=row.files, bytes=int(row.bytes), max_age_s=float(row.max_age_s),
-                max_due_s=float(row.max_due_s) if waiting else None,
-                p95_due_s=float(row.p95_due_s) if waiting else None)
+    seen = 0
+    waits = {}
+    for page in pages:
+        seen += len(page)
+        if seen > MAX_BACKLOG:
+            return dict(report, status='OBJECT_LIMIT', pending_files=None, previously_dispatched=None,
+                        lanes={}, excluded={})
+        for size, age, due, lane, reason in page:
+            if lane == 'PREVIOUSLY_DISPATCHED':
+                report['previously_dispatched'] += 1
+            elif lane not in ('ORDINARY', 'RESTORED', 'EXPRESS'):
+                excluded = report['excluded']
+                excluded[lane] = excluded.get(lane, 0) + 1
+            else:
+                report['pending_files'] += 1
+                groups = report['lanes'].setdefault(lane, {})
+                if reason not in groups:
+                    groups[reason] = dict(files=0, bytes=0, max_age_s=age, max_due_s=None, p95_due_s=None)
+                group = groups[reason]
+                group['files'] += 1
+                group['bytes'] += size
+                group['max_age_s'] = max(group['max_age_s'], age)
+                if reason == 'WAITING':
+                    waits.setdefault(lane, []).append(due)
+        if monotonic() >= deadline:
+            raise ValueError('Backlog snapshot exceeded its time budget')
+    # Exact percentile_disc across pages, never a percentile of percentiles.
+    for lane, values in waits.items():
+        values.sort()
+        report['lanes'][lane]['WAITING'].update(
+            max_due_s=values[-1], p95_due_s=values[(95 * len(values) - 1) // 100])
+    if monotonic() >= deadline:
+        raise ValueError('Backlog snapshot exceeded its time budget')
     status = 'PARTIAL' if report['excluded'] else 'OBSERVED' if report['pending_files'] else 'EMPTY'
     return dict(report, status=status)
 
