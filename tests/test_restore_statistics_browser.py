@@ -437,6 +437,28 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRITICAL','37.19 GB','40.62 GB','286.33 Mbps']
     page.mouse.move(0, 0)
     assert popup.is_visible()
+    # At the reference desktop width the source summary fills the six
+    # remaining columns beside the second row of idle workers.
+    page.set_viewport_size({'width':1458,'height':900})
+    page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{...data.continuous_lane,
+        worker_capacity:16,active_items:5,idle_workers:11,
+        workers:data.continuous_lane.workers.slice(0,5),
+        copying_sources:[{project_name:'Study',source_name:'Lab',files:5}]}})""")
+    assert '5 copying now · 11 free' in summary.inner_text()
+    assert panel.locator('.idle').count() == 11
+    assert panel.locator('.raiju-sources li').text_content() == 'Study - Lab: 5'
+    assert panel.locator('.raiju-sources li').evaluate("""row=>
+        Math.abs(row.firstElementChild.getBoundingClientRect().top -
+                 row.lastElementChild.getBoundingClientRect().top)<2""")
+    assert panel.locator('.raiju-grid').evaluate("""grid=>{
+        const boxes=[...grid.children].map(el=>el.getBoundingClientRect());
+        const sources=boxes.pop();
+        return boxes.length===16 && boxes.every((box,i)=>
+            box.width===boxes[0].width && box.height===boxes[0].height &&
+            box.x===boxes[i%11].x && box.y===boxes[i<11?0:11].y) &&
+            sources.y>boxes[0].y && sources.y===boxes[11].y &&
+            sources.x===boxes[5].x && Math.abs(sources.right-boxes[10].right)<1;
+    }""")
     page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{...data.continuous_lane,
         worker_capacity:16,active_items:12,idle_workers:4,
         workers:Array.from({length:12},(_,i)=>({...data.continuous_lane.workers[i%8],slot:i+1,
