@@ -1207,16 +1207,21 @@ To repeat the integrated reversal rehearsal locally, use a disposable
 PostgreSQL database named `maintenance_test` on loopback and set
 `RAIJIN_TEST_POSTGRES_URL` to its SQLAlchemy psycopg URL. Run
 `python3 -m pytest tests/test_express_rollback_sql.py -k 'two_batch and postgres' -rs`
-and require all three cases to pass, not skip. This test uses a separate schema, mock
+and require all four cases to pass, not skip. This test uses a separate schema, mock
 providers, a synthetic schema receipt and new Python processes for the
 two maintenance phases and release. It verifies the CSV comparison and
-ordinary delivery with Express disabled after a clean stop, a lost part
-response and a lost commit response. In either uncertain case, both batches
+ordinary delivery with Express disabled after a clean stop or a lost
+creation, part or commit response. A lost creation response must leave
+the original marker and `EXPRESS_CREATE_UNCONFIRMED`, but no upload ID,
+lane reservation or parts. Require `--require-unconfirmed-create` for
+this pair. The general pilot review must still report insufficient
+checkpoint coverage: a marker alone does not establish copied bytes.
+For lost part and commit responses, both batches
 see the same lane-wide `express_reservation` in `baseline_coverage`.
 The part case retains `express_part_requests`; the commit case retains
 `express_commit_intent` and all five parts, including the one-byte tail.
 Only the batch holding that reservation reports `express_reservation_in_batch`.
-Neither uncertainty permits automatic replay after release, even with the
+No uncertain outcome permits automatic replay after release, even with the
 original approval. The flags do not establish the OCI outcome. The rehearsal
 does not replace the host update, service restart or remote integrity checks.
 

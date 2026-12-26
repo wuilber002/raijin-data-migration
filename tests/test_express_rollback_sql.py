@@ -692,7 +692,7 @@ def _maintenance_turn(schema, revision, approval, ordinary_key, sender):
     sender.close()
 
 
-@pytest.mark.parametrize('interruption', ['stop', 'lost-part', 'lost-commit'])
+@pytest.mark.parametrize('interruption', ['stop', 'lost-create', 'lost-part', 'lost-commit'])
 def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkeypatch, tmp_path, interruption):
     from app import aws_permission_jobs, console_read_models, maintenance
     from test_console_read_models import settle
@@ -709,11 +709,14 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     install_schema_receipt(db)
     lost_commit = interruption == 'lost-commit'
     lost_part = interruption == 'lost-part'
-    uncertain = lost_part or lost_commit
+    lost_create = interruption == 'lost-create'
+    reserved = lost_part or lost_commit
     result = _process_turn(_turn, schema, interruption, modified, now, approval)
     if lost_commit:
         calls, _ = result  # No receipt is available to the recovering worker.
         assert calls == ([1, 2, 3, 4, 5], 1, 1)
+    elif lost_create:
+        assert result == ([], 1, 0)
     else:
         assert result == ([1, 2, 3, 4], 1, 0)
     db.expire_all()
@@ -725,7 +728,7 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
         parts = db.execute(select(main.MultipartCheckpointPart.__table__).where(
             main.MultipartCheckpointPart.object_id == parked.object_id).order_by(
             main.MultipartCheckpointPart.part_number)).all()
-        confirmed = {'stop': [1, 2, 3, 4], 'lost-part': [1, 3, 4], 'lost-commit': [1, 2, 3, 4, 5]}
+        confirmed = {'stop': [1, 2, 3, 4], 'lost-create': [], 'lost-part': [1, 3, 4], 'lost-commit': [1, 2, 3, 4, 5]}
         assert [part.part_number for part in parts] == confirmed[interruption]
         grant = db.execute(select(windows.reservation)).one_or_none()
         traces = db.execute(select(windows.part_requests).order_by(windows.part_requests.c.part_number)).all()
@@ -745,7 +748,16 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
         else:
             assert not grant and not traces
         assert parked.state == 'MULTIPART_RESUME' and not parked.lease_token and parked.attempts == 0
-        assert obj.multipart_upload_id == 'restart' and not obj.transferred_at
+        assert obj.multipart_upload_id == (None if lost_create else 'restart') and not obj.transferred_at
+        if lost_create:
+            # The lane recomputes the FIFO ranking after settlement. The
+            # retry panel reads the durable cause, not just that ranking.
+            from app.transfer_retry_report import reason_for
+            assert obj.multipart_upload_marker
+            assert reason_for(parked.state, parked.priority_details_json,
+                              parked.decision_reason) == 'EXPRESS_CREATE_UNCONFIRMED'
+            assert express_decisions.latest(db.connection(), [parked.wave_id],
+                holds_only=True)[parked.wave_id]['reason'] == 'EXPRESS_CREATE_UNCONFIRMED'
         assert obj.transfer_progress_bytes == sum(part.size_bytes for part in parts)
         return grant, traces, parts, obj.multipart_upload_marker, intent
 
@@ -789,18 +801,33 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     pairs = [(tmp_path / f'{identifier}-QUIESCENT.csv', tmp_path / f'{identifier}-PAUSED_AFTER_UPDATE.csv')
              for identifier in jobs]
     report, pairing = review(*pairs, reviewed_revision=target)
-    assert pairing == 'SAME_MAINTENANCE_EXECUTION', report
-    assert all(result['state'] == 'PRESERVED' for result in report.values())
+    if lost_create:
+        # A preserved creation marker is not evidence of checkpointed bytes.
+        assert pairing == 'COVERAGE_INCOMPLETE', report
+        assert report['staged_discovery']['state'] == 'PRESERVED'
+        parked_report = report['parked_multipart']
+        assert parked_report['state'] == 'INSUFFICIENT_COVERAGE'
+        assert parked_report['missing_coverage'] == ['parked_multipart_parts']
+        compare = runpy.run_path('scripts/compare-express-rollback.py')['compare']
+        result = compare(*pairs[1], require_unconfirmed_create=True)
+        assert result['evidence_matches'] and not result['missing_required_coverage']
+        assert not result['resume_authorized']
+    else:
+        assert pairing == 'SAME_MAINTENANCE_EXECUTION', report
+        assert all(result['state'] == 'PRESERVED' for result in report.values())
     for name, result in report.items():
         coverage = result['baseline_coverage']
-        assert coverage['express_reservation'] is uncertain
+        assert coverage['unconfirmed_multipart_creation'] is (lost_create and name == 'parked_multipart')
+        assert coverage['express_reservation'] is reserved
         assert coverage['express_part_requests'] is lost_part
         assert coverage['express_commit_intent'] is lost_commit
-        assert coverage['express_reservation_in_batch'] is (uncertain and name == 'parked_multipart')
+        assert coverage['express_reservation_in_batch'] is (reserved and name == 'parked_multipart')
     for pair in pairs:
         for capture in pair:
             data = capture.read_text()
             assert all(trace.client_request_id not in data for trace in saved[1])
+            if lost_create:
+                assert saved[3] not in data
             if lost_commit:
                 assert saved[4].token not in data and saved[4].dispatch_fingerprint not in data
     assert not maintenance.resume(db.bind, execution_id=run['execution_id'])['active']
@@ -812,10 +839,10 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     assert db.scalar(select(incremental_pipeline.batches.c.cursor).where(
         incremental_pipeline.batches.c.job_id == listing_id)) == 'private-marker'
     assert evidence() == saved
-    if uncertain:
+    if reserved or lost_create:
         db.commit()
-        # Restoring approval cannot establish the outcome of a part or commit.
-        stage = 'fenced' if lost_commit else 'part-fenced'
+        # Restoring approval cannot establish the outcome of an issued request.
+        stage = 'fenced' if lost_commit else 'part-fenced' if lost_part else 'create-fenced'
         assert _process_turn(_turn, schema, stage, modified, now, approval) == ([], 0, 0)
         assert evidence() == saved
     assert not db.scalar(select(main.RestoreAttempt.id))

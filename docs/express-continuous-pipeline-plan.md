@@ -10,6 +10,22 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Rollback after losing the multipart creation response
+
+- EXPRESS-06 (isolated): exercised the Raiju copy path, two batches,
+  PostgreSQL 16 and fresh worker processes with simulated providers.
+  The creation marker was durable before the single request. No upload
+  ID, part, commit or lane reservation was recorded. The retry report
+  and Express history retained EXPRESS_CREATE_UNCONFIRMED independently
+  of FIFO priority refreshes. No marker appeared in the four CSVs.
+- The lost-create restart test passed in 83 s. Both staged discovery
+  and the marker survived simulated maintenance and ordinary delivery.
+  Reintroducing the test approval did not issue any provider request.
+  The marker comparison passed while the pilot review correctly refused
+  checkpoint coverage. Separate offline checks: 14 passed, 5 PostgreSQL
+  checks skipped on SQLite. This does not establish OCI state or replace
+  an authorized operational rehearsal, UI-ASYNC acceptance or pilot approval.
+
 ### 2026-12-26 — Keep the revocation panel usable during contention
 
 - EXPRESS-05 / EXPRESS-06 (isolated): both configuration reads failed

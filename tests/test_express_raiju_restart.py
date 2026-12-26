@@ -198,6 +198,15 @@ def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=Fa
                     ContentLength=hi - lo + 1, Body=io.BytesIO(bytes([lo // PART_BYTES + 1]) * (hi - lo + 1)))
     s3.get_object.side_effect = read
     dest.create_multipart_upload.return_value.data.upload_id = 'restart'
+    if stage == 'lost-create':
+        def lose_creation_reply(namespace, bucket, details, **options):
+            with executor.SessionLocal() as check:
+                marker = check.scalar(select(main.ObjectRecord.multipart_upload_marker).where(
+                    main.ObjectRecord.size_bytes == FILE_BYTES))
+                assert marker and options['opc_client_request_id'] == 'raijin-create-' + marker
+                assert details.metadata['opc-meta-raijin-express-upload'] == marker
+            raise TimeoutError('create response lost')
+        dest.create_multipart_upload.side_effect = lose_creation_reply
     part_digests = {}
     receipt = {}
     dest.list_multipart_upload_parts.return_value = SimpleNamespace(headers={}, data=[
@@ -306,7 +315,12 @@ def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=Fa
     else:
         assert not archive.mock_calls
         dest.put_object.assert_not_called()
-    if stage in ('rollback', 'wrong-scope', 'owner-held', 'pressure', 'idle', 'fenced', 'part-fenced', 'revoked'):
+    if stage == 'lost-create':
+        assert failures == [('ExpressMultipartWindowClosed', 'EXPRESS_CREATE_UNCONFIRMED')], failures
+        s3.get_object.assert_not_called()
+        dest.abort_multipart_upload.assert_not_called()
+    if stage in ('rollback', 'wrong-scope', 'owner-held', 'pressure', 'idle', 'fenced',
+                 'part-fenced', 'create-fenced', 'revoked'):
         assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
     first = (4, 4 * PART_BYTES)
