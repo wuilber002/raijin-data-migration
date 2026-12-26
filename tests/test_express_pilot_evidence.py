@@ -386,7 +386,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     before, after = tmp_path/'before.csv', tmp_path/'after.csv'
     observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
     fingerprint = 'a'*64
-    row = dict(evidence_format=5, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+    row = dict(evidence_format=6, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
         maintenance_workers_held='t', active_discovery_lease='f', active_transfer_leases=0, non_p0_waves=0,
         aws_restore_evidence='f', maintenance_execution_id='c'*32, maintenance_target_revision='a'*40,
         revision=1, current_configuration_revision=1, discovery_attempts=1, checkpoint_pages_completed=1,
@@ -398,6 +398,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
         express_lane_fence=json.dumps(dict(reserved=False, in_batch=False, commit_intent=False,
             part_requests=0, fingerprint=fingerprint)),
         decision_history=json.dumps(dict(records=0, fingerprint=fingerprint)),
+        unconfirmed_creates=json.dumps(dict(items=0, fingerprint=fingerprint)),
         multipart_parts=json.dumps(dict(parts=0, parked_parts=0, parts_fingerprint=fingerprint)),
         staged_discovery=json.dumps(dict(items=1, fingerprint=fingerprint)))
 

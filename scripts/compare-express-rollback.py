@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 5
+EVIDENCE_FORMAT = 6
 
 
 class CaptureFormatError(ValueError):
@@ -110,14 +110,11 @@ def inspect(row, *, after=False):
         raise ValueError('Invalid Express reservation evidence')
     digest(fence['fingerprint'])
     state['express_lane_fence'] = fence
-    if 'unconfirmed_creates' in row:
-        creates = json.loads(row['unconfirmed_creates'])
-        if (not isinstance(creates, dict) or set(creates) != {'items', 'fingerprint'}
-                or type(creates['items']) is not int or not 0 <= creates['items'] <= 10000):
-            raise ValueError('Invalid unconfirmed creation evidence')
-        state['unconfirmed_creates'] = (creates['items'], digest(creates['fingerprint']))
-    else:
-        state['unconfirmed_creates'] = None
+    creates = json.loads(row['unconfirmed_creates'])
+    if (not isinstance(creates, dict) or set(creates) != {'items', 'fingerprint'}
+            or type(creates['items']) is not int or not 0 <= creates['items'] <= 10000):
+        raise ValueError('Invalid unconfirmed creation evidence')
+    state['unconfirmed_creates'] = (creates['items'], digest(creates['fingerprint']))
     for field, metric, fingerprint in (('decision_history', 'records', 'fingerprint'),
                                        ('multipart_parts', 'parts', 'parts_fingerprint'),
                                        ('staged_discovery', 'items', 'fingerprint')):
@@ -127,8 +124,8 @@ def inspect(row, *, after=False):
             raise ValueError('Invalid history or part count')
         state[field] = (evidence[metric], digest(evidence[fingerprint]))
         if field == 'multipart_parts':
-            parked = evidence.get('parked_parts')
-            if parked is not None and (type(parked) is not int or not 0 <= parked <= evidence[metric]):
+            parked = evidence['parked_parts']
+            if type(parked) is not int or not 0 <= parked <= evidence[metric]:
                 raise ValueError('Invalid parked part count')
             state['parked_parts'] = parked
     return at, job, (execution, target), state
@@ -145,9 +142,6 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
             or original['generation'] != current['generation']):
         raise ValueError('Expected chronological captures of the same batch and maintenance execution')
     changed = sorted(key for key in original if original[key] != current[key])
-    if original['parked_parts'] is None or current['parked_parts'] is None:
-        # Older format-5 captures did not report this optional breakdown.
-        changed = [key for key in changed if key != 'parked_parts']
     # A matching empty batch is valid evidence for the fields it contains,
     # but cannot demonstrate retention of work that was never there.
     queue = original['queue']
@@ -162,20 +156,19 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
         express_reservation=original['express_lane_fence']['reserved'],
         express_commit_intent=original['express_lane_fence']['commit_intent'],
         express_part_requests=original['express_lane_fence']['part_requests'] > 0,
+        unconfirmed_multipart_creation=original['unconfirmed_creates'][0] > 0,
     )
     report = dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
                   target_revision=execution[1],
                   baseline_coverage=coverage, resume_authorized=False)
     if include_execution:
         report['_maintenance_execution'] = execution[0]
-    if original.get('unconfirmed_creates') is not None:
-        coverage['unconfirmed_multipart_creation'] = original['unconfirmed_creates'][0] > 0
     if require_checkpoint:
         report['missing_required_coverage'] = (
-            [] if original['parked_parts'] and current['parked_parts'] is not None else ['parked_multipart_parts'])
+            [] if original['parked_parts'] and current['parked_parts'] else ['parked_multipart_parts'])
     if require_unconfirmed_create:
         missing = report.setdefault('missing_required_coverage', [])
-        if not coverage.get('unconfirmed_multipart_creation') or current.get('unconfirmed_creates') is None:
+        if not coverage['unconfirmed_multipart_creation'] or not current['unconfirmed_creates'][0]:
             missing.append('unconfirmed_multipart_creation')
     if require_staged_discovery:
         missing = report.setdefault('missing_required_coverage', [])

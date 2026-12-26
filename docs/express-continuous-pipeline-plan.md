@@ -1897,6 +1897,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       se a identidade, o tamanho, a classe ou o estado de um registro mudar
       sem alterar os contadores agregados. A leitura aceita até 10.000
       registros do lote; acima disso a captura é marcada como truncada.
+- [x] EXPRESS-06.12 (isolado) — formato 6 verifica a prioridade do run,
+      o escopo congelado da wave, o vínculo da fila com o objeto, a rota
+      de destino e os prazos de elegibilidade e retry. Em PostgreSQL local,
+      mudar só o prefixo, adiar o retry ou trocar a versão associada a
+      uma criação não confirmada mudou a impressão digital sem alterar os
+      totais. Não comprova a reversão operacional nem autoriza retomada.
 - Triagem de reversão: os pares ausentes aparecem no checklist. Se os
   dois pares comprovarem preservação e coincidirem com a revisão em
   análise, o relatório distingue uma só atualização de dois ensaios
@@ -1940,8 +1946,8 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; capturas antigas do formato 5 continuam legíveis, mas não
-comprovam essa associação. O modo sem a opção continua comparando o
+lados; refazer as duas capturas se alguma for anterior ao formato 6.
+O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.
 O comparador exige itens preparados e cursor gravado nos dois lados:
@@ -1985,7 +1991,7 @@ estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
 Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
-5 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
+6 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
 reserva global Express, a intenção de commit e os IDs de requisição por parte
 por impressão digital, sem expor nenhum desses valores. A reserva é conferida
 mesmo se pertence a outro lote, porque seu desaparecimento desbloquearia a

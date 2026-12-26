@@ -315,9 +315,11 @@ diagnostic only and is not available on older snapshots.
   with the [reversal procedure](express-continuous-pipeline-plan.md#evidências-do-ensaio-de-reversão).
   Verify ordinary transfers resume and the identified P0 backlog remains
   fenced before considering a new approval.
-- Use rollback evidence format 5 on schema 165 or later. The comparison
-  also detects changes to staged discovery rows before they reach a wave.
-  detects a changed global reservation, commit intent, or part-request
+- Use rollback evidence format 6 on schema 165 or later. Recapture both
+  sides with the same SQL; older captures cannot prove preservation of
+  frozen wave scope, queue eligibility or the object version bound to a
+  pending creation marker. The comparison also detects changes to staged
+  discovery rows and to the global reservation, commit intent, or part-request
   trace, even if the reservation belongs to a different batch. It does
   not expose request IDs or establish any remote outcome.
 
@@ -379,7 +381,7 @@ even if it names the correct revision.
    acceptance is deferred. Verify the candidate has a measured fit across
    distinct physical inputs and review the entire window for risk and gaps.
 2. **Prove rollback before activation.** In an authorized isolated
-   environment, record before/after format-5 captures for the same
+   environment, record before/after format-6 captures for the same
    maintenance execution and compatible schema. Confirm the staged
    discovery (`--require-staged-discovery` on a batch with a saved listing
    cursor) and multipart coverage (`--require-checkpoint` on a parked batch),

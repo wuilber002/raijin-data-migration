@@ -11,25 +11,26 @@ import sys
 import pytest
 from sqlalchemy import select, text
 
-from app import express_decisions, express_window_reservation as windows, incremental_pipeline, main
+from app import express_decisions, express_priority, express_window_reservation as windows, incremental_pipeline, main
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
 def test_rollback_comparison_reports_parked_checkpoint_coverage():
     api = runpy.run_path('scripts/compare-express-rollback.py')
-    baseline = dict(generation=1, cursor_fingerprint=None, queue={
+    baseline = dict(generation=1, cursor_fingerprint=None, unconfirmed_creates=(0, 'empty'), queue={
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
     }, multipart_parts=(2, 'parts'), parked_parts=2, decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
         express_lane_fence=dict(reserved=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '5', 'at': path},
+        load=lambda path: {'evidence_format': '6', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
         discovery_cursor=False, staged_discovery=False, parked_transfer=True, multipart_checkpoint=True,
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
-        express_reservation=True, express_commit_intent=False, express_part_requests=True)
+        express_reservation=True, express_commit_intent=False, express_part_requests=True,
+        unconfirmed_multipart_creation=False)
     assert api['compare'](1, 2, require_checkpoint=True)['missing_required_coverage'] == []
     assert api['compare'](1, 2, require_staged_discovery=True)['missing_required_coverage'] == [
         'staged_discovery', 'discovery_cursor']
@@ -39,16 +40,16 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert api['compare'](1, 2, require_unconfirmed_create=True)['missing_required_coverage'] == []
     api['compare'].__globals__['inspect'] = lambda row, **_: (
         row['at'], 123, ('maintenance', 'revision'),
-        baseline if row['at'] == 1 else dict(baseline, unconfirmed_creates=None))
+        baseline if row['at'] == 1 else dict(baseline, unconfirmed_creates=(0, 'empty')))
     changed = api['compare'](1, 2, require_unconfirmed_create=True)
     assert changed['changed_fields'] == ['unconfirmed_creates']
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n5\n')
+    before.write_text('evidence_format\n6\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -152,6 +153,23 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert row['multipart_parts']['parts'] == 1
         assert row['multipart_parts']['parked_parts'] == 1
         assert not row['express_lane_fence']['reserved']
+        policies = express_priority.policies
+        owned = policies.c.wave_id == wave.id
+        prefix = db.scalar(select(policies.c.prefix).where(owned))
+        db.execute(policies.update().where(owned).values(prefix='private-replacement/'))
+        db.commit()
+        rerouted = read(job_id)
+        assert rerouted['non_p0_waves'] == 0 and rerouted['queue'] == row['queue']
+        assert rerouted['wave_membership_fingerprint'] != row['wave_membership_fingerprint']
+        assert 'private-replacement' not in repr(rerouted)
+        db.execute(policies.update().where(owned).values(prefix=prefix))
+        item.retry_at = main.utcnow() + timedelta(minutes=5)
+        db.commit()
+        delayed = read(job_id)
+        assert delayed['wave_membership_fingerprint'] == row['wave_membership_fingerprint']
+        assert delayed['queue'] == row['queue']
+        assert delayed['queue_membership_fingerprint'] != row['queue_membership_fingerprint']
+        item.retry_at = None
         token = 'a' * 32
         db.execute(windows.reservation.insert().values(id=1, item_id=item.id, token=token, lease_token='private-lease',
             part_count=1, reserved_bytes=4, valid_until=main.utcnow()))
@@ -253,11 +271,17 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         db.commit()
         pending_create = read(job_id)
         assert pending_create['unconfirmed_creates']['items'] == 1
+        obj.version_id = 'private-new-create-version'
+        db.commit()
+        retargeted = read(job_id)
+        assert retargeted['unconfirmed_creates'] != pending_create['unconfirmed_creates']
+        assert retargeted['queue_membership_fingerprint'] != pending_create['queue_membership_fingerprint']
+        assert 'private-new-create-version' not in repr(retargeted)
         obj.multipart_upload_marker = 'e' * 32
         db.commit()
         replacement_create = read(job_id)
         assert replacement_create['unconfirmed_creates']['items'] == 1
-        assert replacement_create['unconfirmed_creates'] != pending_create['unconfirmed_creates']
+        assert replacement_create['unconfirmed_creates'] != retargeted['unconfirmed_creates']
         assert 'e' * 32 not in repr(replacement_create)
         obj.multipart_upload_marker = None
         db.commit()

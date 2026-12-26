@@ -30,16 +30,25 @@ WITH batch AS MATERIALIZED (
         WHERE job_id = b.job_id ORDER BY object_key LIMIT 10001
     ) i
 ), runs AS MATERIALIZED (
-    SELECT r.run_id FROM incremental_batch_runs r JOIN batch b USING (job_id)
+    SELECT r.run_id, r.priority FROM incremental_batch_runs r JOIN batch b USING (job_id)
     ORDER BY r.run_id LIMIT 513
 ), batch_waves AS MATERIALIZED (
     SELECT w.id, w.pipeline_run_id, w.creation_configuration_id, w.status,
-           w.batch_job_id IS NOT NULL AS aws_job, p.priority
+           w.batch_job_id IS NOT NULL AS aws_job, p.priority,
+           jsonb_build_array(w.source_id, p.source_id, p.pipeline_run_id, p.configuration_id,
+                             p.revision, p.prefix, p.bucket, p.destination, p.route) AS frozen_scope
     FROM runs r JOIN waves w ON w.pipeline_run_id = r.run_id
     LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
     ORDER BY w.id LIMIT 513
 ), lane AS MATERIALIZED (
     SELECT q.id, q.wave_id, q.object_id, q.state, q.size_bytes, q.attempts,
+           q.project_id, q.source_id, q.priority_band, q.priority_score,
+           q.available_at, q.retry_at, q.restore_expires_at,
+           encode(sha256(convert_to(jsonb_build_array(
+               o.source_id, o.wave_id, o.state, o.object_key, o.destination_object_key,
+               o.version_id, o.etag, extract(epoch FROM o.last_modified),
+               o.size_bytes, o.storage_class, o.is_current_revision
+           )::text, 'UTF8')), 'hex') AS object_digest,
            q.transferred_at AS queue_transferred_at, o.transferred_at AS object_transferred_at,
            o.delivery_integrity_status, o.delivery_integrity_algorithm, o.delivery_integrity_checksum,
            o.delivery_integrity_verified_at, o.destination_checksum,
@@ -54,7 +63,12 @@ WITH batch AS MATERIALIZED (
     SELECT DISTINCT object_id FROM lane WHERE checkpoint
 ), unconfirmed_creates AS MATERIALIZED (
     -- A creation intent can predate both the upload ID and normalized parts.
-    SELECT o.id, o.wave_id, o.multipart_upload_marker, o.multipart_updated_at
+    SELECT o.id, o.wave_id, o.multipart_upload_marker, o.multipart_updated_at,
+           encode(sha256(convert_to(jsonb_build_array(
+               o.source_id, o.wave_id, o.state, o.object_key, o.destination_object_key,
+               o.version_id, o.etag, extract(epoch FROM o.last_modified),
+               o.size_bytes, o.storage_class, o.is_current_revision
+           )::text, 'UTF8')), 'hex') AS object_digest
     FROM batch_waves w JOIN objects o ON o.wave_id = w.id
     WHERE o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL
     LIMIT 10001
@@ -104,7 +118,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       5 AS evidence_format,
+       6 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -162,14 +176,16 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            (SELECT count(*) FROM lane WHERE active_lease) END AS active_transfer_leases,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(convert_to(jsonb_build_array(
-               (SELECT jsonb_agg(run_id ORDER BY run_id) FROM runs),
+               (SELECT jsonb_agg(jsonb_build_array(run_id, priority) ORDER BY run_id) FROM runs),
                (SELECT jsonb_agg(jsonb_build_array(id, pipeline_run_id, creation_configuration_id,
-                                                   status, priority) ORDER BY id) FROM batch_waves)
+                                                   status, priority, frozen_scope) ORDER BY id) FROM batch_waves)
            )::text, 'UTF8')), 'hex')
        ) END AS wave_membership_fingerprint,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
                id, wave_id, object_id, state, size_bytes, attempts,
+               project_id, source_id, priority_band, priority_score, object_digest,
+               extract(epoch FROM available_at), extract(epoch FROM retry_at), extract(epoch FROM restore_expires_at),
                extract(epoch FROM queue_transferred_at), extract(epoch FROM object_transferred_at),
                delivery_integrity_status, delivery_integrity_algorithm, delivery_integrity_checksum,
                extract(epoch FROM delivery_integrity_verified_at), destination_checksum
@@ -234,7 +250,7 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT jsonb_build_object('items', count(*), 'fingerprint',
                encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
-                   id, wave_id, multipart_upload_marker, extract(epoch FROM multipart_updated_at)
+                   id, wave_id, object_digest, multipart_upload_marker, extract(epoch FROM multipart_updated_at)
                ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex'))
            FROM unconfirmed_creates
        ) END AS unconfirmed_creates
