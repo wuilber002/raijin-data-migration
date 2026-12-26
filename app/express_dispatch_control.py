@@ -1,0 +1,172 @@
+"""Runtime brake for a separately released, single-file transfer artifact."""
+from datetime import datetime, timedelta, timezone
+import re
+
+from fastapi import HTTPException
+from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, select
+
+from app import express_priority as priority, maintenance, runtime_context
+from app.express_pilot_scope import ApprovedBatch, bound_pilot_reads
+
+TTL = timedelta(hours=1)
+GATES = {'ui_async', 'destination', 'capacity', 'rollback', 'attended_pilot'}
+dispatch_control = Table('express_dispatch_control', MetaData(),
+    Column('id', Integer, primary_key=True, autoincrement=False),
+    Column('revision', BigInteger, nullable=False),
+    Column('source_id', BigInteger, nullable=False),
+    Column('job_id', BigInteger, nullable=False),
+    Column('fingerprint', String(64), nullable=False),
+    Column('candidate', String(64), nullable=False),
+    Column('build', String(40), nullable=False),
+    Column('boot', String(36), nullable=False),
+    Column('generation', BigInteger, nullable=False),
+    Column('issued_at', DateTime(timezone=True), nullable=False),
+    Column('expires_at', DateTime(timezone=True), nullable=False),
+    Column('revoked_at', DateTime(timezone=True)),
+    CheckConstraint('id = 1 AND revision > 0 AND expires_at > issued_at'))
+
+
+def _now():
+    # Snapshot reference times must never prolong a live authorization.
+    return datetime.now(timezone.utc)
+
+
+def artifact():
+    """No dynamic batch selection, discovery or transfer approval in a normal release."""
+    scope = priority.APPROVED_BATCH
+    if (priority.PILOT_ENABLED is True
+            and priority.PILOT_OPERATOR_APPROVED is True
+            and priority.PREPARATION_SCOPE is None and not priority.PREPARATION_OPERATOR_APPROVED
+            and not priority.OPERATIONAL_PREPARATION and isinstance(scope, ApprovedBatch)
+            and scope.max_objects == 1 and scope.expected_candidate and scope.expected_fingerprint):
+        return scope
+
+
+def _read(session, *, lock=False):
+    query = select(dispatch_control).where(dispatch_control.c.id == 1)
+    if lock:
+        query = query.with_for_update(read=True)
+    return session.execute(query).first()
+
+
+def _matches(row, batch):
+    return (row.job_id == batch.job_id and row.source_id == batch.source_id
+            and row.fingerprint == batch.expected_fingerprint and row.candidate == batch.expected_candidate)
+
+
+def _state(row, batch, maintenance_active, generation, boot):
+    from app import main
+    if not row:
+        return 'OFF'
+    if row.revoked_at:
+        return 'REVOKED'
+    if (not _matches(row, batch) or not boot or row.boot != boot
+            or row.build != main.RAIJIN_BUILD_REVISION
+            or maintenance_active is not False or row.generation != generation):
+        return 'CHANGED'
+    start, end = main.utc_timestamp(row.issued_at), main.utc_timestamp(row.expires_at)
+    if not start <= _now() < end <= start + TTL:
+        return 'EXPIRED'
+    return 'AUTHORIZED'
+
+
+def _fence(session):
+    table = maintenance.control.c
+    return session.execute(select(table.active, table.generation).where(table.id == 1)).first()
+
+
+def active_revision(session, *, lock=False, bounded=False):
+    batch = artifact()
+    if not batch:
+        return None
+    if bounded:
+        bound_pilot_reads(session)
+    query = select(dispatch_control, maintenance.control.c.active,
+                   maintenance.control.c.generation.label('current_generation')).join_from(
+                       dispatch_control, maintenance.control, maintenance.control.c.id == 1
+                   ).where(dispatch_control.c.id == 1)
+    if lock:
+        query = query.with_for_update(read=True)
+    row = session.execute(query).first()
+    if row and _state(row, batch, row.active, row.current_generation,
+                      runtime_context.boot_identity()) == 'AUTHORIZED':
+        return row.revision
+
+
+def status(session, source_id):
+    """Admin-only, constant-size metadata. Never return approval fingerprints or keys."""
+    from app import main
+    batch = artifact()
+    if not batch or batch.source_id != source_id:
+        return None
+    row = _read(session)
+    fence = _fence(session)
+    boot = runtime_context.boot_identity()
+    state = _state(row, batch, fence.active if fence else None, fence.generation if fence else None, boot)
+    return dict(state=state, job_id=batch.job_id, source_id=source_id, project_id=batch.project_id,
+                size_bytes=batch.max_bytes, revision=row.revision if row else 0,
+                build=main.RAIJIN_BUILD_REVISION, boot=boot, generation=fence.generation if fence else None,
+                expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None)
+
+
+def change(session, source_id, actor_id, payload, *, revoke):
+    """Serialize decisions on a singleton. The worker still enforces all live risk checks."""
+    from app import main, wave_configurations
+    from app.express_authorization import grants
+    from app.express_window_reservation import reservation
+    batch = artifact()
+    if not batch or batch.source_id != source_id:
+        raise HTTPException(409, 'EXPRESS_DISPATCH_DISABLED')
+    required = {'revision', 'job_id', 'build', 'confirm'}
+    if not revoke:
+        required.update(('boot', 'generation', 'gates_accepted'))
+    if (payload.keys() != required or payload['confirm'] is not True
+            or type(payload['revision']) is not int or type(payload['job_id']) is not int
+            or payload['job_id'] != batch.job_id or payload['build'] != main.RAIJIN_BUILD_REVISION):
+        raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
+    bound_pilot_reads(session)
+    if not revoke:
+        fence = maintenance.locked_control(session.connection(), shared=True)
+        boot = runtime_context.boot_identity()
+        checks = payload['gates_accepted']
+        if (not isinstance(checks, dict) or checks.keys() != GATES
+                or not all(checked is True for checked in checks.values())
+                or not re.fullmatch('[a-f0-9]{40}', payload['build'])
+                or not boot or boot != payload['boot'] or fence['active'] is not False
+                or type(payload['generation']) is not int or fence['generation'] != payload['generation']
+                or session.scalar(select(grants.c.id).where(grants.c.proposal.is_not(None)))
+                or session.scalar(select(reservation.c.id))):
+            raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
+        wave_configurations.lock_source(session, source_id, nowait=True)
+    row = session.execute(select(dispatch_control).where(dispatch_control.c.id == 1).with_for_update()).first()
+    if (row.revision if row else 0) != payload['revision']:
+        raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
+    revision = payload['revision'] + 1
+    if revoke:
+        if not row or row.revoked_at is not None or not _matches(row, batch):
+            raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
+        event = 'EXPRESS_DISPATCH_REVOKED'
+        values = dict(revision=revision, revoked_at=_now())
+    else:
+        if row and not row.revoked_at:
+            raise HTTPException(409, 'EXPRESS_DISPATCH_REVOKE_FIRST')
+        queue = main.TransferQueueItem
+        if session.scalar(select(queue.id).where(queue.source_id == source_id,
+                queue.state == 'LEASED', ~priority.ordinary(queue.wave_id)).limit(1)):
+            raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
+        if not batch.matches(session, first_dispatch=not row or not _matches(row, batch)):
+            raise HTTPException(409, 'EXPRESS_DISPATCH_SCOPE_CHANGED')
+        now = _now()
+        event = 'EXPRESS_DISPATCH_AUTHORIZED'
+        values = dict(revision=revision, issued_at=now, expires_at=now + TTL, revoked_at=None,
+                      fingerprint=batch.expected_fingerprint, candidate=batch.expected_candidate,
+                      source_id=source_id, job_id=batch.job_id, generation=fence['generation'],
+                      build=main.RAIJIN_BUILD_REVISION, boot=boot)
+    if row:
+        session.execute(dispatch_control.update().where(dispatch_control.c.id == 1).values(**values))
+    else:
+        session.execute(dispatch_control.insert().values(id=1, **values))
+    main.auth_audit(session, event, actor_user_id=actor_id, target=f'source:{source_id}',
+                    detail=dict(revision=revision, job_id=batch.job_id, build=main.RAIJIN_BUILD_REVISION,
+                                gates=sorted(GATES) if not revoke else []))
+    return status(session, source_id)

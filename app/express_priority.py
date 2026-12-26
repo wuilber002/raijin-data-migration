@@ -15,7 +15,7 @@ PILOT_OPERATOR_APPROVED = False
 PREPARATION_SCOPE = None
 PREPARATION_OPERATOR_APPROVED = False
 OPERATIONAL_PREPARATION = False
-PILOT_ENABLED = (PILOT_OPERATOR_APPROVED and APPROVED_BATCH is not None
+PILOT_ENABLED = (PILOT_OPERATOR_APPROVED is True and APPROVED_BATCH is not None
                  and PREPARATION_SCOPE is None and not PREPARATION_OPERATOR_APPROVED
                  and not OPERATIONAL_PREPARATION)
 MAX_CANDIDATE_SCOPE_PROBES = 8
@@ -232,18 +232,29 @@ def _approved_waves(approved):
             batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
 
 
-def standard_preparable(wave_id):
+def dispatch_revision(session, *, lock=False, bounded=False):
+    """A transfer artifact is a ceiling, never a runtime grant on its own."""
+    if PILOT_ENABLED is True and session is not None:
+        from app.express_dispatch_control import active_revision
+        return active_revision(session, lock=lock, bounded=bounded)
+
+
+def dispatch_permitted(session, *, lock=False):
+    return dispatch_revision(session, lock=lock) is not None
+
+
+def standard_preparable(wave_id, session=None):
     """Screen queued Sei work before paging; the worker verifies the exact batch."""
-    if not PILOT_ENABLED:
+    if not dispatch_permitted(session):
         return ordinary(wave_id)
     if APPROVED_BATCH is None:
         return True
     return or_(ordinary(wave_id), wave_id.in_(_approved_waves(APPROVED_BATCH)))
 
 
-def dispatchable(queue):
+def dispatchable(queue, session=None):
     """Filter potential work before paging. This never authorizes a claim."""
-    if not PILOT_ENABLED:
+    if not dispatch_permitted(session):
         return ordinary(queue.wave_id)
     approved = APPROVED_BATCH
     if approved is None:
@@ -457,7 +468,7 @@ def _resume_charge(session, item, full):
 
 def candidate(session, source_ids, now, *, claim=False, holds=None):
     """One P0 object at a time. Never promote another object from the same source."""
-    if not PILOT_ENABLED or not source_ids:
+    if not source_ids or not dispatch_permitted(session, lock=claim):
         return None
     from app import main
     from app.express_window_reservation import reservation
@@ -561,6 +572,8 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 continue
             if reason != 'WOULD_FIT':
                 return hold(reason)
+            if not dispatch_permitted(session):
+                return hold('PILOT_SCOPE_UNVERIFIED')
             if claim:
                 item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
             return item

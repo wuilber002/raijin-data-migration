@@ -14,6 +14,8 @@ from test_restored_transfer_priority import queued, session
 def test_mixed_lane_comparison(session, monkeypatch, mode):
     enabled = mode != 'legacy'
     monkeypatch.setattr(express_priority, 'PILOT_ENABLED', enabled)
+    from express_test_grant import grant_dispatch
+    grant_dispatch(monkeypatch)
     archive, cold_wave, cold, cold_item = queued(session, 'cold', restored=True, expires=True)
     hot, hot_wave, standard, hot_item, run, config = prepare(session)
     if enabled:

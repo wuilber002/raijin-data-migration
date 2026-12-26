@@ -41,9 +41,23 @@ def test_running_guest_with_safe_restore_does_not_veto_surplus_slots(session, mo
     assert item.lease_token is None and item.attempts == 0
 
 
+@pytest.fixture
+def isolated_timing_poller(monkeypatch):
+    # Each parameter has a fresh settings row but the real poller caches
+    # the first worker's value until its next asynchronous update.
+    poller = worker.TransferTimingSettingsPoller(interval=300)
+    monkeypatch.setattr(worker, '_transfer_timing_settings', poller)
+    try:
+        yield
+    finally:
+        poller._stop.set()
+        if poller._thread:
+            poller._thread.join(timeout=5)
+
+
 @pytest.mark.parametrize('refill_owner,express,guest_still_running', [
     (False, False, False), (True, False, False), (True, True, False), (True, False, True)])
-def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, refill_owner, express,
+def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, isolated_timing_poller, refill_owner, express,
                                                        guest_still_running):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Concurrent durable deliveries require PostgreSQL')
@@ -57,6 +71,8 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
         small.size_bytes = 50_000_000_000
         main.enqueue_available_transfer_objects(session, wave)
         monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+        from express_test_grant import grant_dispatch
+        grant_dispatch(monkeypatch)
         point = snapshot(main.utcnow())
         point['payload'].update(conservative_mbps=80, minimum_slack_seconds=9000,
                                 windows=[dict(slack_seconds=9000)])

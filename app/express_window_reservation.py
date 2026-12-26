@@ -511,7 +511,7 @@ class DurableWindow:
 
 
 def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_bucket,
-                 clock, pause_requested):
+                 clock, pause_requested, dispatch_revision=None):
     """Build the gate using only durable identifiers, not dispatcher ORM state."""
     from app import express_priority as priority, maintenance, main
     from app.express_admission import awaiting_capture
@@ -562,8 +562,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                    *(source.c[name] == value for name, value in zip(ROUTE_FIELDS, pinned_route))))
 
     def barrier(session):
-        if not priority.PILOT_ENABLED or pause_requested():
+        nonlocal dispatch_revision
+        current_revision = priority.dispatch_revision(session, lock=True)
+        if (current_revision is None or pause_requested()
+                or (dispatch_revision is not None and current_revision != dispatch_revision)):
             raise WindowUnavailable('DISPATCH_PAUSED')
+        dispatch_revision = current_revision
         if maintenance.locked_control(session.connection(), shared=True)['active']:
             raise WindowUnavailable('MAINTENANCE_ACTIVE')
 
@@ -605,6 +609,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 # keys. Avoid planning permutations of seven joined tables
                 # for each parallel part. Local to this read-only transaction.
                 bound_pilot_reads(session, ordered_joins=True)
+            if dispatch_revision is None or priority.dispatch_revision(session) != dispatch_revision:
+                return 'DISPATCH_PAUSED'
             if grant is None:
                 # Upload creation has a marker but no part/commit grant yet.
                 part = main.MultipartCheckpointPart
@@ -679,6 +685,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 if priority.risk_pending(session, row, clock()):
                     return 'RESTORE_RISK'
                 extra = competing_bytes(session, admitted_batches, clock())
+        # Scope and risk checks used a repeatable snapshot. Recheck
+        # authority independently, before the final lease and time checks.
+        with sessions() as session:
+            if priority.dispatch_revision(session, bounded=True) != dispatch_revision:
+                return 'DISPATCH_PAUSED'
         # A shortened lease invalidates the original time budget. A renewal
         # never extends the issue cutoff already armed for this batch.
         if (not row or row.lease_expires_at is None or restore_slack.timestamp(row.lease_expires_at) <= clock()

@@ -125,6 +125,17 @@ def test_production_baseline_is_explicit_and_idempotent():
     assert migrate(engine, metadata) == PRODUCTION_SCHEMA_VERSION
 
 
+def test_dispatch_control_upgrade_never_seeds_authority(timeline_database):
+    from app.express_dispatch_control import dispatch_control
+    with timeline_database.begin() as connection:
+        connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 171"))
+        dispatch_control.drop(connection)
+    for _ in range(2):
+        assert migrate(timeline_database, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with timeline_database.connect() as connection:
+            assert connection.execute(select(dispatch_control)).first() is None
+
+
 def test_express_control_upgrade_never_seeds_authority(timeline_database):
     from app.express_authorization import grants
     engine = timeline_database

@@ -60,13 +60,18 @@ class ApprovedBatch:
     expected_fingerprint: str
     expected_candidate: str | None = None
 
-    def matches(self, session, *, propagate_database_error=False, required_run_id=None, required_wave_id=None):
+    def matches(self, session, *, propagate_database_error=False, required_run_id=None, required_wave_id=None,
+                first_dispatch=False):
         if not self.expected_fingerprint:
             return False
         # A failed scope read must never leak partial claim work or poison
         # the enclosing scheduler transaction on a database error.
         try:
             with _scoped_read(session):
+                if first_dispatch:
+                    return self._matches(session, require_unstarted=True, require_all_multipart=True,
+                                         dispatch_artifact=self, required_run_id=required_run_id,
+                                         required_wave_id=required_wave_id)
                 if required_run_id is None and required_wave_id is None:
                     return self._matches(session)
                 return self._matches(session, required_run_id=required_run_id, required_wave_id=required_wave_id)
@@ -127,7 +132,7 @@ def _unstarted_hold(session, source, wave, object_id, prefix):
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
                   max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None,
                   required_run_id=None, require_all_multipart=False, expected_candidate=None,
-                  require_unstarted=False):
+                  require_unstarted=False, dispatch_artifact=None):
     from app import express_priority, incremental_pipeline as inc, main
     from app.real_worker import DIRECT_SHA_LIMIT
 
@@ -150,7 +155,13 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         from app import maintenance
         if not expected_candidate or not expected_fingerprint or max_objects != 1:
             raise ValueError('Both original fingerprints and a singleton scope are required')
-        if not express_priority.observer_build():
+        if dispatch_artifact is not None:
+            from app.express_dispatch_control import artifact
+            if dispatch_artifact != artifact() or dispatch_artifact != ApprovedBatch(
+                    **expected, prefix=prefix, destination=destination, route=route,
+                    expected_fingerprint=expected_fingerprint, expected_candidate=expected_candidate):
+                return result('NOT_APPROVED_ARTIFACT')
+        elif not express_priority.observer_build():
             return result('NOT_OBSERVER_BUILD')
         if session.scalar(select(maintenance.control.c.active).where(maintenance.control.c.id == 1)) is not False:
             return result('MAINTENANCE_OR_UNKNOWN')

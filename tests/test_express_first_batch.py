@@ -276,6 +276,8 @@ def test_prepare_one_file_without_dispatch(first_batch, prepared, monkeypatch):
     assert not main.wave_configurations.admit_run(db, run)
     monkeypatch.setattr(priority, 'PILOT_OPERATOR_APPROVED', True)
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    from express_test_grant import grant_dispatch
+    grant_dispatch(monkeypatch)
     monkeypatch.setattr(priority, 'APPROVED_BATCH', replace(prepared, expected_fingerprint='0'*64))
     assert not main.wave_configurations.admit_run(db, run)
     monkeypatch.setattr(priority, 'APPROVED_BATCH', prepared)
@@ -298,6 +300,8 @@ def scheduled_batch(first_batch, prepared, monkeypatch):
     monkeypatch.setattr(priority, 'PILOT_OPERATOR_APPROVED', True)
     monkeypatch.setattr(priority, 'APPROVED_BATCH', prepared)
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    from express_test_grant import grant_dispatch
+    grant_dispatch(monkeypatch)
     monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('unexpected AWS access'))
     schedule()
     task = db.scalars(select(main.Task)).one()
@@ -382,7 +386,7 @@ def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, ho
     restore_submission.submit(db, task, settings, real_worker)
     item = db.scalars(select(main.TransferQueueItem)).one()
     assert item.state == 'READY' and not db.scalar(select(main.RestoreAttempt.id))
-    dispatchable = select(main.TransferQueueItem.id).where(priority.dispatchable(main.TransferQueueItem))
+    dispatchable = select(main.TransferQueueItem.id).where(priority.dispatchable(main.TransferQueueItem, db))
     assert db.scalar(dispatchable) == item.id
     set_hold(True)
     assert db.scalar(dispatchable) is None

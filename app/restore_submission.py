@@ -143,7 +143,7 @@ def _check(session, task, worker):
         if status.kind != 'PREPARE_STANDARD' or task.kind != status.kind:
             raise worker.RestoreSubmissionError('preparation checkpoint', 'Express waves cannot request restore')
         approved = express_priority.APPROVED_BATCH
-        if not express_priority.PILOT_ENABLED or (
+        if not express_priority.dispatch_permitted(session, lock=True) or (
                 approved is not None and not approved.matches(session, required_wave_id=task.wave_id)):
             raise ExpressScopeHeld('PILOT_SCOPE_UNVERIFIED')
 

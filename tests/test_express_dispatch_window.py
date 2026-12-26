@@ -176,6 +176,8 @@ def dispatch(session, monkeypatch):
     monkeypatch.setattr(worker, 'SessionLocal', sessions)
     monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    from express_test_grant import grant_dispatch
+    grant_dispatch(monkeypatch)
     point = snapshot(main.utcnow())
     publish_test_budget(session, point)
     monkeypatch.setattr(priority, 'published', lambda *_, **__: point)

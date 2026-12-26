@@ -27,6 +27,8 @@ def scope(inventory, monkeypatch):
     source.migration_project = m.MigrationProject(name='incremental')
     db.commit()
     monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    from express_test_grant import grant_dispatch
+    grant_dispatch(monkeypatch)
     return db, source, objects
 
 

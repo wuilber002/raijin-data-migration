@@ -208,6 +208,8 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
 
     def approved_scope():
         try:
+            if priority.PILOT_ENABLED and not priority.dispatch_permitted(session):
+                return False
             return approved.matches(session, propagate_database_error=True)
         except SQLAlchemyError:
             # The scope verifier rolled back its own savepoint.

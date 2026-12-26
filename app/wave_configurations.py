@@ -130,7 +130,7 @@ def admit_run(session, run, *, allow_reference_inserts=False, preparation_job_id
         from app import express_priority
         if source.status == 'PAUSED' or not source.migration_project or source.migration_project.archived_at:
             return False
-        if not express_priority.PILOT_ENABLED:
+        if not express_priority.dispatch_permitted(session, lock=True):
             # Only the one-file reconciliation transaction may materialize.
             # Scheduler calls have no preparation ID, even on a staging build.
             scope = express_priority.preparation_scope(session, lock=True)

@@ -170,6 +170,8 @@ def pilot(session, monkeypatch, *, name='express', persisted=False):
     session.commit()
     point = snapshot(main.utcnow())
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    from express_test_grant import grant_dispatch
+    grant_dispatch(monkeypatch)
     if not persisted:
         monkeypatch.setattr(priority, 'published', lambda *args, **kwargs: point)
     return source, wave, obj, item, task, settings, point

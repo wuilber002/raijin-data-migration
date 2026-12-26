@@ -1,0 +1,267 @@
+"""Operational dispatch must narrow, never expand, a separate batch approval."""
+from dataclasses import replace
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from app import express_dispatch_control as control, express_priority as priority, main, real_worker
+from app import express_window_reservation as windows, maintenance, restore_submission
+from test_express_first_batch import inventory, session, first_batch, prepared
+from test_express_dispatch_window import publish_test_budget
+from test_express_priority import snapshot
+
+
+@pytest.fixture(autouse=True)
+def stable_discovery_resources(monkeypatch):
+    from app import host_resources
+    monkeypatch.setattr(real_worker.DISCOVERY_RESOURCE_PROBE, 'sample', lambda:
+        host_resources.Snapshot(30 * host_resources.GIB, 12 * host_resources.GIB, 0, 0))
+
+
+@pytest.fixture
+def pilot(first_batch, prepared, monkeypatch):
+    db, scope, *_ = first_batch
+    monkeypatch.setattr(priority, 'PREPARATION_SCOPE', None)
+    monkeypatch.setattr(priority, 'PREPARATION_OPERATOR_APPROVED', False)
+    monkeypatch.setattr(priority, 'PILOT_OPERATOR_APPROVED', True)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', prepared)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    monkeypatch.setattr(main, 'RAIJIN_BUILD_REVISION', 'a' * 40)
+    monkeypatch.setattr(control.runtime_context, 'boot_identity', lambda: 'a'*36)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('Unexpected AWS request'))
+    windows.metadata.create_all(db.connection())
+    user = main.ConsoleUser(username='admin', password_hash='unused', role='ADMIN')
+    db.add(user)
+    db.commit()
+    principal = dict(role='ADMIN', id=user.id)
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
+    status = control.status(db, scope.source_id)
+    assert status['state'] == 'OFF' and not priority.dispatch_permitted(db)
+    assert not priority.observer_build() and not priority.incremental_discovery_enabled()
+    assert control.status(db, scope.source_id + 1) is None
+    assert scope.key not in str(status) and prepared.expected_fingerprint not in str(status)
+
+    def post(action, revision=0, **changes):
+        fields = ['job_id', 'build']
+        if action == 'authorize':
+            fields.extend(['boot', 'generation'])
+        payload = {name: status[name] for name in fields}
+        if action == 'authorize':
+            payload['gates_accepted'] = dict.fromkeys(control.GATES, True)
+        payload.update(confirm=True, revision=revision)
+        return main.manage_express_dispatch(scope.source_id, action, payload | changes, request, db)
+    return db, prepared, principal, post
+
+
+def test_admin_fence_and_stale_decisions(pilot, monkeypatch):
+    db, batch, principal, post = pilot
+    def controls():
+        request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
+        return main.list_wave_configurations(batch.source_id, before_id=None, limit=20,
+            persisted_only=True, defer_editability=True, request=request, session=db)
+    assert controls()['express_dispatch']['state'] == 'OFF'
+    with monkeypatch.context() as disabled:
+        disabled.setattr(priority, 'PILOT_OPERATOR_APPROVED', False)
+        assert controls()['express_dispatch'] is None
+        with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_DISABLED'):
+            post('authorize')
+    assert main.auth_route_requirement('/api/express-dispatch/1/authorize', 'POST') == 'ADMIN'
+    for role in ['OPERATOR', 'VIEWER']:
+        principal['role'] = role
+        assert 'express_dispatch' not in controls()
+        with pytest.raises(HTTPException) as err:
+            post('authorize')
+        assert err.value.status_code == 403
+    principal['role'] = 'ADMIN'
+    for changed in [dict(confirm=1), dict(revision=True), dict(build='b'*40),
+                    dict(job_id=batch.job_id+1), dict(generation=99), dict(boot='other'),
+                    dict(gates_accepted=True), dict(gates_accepted={}),
+                    dict(gates_accepted=dict.fromkeys(control.GATES, True) | {'ui_async': False})]:
+        with pytest.raises(HTTPException):
+            post('authorize', **changed)
+        db.rollback()
+    with monkeypatch.context() as drift:
+        drift.setattr(priority, 'APPROVED_BATCH', replace(batch, expected_fingerprint='f'*64))
+        with pytest.raises(HTTPException):
+            post('authorize')
+        db.rollback()
+    result = post('authorize')
+    assert priority.dispatch_permitted(db)
+    assert result['state'] == 'AUTHORIZED'
+    assert controls()['express_dispatch'] == result
+    for field, value in [('PILOT_OPERATOR_APPROVED', False), ('PILOT_ENABLED', False),
+                         ('OPERATIONAL_PREPARATION', True), ('APPROVED_BATCH', None),
+                         ('APPROVED_BATCH', replace(batch, expected_candidate='d'*64))]:
+        with monkeypatch.context() as changed:
+            changed.setattr(priority, field, value)
+            assert not priority.dispatch_permitted(db)
+    with monkeypatch.context() as changed:
+        changed.setattr(control, '_now', lambda: result['expires_at'])
+        assert not priority.dispatch_permitted(db)
+    with monkeypatch.context() as changed:
+        changed.setattr(control.runtime_context, 'boot_identity', lambda: 'b'*36)
+        assert not priority.dispatch_permitted(db)
+    db.execute(maintenance.control.update().values(generation=1))
+    db.commit()
+    assert not priority.dispatch_permitted(db)
+    assert post('revoke', 1)['state'] == 'REVOKED'
+    with pytest.raises(HTTPException):
+        post('authorize')
+    assert not priority.dispatch_permitted(db)
+    assert db.scalars(select(main.ConsoleAuthAuditEvent.event_type)).all() == [
+        'EXPRESS_DISPATCH_AUTHORIZED', 'EXPRESS_DISPATCH_REVOKED']
+
+
+@pytest.fixture
+def leased(pilot, monkeypatch):
+    db, batch, principal, post = pilot
+    settings = main.runtime_settings(db)
+    def schedule():
+        db.commit()
+        real_worker.release_dynamic_restore_horizon(db, settings)
+    schedule()
+    assert not db.scalar(select(main.Task.id))
+    assert post('authorize')['state'] == 'AUTHORIZED'
+    assert priority.dispatch_permitted(db, lock=True)
+    assert batch.matches(db)
+    schedule()
+    task = db.scalars(select(main.Task)).one()
+    assert task.kind == 'PREPARE_STANDARD'
+    post('revoke', 1)
+    assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) is None
+    db.rollback()
+    post('authorize', 2)
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    restore_submission.submit(db, task, settings, real_worker)
+    db.expire_all()
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    assert item.state == 'READY' and not db.scalar(select(main.RestoreAttempt.id))
+    source = db.get(main.Source, batch.source_id)
+    obj = db.get(main.ObjectRecord, item.object_id)
+    stamp = main.utcnow()
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'marker', 16777216
+    publish_test_budget(db, snapshot(stamp))
+    db.commit()
+    monkeypatch.setattr(real_worker, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(real_worker, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(real_worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(priority, 'published', lambda *_, **__: snapshot(stamp))
+    transfer = real_worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+    assert transfer and real_worker.claim_continuous_transfer_batch(db, source, settings, transfer) == [item]
+    db.commit()
+    assert item.state == 'LEASED' and item.lease_token
+    gate = real_worker.express_dispatch_options(db, item, source)['express_window']
+    db.commit()
+    return db, post, gate, stamp
+
+
+def test_new_authorization_cannot_revive_an_old_dispatcher(leased):
+    db, post, gate, _ = leased
+    post('revoke', 3)
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 4)
+    db.rollback()
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
+    db.commit()
+    assert post('authorize', 4)['state'] == 'AUTHORIZED'
+    assert priority.dispatch_revision(db) == 5
+    with pytest.raises(windows.WindowUnavailable, match='DISPATCH_PAUSED'):
+        gate.check_unresolved()
+    with pytest.raises(windows.WindowUnavailable, match='DISPATCH_PAUSED'):
+        gate.before_create_call('marker', 100)
+
+
+def test_first_authorization_rejects_prior_copy(pilot):
+    db, batch, _, post = pilot
+    db.scalars(select(main.Wave)).one().status = 'TRANSFER_DRAINING'
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_SCOPE_CHANGED'):
+        post('authorize')
+    assert not priority.dispatch_permitted(db)
+
+
+def test_expiry_during_issue_checks_blocks_write(leased, monkeypatch):
+    db, _, gate, _ = leased
+    expires = main.utc_timestamp(db.scalar(select(control.dispatch_control.c.expires_at)))
+    original = priority.risk_pending
+    with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        def delayed_read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            monkeypatch.setattr(control, '_now', lambda: expires)
+            return result
+        monkeypatch.setattr(priority, 'risk_pending', delayed_read)
+        assert gate.issue_hold(('upload', 'marker', 16777216)) == 'DISPATCH_PAUSED'
+
+
+def test_live_grant_checked_again_in_new_snapshot(leased):
+    from sqlalchemy import event
+    db, _, gate, _ = leased
+    reads = []
+    def count(conn, cursor, sql, *args):
+        if 'FROM express_dispatch_control' in sql:
+            reads.append(conn.get_transaction())
+    with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        event.listen(db.bind, 'before_cursor_execute', count)
+        try:
+            assert gate.issue_hold(('upload', 'marker', 16777216)) is None
+        finally:
+            event.remove(db.bind, 'before_cursor_execute', count)
+    assert len(reads) == 2 and reads[0] is not reads[1]
+    assert not any(tx.is_active for tx in reads)
+
+
+def test_postgres_dispatch_lock_serializes_revocation(pilot):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+    db, batch, principal, post = pilot
+    if db.get_bind().dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL row locking')
+    post('authorize')
+    assert priority.dispatch_permitted(db, lock=True)
+    with Session(db.get_bind()) as other:
+        payload = dict(revision=1, job_id=batch.job_id, build=main.RAIJIN_BUILD_REVISION, confirm=True)
+        with pytest.raises(OperationalError) as error:
+            control.change(other, batch.source_id, principal['id'], payload, revoke=True)
+        assert error.value.orig.sqlstate == '55P03'
+        other.rollback()
+        db.commit()
+        control.change(other, batch.source_id, principal['id'], payload, revoke=True)
+        other.commit()
+    assert not priority.dispatch_permitted(db)
+
+
+@pytest.mark.parametrize('stage', ['before_part', 'after_part', 'lost_reply', 'commit'])
+def test_revoke_at_issuance(leased, stage):
+    db, post, gate, stamp = leased
+    upload = ('upload', 'marker', 16777216)
+    if stage == 'commit':
+        with pytest.raises(windows.CommitNotStarted, match='DISPATCH_PAUSED'):
+            with gate.admit(()):
+                post('revoke', 3)
+                gate.before_commit_call(stamp + timedelta(seconds=5), upload)
+    else:
+        issuance = windows.PartIssuance()
+        ids = {}
+        with pytest.raises(windows.WindowUnavailable, match='DISPATCH_PAUSED'):
+            with gate.admit((100, 100), part_numbers=(1, 2), request_ids=ids,
+                            upload_id='upload', issuance=issuance):
+                assert gate.issue_hold(upload) is None
+                if stage != 'before_part':
+                    gate.before_part_call(issuance, upload, 1, ids[1])
+                post('revoke', 3)
+                if stage == 'after_part':
+                    issuance.checkpointed(1, ids[1])
+                gate.before_part_call(issuance, upload, 2, ids[2])
+    assert bool(db.scalar(select(windows.reservation.c.id))) == (stage == 'lost_reply')
+    if stage == 'lost_reply':
+        with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+            post('authorize', 4)
+    assert not priority.dispatch_permitted(db)
+    with pytest.raises(windows.WindowUnavailable, match='DISPATCH_PAUSED'):
+        gate.check_unresolved()

@@ -217,6 +217,8 @@ def _crash_after_part(schema, ids, stamp, sender, *, during_create=False):
     worker.SessionLocal = sessionmaker(bind=engine)
     worker.utcnow = main.utcnow = lambda: stamp
     express_priority.PILOT_ENABLED = True
+    from express_test_grant import grant_in_child
+    grant_in_child()
     express_priority.published = lambda *_, **__: snapshot(stamp)
     express_admission.awaiting_capture = lambda *_: False
     worker.worker_pause_requested = lambda: False

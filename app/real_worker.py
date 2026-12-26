@@ -1311,7 +1311,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
         # Recover RUNNING leases so Sei can park their checkpoint on rollback.
         # Do not spend attempts or hide accepted-job polls behind held READY work.
         query = query.where(or_(Task.state != TaskState.READY,
-            Task.kind != 'PREPARE_STANDARD', express_priority.standard_preparable(Task.wave_id)))
+            Task.kind != 'PREPARE_STANDARD', express_priority.standard_preparable(Task.wave_id, session)))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
     if (not express_priority.PILOT_ENABLED or express_priority.APPROVED_BATCH is not None) and (
@@ -1328,7 +1328,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
                                          TransferQueueState.MULTIPART_RESUME]),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
             other.c.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']),
-            express_priority.dispatchable(TransferQueueItem),
+            express_priority.dispatchable(TransferQueueItem, session),
         ).correlate(Source).exists()
         query = query.where(or_(Task.kind != 'TRANSFER_CONTINUOUS', Task.state != TaskState.READY,
                                 express_priority.ordinary(Task.wave_id), ready))
@@ -1704,7 +1704,7 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     now = utcnow()
     item = session.scalar(select(TransferQueueItem).join(Wave).join(Source).where(
         TransferQueueItem.source_id == source.id,
-        express_priority.dispatchable(TransferQueueItem),
+        express_priority.dispatchable(TransferQueueItem, session),
         TransferQueueItem.state.in_([
             TransferQueueState.READY,
             TransferQueueState.MULTIPART_RESUME,
@@ -4431,7 +4431,7 @@ def _continuous_ready_item_count(session, source_id: int, now: datetime) -> int:
     """Return dispatchable work up to the maximum number of usable slots."""
     candidates = (
         select(TransferQueueItem.id).join(Wave, Wave.id == TransferQueueItem.wave_id).where(
-            express_priority.dispatchable(TransferQueueItem),
+            express_priority.dispatchable(TransferQueueItem, session),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -4449,7 +4449,7 @@ def _continuous_global_ready_item_count(session, now: datetime) -> int:
     candidates = select(TransferQueueItem.id).join(
         Wave, Wave.id == TransferQueueItem.wave_id
     ).join(Source, Source.id == TransferQueueItem.source_id).where(
-        express_priority.dispatchable(TransferQueueItem),
+        express_priority.dispatchable(TransferQueueItem, session),
         Source.archived_at.is_(None),
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -5584,12 +5584,14 @@ def express_dispatch_options(session, item, source):
 
     if not session.scalar(select(express_priority.requires_window(item.wave_id))):
         return {}
-    if not express_priority.PILOT_ENABLED or not item.lease_token or item.size_bytes <= DIRECT_SHA_LIMIT:
+    revision = express_priority.dispatch_revision(session)
+    if revision is None or not item.lease_token or item.size_bytes <= DIRECT_SHA_LIMIT:
         raise WindowUnavailable("EXPRESS_DISPATCH_NOT_ELIGIBLE")
     approved = express_priority.APPROVED_BATCH
     if approved is not None and not approved.matches_item(session, item):
         raise WindowUnavailable("PILOT_SCOPE_UNVERIFIED")
     return {"express_window": for_dispatch(SessionLocal, item.id, item.lease_token,
+        dispatch_revision=revision,
         source_bucket=source.s3_bucket, destination_bucket=source.destination_bucket,
         clock=utcnow, pause_requested=worker_pause_requested)}
 

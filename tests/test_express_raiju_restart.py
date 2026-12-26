@@ -40,6 +40,8 @@ def _sei_turn(schema, now, approval, sender):
     main.utcnow = worker.utcnow = rm.now = lambda: now
     express_priority.APPROVED_BATCH = approval
     express_priority.PILOT_ENABLED = True
+    from express_test_grant import grant_in_child
+    grant_in_child()
     s3, batch = Mock(), Mock()
     s3.put_object.return_value = {'ETag': '"manifest-etag"'}
     batch.create_job.return_value = {'JobId': 'simulated-archive-job'}
@@ -155,6 +157,8 @@ def _turn(schema, stage, modified, now, approval, sender):
     worker.WORKER_ID = 'raiju-restart'
     express_priority.APPROVED_BATCH = approval
     express_priority.PILOT_ENABLED = approval is not None
+    from express_test_grant import grant_in_child
+    grant_in_child()
     telemetry = []
     transfer_timing._emit_console = lambda payload, **kw: telemetry.append(payload)
     main.utcnow = rm.now = worker.utcnow = lambda: now

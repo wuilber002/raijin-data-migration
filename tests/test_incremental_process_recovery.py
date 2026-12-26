@@ -18,6 +18,8 @@ def _turn(schema, owner, barrier, channel, stage):
     assert schema.startswith('restore_priority_test_') and schema.replace('_', '').isalnum()
     engine = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
     express_priority.PILOT_ENABLED = True
+    from express_test_grant import grant_in_child
+    grant_in_child()
     worker.WORKER_ID = owner
     worker.discovery_resource_reason = lambda job: None
     main.release_dynamic_restore_horizon = lambda *_: 0

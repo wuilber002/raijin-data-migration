@@ -366,6 +366,8 @@ from app import aws_auth_blocker
 from app import wave_configurations
 from app import express_priority, incremental_pipeline, express_decisions
 from app import express_authorization
+from app import express_dispatch_control
+express_dispatch_control.dispatch_control.to_metadata(Base.metadata)
 express_authorization.grants.to_metadata(Base.metadata)
 express_decisions.history.to_metadata(Base.metadata)
 express_priority.policies.to_metadata(Base.metadata)
@@ -2849,7 +2851,7 @@ def login_throttled(failures_in_window: int, failures_in_short_window: int) -> b
 
 def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     """Central deny-by-default route policy; keep worker APIs out of human RBAC."""
-    if path.startswith("/api/express-preparation/"):
+    if path.startswith(("/api/express-preparation/", "/api/express-dispatch/")):
         return ConsoleRole.ADMIN
     # Login and its early restart guard must load without a console session.
     # Every other console static asset remains session-protected.
@@ -19487,6 +19489,25 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
         ))
 
 
+@app.post("/api/express-dispatch/{source_id}/{action}")
+def manage_express_dispatch(source_id: int, action: str, payload: dict, request: FastAPIRequest,
+                            session: Session = Depends(get_session)) -> dict:
+    from sqlalchemy.exc import SQLAlchemyError
+    principal = console_principal(request)
+    if principal["role"] != ConsoleRole.ADMIN:
+        raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
+    if action not in ("authorize", "revoke"):
+        raise HTTPException(422, "EXPRESS_INVALID_ACTION")
+    try:
+        result = express_dispatch_control.change(session, source_id, principal["id"], payload,
+                                                  revoke=action == "revoke")
+        session.commit()
+        return result
+    except SQLAlchemyError:
+        session.rollback()
+        raise HTTPException(409, "EXPRESS_REFRESH_REQUIRED") from None
+
+
 @app.post("/api/express-preparation/{source_id}/{action}")
 def manage_express_preparation(source_id: int, action: str, payload: dict, request: FastAPIRequest,
                                session: Session = Depends(get_session)) -> dict:
@@ -19551,7 +19572,8 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     preparation = express_priority.preparation_scope(session)
     principal = getattr(request.state, "console_principal", None) if request else None
     return {"source_id": source_id, "incremental_enabled": express_priority.incremental_discovery_enabled(source, session),
-            **({"express_control": express_authorization.status(session, source_id)}
+            **({"express_control": express_authorization.status(session, source_id),
+                "express_dispatch": express_dispatch_control.status(session, source_id)}
                if principal and principal["role"] == ConsoleRole.ADMIN else {}),
             "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
                 preparation_scope=preparation,
