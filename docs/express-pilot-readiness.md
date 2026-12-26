@@ -114,6 +114,15 @@ observed. The live check uses one indexed object probe per waiting item
 inside the existing risk statement. Its cost scales with the waiting
 queue; repeat with representative queue depth before pilot approval.
 
+Changing the operating reserve affects the next live risk check, even
+when the dispatcher already has an older settings object in memory.
+An increase observed between the risk check and the final settings read
+defers the decision (`RESTORE_RISK`); the next cycle must check the new
+value. This does not revoke an issued request. Reproduce the race with
+`tests/test_express_priority.py -k 'buffer_increase or (buffer-change and not sqlite)'`
+using the isolated database. A separate writer must be able to move a
+ten-hour deadline into the protected band before either admission.
+
 An interrupted Sei task can still have issued a temporary restore.
 The observer normally reports `NO_ESTIMATE` / `INTERRUPTED_SUBMISSION` for a
 possible send, partial application, unreadable receipt or more than 16

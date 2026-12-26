@@ -1791,6 +1791,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       440.45 ms P95 over 40 preflights. Separate 400 TB admission rehearsal:
       164.63 ms P95 over 60 decisions. Local results only, not production
       timing or pilot approval. See [rehearsal](express-pilot-readiness.md).
+- [x] EXPRESS-03.26 (isolated) — read the live operating reserve before
+      assessing risk and reject an increase during the decision. In two
+      PostgreSQL reproductions an independent writer raised the buffer
+      from three to five hours; stale cached settings previously allowed
+      both a P0 claim and a new restore. Both now wait. SQLite and
+      PostgreSQL also exercised a change during the risk read: no lease,
+      lost checkpoint or retry charge, then one successful claim on a
+      stable setting. This is not a change to the configured margin,
+      existing restore jobs, pilot authorization or production state.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 

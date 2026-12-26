@@ -288,14 +288,17 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     # Scope verification and the demand aggregate can outlive the original
     # measurement. Check live risk, cap and the three indexed samples after
     # that work, while the lane and publication are still locked.
-    settings = session.get(main.RuntimeSettings, 1)
+    settings = priority.live_risk_settings(session)
     if settings is None:
         return Decision('NO_SETTINGS')
     if priority.risk_pending(session, settings, main.utcnow()):
         return Decision('RESTORE_RISK')
-    limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
-                           .where(main.RuntimeSettings.id == 1))
-    if restore_slack.bandwidth_limit_changed(budget, limit):
+    current = priority.live_risk_settings(session)
+    if current is None:
+        return Decision('NO_SETTINGS')
+    if current.continuous_transfer_min_buffer_seconds > settings.continuous_transfer_min_buffer_seconds:
+        return Decision('RESTORE_RISK')
+    if restore_slack.bandwidth_limit_changed(budget, current.max_throughput_mbps):
         return Decision('BANDWIDTH_LIMIT_CHANGED')
     if budget.get('sample_basis') is not None and not restore_slack.matches_recent_samples(
             session.connection(), budget['sample_basis']):

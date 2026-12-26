@@ -540,6 +540,32 @@ def test_live_bandwidth_change_holds_express_and_restore_admission(session, monk
     assert obj.multipart_upload_id == 'checkpoint'
 
 
+def test_buffer_increase_during_risk_read_defers_until_rechecked(session, monkeypatch):
+    from app import express_admission, real_worker as worker
+
+    source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'buffer-race')
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    original = priority.risk_pending
+    table = main.RuntimeSettings.__table__
+
+    def raise_buffer(db, current, now):
+        assert not original(db, current, now)
+        db.execute(table.update().where(table.c.id == 1).values(
+            continuous_transfer_min_buffer_seconds=current.continuous_transfer_min_buffer_seconds + 60))
+        return False
+
+    with monkeypatch.context() as racing:
+        racing.setattr(priority, 'risk_pending', raise_buffer)
+        assert not priority.candidate(session, {source.id}, main.utcnow())
+        assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+        assert express_admission.preflight(session, archive, 5*10**12, True).reason == 'RESTORE_RISK'
+        assert not item.lease_token and not item.attempts and obj.multipart_upload_id == 'checkpoint'
+    assert express_admission.preflight(session, archive, 5*10**12, True).allow
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+
+
 def test_claim_rechecks_protected_restore_after_entering_lane_barrier(session, monkeypatch):
     from app import express_decisions, real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
@@ -562,7 +588,7 @@ def test_claim_rechecks_protected_restore_after_entering_lane_barrier(session, m
     assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESTORE_RISK'
 
 
-@pytest.mark.parametrize('queue_snapshot', ['absent', 'current', 'stale-deadline'])
+@pytest.mark.parametrize('queue_snapshot', ['absent', 'current', 'stale-deadline', 'buffer-change'])
 def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(session, monkeypatch, queue_snapshot):
     from sqlalchemy.orm import Session
     from app import express_decisions, real_worker as worker
@@ -572,6 +598,8 @@ def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(sess
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
     _, _, restored, pending = queued(session, 'other-source', restored=True, expires=True)
     restored.restore_expires_at = pending.restore_expires_at = main.utcnow() + timedelta(hours=48)
+    if queue_snapshot == 'buffer-change':
+        restored.restore_expires_at = pending.restore_expires_at = main.utcnow() + timedelta(hours=10)
     pending.predicted_transfer_seconds = 10
     if queue_snapshot == 'absent':
         session.delete(pending)
@@ -580,6 +608,9 @@ def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(sess
     def publish_before_barrier(_session, *, claim):
         assert claim
         with Session(session.bind) as poller, poller.begin():
+            if queue_snapshot == 'buffer-change':
+                poller.get(main.RuntimeSettings, 1).continuous_transfer_min_buffer_seconds = 5 * 3600
+                return point
             deadline = main.utcnow() + timedelta(minutes=5)
             poller.get(main.ObjectRecord, restored.id).restore_expires_at = deadline
             if queue_snapshot == 'current':
@@ -1066,6 +1097,7 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     ('elapsed', 'STALE_BUDGET'), ('cold_elapsed', 'STALE_BUDGET'),
     ('corrected', 'UNKNOWN_BUDGET'), ('new_sample', 'UNKNOWN_BUDGET'),
     ('limit', 'BANDWIDTH_LIMIT_CHANGED'), ('lease_elapsed', 'OCCUPANCY_UNCERTAIN'),
+    ('buffer-change', 'RESTORE_RISK'),
 ])
 def test_restore_admission_checks_capacity_after_demand_read(session, monkeypatch, change, reason):
     from sqlalchemy.orm import Session
@@ -1073,6 +1105,10 @@ def test_restore_admission_checks_capacity_after_demand_read(session, monkeypatc
 
     _, _, obj, item, _, settings, point = pilot(session, monkeypatch)
     _, candidate, _, _ = queued(session, 'next-archive')
+    if change == 'buffer-change':
+        _, _, _, protected = queued(session, 'near-boundary', restored=True, expires=True)
+        protected.restore_expires_at = main.utcnow() + timedelta(hours=10)
+        protected.predicted_transfer_seconds = 10
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
     point.update(snapshot(now))
@@ -1104,10 +1140,12 @@ def test_restore_admission_checks_capacity_after_demand_read(session, monkeypatc
         nonlocal now
         result = deadline(*args)
         now += timedelta(seconds=30 if change in ('elapsed', 'cold_elapsed') else 1)
-        if change in ('limit', 'corrected', 'new_sample'):
+        if change in ('limit', 'corrected', 'new_sample', 'buffer-change'):
             def change_input(db):
                 if change == 'limit':
                     db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
+                elif change == 'buffer-change':
+                    db.get(main.RuntimeSettings, 1).continuous_transfer_min_buffer_seconds = 5 * 3600
                 elif change == 'corrected':
                     db.get(main.RuntimeLaneMeasurement, measurements[1].id).aggregate_mbps = 10
                 else:

@@ -269,6 +269,15 @@ def published(session, *, claim):
     return point
 
 
+def live_risk_settings(session):
+    """Read the persisted guard without reusing or replacing a cached ORM instance."""
+    from app.main import RuntimeSettings as cfg
+    return session.execute(select(cfg.continuous_transfer_min_buffer_seconds,
+                                  cfg.continuous_transfer_drain_requested,
+                                  cfg.multipart_part_size_mib, cfg.max_throughput_mbps)
+                           .where(cfg.id == 1)).one_or_none()
+
+
 def risk_pending(session, settings, now):
     """Conservative global veto, including work beyond the dispatch page."""
     from app import main
@@ -484,7 +493,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             if claim and approved is not None and not approved.matches(session):
                 return hold('PILOT_SCOPE_UNVERIFIED')
             if point is None:
-                settings = session.get(main.RuntimeSettings, 1)
+                settings = live_risk_settings(session)
                 if not settings or settings.continuous_transfer_drain_requested:
                     return hold('DRAINING' if settings else 'NO_SETTINGS')
                 if not claim and risk_pending(session, settings, now):
@@ -502,7 +511,8 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                     query = query.where(q.id != item.id, _multipart_ready(o))
                     continue
             checked = main.utcnow() if claim else now
-            reason = shared_capacity(session, point, item, checked, claim=claim, part_bytes=part_bytes)
+            reason = shared_capacity(session, point, item, checked, claim=claim, part_bytes=part_bytes,
+                                     checked_buffer=settings.continuous_transfer_min_buffer_seconds)
             if reason == 'INSUFFICIENT_SLACK':
                 # Frozen parts can differ even for files of identical size.
                 hold(reason)
@@ -526,14 +536,14 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     return None
 
 
-def shared_capacity(session, snapshot, candidate, now, *, claim=False, part_bytes=None):
+def shared_capacity(session, snapshot, candidate, now, *, claim=False, part_bytes=None, checked_buffer=None):
     try:
-        return _capacity(session, snapshot, candidate, now, claim, part_bytes)
+        return _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buffer)
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
         return 'UNKNOWN_BUDGET'
 
 
-def _capacity(session, snapshot, candidate, now, claim, part_bytes):
+def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buffer):
     """Check one physical lane. A claimant must lease in the same transaction.
 
     Advisory callers never lock. A competing claimant skips the controller,
@@ -583,12 +593,15 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes):
         # A claim must check live risk after acquiring the lane barrier,
         # not based on what was visible before taking the lock.
         if claim:
-            settings = session.get(main.RuntimeSettings, 1)
+            settings = live_risk_settings(session)
             now = main.utcnow()
             if settings is None:
                 return 'NO_SETTINGS'
+            if settings.continuous_transfer_drain_requested:
+                return 'DRAINING'
             if risk_pending(session, settings, now):
                 return 'RESTORE_RISK'
+            checked_buffer = settings.continuous_transfer_min_buffer_seconds
     queue = main.TransferQueueItem
     active = select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
     if part_bytes is not None:
@@ -638,9 +651,14 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes):
             return 'PILOT_SCOPE_UNVERIFIED'
     # Read the current cap and physical measurements after the potentially
     # expensive live risk / scope checks. Never extend the caller's budget.
-    limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
-                           .where(main.RuntimeSettings.id == 1))
-    if restore_slack.bandwidth_limit_changed(budget, limit):
+    current = live_risk_settings(session)
+    if current is None:
+        return 'NO_SETTINGS'
+    if current.continuous_transfer_drain_requested:
+        return 'DRAINING'
+    if checked_buffer is not None and current.continuous_transfer_min_buffer_seconds > checked_buffer:
+        return 'RESTORE_RISK'
+    if restore_slack.bandwidth_limit_changed(budget, current.max_throughput_mbps):
         return 'BANDWIDTH_LIMIT_CHANGED'
     if budget.get('sample_basis') is not None and not restore_slack.matches_recent_samples(
             session.connection(), budget['sample_basis']):
