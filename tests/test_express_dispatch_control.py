@@ -232,24 +232,28 @@ def test_drained_lane_needs_measured_capacity_even_with_a_live_grant(pilot, monk
     assert not item.lease_token and not db.scalar(select(main.RestoreAttempt.id))
 
 
-def test_paused_run_blocks_issue_without_losing_the_grant_or_upload(leased):
+@pytest.mark.parametrize('hold', ['paused_run', 'wave_reapproval'])
+def test_held_execution_blocks_issue_without_losing_the_grant_or_upload(leased, hold):
     db, post, gate, stamp = leased
     run = db.scalars(select(main.DynamicPipelineRun)).one()
     item = db.scalars(select(main.TransferQueueItem)).one()
-    original = run.status
+    wave = db.get(main.Wave, item.wave_id)
+    owner, field, value = ((run, 'status', 'PAUSED') if hold == 'paused_run'
+                           else (wave, 'restore_reapproval_required', True))
+    original = getattr(owner, field)
     upload = ('upload', 'marker', 16777216)
     with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
         assert gate.issue_hold(upload) is None
-        run.status = 'PAUSED'
+        setattr(owner, field, value)
         db.commit()
         assert gate.issue_hold(upload) == 'PILOT_SCOPE_UNVERIFIED'
-        run.status = original
+        setattr(owner, field, original)
         db.commit()
         assert gate.issue_hold(upload) is None
     assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'upload'
     with pytest.raises(windows.CommitNotStarted, match='PILOT_SCOPE_UNVERIFIED'):
         with gate.admit(()):
-            run.status = 'PAUSED'
+            setattr(owner, field, value)
             db.commit()
             gate.before_commit_call(stamp + timedelta(seconds=5), upload)
     assert not db.scalar(select(windows.reservation.c.id))
@@ -272,6 +276,7 @@ def test_dispatch_reissue_obeys_active_lifecycle_and_drain(leased):
         (run, 'status', 'PAUSED'), (run, 'status', 'HISTORICAL'),
         (run, 'status', 'CANCELLED'), (run, 'status', 'NEEDS_ATTENTION'),
         (run, 'completed_at', main.utcnow()), (wave, 'status', 'PAUSED'),
+        (wave, 'restore_reapproval_required', True),
         (source, 'status', 'PAUSED'), (project, 'status', 'PAUSED'),
         (project, 'archived_at', main.utcnow()),
         *((row, 'continuous_transfer_drain_requested', True) for row in (settings, project, source)),

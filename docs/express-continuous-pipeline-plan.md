@@ -10,6 +10,27 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Honor wave reapproval holds across Express handoffs
+
+- EXPRESS-02 / EXPRESS-04.14t (isolated): six reproductions on SQLite and
+  PostgreSQL 16 showed that a reapproval flag without a status change could
+  pass Sei enqueue, retain a ready slot and permit a new part. Screen the
+  wave before paging, validate it again at handoff and before provider
+  calls, and exclude held future demand without refunding live leases or
+  unresolved reservations. Read-only scope identity stays independent of
+  the temporary hold. No schema, ordinary dispatch or pilot switch change.
+- 20 focused checks passed on both engines combined. Nine PostgreSQL
+  boundary checks passed, including reapproval after creation marker,
+  final source read and commit intent. The SQLite priority, admission and
+  dispatch-window run passed 186 checks, with 347 database-specific
+  variants skipped. Simulated providers only; no operational acceptance.
+- Both PostgreSQL worker restart scenarios passed (full window and
+  tail only). The held worker made no simulated S3 or OCI calls and
+  preserved four parts. After the hold and restore pressure cleared,
+  each run uploaded only the one-byte tail, committed once and stayed
+  idle. Pilot disabled; UI-ASYNC, approved prefix and real first-file
+  observation, operational rollback and explicit permission remain open.
+
 ### 2026-12-26 — Preserve P0 pipeline ownership across rollback
 
 - EXPRESS-06.24 (isolated): reproduced a change to PAUSED passing the

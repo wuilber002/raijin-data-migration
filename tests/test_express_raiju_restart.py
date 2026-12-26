@@ -319,7 +319,7 @@ def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=Fa
         assert failures == [('ExpressMultipartWindowClosed', 'EXPRESS_CREATE_UNCONFIRMED')], failures
         s3.get_object.assert_not_called()
         dest.abort_multipart_upload.assert_not_called()
-    if stage in ('rollback', 'wrong-scope', 'owner-held', 'pressure', 'idle', 'fenced',
+    if stage in ('rollback', 'wrong-scope', 'owner-held', 'wave-held', 'pressure', 'idle', 'fenced',
                  'part-fenced', 'create-fenced', 'revoked'):
         assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
@@ -872,18 +872,24 @@ def test_restart_raiju_with_pressure_then_resume_once(
             incremental_pipeline.run_owners, incremental_pipeline.items)]
 
     owner = source if recovery == 6 else source.migration_project
+    wave = db.get(main.Wave, ready.wave_id)
     field, hold = ('status', 'PAUSED') if recovery == 6 else ('archived_at', now)
     original = getattr(owner, field)
     for stage, expected in [('stop', ([1,2,3,4], 1, 0)), ('rollback', ([], 0, 0)),
                             ('wrong-scope', ([], 0, 0)),
                             ('owner-held', ([], 0, 0)),
+                            ('wave-held', ([], 0, 0)),
                             ('pressure', ([], 0, 0)),
                             ('resume', ([5], 0, 1)), ('idle', ([], 0, 0))]:
         if stage == 'owner-held':
             setattr(owner, field, hold)
             before_hold = preserved_state()
-        elif stage == 'pressure':
+        elif stage == 'wave-held':
             setattr(owner, field, original)
+            wave.restore_reapproval_required = True
+            before_hold = preserved_state()
+        elif stage == 'pressure':
+            wave.restore_reapproval_required = False
         for rate in ([recovery]*4 if stage == 'resume' else [pressure] if stage == 'pressure' else [900]):
             # PG capture triggers use clock_timestamp(). Keep the synthetic
             # clock within the 15s lag guard even on a fast test host.
@@ -911,7 +917,7 @@ def test_restart_raiju_with_pressure_then_resume_once(
         item = db.scalars(select(main.TransferQueueItem)).one()
         obj = db.get(main.ObjectRecord, item.object_id)
         assert item.id == ready.id and obj.object_key == scope.key
-        assert prepared.matches_item(db, item)
+        assert prepared.matches_item(db, item) == (stage != 'wave-held')
         assert result == expected, (stage, item.state, item.decision_reason,
             list(db.execute(select(main.Task.state, main.Task.error))))
         assert not item.lease_token and not db.scalar(select(main.RestoreAttempt.id))
@@ -922,7 +928,9 @@ def test_restart_raiju_with_pressure_then_resume_once(
             assert preserved_state() == before_rollback
         if stage == 'owner-held':
             assert getattr(owner, field) and preserved_state() == before_hold
-        if stage in ('stop', 'rollback', 'wrong-scope', 'owner-held', 'pressure'):
+        if stage == 'wave-held':
+            assert wave.restore_reapproval_required and preserved_state() == before_hold
+        if stage in ('stop', 'rollback', 'wrong-scope', 'owner-held', 'wave-held', 'pressure'):
             assert item.state == 'MULTIPART_RESUME' and obj.transfer_progress_bytes == 4 * PART_BYTES
             assert obj.multipart_part_size == PART_BYTES
             assert parts == {1,2,3,4} and obj.multipart_upload_id == 'restart'

@@ -636,7 +636,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                         ~select(commit_intent.c.token).where(commit_intent.c.token == grant.token).exists())
                 fence = reserved.exists()
             row = session.execute(select(
-                q.lease_expires_at, w.status, priority.active_owner(s, p).label('active_owner'),
+                q.lease_expires_at, priority.active_wave(w).label('active_wave'),
+                priority.active_owner(s, p).label('active_owner'),
                 (settings.continuous_transfer_drain_requested | s.continuous_transfer_drain_requested
                  | p.continuous_transfer_drain_requested).label('draining'),
                 Bundle('identity', *(getattr(obj, name) for name in (*object_fields, 'is_current_revision',
@@ -700,7 +701,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if (not row or row.lease_expires_at is None or restore_slack.timestamp(row.lease_expires_at) <= clock()
                 or (admitted_lease_until and restore_slack.timestamp(row.lease_expires_at) < admitted_lease_until)):
             return 'LEASE_LOST'
-        if row.status not in ('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING') or not row.active_owner:
+        if not row.active_wave or not row.active_owner:
             return 'DISPATCH_PAUSED'
         if row.draining:
             return 'DRAINING'
@@ -757,7 +758,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         source = session.get(main.Source, item.source_id)
         if (not obj or not wave or not source or source.archived_at or wave.source_id != source.id
                 or source.migration_project_id is None or source.migration_project_id != item.project_id
-                or wave.status not in ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')
+                or wave.status not in priority.TRANSFER_STATES or wave.restore_reapproval_required is not False
                 or obj.state not in ('RESTORED', 'TRANSFERRING') or obj.size_bytes != item.size_bytes
                 or (source.s3_bucket, source.destination_bucket) != (source_bucket, destination_bucket)
                 or item.restore_expires_at or (obj.multipart_upload_id and not obj.multipart_upload_marker)):

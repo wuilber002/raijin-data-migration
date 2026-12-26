@@ -329,6 +329,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     if required_wave_id is not None and (required_wave_id not in waves
             or waves[required_wave_id].pipeline_run_id not in active_runs):
         return result('RUN_MEMBERSHIP_UNVERIFIED')
+    if required_wave_id is not None and waves[required_wave_id].restore_reapproval_required is not False:
+        return result('WAVE_RESTORE_OR_MEMBERSHIP_UNVERIFIED')
     if (set(waves) != wave_ids or any(not row.exact_objects for row in wave_rows)
             or any(row[0].batch_job_id is not None or row.has_restore for row in wave_rows)
             or any(obj.restore_attempt_id is not None for _, _, obj in rows)):

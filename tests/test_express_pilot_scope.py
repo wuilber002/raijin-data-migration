@@ -1038,7 +1038,8 @@ def test_stale_resume_after_delivery_does_not_defer_new_restores(listing, monkey
     assert item.state == 'MULTIPART_RESUME' and obj.delivery_integrity_status == 'OCI_ACCEPTED'
 
 
-def test_held_run_does_not_compete_or_refund_an_existing_lease(listing, monkeypatch):
+@pytest.mark.parametrize('hold', ['paused_run', 'wave_reapproval'])
+def test_held_execution_does_not_compete_or_refund_an_existing_lease(listing, monkeypatch, hold):
     from datetime import timedelta
     from app import express_admission, real_worker
 
@@ -1050,7 +1051,11 @@ def test_held_run_does_not_compete_or_refund_an_existing_lease(listing, monkeypa
         return express_admission.preflight(db, archive, 8_279_900_000_000, False).reason
 
     assert pressure() == 'EXPRESS_PRESSURE'
-    run.status = 'PAUSED'
+    wave = db.get(main.Wave, items[-1].wave_id)
+    owner, field, value = ((run, 'status', 'PAUSED') if hold == 'paused_run'
+                           else (wave, 'restore_reapproval_required', True))
+    original = getattr(owner, field)
+    setattr(owner, field, value)
     db.commit()
     assert real_worker._continuous_global_ready_item_count(db, stamp) == 0
     assert express_priority.candidate(db, {source.id}, stamp) is None
@@ -1062,7 +1067,7 @@ def test_held_run_does_not_compete_or_refund_an_existing_lease(listing, monkeypa
     db.commit()
     assert pressure() == 'RESTORE_RISK'
     item.state, item.lease_token, item.lease_expires_at = 'READY', None, None
-    run.status = 'IN_PROGRESS'
+    setattr(owner, field, original)
     db.commit()
     assert pressure() == 'EXPRESS_PRESSURE'
     assert express_priority.candidate(db, {source.id}, stamp, claim=True) is item

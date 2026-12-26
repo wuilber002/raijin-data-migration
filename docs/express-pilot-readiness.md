@@ -31,6 +31,13 @@ for missing measurements does not grant Express work. Rehearse using
    The last preflight also compares the dispatch batch, queued size,
    absence of a restore deadline and the object state observed at grant
    time. A valid lease alone cannot authorize a stale part or commit.
+   Treat `restore_reapproval_required` as a hold even when the wave status
+   still looks runnable. On a STANDARD-only Express wave this is an
+   inconsistency to investigate, not an instruction to request a restore.
+   Keep existing leases and uncertain reservations charged. Before any
+   further dispatch, verify that the hold was resolved through the normal
+   lifecycle and that the scope, grant, checkpoint and budget still match.
+   Do not clear the flag manually or replay an unconfirmed request.
 3. Complete the real scheduler and dispatcher rehearsal against a disposable PostgreSQL
    database with mocked providers: lease contention, budget expiring after
    claim, restore pressure during upload, worker restart, wrong scope,
@@ -859,7 +866,8 @@ revoked one-file artifact, check:
 - `LIFECYCLE_HELD`: the previous grant is revoked. Check the project and
   source, the pipeline and wave, and the global, project and source drain
   settings. Only a scheduled or in-progress run without a completion
-  timestamp may proceed. Refresh after the operator has resolved the hold;
+  timestamp may proceed. Check the wave's reapproval flag even if its
+  status still says `TRANSFER_DRAINING`. Refresh after resolving the hold;
   lifting a hold does not renew a revoked grant.
 - `DELIVERY_RECORDED`: both the queue and object record a completed
   delivery. Retained audit history is expected. This is local evidence,

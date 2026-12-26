@@ -117,7 +117,7 @@ def _checkpoint_state(batch):
         .join(settings, settings.id == 1)
         .where(wave.id == obj.wave_id, wave.source_id == obj.source_id,
                run.source_id == source.id, project.id == batch.project_id,
-               wave.status.in_(('RESTORE_SCHEDULED', 'RESTORED', 'TRANSFER_DRAINING', 'TRANSFERRING')),
+               wave.status.in_(('RESTORE_SCHEDULED', *priority.TRANSFER_STATES)),
                wave.restore_reapproval_required.is_(False), priority.active_run(run),
                priority.active_owner(source, project),
                settings.continuous_transfer_drain_requested.is_(False),

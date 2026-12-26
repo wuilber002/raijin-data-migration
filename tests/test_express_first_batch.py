@@ -433,7 +433,8 @@ def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, ho
 
 
 @pytest.mark.parametrize('boundary', ['before-work', 'after-page', 'before-enqueue', 'pause-before-enqueue',
-                                     'owner-lost-before-enqueue', 'run-paused-before-enqueue'])
+                                     'owner-lost-before-enqueue', 'run-paused-before-enqueue',
+                                     'reapproval-before-enqueue'])
 def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatch, boundary):
     from dataclasses import replace
     from app import restore_submission, restore_submission_state as store
@@ -452,6 +453,11 @@ def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatc
             if boundary == 'owner-lost-before-enqueue':
                 with db.bind.begin() as other:
                     other.execute(inc.run_owners.delete().where(inc.run_owners.c.run_id == run_owner.run_id))
+                return
+            if boundary == 'reapproval-before-enqueue':
+                with db.bind.begin() as other:
+                    other.execute(main.Wave.__table__.update().where(
+                        main.Wave.id == task.wave_id).values(restore_reapproval_required=True))
                 return
             if boundary == 'run-paused-before-enqueue':
                 with db.bind.begin() as other:
@@ -478,6 +484,11 @@ def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatc
         db.get(main.Source, prepared.source_id).status = original_status
     if boundary == 'run-paused-before-enqueue':
         run.status = run_status
+    if boundary == 'reapproval-before-enqueue':
+        task.available_at = main.utcnow()
+        db.commit()
+        assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) is None
+        db.get(main.Wave, task.wave_id).restore_reapproval_required = False
     if boundary == 'owner-lost-before-enqueue':
         db.execute(inc.run_owners.insert().values(**run_owner))
     if boundary == 'before-work':

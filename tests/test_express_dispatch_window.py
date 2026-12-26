@@ -748,6 +748,7 @@ def add_restore_pressure(sessions, now, kind):
 
 
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease', 'maintenance',
+                                  'wave-reapproval',
                                   'paused_source', 'urgent-lease', 'buffer-change', 'undated-restore', 'unqueued-undated',
                                   'retry-risk', 'unqueued-risk', 'prequeue-slack', 'stale-deadline', 'pending-capture', 'large-lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
@@ -800,6 +801,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                     raise_buffer(db)
                 elif hold == 'paused_source':
                     db.get(main.Source, source.id).status = 'PAUSED'
+                elif hold == 'wave-reapproval':
+                    db.get(main.Wave, item.wave_id).restore_reapproval_required = True
                 elif hold == 'maintenance':
                     db.execute(maintenance.control.update().values(active=True))
                 elif hold == 'source':
@@ -853,6 +856,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
     reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
+              'wave-reapproval': 'DISPATCH_PAUSED',
               'paused_source': 'DISPATCH_PAUSED',
               'maintenance': 'MAINTENANCE_ACTIVE',
               'retry-risk': 'RESTORE_RISK', 'unqueued-risk': 'RESTORE_RISK', 'stale-deadline': 'RESTORE_RISK',
@@ -916,6 +920,7 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
 
 @pytest.mark.parametrize('change,reason', [
     ('maintenance', 'MAINTENANCE_ACTIVE'), ('drain', 'DRAINING'), ('lease', 'LEASE_LOST'),
+    ('wave-reapproval', 'DISPATCH_PAUSED'),
     ('paused_source', 'DISPATCH_PAUSED'),
     ('expiry', 'STALE_BUDGET'), ('restore', 'RESTORE_CAPTURE_PENDING'), ('buffer-change', 'RESTORE_RISK'),
     ('undated-restore', 'RESTORE_RISK'), ('unqueued-undated', 'RESTORE_RISK'), ('prequeue-slack', 'RESTORE_RISK'),
@@ -952,6 +957,8 @@ def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reas
                 raise_buffer(db)
             elif change == 'paused_source':
                 db.get(main.Source, source.id).status = 'PAUSED'
+            elif change == 'wave-reapproval':
+                db.get(main.Wave, item.wave_id).restore_reapproval_required = True
             elif change == 'drain':
                 db.get(main.Source, source.id).continuous_transfer_drain_requested = True
             elif change == 'lease':
@@ -1238,6 +1245,7 @@ def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
+                                       'wave-reapproval',
                                        'MAINTENANCE_ACTIVE', 'paused_source', 'buffer-change', 'undated-restore', 'unqueued-undated',
                                        'RESTORE_RISK', 'stale-deadline', 'urgent-lease', 'prequeue-slack', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
@@ -1279,6 +1287,9 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
         elif stop_reason == 'paused_source':
             with sessions.begin() as db:
                 db.get(main.Source, source.id).status = 'PAUSED'
+        elif stop_reason == 'wave-reapproval':
+            with sessions.begin() as db:
+                db.get(main.Wave, item.wave_id).restore_reapproval_required = True
         elif stop_reason == 'MAINTENANCE_ACTIVE':
             with sessions.begin() as db:
                 db.execute(maintenance.control.update().values(active=True))
@@ -1322,6 +1333,7 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
 
     monkeypatch.setattr(gate, 'prepare_commit', after_intent)
     expected = {'guard': 'STALE_BUDGET', 'paused_source': 'DISPATCH_PAUSED',
+                'wave-reapproval': 'DISPATCH_PAUSED',
                 'undated-restore': 'RESTORE_RISK', 'unqueued-undated': 'RESTORE_RISK', 'prequeue-slack': 'RESTORE_RISK',
                 'buffer-change': 'RESTORE_RISK',
                 'stale-deadline': 'RESTORE_RISK', 'urgent-lease': 'RESTORE_RISK'}.get(stop_reason, stop_reason)

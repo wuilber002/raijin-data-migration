@@ -243,17 +243,30 @@ def active_run(run):
     return run.status.in_(('SCHEDULED', 'IN_PROGRESS')) & run.completed_at.is_(None)
 
 
-def _approved_waves(approved):
+TRANSFER_STATES = ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')
+
+
+def active_wave(wave, *, preparation=False):
+    """A reapproval hold is binding even before the status label changes."""
+    states = ('RESTORE_SCHEDULED',) if preparation else TRANSFER_STATES
+    return wave.status.in_(states) & wave.restore_reapproval_required.is_(False)
+
+
+def _approved_waves(approved, *, preparation=False):
     from app.incremental_pipeline import batch_runs
-    from app.main import Source, MigrationProject, DynamicPipelineRun
+    from app.main import Source, MigrationProject, DynamicPipelineRun, Wave
     run = DynamicPipelineRun.__table__.alias('express_run')
+    wave = Wave.__table__.alias('express_wave')
     source = Source.__table__.alias('express_source')
     project = MigrationProject.__table__.alias('express_project')
     return select(policies.c.wave_id).join(
         batch_runs, policies.c.pipeline_run_id == batch_runs.c.run_id
-    ).join(run, run.c.id == batch_runs.c.run_id).join(source, source.c.id == policies.c.source_id).join(
+    ).join(run, run.c.id == batch_runs.c.run_id).join(wave, wave.c.id == policies.c.wave_id).join(
+        source, source.c.id == policies.c.source_id).join(
         project, project.c.id == source.c.migration_project_id
     ).where(active_run(run.c), run.c.source_id == source.c.id,
+            active_wave(wave.c, preparation=preparation), wave.c.pipeline_run_id == run.c.id,
+            wave.c.source_id == source.c.id, wave.c.creation_configuration_id == policies.c.configuration_id,
             active_owner(source.c, project.c), project.c.id == approved.project_id,
             policies.c.priority == 0, policies.c.source_id == approved.source_id,
             batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
@@ -276,7 +289,7 @@ def standard_preparable(wave_id, session=None):
         return ordinary(wave_id)
     if APPROVED_BATCH is None:
         return True
-    return or_(ordinary(wave_id), wave_id.in_(_approved_waves(APPROVED_BATCH)))
+    return or_(ordinary(wave_id), wave_id.in_(_approved_waves(APPROVED_BATCH, preparation=True)))
 
 
 def dispatchable(queue, session=None):
@@ -535,7 +548,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
         .where(a.priority == 0, a.source_id == q.source_id, q.source_id.in_(source_ids),
                w.source_id == s.id, w.pipeline_run_id == a.pipeline_run_id,
                w.creation_configuration_id == a.configuration_id,
-               w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')),
+               active_wave(w),
                active_owner(s, p), s.continuous_transfer_drain_requested.is_(False),
                p.continuous_transfer_drain_requested.is_(False),
                p.id == q.project_id, main.source_region_aligned_condition(),
