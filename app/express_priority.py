@@ -116,6 +116,27 @@ def ordinary(wave_id):
     return wave_id.not_in(select(policies.c.wave_id).where(policies.c.priority == 0))
 
 
+_BLANK = ' \t\r\n'
+
+
+def _multipart_ready(obj):
+    """SQL counterpart to the upload evidence required by _part_charge."""
+    from app.raiju_multipart import DIRECT_SHA_LIMIT
+    fresh = obj.multipart_upload_id.is_(None) & obj.multipart_upload_marker.is_(None)
+    resume = ((func.trim(obj.multipart_upload_id, _BLANK) != '') & (func.trim(obj.multipart_upload_marker, _BLANK) != '')
+              & (obj.multipart_part_size >= DIRECT_SHA_LIMIT))
+    return fresh | resume
+
+
+def scoped_multipart(queue):
+    """Check the referenced object only. This does not verify scope or authorize I/O."""
+    from app.main import ObjectRecord as obj
+    from app.raiju_multipart import DIRECT_SHA_LIMIT
+    return (queue.size_bytes > DIRECT_SHA_LIMIT) & select(obj.id).where(
+        obj.id == queue.object_id, obj.source_id == queue.source_id, obj.wave_id == queue.wave_id,
+        obj.size_bytes == queue.size_bytes, _multipart_ready(obj)).exists()
+
+
 def dispatchable(queue):
     """Filter potential work before paging. This never authorizes a claim."""
     if not PILOT_ENABLED:
@@ -124,14 +145,13 @@ def dispatchable(queue):
     if approved is None:
         return True
     from app.incremental_pipeline import batch_runs
-    from app.raiju_multipart import DIRECT_SHA_LIMIT
     scoped = select(policies.c.wave_id).join(
         batch_runs, policies.c.pipeline_run_id == batch_runs.c.run_id
     ).where(policies.c.priority == 0, policies.c.source_id == approved.source_id,
             batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
     return or_(ordinary(queue.wave_id),
                (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
-               & (queue.size_bytes > DIRECT_SHA_LIMIT) & queue.wave_id.in_(scoped))
+               & queue.wave_id.in_(scoped) & scoped_multipart(queue))
 
 
 def publication_query(generation, version, computed_at):
@@ -231,12 +251,12 @@ def _part_charge(obj, settings):
         return None
     if obj.multipart_upload_id is not None:
         size = obj.multipart_part_size
-        if (not obj.multipart_upload_id or not obj.multipart_upload_marker
+        if (not obj.multipart_upload_id.strip(_BLANK) or not (obj.multipart_upload_marker or '').strip(_BLANK)
                 or type(size) is not int or size < DIRECT_SHA_LIMIT):
             return None
     else:
         mib = settings.multipart_part_size_mib
-        if obj.multipart_upload_marker or type(mib) is not int or not 16 <= mib <= 512:
+        if obj.multipart_upload_marker is not None or type(mib) is not int or not 16 <= mib <= 512:
             return None
         size = effective_multipart_part_size(obj.size_bytes, mib * 1024**2)
     return min(obj.size_bytes, size)
@@ -384,7 +404,9 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 part_bytes = _part_charge(obj, settings)
                 if part_bytes is None:
                     hold('PILOT_SCOPE_UNVERIFIED')
-                    query = query.where(q.id != item.id)
+                    # Keep the first hold for diagnostics, then skip similarly
+                    # parked uploads without spending the remaining probes.
+                    query = query.where(q.id != item.id, _multipart_ready(o))
                     continue
             checked = main.utcnow() if claim else now
             reason = shared_capacity(session, point, item, checked, claim=claim, part_bytes=part_bytes)

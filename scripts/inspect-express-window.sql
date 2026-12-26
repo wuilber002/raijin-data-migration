@@ -96,6 +96,17 @@ SELECT q.id AS queue_item_id, q.wave_id, q.state AS queue_state,
                 THEN 'EXPRESS_CREATE_UNCONFIRMED'
             ELSE 'NO_UNCONFIRMED_CREATE_MARKER'
        END AS creation_state,
+       CASE WHEN o.id IS NULL THEN 'OBJECT_NOT_FOUND'
+            WHEN (q.source_id, q.wave_id, q.size_bytes) IS DISTINCT FROM
+                 (o.source_id, o.wave_id, o.size_bytes) THEN 'QUEUE_OBJECT_MISMATCH'
+            WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
+                THEN 'NO_UPLOAD_IDENTITY'
+            WHEN o.multipart_upload_id IS NULL THEN 'EXPRESS_CREATE_UNCONFIRMED'
+            WHEN btrim(o.multipart_upload_id, E' \t\r\n') = '' THEN 'EMPTY_UPLOAD_ID'
+            WHEN coalesce(btrim(o.multipart_upload_marker, E' \t\r\n'), '') = '' THEN 'MISSING_UPLOAD_MARKER'
+            WHEN coalesce(o.multipart_part_size, 0) < 16 * 1024 * 1024 THEN 'INVALID_PART_WIDTH'
+            ELSE 'LOCAL_RESUME_FIELDS_PRESENT'
+       END AS multipart_evidence,
        CASE WHEN o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL
             THEN o.multipart_updated_at END AS marker_recorded_at,
        false AS remote_settlement_verified

@@ -165,6 +165,7 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
 
         result = read(default, item.id)
         assert result['creation_state'] == 'EXPRESS_CREATE_UNCONFIRMED'
+        assert result['multipart_evidence'] == 'EXPRESS_CREATE_UNCONFIRMED'
         assert result['marker_recorded_at'] == obj.multipart_updated_at
         assert result['remote_settlement_verified'] is False
         assert 'a' * 32 not in repr(result) and 'private-create-key' not in repr(result)
@@ -174,6 +175,24 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
         db.commit()
         assert read(default, item.id)['creation_state'] == 'NO_UNCONFIRMED_CREATE_MARKER'
         assert read(support, item.id) is None
+        from app.raiju_multipart import DIRECT_SHA_LIMIT
+        for upload, marker, width, expected in (
+                ('private-upload', 'a'*32, None, 'INVALID_PART_WIDTH'),
+                ('private-upload', 'a'*32, DIRECT_SHA_LIMIT - 1, 'INVALID_PART_WIDTH'),
+                ('private-upload', 'a'*32, DIRECT_SHA_LIMIT, 'LOCAL_RESUME_FIELDS_PRESENT'),
+                ('private-upload', None, DIRECT_SHA_LIMIT, 'MISSING_UPLOAD_MARKER'),
+                ('private-upload', ' \t', DIRECT_SHA_LIMIT, 'MISSING_UPLOAD_MARKER'),
+                ('\t', 'a'*32, DIRECT_SHA_LIMIT, 'EMPTY_UPLOAD_ID'),
+                (None, None, None, 'NO_UPLOAD_IDENTITY')):
+            obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload, marker, width
+            db.commit()
+            result = read(default, item.id)
+            assert result['multipart_evidence'] == expected
+            assert not result['remote_settlement_verified']
+            assert 'a'*32 not in repr(result) and 'private-' not in repr(result)
+        item.size_bytes += 1
+        db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'QUEUE_OBJECT_MISMATCH'
         cursor.execute('COMMIT')
 
 

@@ -278,6 +278,20 @@ marker and request evidence; do not clear or delete anything automatically.
 If it needs investigation, run `inspect-express-window.sql` with
 `-v queue_item_id=ID`. The item result can report
 `EXPRESS_CREATE_UNCONFIRMED` even if there is no global reservation.
+The separate `multipart_evidence` field describes only the local record:
+
+- `NO_UPLOAD_IDENTITY` means neither an ID nor a marker is recorded.
+  It does not prove absence at OCI.
+- `EMPTY_UPLOAD_ID`, `MISSING_UPLOAD_MARKER` and `INVALID_PART_WIDTH`
+  identify incomplete resumptions. `QUEUE_OBJECT_MISMATCH` means the
+  source, wave or size changed. Preserve the evidence and investigate.
+- `LOCAL_RESUME_FIELDS_PRESENT` does not prove that the remote upload
+  exists, that parts match or that a retry is safe.
+
+An incomplete upload is excluded from future scoped dispatch and demand.
+An existing lease or unresolved reservation still counts against restore
+capacity. Do not clear either based on this output.
+
 Only in a restricted support session, add
 `-v include_support_request_ids=1` to reveal its client request ID.
 The marker timestamp is not proof the call was issued or settled.

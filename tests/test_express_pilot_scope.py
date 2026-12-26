@@ -612,6 +612,98 @@ def test_scoped_fit_looks_past_full_parts_at_batch_cap(listing, monkeypatch):
     assert all(row.state == 'READY' and not row.lease_token and not row.attempts for row in items[:-1])
 
 
+def _parked_batch(listing, monkeypatch):
+    from datetime import timedelta
+    from app import real_worker as worker
+    from app.express_pilot_scope import MAX_OBJECTS
+    from app.express_window_reservation import metadata
+    from test_express_priority import snapshot
+
+    db, source, _, _ = listing
+    listed_batch(listing, 'parked-resumes', page(*(f'approved/file-{i:03}' for i in range(MAX_OBJECTS))))
+    wave = db.scalars(select(main.Wave)).one()
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), source_id=source.id,
+                   project_id=source.migration_project_id, prefix='approved/', destination='target',
+                   route='', max_objects=MAX_OBJECTS, max_bytes=MAX_OBJECTS * 50 * 1024**3)
+    approval = ApprovedBatch(**options, expected_fingerprint=inspect_scope(db, **options)['scope_fingerprint'])
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    metadata.create_all(db.connection())
+    main.runtime_settings(db)
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=3))
+    wave.status = 'TRANSFER_DRAINING'
+    objects = db.scalars(select(main.ObjectRecord).where(
+        main.ObjectRecord.wave_id == wave.id).order_by(main.ObjectRecord.id)).all()
+    for obj in objects:
+        obj.state = 'RESTORED'
+    main.enqueue_available_transfer_objects(db, wave)
+    db.flush()
+    items = db.scalars(select(main.TransferQueueItem).where(
+        main.TransferQueueItem.wave_id == wave.id).order_by(main.TransferQueueItem.object_id)).all()
+    assert len(items) == MAX_OBJECTS
+    stamp = main.utcnow()
+    width = worker.DIRECT_SHA_LIMIT
+    invalid = [('upload', None, width), ('', 'marker', width), ('upload', '', width),
+               ('\t', 'marker', width), ('upload', ' ', width),
+               ('upload', 'marker', None), ('upload', 'marker', width - 1), (None, 'marker', width)]
+    for index, (item, obj) in enumerate(zip(items, objects)):
+        item.available_at = stamp - timedelta(seconds=MAX_OBJECTS-index)
+        if item is not items[-1]:
+            item.state = 'MULTIPART_RESUME'
+            obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = invalid[index % len(invalid)]
+    db.commit()
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    point = snapshot(stamp)
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: point)
+    assert approval.matches(db)
+    return db, source, stamp, items, objects
+
+
+def test_scoped_parked_uploads_do_not_hide_the_last_dispatchable_file(listing, monkeypatch):
+    from app import real_worker as worker
+    db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)
+    assert worker._continuous_global_ready_item_count(db, stamp) == 1
+    assert worker._continuous_ready_item_count(db, source.id, stamp) == 1
+    holds = []
+    assert express_priority.candidate(db, {source.id}, stamp, holds=holds) is items[-1]
+    assert [h[2] for h in holds] == ['PILOT_SCOPE_UNVERIFIED']
+    assert express_priority.candidate(db, {source.id}, stamp, claim=True) is items[-1]
+    assert all(not row.lease_token and not row.attempts for row in items[:-1])
+    assert objects[0].multipart_upload_id == 'upload' and objects[0].multipart_upload_marker is None
+
+
+def test_scoped_parked_uploads_only_charge_committed_work(listing, monkeypatch):
+    from datetime import timedelta
+    from app import express_admission, real_worker as worker
+    from app.express_window_reservation import reservation
+
+    db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)
+    archive = main.Wave(restore_days=1)
+
+    def admit(size=8_279_900_000_000):
+        db.flush()
+        return express_admission.preflight(db, archive, size, False)
+
+    # 80 GB spare: enough for one file but not two. Only the last file can run.
+    assert admit(8_200_000_000_000).reason == 'WITHIN_CAPACITY'
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    items[-1].state = 'CANCELLED'
+    assert admit().reason == 'NO_EXPRESS'
+    objects[0].multipart_upload_marker = 'confirmed'
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    assert express_priority.candidate(db, {source.id}, stamp) is items[0]
+    objects[0].multipart_upload_marker = None
+    items[0].state, items[0].lease_token = 'LEASED', 'owned'
+    items[0].lease_expires_at = stamp + timedelta(minutes=1)
+    assert admit().reason == 'RESTORE_RISK'
+    items[0].state, items[0].lease_token = 'MULTIPART_RESUME', None
+    db.execute(reservation.insert().values(id=1, token='d'*32, item_id=items[0].id,
+        lease_token='owned', part_count=1, reserved_bytes=worker.DIRECT_SHA_LIMIT, valid_until=stamp))
+    assert admit().reason == 'RESTORE_RISK'
+    assert db.scalar(select(reservation.c.token)) == 'd'*32
+
+
 def test_scoped_resume_screens_short_tail_and_commit_without_skipping_receipts(listing, monkeypatch):
     import pytest
     from sqlalchemy.orm import sessionmaker

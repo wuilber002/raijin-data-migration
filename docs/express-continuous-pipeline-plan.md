@@ -813,6 +813,14 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       with two capacity checks, verified the checkpoint and leased only
       that file. The oldest entry still wins when it fits. The worker
       must continue to reconcile and reserve before I/O.
+- [x] EXPRESS-02.6d (isolated) — parked multipart uploads no longer
+      consume the entire candidate probe budget or hide ordinary dispatchers.
+      The scoped selector keeps the first hold, then filters peers with
+      incomplete local evidence. A real 100-file incremental fixture on
+      SQLite and PostgreSQL reproduced the missed last file before the
+      change. With 99 parked uploads it now selects only the last file,
+      without changing the parked checkpoints or spending retries.
+      See `test_scoped_parked_uploads_do_not_hide_the_last_dispatchable_file`.
 - [x] EXPRESS-02.7 (local) — após encontrar a primeira rota alterada,
       a próxima sondagem já filtra todas as waves com o mesmo tipo de
       incompatibilidade entre origem/destino congelados e atuais. Um
@@ -1631,6 +1639,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       manifesto congelado; recibos parciais antigos sem esse total
       consultam apenas os membros da tentativa. Com o piloto desligado,
       o agendador conserva a regra anterior.
+- [x] EXPRESS-03.22 (isolated) — filter unclaimed scoped demand using the
+      same local multipart evidence as Raiju. With 80 GB spare and a single
+      runnable 50 GiB file, the old preflight incorrectly deferred a new
+      restore. SQLite and PostgreSQL now report WITHIN_CAPACITY; a tighter
+      deadline still yields EXPRESS_PRESSURE. Active leases and orphaned
+      reservations still veto a restore when their cost exhausts the margin.
+      See `test_scoped_parked_uploads_only_charge_committed_work`. Targeted
+      PostgreSQL inspection identifies missing fields without disclosing keys
+      or upload IDs. No remote settlement, pilot activation or UI acceptance.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 

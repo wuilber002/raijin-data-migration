@@ -186,13 +186,14 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     obj = main.ObjectRecord
     # Inspect only the queue item's PK, not the source inventory. A creation
     # without a receipt is parked, not future runnable capacity demand.
-    usable_object = select(obj.id).where(obj.id == q.object_id,
-        or_(obj.multipart_upload_marker.is_(None), obj.multipart_upload_id.is_not(None))).exists()
+    if approved is not None:
+        usable_object = ((q.source_id == approved.source_id) & (q.project_id == approved.project_id)
+                         & priority.scoped_multipart(q))
+    else:
+        usable_object = select(obj.id).where(obj.id == q.object_id,
+            or_(obj.multipart_upload_marker.is_(None), obj.multipart_upload_id.is_not(None))).exists()
     queued = (q.wave_id.in_(eligible) & usable_object &
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
-    if approved is not None:
-        from app.real_worker import DIRECT_SHA_LIMIT
-        queued = queued & (q.size_bytes > DIRECT_SHA_LIMIT)
     leased = ((q.state == 'LEASED') &
               q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
     reserved = select(reservation.c.id).where(reservation.c.id == 1, reservation.c.reserved_bytes > 0)

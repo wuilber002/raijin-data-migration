@@ -923,6 +923,7 @@ def test_restore_admission_rechecks_scoped_future_pressure(session, monkeypatch,
 
     source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'scope-pressure')
+    obj.multipart_upload_marker, obj.multipart_part_size = 'confirmed', worker.DIRECT_SHA_LIMIT
     archive.restore_days = 1
     point['payload'].update(windows=[], minimum_slack_seconds=None)
     point['payload']['occupancy']['additional_bytes'] = 0
@@ -1371,13 +1372,17 @@ def _park_express(monkeypatch, session, mode, source, wave, item):
         run_id=wave.pipeline_run_id, job_id=job_id, priority=0))
     if mode == 'direct':
         item.size_bytes = session.get(main.ObjectRecord, item.object_id).size_bytes = DIRECT_SHA_LIMIT
+    elif mode == 'missing-marker':
+        obj = session.get(main.ObjectRecord, item.object_id)
+        obj.multipart_part_size = DIRECT_SHA_LIMIT
+        assert obj.multipart_upload_id and obj.multipart_upload_marker is None
     approval = ApprovedBatch(job_id + int(mode == 'other-batch'), source.migration_project_id,
         source.id, 'approved/', source.destination_bucket, source.destination_prefix,
         1, item.size_bytes, 'e' * 64)
     monkeypatch.setattr(priority, 'APPROVED_BATCH', approval)
 
 
-@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct'])
+@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker'])
 def test_parked_express_does_not_starve_ordinary_dispatchers(session, monkeypatch, mode):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
@@ -1399,7 +1404,7 @@ def test_parked_express_does_not_starve_ordinary_dispatchers(session, monkeypatc
     assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
 
 
-@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct'])
+@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker'])
 def test_parked_express_anchor_can_still_serve_same_source(session, monkeypatch, mode):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
