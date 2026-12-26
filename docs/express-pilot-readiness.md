@@ -231,6 +231,19 @@ uses the published occupancy only, not later leases, provider receipts
 or a resumed upload's part size. Polls can overlap: never sum these as
 bytes transferred or treat them as authorization. This diagnostic does
 not remove any whole-file or operational readiness checks.
+
+Inspect `new_upload_simulation.ending_window` separately. A file can fit the
+restore budget even when the publication expires too soon to start a single
+part and preserve the checkpoint guard. `parts` is the final upper bound:
+zero means no part fits, null means unmeasured. `polls`, `seconds` and
+`distinct_measurements` describe the uninterrupted tail with at least one
+part fitting at the same `configured_part_mib`. A missed interval of more
+than twice the polling period, a non-increasing timestamp, a configuration
+change or loss of a confirmed opportunity resets the run. Repeated reads
+of one physical measurement do not confirm it. Older reports without the
+window yield `MULTIPART_END_UNMEASURED`. A guard different from the current
+simulation contract yields `MULTIPART_GUARD_MISMATCH`.
+
 A candidate that fit earlier but stopped fitting by the end of the
 collection does not establish capacity for the next step. A latest fit
 seen on only one physical measurement is also insufficient. Older

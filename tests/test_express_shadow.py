@@ -22,7 +22,31 @@ def test_partial_window_is_counted_only_on_stable_polls_without_summing_bytes():
                 ('STABLE', 4), ('STABLE', 0), ('STABLE', None), ('RECOVERING', 4)])]
     data = shadow.summarize(rows, explain=True, candidate_bytes=FILE)['diagnostics']
     assert data['new_upload_simulation'] == dict(checkpoint_guard_seconds=5,
-        stable_polls_by_part_count={'4':1, '0':1, 'unknown':1}, partial_only_polls=1)
+        stable_polls_by_part_count={'4':1, '0':1, 'unknown':1}, partial_only_polls=1,
+        ending_window=dict(parts=None, configured_part_mib=None, polls=0, seconds=0, distinct_measurements=0))
+
+
+def test_multipart_ending_fit_requires_continuity_and_same_part_geometry():
+    from test_express_multipart_shadow import NOW, FILE
+    rows = []
+
+    def add(at, basis, parts, mib=64, state='STABLE'):
+        rows.append(dict(at=NOW+timedelta(seconds=at), state=state, basis=NOW+timedelta(seconds=basis),
+                         candidate_parts=parts, configured_part_mib=mib, candidate_file_result='INSUFFICIENT_SLACK'))
+        summary = shadow.summarize(rows, explain=True, candidate_bytes=FILE)['diagnostics']
+        return summary['new_upload_simulation']['ending_window']
+
+    assert add(0, 0, 4)['polls'] == 1
+    assert add(5, 0, 3)['distinct_measurements'] == 1
+    assert add(10, 9, 1) == dict(parts=1, configured_part_mib=64, polls=3, seconds=10, distinct_measurements=2)
+    assert add(15, 9, 2, 128)['polls'] == 1
+    assert add(35, 34, 2, 128)['polls'] == 1
+    assert add(40, 34, 0, 128) == dict(parts=0, configured_part_mib=128, polls=0, seconds=0, distinct_measurements=0)
+    assert add(45, 44, 1)['polls'] == 1
+    assert add(50, 44, None, None)['parts'] is None
+    assert add(55, 54, 2)['polls'] == 1
+    assert add(60, 54, 2, state='RECOVERING')['parts'] is None
+    assert add(65, 64, 2)['polls'] == 1
 
 
 def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
@@ -226,6 +250,7 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert 'new_upload_simulation' not in pair
     simulated = shadow.sample(engine, explain=True, candidate_bytes=50_000_000_000)
     assert simulated['candidate_parts'] == 4
+    assert simulated['configured_part_mib'] == 64
     assert pair['reference_file']['size_bytes'] == 50_000_000_000
     with factory.begin() as db:
         original_limit = db.get(main.RuntimeSettings, 1).max_throughput_mbps

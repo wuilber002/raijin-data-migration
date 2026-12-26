@@ -15,8 +15,9 @@ from compare_ui_reads import global_evidence, instant
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import review_cadence
 from app.express_window_calibration import IncompleteObservation, summarize as summarize_window, timestamp
-from app.raiju_multipart import DIRECT_SHA_LIMIT
+from app.raiju_multipart import DIRECT_SHA_LIMIT, MIB, effective_multipart_part_size
 from app.express_sample_contract import (
+    DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
     critical_wave_breakdown, limiting_rate_inputs,
 )
@@ -125,6 +126,44 @@ def multipart_evidence(path, observer, *, matched_runtime):
 def boot_id(value):
     return value if isinstance(value, str) and re.fullmatch(
         r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value) else None
+
+
+def multipart_ending_gap(simulation, candidate, stable_tail, duration):
+    """Validate the final uninterrupted opportunity, not the best historical one."""
+    if not simulation or 'ending_window' not in simulation:
+        return 'MULTIPART_END_UNMEASURED'
+    window = simulation['ending_window']
+    fields = {'parts', 'configured_part_mib', 'polls', 'seconds', 'distinct_measurements'}
+    if not isinstance(window, dict) or set(window) != fields:
+        raise ValueError('Invalid final multipart window')
+    parts, mib = window['parts'], window['configured_part_mib']
+    polls, seconds, distinct = window['polls'], window['seconds'], window['distinct_measurements']
+    counts = simulation['stable_polls_by_part_count']
+    positive = sum(count for key, count in counts.items() if key not in ('0', 'unknown'))
+    if (type(stable_tail) is not int or type(polls) is not int or type(distinct) is not int
+            or not 0 <= distinct <= polls <= min(positive, stable_tail)
+            or type(seconds) not in (int, float) or not math.isfinite(seconds)
+            or not 0 <= seconds <= duration or (seconds > 0) != (polls > 1)
+            or bool(polls) != bool(parts)):
+        raise ValueError('Inconsistent final multipart run')
+    if parts is None:
+        if mib is not None or (stable_tail and not counts.get('unknown')):
+            raise ValueError('Inconsistent missing multipart input')
+        return 'MULTIPART_END_UNMEASURED'
+    if (not stable_tail or type(parts) is not int or not counts.get(str(parts))
+            or type(mib) is not int or not 16 <= mib <= 512):
+        raise ValueError('Invalid final multipart configuration')
+    size = candidate['size_bytes']
+    part_size = effective_multipart_part_size(size, mib * MIB)
+    if parts > (size + part_size - 1) // part_size:
+        raise ValueError('Final part count exceeds candidate geometry')
+    if parts == 0:
+        return 'MULTIPART_NO_PART_FITS_AT_END'
+    if parts * part_size >= size and not candidate.get('ending_fit', {}).get('fits', True):
+        raise ValueError('Full multipart fit contradicts final candidate measurement')
+    if distinct < 2:
+        return 'MULTIPART_END_NOT_CONFIRMED_ACROSS_MEASUREMENTS'
+    return None
 
 
 def observer_evidence(path):
@@ -280,17 +319,20 @@ def observer_evidence(path):
     simulation = diagnostics.get('new_upload_simulation')
     if simulation is not None:
         if (not candidate or not candidate['multipart_size_eligible'] or not isinstance(simulation, dict)
-                or set(simulation) != {'stable_polls_by_part_count', 'partial_only_polls', 'checkpoint_guard_seconds'}):
+                or set(simulation) - {'ending_window'} != {
+                    'stable_polls_by_part_count', 'partial_only_polls', 'checkpoint_guard_seconds'}):
             raise ValueError('Invalid multipart simulation')
         counts = simulation['stable_polls_by_part_count']
         partial = simulation['partial_only_polls']
         guard = simulation['checkpoint_guard_seconds']
         if (type(guard) is not int or guard <= 0 or not isinstance(counts, dict)
-                or not set(counts) <= {'0', '1', '2', '3', '4', 'unknown'}
+                or not (set(counts) - {'unknown'}) <= {str(i) for i in range(MAX_BATCH_PARTS + 1)}
                 or any(type(n) is not int or n <= 0 for n in counts.values())
                 or sum(counts.values()) != states.get('STABLE', 0)):
             raise ValueError('Invalid multipart simulation counts')
-        fits = sum(counts.get(str(n), 0) for n in range(1, 5))
+        fits = sum(counts.get(str(n), 0) for n in range(1, MAX_BATCH_PARTS + 1))
+        if guard != DISPATCH_CHECKPOINT_GUARD_SECONDS:
+            gaps.append('MULTIPART_GUARD_MISMATCH')
         whole = candidate['stable_poll_results']
         if (type(partial) is not int or not 0 <= partial <= min(fits, whole.get('INSUFFICIENT_SLACK', 0))
                 or fits - partial > whole.get('WOULD_FIT', 0)):
@@ -304,6 +346,13 @@ def observer_evidence(path):
         raise ValueError('Invalid stable run duration')
     if ending is not None and (type(ending) is not int or not 0 <= ending <= states.get('STABLE', 0)):
         raise ValueError('Invalid final stable run')
+    if candidate and candidate['multipart_size_eligible']:
+        if simulation and 'ending_window' in simulation and not ending and states.get('STABLE') == polls:
+            raise ValueError('Stable observation cannot end without a stable poll')
+        duration = steady if steady is not None else (end - start).total_seconds()
+        gap = multipart_ending_gap(simulation, candidate, ending, duration)
+        if gap:
+            gaps.append(gap)
     interrupted = diagnostics.get('interrupted_poll_gaps')
     max_gap = diagnostics.get('max_poll_gap_seconds')
     if interrupted is not None and (type(interrupted) is not int or not 0 <= interrupted < polls):

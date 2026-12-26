@@ -40,6 +40,37 @@ def claim(db, item, now, sizes=(2_000_000,) * 4, *, extra=0, reason='OBSERVED'):
                            clock=lambda: now, checkpoint_guard_seconds=4)
 
 
+def test_new_upload_shadow_agrees_with_durable_reservation(session):
+    """Compare the first batch with identical deadlines and no later leases."""
+    from app import express_shadow, raiju_multipart
+
+    now, (item, _) = prepare(session)
+    queue = session.get(main.TransferQueueItem, item[0])
+    obj = session.get(main.ObjectRecord, queue.object_id)
+    guard = windows.DISPATCH_CHECKPOINT_GUARD_SECONDS
+    part = 64 * raiju_multipart.MIB
+    # One full part costs exactly one second. A short tail costs a
+    # further second when the preceding parts end at an integer second.
+    for size in (part - 1, part, part + 1, 3 * part + 1, 50_000_000_000):
+        queue.size_bytes = obj.size_bytes = size
+        session.flush()
+        limit = min(size, windows.MAX_BATCH_PARTS * part)
+        sizes = tuple(min(part, size - offset) for offset in range(0, limit, part))
+        for slack in (None, 8):
+            point = dict(budget(now), conservative_mbps=part * 8 / 1e6, minimum_slack_seconds=slack,
+                         windows=[] if slack is None else [dict(slack_seconds=slack)])
+            for age in (0, 1, 2, 20, 21, 22, 23, 23.999999, 24, 25):
+                at = now + timedelta(seconds=age)
+                predicted = express_shadow.candidate_parts(point, at, size, 64)
+                grant = windows.reserve(session, *item, sizes, observe=lambda _: (point, 0, None),
+                                        clock=lambda: at, checkpoint_guard_seconds=guard)
+                assert grant.reason == ('RESERVED' if predicted else 'NO_PART_FITS')
+                assert grant.part_count == predicted
+                assert grant.reserved_bytes == sum(sizes[:predicted])
+                if predicted:
+                    assert windows.settle(session, *item, grant.token)
+
+
 def test_exact_grant_survives_close_expiry_and_fences_stale_settlement(session):
     now, (first, second) = prepare(session)
     sessions = sessionmaker(bind=session.bind)

@@ -10,9 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
 from app import express_multipart_shadow, raiju_multipart
-from app.express_window_reservation import DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS
 from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
+    DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
     critical_wave_breakdown, limiting_rate_inputs,
 )
@@ -140,6 +140,8 @@ def sample(engine, *, explain=False, candidate_bytes=None):
                     budget, candidate_bytes, result['at'])
                 if candidate_bytes > raiju_multipart.DIRECT_SHA_LIMIT:
                     result['candidate_parts'] = candidate_parts(budget, result['at'], candidate_bytes, part_mib)
+                    if result['candidate_parts'] is not None:
+                        result['configured_part_mib'] = part_mib
     return dict(result, state='STABLE' if stable else 'RECOVERING')
 
 
@@ -155,6 +157,28 @@ def candidate_parts(budget, at, size, part_mib):
     if comparison.part_window_result not in ('PARTS_WOULD_FIT', 'NO_PART_FITS'):
         return None
     return comparison.part_count
+
+
+def ending_multipart_window(rows, interval):
+    """Count consecutive polls fitting at least one part at the final setting."""
+    last = rows[-1]
+    parts = last.get('candidate_parts') if last['state'] == 'STABLE' else None
+    mib = last.get('configured_part_mib') if parts is not None else None
+    start = last['at']
+    measurements = set()
+    polls = 0
+    if parts and mib:
+        for row in reversed(rows):
+            if (row['state'] != 'STABLE' or not row.get('candidate_parts')
+                    or row.get('configured_part_mib') != mib
+                    or (polls and not 0 < (start - row['at']).total_seconds() <= 2 * interval)):
+                break
+            polls += 1
+            start = row['at']
+            if row.get('basis') is not None:
+                measurements.add(row['basis'])
+    return dict(parts=parts, configured_part_mib=mib, polls=polls,
+                seconds=(last['at'] - start).total_seconds(), distinct_measurements=len(measurements))
 
 
 def file_fit(rows, key, size_bytes, interval):
@@ -274,6 +298,7 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
                 stable = [row for row in rows if row['state'] == 'STABLE']
                 report['diagnostics']['new_upload_simulation'] = dict(
                     checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS,
+                    ending_window=ending_multipart_window(rows, interval),
                     stable_polls_by_part_count=dict(Counter(
                         str(row['candidate_parts']) if row.get('candidate_parts') is not None else 'unknown'
                         for row in stable)),

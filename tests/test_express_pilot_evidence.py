@@ -220,7 +220,77 @@ def test_new_upload_simulation_cannot_clear_whole_file_gaps(tmp_path, count, par
     report = json.loads(process.stdout)
     assert report['observer']['candidate_file']['new_upload_simulation'] == simulation
     assert 'CANDIDATE_FILE_NEVER_FITS_OBSERVED_SLACK' in report['observer']['gaps']
+    assert 'MULTIPART_END_UNMEASURED' in report['operational_checklist']['observer_capacity']
     assert report['pilot_authorized'] is False
+
+
+@pytest.mark.parametrize('case,expected', [
+    ('confirmed', None), ('single', 'MULTIPART_END_NOT_CONFIRMED_ACROSS_MEASUREMENTS'),
+    ('late', 'MULTIPART_NO_PART_FITS_AT_END'), ('unknown', 'MULTIPART_END_UNMEASURED'),
+    ('recovering', 'MULTIPART_END_UNMEASURED'), ('guard', 'MULTIPART_GUARD_MISMATCH'),
+    ('invalid_tail', 'invalid'), ('short_stable_run', 'invalid'), ('impossible_fit', 'invalid'),
+    ('impossible_parts', 'invalid'), ('impossible_streak', 'invalid'), ('wrong_count', 'invalid'),
+    ('invalid_flag', 'invalid'), ('invalid_duration', 'invalid'),
+])
+def test_review_multipart_ending_evidence(tmp_path, case, expected):
+    from app import express_shadow as shadow
+    from test_express_multipart_shadow import NOW, FILE, point
+
+    # The whole file has no restore deadline, but a nearly expired
+    # publication cannot pay for a single part plus its checkpoint.
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    rows = []
+    for i in range(121):
+        at = NOW + timedelta(seconds=5*i)
+        age = max(0, (i - 115) * 5) if case == 'late' else 0
+        basis = NOW if case == 'single' else at - timedelta(seconds=age)
+        mib = None if i == 120 and case == 'unknown' else 64
+        parts = shadow.candidate_parts(point(slack=None), NOW+timedelta(seconds=age), FILE, mib)
+        state = 'RECOVERING' if i == 120 and case == 'recovering' else 'STABLE'
+        rows.append(dict(at=at, point=at, basis=basis, latest=basis, state=state,
+                         candidate_file_result='WOULD_FIT', reference_file_result='WOULD_FIT',
+                         candidate_parts=parts, configured_part_mib=mib))
+    data = shadow.summarize(rows, explain=True, candidate_bytes=FILE)
+    data.update(build_revision='a'*40, boot_id=BOOT_ID)
+    diagnostics = data['diagnostics']
+    simulation = diagnostics['new_upload_simulation']
+    ending = simulation['ending_window']
+    if case == 'guard':
+        simulation['checkpoint_guard_seconds'] += 1
+    elif case == 'impossible_parts':
+        diagnostics['candidate_file']['size_bytes'] = DIRECT_SHA_LIMIT + 1
+    elif case == 'impossible_streak':
+        diagnostics['ending_stable_run_polls'] = 1
+    elif case == 'invalid_tail':
+        diagnostics['ending_stable_run_polls'] = 0
+        ending.update(parts=None, configured_part_mib=None, polls=0, seconds=0, distinct_measurements=0)
+    elif case == 'short_stable_run':
+        diagnostics['longest_sampled_stable_run_seconds'] = 300
+    elif case == 'impossible_fit':
+        diagnostics['candidate_file'].update(size_bytes=4 * 64 * 1024**2,
+            stable_poll_results={'INSUFFICIENT_SLACK': 121},
+            ending_fit=dict(fits=False, seconds=0, distinct_measurements=0))
+        simulation['partial_only_polls'] = 121
+    elif case == 'wrong_count':
+        ending['parts'] = 3
+    elif case == 'invalid_flag':
+        ending['polls'] = True
+    elif case == 'invalid_duration':
+        ending['seconds'] = 601
+    observer.write_text(json.dumps(data))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if expected == 'invalid':
+        assert process.returncode == 2 and not process.stdout
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    gaps = report['operational_checklist'].get('observer_capacity', [])
+    assert [gap for gap in gaps if gap.startswith('MULTIPART_')] == ([expected] if expected else [])
+    assert report['observer']['candidate_file']['new_upload_simulation'] == simulation
+    assert not report['pilot_authorized']
 
 
 @pytest.mark.parametrize('size', [DIRECT_SHA_LIMIT, DIRECT_SHA_LIMIT + 1])

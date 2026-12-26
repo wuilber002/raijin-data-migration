@@ -15,6 +15,7 @@ from sqlalchemy.orm import Bundle
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import restore_slack
+from app.express_sample_contract import DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS
 
 metadata = MetaData()
 reservation = Table('express_multipart_window_reservations', metadata,
@@ -46,9 +47,6 @@ part_requests = Table('express_multipart_part_requests', metadata,
     Column('upload_id', String(255), nullable=False),
     Column('size_bytes', BigInteger, nullable=False),
     CheckConstraint('part_number BETWEEN 1 AND 10000 AND size_bytes > 0'))
-MAX_BATCH_PARTS = 4
-# Provisional test guard, not a production calibration or pilot approval.
-DISPATCH_CHECKPOINT_GUARD_SECONDS = 5
 
 
 @dataclass(frozen=True)

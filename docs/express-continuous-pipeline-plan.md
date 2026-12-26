@@ -899,6 +899,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   cabem. A guarda é ilustrativa, não uma configuração operacional. A coleta
   de 12:15–12:25 UTC do bundle 20261224T123048Z-dc34cf1df97f teve zero
   leituras STABLE: nenhuma oportunidade elegível para a regra nova ou antiga.
+- [x] EXPRESS-02A.1a (isolated) — compare the final shadow window for a
+  new STANDARD upload with a durable first reservation. SQLite and PostgreSQL
+  each matched 100 combinations of file geometry, restore slack and sample
+  age, including the exclusive cutoff and short final parts. Record the
+  uninterrupted final run and independent measurements separately from
+  historical fits. This is not live capacity evidence or pilot approval.
 - [x] EXPRESS-02A.2a — exercitar o coordenador multipart real com S3 e OCI
   simulados e banco isolado. A janela fecha durante o upload: o lote em voo
   termina, o worker persiste os recibos, não dispara outro lote e devolve
