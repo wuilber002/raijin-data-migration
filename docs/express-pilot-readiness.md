@@ -35,6 +35,14 @@ issue or renew a grant, bypass a retry deadline or open a transfer window.
 If the previous grant is still valid, eligible work can proceed. Revoke
 it first when an independent approval is required before restarting.
 
+In the pilot build, open **Queue → Express** on the promoted global
+panel. The summary counts paused waves. Expand it to identify wave IDs
+by batch and project or source holds by configuration. Global drain is
+reported separately. A timestamped reservation is a past decision, not
+a new dispatch. A paused wave can still show workers settling a lease.
+After a pause or resume, wait for a new publication. Stale indicators are
+historical; no listed holds does not mean the batch is authorized.
+
 An observation is not a renewable lease. For measured capacity the
 publication timestamp must match the observation. Expiry cannot exceed
 either that observation plus 30 seconds or the newest physical sample

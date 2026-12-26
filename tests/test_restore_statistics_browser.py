@@ -76,8 +76,28 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     page.evaluate("expressLocale='en-US'")
     page.evaluate(show, report)
     assert 'Earlier hold' in details.inner_text() and 'Item #89' in details.inner_text()
+    # A historical reservation can coexist with paused admission and an
+    # active worker. Don't infer a pause from a hold or drop it on expiry.
+    assert not details.locator('.express-hold').count()
+    paused = dict(report, paused_wave_count=2, global_drain=True, pipelines=[
+        dict(report['pipelines'][0], owner_holds=['PROJECT_DRAIN', 'SOURCE_PAUSED'],
+             batches=[dict(batch, paused_wave_ids=[31, 35])])])
+    page.evaluate(show, paused)
+    assert 'Paused waves: 2' in details.locator('summary').inner_text()
+    assert 'Global drain active' in details.locator('summary').inner_text()
+    assert 'Project drain active' in details.inner_text() and 'Source paused' in details.inner_text()
+    assert 'Paused waves: #31, #35' in details.locator('tbody tr').last.inner_text()
+    assert 'Reservation confirmed' in details.inner_text() and details.evaluate('el=>el.open')
+    page.evaluate("expressLocale='pt-BR'")
+    page.evaluate(show, dict(paused, state='STALE', observed_rates=None))
+    assert 'Waves pausadas: 2' in details.locator('summary').inner_text()
+    assert 'Drenagem global ativa' in details.inner_text() and 'Origem pausada' in details.inner_text()
+    assert 'Waves pausadas: #31, #35' in details.inner_text()
+    assert 'último resumo' in details.inner_text()
+    page.evaluate("expressLocale='en-US'")
     batch['decision']['item_id'] = 89
     page.evaluate(show, report)
+    assert not details.locator('.express-hold').count()
     assert 'Earlier hold' not in details.inner_text()
     batch['decision']['reason'] = 'BANDWIDTH_LIMIT_CHANGED'
     page.evaluate(show, report)

@@ -161,24 +161,33 @@ def prepare(view, budget, stamp):
                 capacity['critical_window'] = {field: window[field] for field in (
                     'window_expires_at', 'cumulative_bytes', 'conservative_mbps')}
     config, source, wave = m.WaveCreationConfiguration, m.Source, m.Wave
+    project, settings = m.MigrationProject, m.RuntimeSettings
     run, links = m.DynamicPipelineRun, inc.batch_runs.c
     # Select whole batches, never only their pending blocks. Otherwise every
     # completed block would shrink both the denominator and the OCI progress.
     active = select(links.job_id).join(run, run.id == links.run_id).where(
         links.priority == 0, run.status.not_in(('COMPLETED', 'HISTORICAL')))
     rows = view.connection.execute(select(config.id, config.source_id, config.pipeline_run_id,
-        config.parameters_json, source.migration_project_id, links.job_id)
+        config.parameters_json, source.migration_project_id, links.job_id,
+        project.id.label('owner_id'), project.status.label('project_status'),
+        project.archived_at.label('project_archived'),
+        project.continuous_transfer_drain_requested.label('project_drain'),
+        source.status.label('source_status'), source.continuous_transfer_drain_requested.label('source_drain'),
+        select(settings.continuous_transfer_drain_requested).where(settings.id == 1)
+            .scalar_subquery().label('global_drain'))
         .select_from(inc.batch_runs).join(config, config.pipeline_run_id == links.run_id)
         .join(source, source.id == config.source_id)
+        .outerjoin(project, project.id == source.migration_project_id)
         .where(config.mode == inc.CHILD_MODE, source.archived_at.is_(None), links.job_id.in_(active))
         .order_by(config.id.desc()).limit(MAX_RUNS + 1)).all()
     if len(rows) > MAX_RUNS:
         return dict(state='LIMIT', **capacity)
     owners = {row.id: (row.source_id, row.pipeline_run_id) for row in rows}
     members = defaultdict(list)
+    paused = defaultdict(list)
     if rows:
         waves = view.connection.execute(select(wave.id, wave.creation_configuration_id,
-            wave.source_id, wave.pipeline_run_id, wave.active_transfer_workers)
+            wave.source_id, wave.pipeline_run_id, wave.active_transfer_workers, wave.status)
             .where(wave.creation_configuration_id.in_(owners))
             .limit(MAX_WAVES + 1)).all()
         if len(waves) > MAX_WAVES:
@@ -189,6 +198,10 @@ def prepare(view, budget, stamp):
         for w in waves:
             if owners[w.creation_configuration_id] != (w.source_id, w.pipeline_run_id):
                 raise ValueError('Invalid incremental wave owner')
+            # Admission may be paused while an existing lease settles. Keep
+            # the activity counters and timestamped decision history intact.
+            if w.status == 'PAUSED':
+                paused[w.creation_configuration_id].append(w.id)
             totals = view.totals('wave', w.id, all_revisions=True)
             totals['decision'] = decisions.get(w.id)
             totals['recent_hold'] = holds.get(w.id)
@@ -201,11 +214,21 @@ def prepare(view, budget, stamp):
             members[w.creation_configuration_id].append(totals)
 
     pipelines, batches = defaultdict(list), defaultdict(list)
+    batch_pauses, owner_holds = defaultdict(list), {}
     for row in rows:
         params = json.loads(row.parameters_json)
         if params['pipeline_priority'] != 0 or params['incremental_job_id'] != row.job_id:
             raise ValueError('Inconsistent Express batch membership')
         key = (row.migration_project_id, row.source_id, params['parent_configuration_id'])
+        if key not in owner_holds:
+            owner_holds[key] = [reason for reason, held in (
+                ('PROJECT_MISSING', row.owner_id is None),
+                ('PROJECT_ARCHIVED', row.project_archived is not None),
+                ('PROJECT_PAUSED', row.project_status == 'PAUSED'),
+                ('PROJECT_DRAIN', row.project_drain),
+                ('SOURCE_PAUSED', row.source_status == 'PAUSED'),
+                ('SOURCE_DRAIN', row.source_drain),
+            ) if held]
         selected = params[wave_configuration_totals.KEY]
         # Each reconciliation block owns a disjoint selection, including work
         # outside the materialized horizon. Count this denominator only once.
@@ -213,10 +236,15 @@ def prepare(view, budget, stamp):
         if block['objects'] > selected['objects'] or block['bytes'] > selected['size_bytes']:
             raise ValueError('Wave exceeds its selection')
         block.update(objects=selected['objects'], bytes=selected['size_bytes'])
-        batches[(*key, params['incremental_job_id'])].append(block)
-    for (project, source_id, parent, job), blocks in batches.items():
-        pipelines[project, source_id, parent].append(dict(job_id=job, **_summary(blocks)))
+        batch_key = (*key, row.job_id)
+        batches[batch_key].append(block)
+        batch_pauses[batch_key].extend(paused[row.id])
+    for batch_key, blocks in batches.items():
+        pipelines[batch_key[:3]].append(dict(job_id=batch_key[3],
+            paused_wave_ids=sorted(batch_pauses[batch_key]), **_summary(blocks)))
     groups = [dict(project_id=project, source_id=source_id, configuration_id=parent,
+                   owner_holds=owner_holds[project, source_id, parent],
                    batches=jobs, **_summary(jobs))
               for (project, source_id, parent), jobs in pipelines.items()]
-    return dict(state='READY', pipelines=groups, **_summary(groups), **capacity)
+    return dict(state='READY', pipelines=groups, paused_wave_count=sum(map(len, paused.values())),
+                global_drain=rows[0].global_drain if rows else None, **_summary(groups), **capacity)

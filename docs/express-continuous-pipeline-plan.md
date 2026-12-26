@@ -10,6 +10,29 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Distinguish Express pauses from dispatch history
+
+- EXPRESS-05.21 (isolated): the global pilot Queue now separates paused
+  wave IDs by batch, owner holds by configuration and global drain from
+  earlier dispatch decisions. A paused wave may still have an active
+  lease. Preserve the timestamped history and flag stale snapshots.
+  No extra per-item reads. English and Portuguese Chromium checks covered
+  live language changes, multiple pauses, expiry and clearing old holds.
+- PostgreSQL 16: 800 closed runs, 16 open batches, eight paused waves and
+  8,016 decisions. Twenty preparations and writes without commit took
+  82.17 ms P95 and ten statements per cycle. The eight-reader HTTP test
+  initially missed 500 ms (509.88 and 502.75 ms). Combining indexed clock
+  and readiness probes into one statement reduced commands per request
+  from 19 to 14. Across 40 authenticated ASGI requests the local P95 was
+  328.71 ms (direct reads: 173.74 ms, 13 statements). No real network,
+  pilot activation, cloud calls or production UI-ASYNC acceptance.
+- Separate regression checks reproduced two fixture failures on both
+  this change and the previous code (9cf0a230): SQLite schema-35 migration
+  rejects unreceipted live capacity tables; PostgreSQL generation cleanup
+  queries a missing migration_projects table in the minimal schema. Neither
+  is counted as passed. The two-owner history guard and SQLite cutover
+  checks passed.
+
 ### 2026-12-26 — Preserve operator holds across Express rollback
 
 - EXPRESS-06.25 (isolated): reproduced matching rollback captures despite

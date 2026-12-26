@@ -85,6 +85,34 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
     if database == 'pipeline_postgres':
         verify_concurrent_readers(engine, factory)
         verify_http_readers(engine, factory, monkeypatch)
+    # A pause does not create a dispatch decision or revoke a running lease.
+    # The summary must not turn a past reservation into a current status.
+    for paused in (True, False):
+        stamp += timedelta(seconds=1)
+        with factory.begin() as session:
+            wave_id = session.get(main.TransferQueueItem, 900).wave_id
+            session.get(main.Wave, wave_id).status = 'PAUSED' if paused else 'TRANSFER_DRAINING'
+        settle(engine)
+        with engine.connect() as c:
+            fresh = rm.read_snapshot(c, queue.SCOPE, 0)['payload']
+            assert fresh['paused_wave_count'] == int(paused)
+            recent, older = fresh['pipelines'][0]['batches']
+            assert recent['paused_wave_ids'] == []
+            assert older['paused_wave_ids'] == ([wave_id] if paused else [])
+            assert older['decision']['reason'] == 'RESERVED'
+            assert older['leased_objects'] == older['active_raijus'] == 1
+    for held in (True, False):
+        stamp += timedelta(seconds=1)
+        with factory.begin() as session:
+            session.get(main.Source, source).status = 'PAUSED' if held else 'CONFIGURED'
+            session.get(main.MigrationProject, project).continuous_transfer_drain_requested = held
+            session.get(main.RuntimeSettings, 1).continuous_transfer_drain_requested = held
+        settle(engine)
+        with engine.connect() as c:
+            fresh = rm.read_snapshot(c, queue.SCOPE, 0)['payload']
+            assert fresh['global_drain'] is held
+            assert fresh['pipelines'][0]['owner_holds'] == (['PROJECT_DRAIN', 'SOURCE_PAUSED'] if held else [])
+            assert fresh['paused_wave_count'] == 0
     for workers, expected in ((0, 0), (2, None), (1, 1)):
         # No new rate sample or queue event: only the wave allocation changes.
         stamp += timedelta(seconds=1)
@@ -471,7 +499,8 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
         current = list(ids)[-active:]
         c.execute(main.Wave.__table__.insert(), [
             dict(id=i, name=f'block-{i}', source_id=source, max_bytes=size*500, restore_days=3,
-                 restore_tier='BULK', pipeline_run_id=i, creation_configuration_id=i)
+                 restore_tier='BULK', pipeline_run_id=i, creation_configuration_id=i,
+                 status='PAUSED' if i % 2 else 'TRANSFER_DRAINING')
             for i in current])
         c.execute(rm.cells.insert(), [
             dict(tenant_id=tenant, scope_type='wave', scope_id=i, dimension='all:TRANSFERRED:STANDARD',
@@ -509,6 +538,8 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
                 assert ('observed_rates' in report) == consistent
                 batches = [batch for pipeline in report['pipelines'] for batch in pipeline['batches']]
                 assert len(batches) == active
+                assert report['paused_wave_count'] == active // 2
+                assert sorted(i for batch in batches for i in batch['paused_wave_ids']) == current[1::2]
                 assert all(batch['decision']['item_id'] == 500 for batch in batches)
                 assert {batch['job_id']: batch['recent_hold']['item_id'] for batch in batches
                         if batch['recent_hold']} == dict.fromkeys(inside, 485)
@@ -517,7 +548,7 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     assert not any('from objects ' in sql or 'from incremental_discovery_items ' in sql for sql in queries)
-    assert len(queries) <= 20 * 15
+    assert len(queries) <= 20 * 10
     print(f'Express 800 encerrados + 16 ativos: P95={sorted(times)[18]:.2f}ms; {len(queries)/20} comandos')
     with factory.begin() as db:
         db.execute(main.DynamicPipelineRun.__table__.update().values(status='COMPLETED'))

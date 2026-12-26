@@ -5903,13 +5903,27 @@ async function saveAwsConnectionRegion(event){
       const decision=(d,key='decision')=>d?`<br><small>${copy(key,{date:new Date(d.observed_at).toLocaleString(raijinLocale()),wave:fmt(d.wave_id),item:fmt(d.item_id),reason:reason(d.reason)})}</small>`:'';
       const earlierHold=item=>item.recent_hold&&item.decision?.reason==='RESERVED'&&item.recent_hold.item_id!==item.decision.item_id
         ?decision(item.recent_hold,'recentHold'):'';
-      const line=(name,item)=>`<tr><td>${name}${item.job_id?decision(item.decision)+earlierHold(item):''}</td><td>${fmt(item.confirmed_objects)} / ${fmt(item.objects)}</td>
+      const hold=text=>`<span class="warning express-hold">${text}</span>`;
+      const summaryHolds=[
+        report.global_drain===true?copy('globalDrain'):'',
+        report.paused_wave_count>0?copy('pausedWaves',{waves:fmt(report.paused_wave_count)}):''
+      ].filter(Boolean).map(text=>' · '+hold(text)).join('');
+      const scopeHolds=item=>{
+        if(Array.isArray(item.owner_holds)&&item.owner_holds.length)
+          return '<br>'+hold(item.owner_holds.map(code=>escape(localLabel('hold',code))).join(' · '));
+        if(Array.isArray(item.paused_wave_ids)&&item.paused_wave_ids.length)
+          return '<br>'+hold(copy('pausedWaves',{waves:item.paused_wave_ids.map(id=>'#'+id).join(', ')}));
+        return '';
+      };
+      const line=(name,item)=>`<tr><td>${name}${scopeHolds(item)}${item.job_id?decision(item.decision)+earlierHold(item):''}</td><td>${fmt(item.confirmed_objects)} / ${fmt(item.objects)}</td>
         <td>${bytes(item.confirmed_bytes)} / ${bytes(item.bytes)} · ${progress(item)}</td>
         <td>${count(item.failed_objects)} · ${item.failed_bytes==null?'—':bytes(item.failed_bytes)}</td>
         <td>${count(item.in_flight_objects)}</td><td>${count(item.leased_objects)}</td>
         <td>${count(report.state==='STALE'?null:item.active_raijus)}</td></tr>`;
-      return warning+`<details class="lane-express" ${open?'open':''}><summary>${copy('summary',{confirmed:fmt(report.confirmed_objects),total:fmt(report.objects),progress:progress(report)})}${report.state==='STALE'?' · '+copy('stale'):''}</summary>
-        <p>${copy('openBatches')}${snapshot?` <time class="express-snapshot-stamp" datetime="${escape(published.toISOString())}">${snapshot}</time>`:''}</p>
+      const stale=report.state==='STALE';
+      const previous=stale&&(summaryHolds||report.pipelines.some(p=>p.owner_holds?.length));
+      return warning+`<details class="lane-express" ${open?'open':''}><summary>${copy('summary',{confirmed:fmt(report.confirmed_objects),total:fmt(report.objects),progress:progress(report)})}${stale?' · '+copy('stale'):''}${summaryHolds}</summary>
+        <p>${copy('openBatches')}${snapshot?` <time class="express-snapshot-stamp" datetime="${escape(published.toISOString())}">${snapshot}</time>`:''}${previous?' '+copy('previousHolds'):''}</p>
         <p>${copy('slack',{duration:slack==null?'—':(slack<0?'−':'')+duration(Math.abs(slack)),reason:reason(report.budget_reason)})}</p>
         ${rates?`<p>${copy('rates',{conservative:fmt(rates.conservative),protected:fmt(rates.protected),free:fmt(rates.free)})}
           <span class="help" tabindex="0" data-popup-text="${copy('ratesHelp')}">i</span></p>`:''}
