@@ -97,12 +97,13 @@ def emit_multipart_reservation_timing(source_id, parts, admission_seconds, settl
 
 
 @_best_effort
-def emit_multipart_commit_timing(source_id, elapsed, outcome, *, provider_seconds=None):
-    point = {'elapsed_ms': round(elapsed * 1000, 2), 'outcome': outcome}
+def emit_multipart_commit_timing(source_id, elapsed, outcome, *, provider_seconds, before_call_seconds, express):
+    point = {'elapsed_ms': round(elapsed * 1000, 2), 'outcome': outcome,
+             'before_call_ms': round(before_call_seconds * 1000, 2), 'express': express}
     if provider_seconds is not None:
         point['provider_ms'] = round(provider_seconds * 1000, 2)
     _emit_console(dict(protocol=1, source_id=source_id, multipart_commit=point),
-                  key=('multipart-commit', outcome, source_id))
+                  key=('multipart-commit', outcome, express, provider_seconds is not None, source_id))
 
 
 @_best_effort

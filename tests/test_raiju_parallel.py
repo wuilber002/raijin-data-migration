@@ -126,7 +126,20 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     with sessions() as db:
         assert db.scalar(main.select(windows.part_requests.c.token)) is None
     dest.commit_multipart_upload.assert_not_called()
+    assert not timings
     at_risk.clear()
+    # Advance only the worker timing clock. Local guard work must never
+    # inflate the SDK call or the response-to-receipt tail.
+    clock = [100.0]
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    original_check = gate.before_commit_call
+    def check(*args):
+        original_check(*args)
+        clock[0] += 2
+    monkeypatch.setattr(gate, 'before_commit_call', check)
+    def accepted(*args, **kwargs):
+        clock[0] += 3
+    dest.commit_multipart_upload.side_effect = accepted
     if failure == "receipt_ack_lost":
         from sqlalchemy import event
 
@@ -142,6 +155,8 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         event.listen(sessions, "after_commit", lose_ack)
         with pytest.raises(worker.ExpressReceiptUnconfirmed) as raised:
             copy()
+        assert [args[-1] for args, _ in timings] == ['unconfirmed']
+        assert timings[0][1]['provider_seconds'] == 3
         assert isinstance(raised.value.__cause__, TimeoutError)
         with sessions.begin() as db:
             current = db.get(main.ObjectRecord, obj.id)
@@ -172,6 +187,8 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         dest.commit_multipart_upload.side_effect = replace_intent
         with pytest.raises(worker.ExpressMultipartWindowClosed, match="COMMIT_IDENTITY_CHANGED"):
             copy()
+        assert [args[-1] for args, _ in timings] == ['unconfirmed']
+        assert timings[0][1]['provider_seconds'] == 0
         with sessions() as db:
             assert db.get(main.ObjectRecord, obj.id).multipart_upload_id == "existing"
             assert db.execute(windows.reservation.select()).one().part_count == 0
@@ -238,7 +255,7 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         if failure == "receipt_write_lost":
             assert 0 <= spans["provider_seconds"] <= args[1]
         else:
-            assert not spans
+            assert spans["provider_seconds"] is None and spans["before_call_seconds"] == 2
 
         # Park the expired lease via the worker's normal recovery path, then
         # enter a new maintenance generation using the real barrier.
@@ -306,7 +323,9 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     dest.commit_multipart_upload.assert_called_once()
     assert [args[-1] for args, _ in timings] == ["recorded"]
     args, spans = timings[0]
-    assert 0 <= spans["provider_seconds"] <= args[1]
+    assert spans["provider_seconds"] == 3
+    assert spans["before_call_seconds"] == 2 and args[1] == 5
+    assert spans["express"] is True
     with sessions() as db:
         assert db.execute(windows.reservation.select()).first() is None
         assert db.execute(windows.commit_intent.select()).first() is None

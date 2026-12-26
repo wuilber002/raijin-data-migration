@@ -3944,6 +3944,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
                                         copy_part, checkpoint, None if completed_bytes else full_digest, report, **timing_options)
             check_pause()
+            commit_started = time.monotonic() if _transfer_timing_settings.enabled else None
             if express_window is not None:
                 commit_allowed = final_window.enter_context(admit_window(()))
                 if type(commit_allowed) is not int or commit_allowed != 1:
@@ -3968,12 +3969,24 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 commit_deadline = express_window.prepare_commit(worker_session, obj=obj, endpoint=endpoint,
                     namespace=namespace, bucket=destination_bucket, key=destination_key, checksum=delivery_checksum)
                 commit_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
-            if _transfer_timing_settings.enabled:
+            if commit_started is not None:
                 from app.transfer_timing import emit_multipart_commit_timing
-                commit_started = time.monotonic()
-            else:
-                commit_started = None
-            provider_seconds = None
+                call_started = None
+                provider_seconds = None
+                recorded = False
+
+                def report_commit():
+                    if call_started is None:
+                        return
+                    emit_multipart_commit_timing(
+                        source_id, time.monotonic() - commit_started,
+                        'recorded' if recorded else 'unconfirmed',
+                        provider_seconds=provider_seconds, before_call_seconds=call_started - commit_started,
+                        express=express_window is not None)
+
+                # Never report a veto as an attempted commit. Cover every
+                # exit after issuance, including failures staging the receipt.
+                final_window.callback(report_commit)
             if hasattr(express_window, "before_commit_call"):
                 from app.express_window_reservation import CommitNotStarted
 
@@ -3982,18 +3995,15 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 except GracefulWorkerShutdown as exc:
                     raise CommitNotStarted("DISPATCH_PAUSED") from exc
                 express_window.before_commit_call(commit_deadline, upload_identity)
-            try:
-                oci_client.commit_multipart_upload(
-                    namespace, destination_bucket, destination_key, upload_id,
-                    commit_details,
-                    **commit_options,
-                )
-            except Exception:
-                if commit_started is not None:
-                    emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed')
-                raise
             if commit_started is not None:
-                provider_seconds = time.monotonic() - commit_started
+                call_started = time.monotonic()
+            oci_client.commit_multipart_upload(
+                namespace, destination_bucket, destination_key, upload_id,
+                commit_details,
+                **commit_options,
+            )
+            if commit_started is not None:
+                provider_seconds = time.monotonic() - call_started
             if hasattr(express_window, "stage_delivery"):
                 express_window.stage_delivery(worker_session, object_id=object_id, checksum=delivery_checksum)
             obj.multipart_upload_id, obj.multipart_updated_at = None, utcnow()
@@ -4023,15 +4033,11 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         try:
             worker_session.commit()
         except Exception as exc:
-            if not direct and commit_started is not None:
-                emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed',
-                                             provider_seconds=provider_seconds)
             if not direct and hasattr(express_window, "stage_delivery"):
                 raise ExpressReceiptUnconfirmed(receipt, delivery_checksum) from exc
             raise
         if not direct and commit_started is not None:
-            emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'recorded',
-                                         provider_seconds=provider_seconds)
+            recorded = True
         return receipt
 
 

@@ -339,6 +339,9 @@ def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=Fa
     else:
         assert retained == ([(0, 0)] if stage in ('lost-commit', 'fenced') else []), context
     commits = [row['multipart_commit'] for row in telemetry if 'multipart_commit' in row]
+    for point in commits:
+        assert point['express'] is True
+        assert 0 <= point['before_call_ms'] <= point['elapsed_ms']
     if stage == 'lost-commit':
         assert failures == [('TimeoutError', 'commit response lost')], context
         assert [row['outcome'] for row in commits] == ['unconfirmed'], context

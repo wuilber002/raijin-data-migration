@@ -129,6 +129,37 @@ def test_rate_limit_reports_suppressed_windows(monkeypatch):
     assert second['suppressed_windows'] == 1
 
 
+def test_commit_sampling_separates_lanes_and_missing_responses(monkeypatch):
+    import json
+    class Alive:
+        def is_alive(self): return True
+    clock = Clock()
+    clock.value = 100
+    outbox = queue.Queue(maxsize=6)
+    monkeypatch.setattr(transfer_timing, '_outbox', outbox)
+    monkeypatch.setattr(transfer_timing, '_output_thread', Alive())
+    monkeypatch.setattr(transfer_timing, '_last_output', transfer_timing.OrderedDict())
+    monkeypatch.setattr(transfer_timing.time, 'monotonic', clock)
+    for express in (True, False):
+        for provider in (None, 0.5):
+            for _ in range(2):
+                transfer_timing.emit_multipart_commit_timing(31, 1.2, 'unconfirmed',
+                    provider_seconds=provider, before_call_seconds=0.2, express=express)
+            row = json.loads(outbox.get_nowait().split(' ', 1)[1])
+            point = row['multipart_commit']
+            assert row['suppressed_windows'] == 0 and outbox.empty()
+            assert point['express'] is express and point['before_call_ms'] == 200
+            assert point['elapsed_ms'] == 1200
+            if provider is None:
+                assert 'provider_ms' not in point
+            else:
+                assert point['provider_ms'] == 500
+    clock.value = 161
+    transfer_timing.emit_multipart_commit_timing(31, 1.2, 'unconfirmed',
+        provider_seconds=None, before_call_seconds=0.2, express=True)
+    assert json.loads(outbox.get_nowait().split(' ', 1)[1])['suppressed_windows'] == 1
+
+
 def test_replan_log_has_independent_bounded_rate_limit(monkeypatch):
     class Alive:
         def is_alive(self): return True
