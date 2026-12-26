@@ -10,6 +10,28 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Collect aligned scenarios without manual pairing
+
+- EXPRESS-06.35 (isolated): [one capture per scenario](express-pilot-readiness.md#one-capture-per-scenario)
+  combines the 121-poll observer, one global midpoint backlog, local
+  delivery and dispatch intervals and counted restore events. One file
+  goes directly to the offline comparator. Optional diagnostic ZIPs use
+  the same half-open 605-second window. No cloud or background job.
+- An open segment or historical timeout need not cost another ten-minute
+  observation. Refresh both historical reports for the recorded interval
+  on the same build and boot, never resample the queue or change the
+  observer evidence. Missing live data still requires new observation.
+- Two simulated full windows compared successfully. Negative reserve
+  remained visible; a late last sample was rejected. A synthetic HTTP
+  error at second 600 blocked the affected panel delta. PostgreSQL 16
+  exercised a shorter three-poll window with controlled poll times and
+  real read-only queries. Closing a test segment after the interval
+  restored its clipped busy time without replacing the backlog.
+  Across the capture, shadow, comparator, HTTP and pilot evidence suites,
+  385 distinct tests passed. The PostgreSQL-only case skipped SQLite.
+- This comparison is not bound candidate evidence, production telemetry,
+  rollback verification, UI-ASYNC acceptance or pilot authorization.
+
 ### 2026-12-26 — Capture a global backlog larger than 10,000 files
 
 - EXPRESS-06.34 (isolated): the [first-dispatch snapshot](express-pilot-readiness.md#first-dispatch-backlog)

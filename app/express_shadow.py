@@ -427,7 +427,8 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
     return report
 
 
-def collect(engine, count, interval, *, explain=False, candidate_bytes=None, bound=False):
+def collect(engine, count, interval, *, explain=False, candidate_bytes=None, bound=False,
+            on_midpoint=None):
     from app import express_priority
 
     if candidate_bytes is not None and (
@@ -461,6 +462,10 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None, bou
             first_finished = finished
         read_seconds.append(finished - started)
         next_poll = started + interval if finished < started + interval else finished + interval
+        if on_midpoint is not None and index == count // 2:
+            # Use the time between polls. A slow snapshot must remain visible
+            # in actual poll timestamps, not be counted as observer read time.
+            on_midpoint()
     final_grants = express_grant_observation.observe(engine)
     if bound and initial_grants != final_grants:
         raise express_grant_observation.GrantConflict

@@ -1537,7 +1537,8 @@ even if it names the correct revision.
    Only then follow [one-file dispatch authorization](#one-file-dispatch-authorization).
 5. **Review before expanding.** Compare ordinary throughput, restore
    deadline risk, waits, retries, occupancy and panel P95 against baseline.
-   Use the [delivery window report](#delivery-window-report) for the
+   Prefer [one capture per scenario](#one-capture-per-scenario) for an
+   aligned observation, or use the [delivery window report](#delivery-window-report) for the
    completed cohort and the [dispatch window report](#dispatch-window-report)
    for intervals of work. Capture the [first-dispatch backlog](#first-dispatch-backlog)
    separately while each scenario is running. Compare the three files
@@ -1549,6 +1550,61 @@ even if it names the correct revision.
    uncertain result, stop and retain the reservation. Automatic orphan
    recovery remains unproven without independent worker fencing and remote
    settlement evidence for the exact requests.
+
+### One capture per scenario
+
+For global lane comparisons only. No pilot, candidate, cloud credentials,
+setup changes or artificial pressure are required to observe existing
+ordinary work. This command does not replace a bound first-file
+observation, the UI-ASYNC gate or rollback evidence.
+
+Run once during normal work and once in a **separate, non-overlapping**
+period of naturally occurring restore pressure. On the second run change
+the output filename to `pressure.json`. Keep the files on the host:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_scenario_capture > base.json
+```
+
+Allow just over ten minutes per run. The reader samples 121 times at
+five-second intervals, takes one global backlog snapshot immediately
+after poll 61, then reads delivery, dispatch and restore events after the
+605-second interval ends. Its start is 2.5 seconds before the first
+sample. One JSON document (up to 64 KiB) goes to stdout; diagnostics go to
+stderr. Do not use a TTY or merge the streams. If needed for [panel P95](#global-panel-p95),
+save the diagnostic ZIP immediately afterward, not after a later refresh.
+
+- Exit 0: complete local measurements, **not** safe dispatch or approval.
+  A measured negative reserve is still a valid observation.
+- Exit 1: keep the JSON. Check `dispatch.lanes` for open segments,
+  `delivery` and `dispatch` for missing or partial historical data, and
+  `backlog` and `shadow.diagnostics.restore_slack` for live gaps.
+  A timed-out historical reader yields null. After open transfers finish,
+  refresh both historical reports for exactly the original interval:
+
+  ```sh
+  sudo podman exec -i -e PYTHONPATH=/app raijin-app \
+    python3 -m app.express_scenario_capture --refresh < base.json > base-final.json
+  ```
+
+  Never redirect output over the input. Refresh does not repeat the
+  observer or backlog and cannot repair a capped queue, missing polls or
+  unsupported history. Retain the first file for review. Repeat live
+  observation if necessary. Never treat an empty interval as throughput.
+- Exit 2: no usable capture. Check reader revision, boot, clocks,
+  PostgreSQL availability and input integrity. Do not combine observations
+  from different boots/builds or manually edit the timestamps.
+
+Compare the two files offline (use the refreshed name where applicable):
+
+```sh
+python3 -m app.express_lane_comparison --baseline base.json --pressure pressure.json
+```
+
+The same optional ZIP flags and comparison checks apply as for the
+separate reports below. A single capture always includes shadow and
+restore event evidence; never omit these to bypass a comparison failure.
 
 ### Delivery window report
 

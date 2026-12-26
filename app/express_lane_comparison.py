@@ -1,5 +1,6 @@
 """Compare local delivery, dispatch and backlog evidence offline. Never authorize a pilot."""
 import argparse
+from datetime import timedelta
 import json
 from math import isclose, isfinite
 import re
@@ -14,6 +15,9 @@ from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 LANES = ('ORDINARY', 'RESTORED', 'EXPRESS')
 MAX_INPUT = 65536
+CAPTURE_FORMAT = 'EXPRESS_SCENARIO_V1'
+CAPTURE_POLLS = 121
+CAPTURE_INTERVAL = 5
 TYPES = ('LOCAL_DELIVERY_COMPLETIONS', 'LOCAL_DISPATCH_INTERVALS', 'LOCAL_FIRST_DISPATCH_BACKLOG')
 RESTORE_COUNTERS = ('batch_submissions', 'deadline_reapprovals', 'other_reapprovals',
                     'individual_accepted', 'individual_in_progress', 'individual_rejected',
@@ -138,15 +142,19 @@ def _restore_evidence(report, identity, start, end):
                 interrupted=interrupted)
 
 
+def reader_identity(revision, boot):
+    _require(re.fullmatch('[0-9a-f]{40}', revision)
+             and re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot), 'missing reader identity')
+    return revision, boot
+
+
 def scenario(reports):
     deliveries, dispatches, backlog = reports[:3]
     _require(len(reports) in (3, 4))
     start, end = stamp(deliveries['start']), stamp(deliveries['end'])
     seconds = (end-start).total_seconds()
     _require(0 < seconds <= 3600, 'invalid window')
-    revision, boot = deliveries['build_revision'], deliveries['boot_id']
-    _require(re.fullmatch('[0-9a-f]{40}', revision)
-             and re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot), 'missing reader identity')
+    revision, boot = reader_identity(deliveries['build_revision'], deliveries['boot_id'])
     for index, report in enumerate(reports[:3]):
         _require(report['measurement'] == TYPES[index] and report['pilot_authorized'] is False,
                  'wrong report type or authorization flag')
@@ -318,6 +326,41 @@ def compare(baseline, *, pressure=None, pilot=None, bundles=None):
                 build_revision=reader[0], boot_id=reader[1], scenarios=scenarios, changes_from_baseline=changes)
 
 
+def capture_window(observer):
+    # Center the two edge polls within their five-second slots. Never
+    # extend the interval to conceal late or interrupted reads.
+    start = stamp(observer['start']) - timedelta(seconds=CAPTURE_INTERVAL / 2)
+    return start, start + timedelta(seconds=CAPTURE_INTERVAL * CAPTURE_POLLS)
+
+
+def capture_reports(data, *, refresh=False):
+    """Never silently downgrade an integrated capture to three-file evidence."""
+    _require(data['format'] == CAPTURE_FORMAT and data['pilot_authorized'] is False)
+    backlog, observer = data['backlog'], data['shadow']
+    identity = reader_identity(observer['build_revision'], observer['boot_id'])
+    start, end = stamp(data['start']), stamp(data['end'])
+    _require((start, end) == capture_window(observer))
+    _require(observer['polls'] == CAPTURE_POLLS and observer['poll_read_timing']['interval_s'] == CAPTURE_INTERVAL)
+    _restore_evidence(observer, identity, start, end)
+    captured = stamp(backlog['captured_at'])
+    _require(backlog['measurement'] == TYPES[2] and backlog['pilot_authorized'] is False
+             and backlog['wave_id'] is None and start <= captured < end
+             and abs((captured - (start + (end-start)/2)).total_seconds()) <= CAPTURE_INTERVAL
+             and (backlog['build_revision'], backlog['boot_id']) == identity)
+    for index, key in enumerate(('delivery', 'dispatch')):
+        report = data[key]
+        if report is None and refresh:
+            continue
+        _require(isinstance(report, dict) and report['measurement'] == TYPES[index]
+                 and report['pilot_authorized'] is False
+                 and (report['build_revision'], report['boot_id']) == identity
+                 and stamp(report['start']) == start and stamp(report['end']) == end
+                 and stamp(report['captured_at']) >= end)
+    if not refresh:
+        _require('restore_events' in data['dispatch'])
+    return data['delivery'], data['dispatch'], backlog, observer
+
+
 def _load(path):
     with open(path, 'rb') as handle:
         raw = handle.read(MAX_INPUT + 1)
@@ -332,7 +375,7 @@ def run(argv=None):
         parser.add_argument('--'+name+'-bundle', metavar='ZIP',
                             help='Optional local diagnostic bundle. Supply for all scenarios or none.')
         parser.add_argument('--'+name, nargs='+', required=name == 'baseline', metavar='REPORT',
-                            help='Delivery, dispatch and backlog JSON files, optionally followed by shadow JSON.')
+                            help='One scenario capture, or delivery, dispatch and backlog reports plus optional shadow.')
     args = parser.parse_args(argv)
     inputs = {}
     bundles = {}
@@ -341,11 +384,12 @@ def run(argv=None):
         if bundle := getattr(args, label+'_bundle'):
             bundles[label] = bundle
         if paths:
-            if len(paths) not in (3, 4):
-                parser.error('Expected three or four reports per scenario.')
+            if len(paths) not in (1, 3, 4):
+                parser.error('Expected one capture or three or four reports per scenario.')
             try:
-                inputs[label] = tuple(_load(path) for path in paths)
-            except (OSError, ValueError, RecursionError):
+                inputs[label] = (capture_reports(_load(paths[0])) if len(paths) == 1
+                                 else tuple(_load(path) for path in paths))
+            except (OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError, OverflowError):
                 print(f'{label}: cannot read evidence files', file=sys.stderr)
                 return 2
     try:
