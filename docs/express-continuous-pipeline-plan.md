@@ -2350,6 +2350,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       batch, owner, token and expired lease separately with zero active
       leases and an unchanged commit intent. Only the digest is exported.
       Recapture both sides; this comparison cannot clear a reservation.
+- [x] EXPRESS-06.20 (isolated) — added a lost commit response to the
+      two-batch PostgreSQL rollback rehearsal. After simulated maintenance
+      and worker restarts, the ordinary copy completes, staged discovery
+      keeps its cursor and the parked copy retains all five parts, the
+      original dispatch identity, commit intent and reservation. Restoring
+      approval alone causes no provider call. Both format-9 capture pairs
+      distinguish this from an unconfirmed part without exposing the
+      reservation token. Mock providers do not establish a live OCI result.
 - [x] EXPRESS-06.13 (isolado) — o relatório rejeita a associação de
       evidências incompatíveis à mesma manutenção. Exige dois lotes
       distintos, mesma geração, mesmo schema e histórico de migrações,

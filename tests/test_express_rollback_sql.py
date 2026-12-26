@@ -598,7 +598,7 @@ def _maintenance_turn(schema, revision, approval, ordinary_key, sender):
     sender.close()
 
 
-@pytest.mark.parametrize('interruption', ['stop', 'lost-part'])
+@pytest.mark.parametrize('interruption', ['stop', 'lost-part', 'lost-commit'])
 def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkeypatch, tmp_path, interruption):
     from app import aws_permission_jobs, console_read_models, maintenance
     from test_console_read_models import settle
@@ -613,31 +613,47 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     db.commit()
     settle(db.bind, max_turns=200)
     install_schema_receipt(db)
-    assert _process_turn(_turn, schema, interruption, modified, now, approval) == ([1, 2, 3, 4], 1, 0)
+    lost_commit = interruption == 'lost-commit'
+    lost_part = interruption == 'lost-part'
+    uncertain = lost_part or lost_commit
+    result = _process_turn(_turn, schema, interruption, modified, now, approval)
+    if lost_commit:
+        calls, _ = result  # No receipt is available to the recovering worker.
+        assert calls == ([1, 2, 3, 4, 5], 1, 1)
+    else:
+        assert result == ([1, 2, 3, 4], 1, 0)
     db.expire_all()
     parked = db.scalars(select(main.TransferQueueItem)).one()
     assert parked.state == 'MULTIPART_RESUME' and parked.lease_token is None
-    uncertain = interruption == 'lost-part'
 
     def evidence():
         db.expire_all()
         parts = db.execute(select(main.MultipartCheckpointPart.__table__).where(
             main.MultipartCheckpointPart.object_id == parked.object_id).order_by(
             main.MultipartCheckpointPart.part_number)).all()
-        assert {part.part_number for part in parts} == ({1, 3, 4} if uncertain else {1, 2, 3, 4})
+        confirmed = {'stop': [1, 2, 3, 4], 'lost-part': [1, 3, 4], 'lost-commit': [1, 2, 3, 4, 5]}
+        assert [part.part_number for part in parts] == confirmed[interruption]
         grant = db.execute(select(windows.reservation)).one_or_none()
         traces = db.execute(select(windows.part_requests).order_by(windows.part_requests.c.part_number)).all()
-        assert not db.scalar(select(windows.commit_intent.c.token))
-        if uncertain:
+        obj = db.get(main.ObjectRecord, parked.object_id)
+        intent = db.execute(select(windows.commit_intent)).one_or_none()
+        assert (intent is not None) is lost_commit
+        if lost_commit:
+            assert not traces and grant.item_id == parked.id and grant.token == intent.token
+            assert grant.part_count == grant.reserved_bytes == 0
+            assert intent.object_id == obj.id and intent.upload_id == obj.multipart_upload_id
+            assert intent.dispatch_fingerprint == windows.dispatch_fingerprint(
+                parked, obj, db.get(main.Source, parked.source_id))
+        elif lost_part:
             assert grant.item_id == parked.id and grant.reserved_bytes == 4 * PART_BYTES
             assert [trace.part_number for trace in traces] == [1, 2, 3, 4]
             assert all(trace.token == grant.token and trace.upload_id == 'restart' for trace in traces)
         else:
             assert not grant and not traces
         assert parked.state == 'MULTIPART_RESUME' and not parked.lease_token and parked.attempts == 0
-        obj = db.get(main.ObjectRecord, parked.object_id)
-        assert obj.multipart_upload_id == 'restart' and obj.transfer_progress_bytes == len(parts) * PART_BYTES
-        return grant, traces, parts, obj.multipart_upload_marker
+        assert obj.multipart_upload_id == 'restart' and not obj.transferred_at
+        assert obj.transfer_progress_bytes == sum(part.size_bytes for part in parts)
+        return grant, traces, parts, obj.multipart_upload_marker, intent
 
     saved = evidence()
     db.commit()
@@ -684,12 +700,15 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     for name, result in report.items():
         coverage = result['baseline_coverage']
         assert coverage['express_reservation'] is uncertain
-        assert coverage['express_part_requests'] is uncertain
+        assert coverage['express_part_requests'] is lost_part
+        assert coverage['express_commit_intent'] is lost_commit
         assert coverage['express_reservation_in_batch'] is (uncertain and name == 'parked_multipart')
     for pair in pairs:
         for capture in pair:
             data = capture.read_text()
             assert all(trace.client_request_id not in data for trace in saved[1])
+            if lost_commit:
+                assert saved[4].token not in data and saved[4].dispatch_fingerprint not in data
     assert not maintenance.resume(db.bind, execution_id=run['execution_id'])['active']
     released = _process_turn(_maintenance_turn, schema, target, None, ordinary.object_key)
     assert released not in (previous, current)
@@ -701,9 +720,9 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     assert evidence() == saved
     if uncertain:
         db.commit()
-        # Restoring the original approval in a fresh process does not
-        # prove that the provider rejected the unconfirmed part.
-        assert _process_turn(_turn, schema, 'part-fenced', modified, now, approval) == ([], 0, 0)
+        # Restoring approval cannot establish the outcome of a part or commit.
+        stage = 'fenced' if lost_commit else 'part-fenced'
+        assert _process_turn(_turn, schema, stage, modified, now, approval) == ([], 0, 0)
         assert evidence() == saved
     assert not db.scalar(select(main.RestoreAttempt.id))
 
