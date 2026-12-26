@@ -116,6 +116,10 @@ The local fence does not resolve a lost provider response.
 
 After OCI accepts a commit, the worker verifies the lease, source, upload
 and persisted intent and retires the grant in the delivery transaction.
+Both normal delivery and assisted recovery require a commit-only grant:
+zero parts, zero reserved bytes and no part request for its token. A
+matching HEAD does not resolve conflicting part evidence. Leave the hold
+in place for investigation; do not discard the request or retry the commit.
 A database rollback leaves the hold and checkpoints in place. A restart
 after a successful transaction can use normal completed-lease reconciliation
 without a second OCI commit. This is not a cleanup for historical holds.

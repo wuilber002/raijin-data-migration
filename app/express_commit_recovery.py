@@ -74,7 +74,7 @@ def _read(db, item_id, *, lock):
 
     grant = db.execute(query(select(windows.reservation)
         .where(windows.reservation.c.id == 1, windows.reservation.c.item_id == item_id,
-               windows.reservation.c.part_count == 0))).mappings().one_or_none()
+               windows.commit_only()))).mappings().one_or_none()
     if not grant:
         raise RecoveryBlocked('NO_EXACT_COMMIT_RESERVATION')
     intent = db.execute(query(select(windows.commit_intent).where(
@@ -152,8 +152,10 @@ def reconcile(sessions, item_id, execution_id, *, client_factory, apply=False, w
         item.state, item.transferred_at, item.retry_at = TransferQueueState.TRANSFERRED, now, None
         item.decision_reason = 'OCI multipart commit independently verified by operator'
         grant = snapshot[0]
-        if not windows.settle(db, item.id, grant['lease_token'], grant['token']):
-            raise RecoveryBlocked('COMMIT_RESERVATION_CHANGED')
+        try:
+            windows.retire_commit(db, item.id, grant['lease_token'], snapshot[1])
+        except windows.WindowUnavailable as error:
+            raise RecoveryBlocked('COMMIT_RESERVATION_CHANGED') from error
         record_event(db, 'EXPRESS_MULTIPART_COMMIT_RECONCILED',
                      f'Queue item {item.id}: OCI commit verified without retransmission',
                      source_id=item.source_id, wave_id=item.wave_id)

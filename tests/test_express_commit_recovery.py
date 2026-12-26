@@ -84,6 +84,55 @@ def test_verified_commit_only_settles_on_apply(candidate, suffix):
     assert [call[0] for call in client.mock_calls] == ['head_object', 'head_object']
 
 
+@pytest.mark.parametrize('conflict', ['reserved-bytes', 'part-request'])
+@pytest.mark.parametrize('when', ['before-head', 'during-head', 'before-settlement'])
+def test_mixed_part_and_commit_evidence_never_releases(candidate, monkeypatch, conflict, when):
+    dbs, item_id, object_id, run, client = candidate
+
+    def contradict(db):
+        if conflict == 'reserved-bytes':
+            db.execute(update(windows.reservation).values(reserved_bytes=2))
+        else:
+            token = db.scalar(select(windows.reservation.c.token))
+            db.execute(windows.part_requests.insert().values(token=token, part_number=1,
+                client_request_id='unresolved', upload_id='exact-upload', size_bytes=2))
+
+    if when == 'before-head':
+        with dbs.begin() as db:
+            contradict(db)
+    elif when == 'during-head':
+        def head(*args, **kwargs):
+            with dbs.begin() as db:
+                contradict(db)
+            return client.head_object.return_value
+        client.head_object.side_effect = head
+    else:
+        read = recovery._read
+
+        def change_after_locked_read(db, identity, *, lock):
+            result = read(db, identity, lock=lock)
+            if lock:
+                contradict(db)
+            return result
+        monkeypatch.setattr(recovery, '_read', change_after_locked_read)
+
+    with pytest.raises(recovery.RecoveryBlocked, match='NO_EXACT_COMMIT_RESERVATION|COMMIT_RESERVATION_CHANGED'):
+        recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
+    assert client.head_object.call_count == int(when != 'before-head')
+    with dbs() as db:
+        grant = db.execute(select(windows.reservation)).one()
+        assert db.scalar(select(windows.commit_intent.c.token)) == grant.token
+        if when != 'before-settlement':  # Local injection rolls back with the attempted delivery.
+            if conflict == 'reserved-bytes':
+                assert grant.reserved_bytes == 2
+            else:
+                assert db.scalar(select(windows.part_requests.c.client_request_id)) == 'unresolved'
+        assert db.get(main.TransferQueueItem, item_id).state == 'MULTIPART_RESUME'
+        assert db.get(main.ObjectRecord, object_id).multipart_upload_id == 'exact-upload'
+        assert len(db.scalars(select(main.MultipartCheckpointPart.part_number)).all()) == 2
+        assert not db.scalar(select(main.Event.id))
+
+
 @pytest.mark.parametrize("condition, reason", [
     ('missing', 'OCI_OBJECT_UNCONFIRMED'),
     ('checksum', 'OCI_EVIDENCE_MISMATCH'),

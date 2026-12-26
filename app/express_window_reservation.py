@@ -189,6 +189,24 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
     return Grant('NO_PART_FITS' if sizes else 'NO_COMMIT_WINDOW')
 
 
+def commit_only():
+    """Part requests cannot be retired with proof of a completed object."""
+    requests = select(part_requests.c.token).where(
+        part_requests.c.token == reservation.c.token).correlate(reservation)
+    return (reservation.c.part_count == 0) & (reservation.c.reserved_bytes == 0) & ~requests.exists()
+
+
+def retire_commit(session, item_id, lease_token, intent):
+    """Stage exact delivery settlement. The caller must roll back on failure."""
+    if session.execute(delete(commit_intent).filter_by(**intent)).rowcount != 1:
+        raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+    released = session.execute(delete(reservation).where(
+        reservation.c.id == 1, reservation.c.item_id == item_id,
+        reservation.c.lease_token == lease_token, reservation.c.token == intent['token'], commit_only()))
+    if released.rowcount != 1:
+        raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+
+
 def settle(session, item_id, lease_token, token):
     """Release only the exact drained grant. Never sweep it by time alone."""
     released = session.execute(delete(reservation).where(reservation.c.id == 1,
@@ -365,21 +383,17 @@ class DurableWindow:
         owner = session.execute(select(reservation.c.id)
             .join(queue, queue.c.id == reservation.c.item_id)
             .join(obj, obj.c.id == queue.c.object_id)
-            .where(reservation.c.id == 1, reservation.c.token == grant.token,
+            .where(reservation.c.id == 1, reservation.c.token == grant.token, commit_only(),
                    reservation.c.item_id == self.item_id, reservation.c.lease_token == self.lease_token,
-                   reservation.c.part_count == 0, reservation.c.reserved_bytes == 0,
                    queue.c.state == 'LEASED', queue.c.lease_token == self.lease_token,
                    obj.c.id == object_id, obj.c.multipart_upload_id == intent['upload_id'],
                    obj.c.multipart_upload_marker == intent['upload_marker'],
                    obj.c.etag == intent['source_etag'], obj.c.version_id == intent['source_version'],
-                   obj.c.size_bytes == intent['size_bytes'],
-                   ~select(part_requests.c.token).where(part_requests.c.token == grant.token).exists())
+                   obj.c.size_bytes == intent['size_bytes'])
             .with_for_update()).one_or_none()
-        if not owner or session.execute(delete(commit_intent).filter_by(**intent)).rowcount != 1:
+        if not owner:
             raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
-        if session.execute(delete(reservation).where(
-                reservation.c.id == 1, reservation.c.token == grant.token)).rowcount != 1:
-            raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+        retire_commit(session, self.item_id, self.lease_token, intent)
         self._active_grant = None
 
     def before_commit_call(self, deadline, upload):

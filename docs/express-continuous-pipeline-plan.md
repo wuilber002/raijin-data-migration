@@ -1289,6 +1289,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   `replay_blocked=true` e `cleanup.deleted=true`. O SDK recebeu
   a confirmação antes de ela ser descartada no processo de teste.
   Não repetir esta coleta para validar a conexão do despachante.
+- [x] EXPRESS-02A.4i (isolated) — Reject mixed part and commit evidence
+  before the assisted HEAD, after it and at settlement. A final object
+  receipt cannot settle outstanding part requests or reserved bytes.
+  `test_mixed_part_and_commit_evidence_never_releases` injects both
+  conflicts at all three boundaries and checks the parked item, intent,
+  upload, checkpoints and absence of a delivery event. This does not
+  establish that orphaned requests have stopped at the provider.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de
