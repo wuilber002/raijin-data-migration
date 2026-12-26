@@ -378,6 +378,35 @@ def scheduled_pilot(inv, monkeypatch):
                         lambda *a, **kw: {'candidate_bytes': 3, 'safe': True})
 
 
+def test_sei_waits_for_uncovered_reconciled_parts_before_issuing_restore(inventory, monkeypatch):
+    from test_express_priority import reserve_reconciled_parts
+    from app import express_window_reservation as windows
+
+    inv = inventory
+    inv.add(2)
+    scheduled_pilot(inv, monkeypatch)
+    inv.wave.restore_days = 1
+    inv.session.execute(update(m.ObjectRecord).where(m.ObjectRecord.wave_id == inv.wave.id)
+                        .values(size_bytes=4_139_900_000_000))
+    item, _, grant = reserve_reconciled_parts(inv.session, monkeypatch)
+    with pytest.raises(prep.ExpressCapacityHeld, match='RESTORE_RISK') as held:
+        run(inv)
+    assert not inv.requests and not receipt(inv)['families']['GLACIER']['issue_started']
+    prep.release_submission_held(inv.session, inv.task, w, held.value)
+    assert (inv.task.state, inv.task.attempts, inv.task.failure_count) == ('READY', 0, 0)
+    # Simulate the reserving worker draining all parts; the original
+    # manifest is now eligible without another upload or a duplicate job.
+    obj = inv.session.get(m.ObjectRecord, item.object_id)
+    obj.transfer_progress_bytes += grant.reserved_bytes
+    assert obj.transfer_progress_bytes == obj.size_bytes
+    assert windows.settle(inv.session, item.id, item.lease_token, grant.token)
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.session.commit()
+    run(inv)
+    assert inv.task.state == 'SUCCEEDED'
+    assert len(inv.uploads) == len(inv.requests) == len(inv.jobs) == 1
+
+
 def test_sei_rechecks_deferred_express_pressure_before_new_restore(inventory, monkeypatch):
     from test_express_priority import pilot, snapshot
 

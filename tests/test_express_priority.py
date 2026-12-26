@@ -1218,6 +1218,65 @@ def test_fragmented_retries_never_truncate_demand(session, monkeypatch):
     assert demand() == (300, [])
 
 
+def reserve_reconciled_parts(session, monkeypatch):
+    """The published STANDARD remainder predates Raiju's remote reconciliation."""
+    from app import express_window_reservation as windows
+    windows.metadata.create_all(session.connection())
+    source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    part = 64 * 1024**2
+    obj.etag = 'source-id'
+    obj.size_bytes = item.size_bytes = 5 * part
+    obj.transfer_progress_bytes = part
+    batch = main.TransferDispatchBatch(source_id=source.id, wave_id=wave.id)
+    session.add(batch)
+    session.flush()
+    item.dispatch_batch_id = batch.id
+    item.state, item.lease_token, item.lease_expires_at = 'LEASED', 'worker', now + timedelta(minutes=1)
+    session.commit()
+    key = str(item.id)
+    charge = dict(batch_id=batch.id, object_id=obj.id, source_id=source.id, wave_id=wave.id,
+                  size_bytes=item.size_bytes, remaining_bytes=part)
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None, pending_restore_bytes=0,
+                  occupancy=dict(leased_objects=1, batches={key: batch.id}, additional_bytes=part,
+                                 standard_charges={key: charge}))
+    grant = windows.reserve(session, item.id, item.lease_token, (part,) * 4,
+        observe=lambda db: (budget, 0, None), clock=lambda: now, checkpoint_guard_seconds=5)
+    assert grant.reserved_bytes == 4 * part and grant.covered_bytes == part
+    session.commit()
+    return item, point, grant
+
+
+def test_restore_admission_prices_only_proven_reservation_overlap(session, monkeypatch):
+    from app import express_admission, express_window_reservation as windows
+    item, point, grant = reserve_reconciled_parts(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'next-restore')
+    candidate.restore_days = 1
+    busy = point['payload']['occupancy']
+    charge = busy['standard_charges'][str(item.id)]
+
+    def decide(spare):
+        # At 800 Mbps after the safety margin, one day allows 8.28 TB.
+        return express_admission.preflight(session, candidate, 8_280_000_000_000 - spare, True)
+
+    assert decide(200_000_000).reason == 'RESTORE_RISK'
+    assert decide(400_000_000).remaining_seconds == 1
+    # Without matching per-dispatch evidence, charge the whole reservation
+    # on top of the aggregate. Three seconds of cost become four.
+    busy['standard_charges'] = {}
+    assert decide(400_000_000).reason == 'RESTORE_RISK'
+    busy['standard_charges'] = {str(item.id): dict(charge, object_id=item.object_id + 1)}
+    assert decide(400_000_000).reason == 'RESTORE_RISK'
+    busy['standard_charges'] = {str(item.id): charge}
+    busy['additional_bytes'] = charge['remaining_bytes'] = grant.reserved_bytes
+    assert decide(400_000_000).remaining_seconds == 1
+    assert session.scalar(select(windows.reservation.c.token)) == grant.token
+    assert not session.scalar(select(main.RestoreAttempt.id))
+
+
 def test_restore_admission_accounts_for_unsettled_parts_after_lease_recovery(session, monkeypatch):
     from app import express_admission, express_window_reservation as windows
     source, _, _, item, _, _, point = pilot(session, monkeypatch)

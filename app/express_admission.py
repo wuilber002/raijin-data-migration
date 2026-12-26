@@ -159,7 +159,7 @@ def awaiting_capture(session, budget, *, issuing_task_id=None):
 def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, issuing_task_id=None):
     """Share the P0 claim lock until the task or its issuance receipt commits."""
     from app import main, express_priority as priority
-    from app.express_window_reservation import reservation
+    from app.express_window_reservation import covered_standard_bytes, reservation
     q, policy = main.TransferQueueItem, priority.policies
     w, s, p = main.Wave, main.Source, main.MigrationProject
     # A hold prevents new P0 leases but never refunds an in-flight copy.
@@ -247,7 +247,8 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     if awaiting_capture(session, budget, issuing_task_id=issuing_task_id):
         return Decision('RESTORE_CAPTURE_PENDING')
     started = main.utcnow()
-    leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at, q.lease_token)
+    leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at, q.lease_token,
+                                    q.object_id, q.source_id, q.wave_id)
         .where(q.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
     occupancy = budget.get('occupancy') or {}
     accounted = occupancy.get('batches')
@@ -261,10 +262,18 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
         reservation.c.reserved_bytes).where(reservation.c.id == 1)).first()
     future_bytes = q.size_bytes
     held_bytes = 0
-    if grant and not any(row.id == grant.item_id and row.lease_token == grant.lease_token
-                         and row.size_bytes >= grant.reserved_bytes for row in leases):
-        held_bytes = grant.reserved_bytes
-        if held_bytes:
+    if grant and grant.reserved_bytes:
+        owner = next((row for row in leases if row.id == grant.item_id
+                      and row.lease_token == grant.lease_token), None)
+        if owner is not None:
+            # A reconciliation can reopen parts after publication. A batch
+            # ID alone does not prove that the new reservation was covered.
+            # Unpublished leases pay their full size in unobserved_bytes.
+            covered = (covered_standard_bytes(occupancy, owner)
+                       if str(owner.id) in accounted else owner.size_bytes)
+            held_bytes = max(0, grant.reserved_bytes - covered)
+        else:
+            held_bytes = grant.reserved_bytes
             # Move the parked item's reserved portion from future work into
             # non-preemptible occupancy, in the same demand query.
             remaining = case((q.size_bytes >= held_bytes, q.size_bytes - held_bytes), else_=0)

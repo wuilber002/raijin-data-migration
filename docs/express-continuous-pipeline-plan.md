@@ -1704,6 +1704,16 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       See `test_scoped_parked_uploads_only_charge_committed_work`. Targeted
       PostgreSQL inspection identifies missing fields without disclosing keys
       or upload IDs. No remote settlement, pilot activation or UI acceptance.
+- [x] EXPRESS-03.23 (isolated) — charge a live multipart reservation
+      beyond the matching STANDARD remainder when Raiju reconciles more
+      missing parts after publication. The scheduler and Sei previously
+      allowed a temporary restore with 200 MB spare for a 256 MiB grant
+      and 64 MiB published. Four reproductions failed on SQLite/PostgreSQL
+      before the fix. The protected path now holds without spending a retry
+      and reuses the manifest once the reserving worker settles the grant.
+      Eighteen focused regressions passed. Separate local PostgreSQL 16
+      timing: P95 109.60 ms for 60 preflights with 8,000 synthetic queued
+      files (400 TB), not physical throughput or production acceptance.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 

@@ -34,6 +34,14 @@ cutoff and the durable reservation always cover the full batch. Old snapshots
 without individual charges remain conservative. A newly arrived peer is
 priced separately. No occupancy adjustment can override an AT_RISK point.
 
+The same overlap limit applies before scheduling or issuing a new
+temporary restore. Reconciliation can reopen missing parts after the
+last publication. If a live lease appears in that publication, charge
+any reserved bytes beyond its proven STANDARD remainder. Without exact
+evidence, keep the entire reservation in addition to published occupancy.
+An unpublished lease already contributes its full size. Lease loss alone
+does not release an outstanding reservation.
+
 The isolated in-flight pressure rehearsal uses real Raiju dispatch and
 multipart execution, a shared PostgreSQL database, and simulated providers.
 While a part is in flight, a competing reservation is refused and a restored

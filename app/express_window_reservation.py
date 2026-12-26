@@ -136,7 +136,7 @@ def _lock_lane(session):
         .with_for_update(skip_locked=True)) == 1
 
 
-def _covered_bytes(busy, row):
+def covered_standard_bytes(busy, row):
     """Only the same STANDARD dispatch can reuse its published occupancy."""
     if not isinstance(busy, dict):
         return 0
@@ -200,7 +200,7 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
         if not observed <= now < until <= observed + restore_slack.TTL:
             return Grant('STALE_BUDGET')
         until = min(until, lease_until)
-        covered = _covered_bytes(budget.get('occupancy'), row)
+        covered = covered_standard_bytes(budget.get('occupancy'), row)
         # Check the largest prefix first, including exact short tail sizes.
         for count in (range(len(sizes), 0, -1) if sizes else (0,)):
             size = sum(sizes[:count])
