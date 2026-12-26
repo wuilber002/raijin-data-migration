@@ -1033,8 +1033,16 @@ diagnostic only and is not available on older snapshots.
   switching builds. If a grant cannot be revoked, keep the lane held and
   investigate. Do not clear the control rows manually. Expiry, maintenance
   and a changed boot are not revocation evidence.
-- Use rollback evidence format 11 on schema 171 or later. Recapture both
-  sides with the same SQL if either file predates format 11. Both
+- Use rollback evidence format 12 on schema 171 or later. Recapture both
+  sides with the same SQL if either file predates format 12. Record both
+  batches in each phase while the hold is active. Check that all six
+  worker components have acknowledged the open maintenance run within
+  the last 30 seconds, with one build revision per phase. The two
+  baselines must agree on that revision. A stale or future timestamp,
+  mixed builds or inconsistent maintenance records invalidate the capture.
+  Check the workers and host/database clocks before retrying; never
+  edit timestamps. These acknowledgements are point-in-time evidence,
+  not proof of continued liveness or permission to resume. Both
   `preparation_off` and `dispatch_off` must be true. The global
   `authorization_fingerprint` detects replaced or lost revoked controls
   even for another source. An empty control is safe for this comparison
@@ -1154,7 +1162,8 @@ exposing the execution IDs. Separate rehearsals can show preservation in
 each scenario, not that both scenarios survived one update together.
 For a single execution, use distinct jobs for discovery and parked
 multipart. Capture both baselines before either post-update snapshot.
-If the generation, schema history, authorization or global reservation differs, or both
+If the baseline worker revision, generation, schema history, authorization
+or global reservation differs, or both
 jobs claim the reservation, the checklist flags
 `INCONSISTENT_MAINTENANCE_EVIDENCE`. Check the original files and repeat
 the isolated rehearsal if needed; do not combine incompatible captures.
@@ -1178,7 +1187,7 @@ even if it names the correct revision.
    acceptance is deferred. Verify the candidate has a measured fit across
    distinct physical inputs and review the entire window for risk and gaps.
 2. **Prove rollback before activation.** In an authorized isolated
-   environment, record before/after format-11 captures for the same
+   environment, record before/after format-12 captures for the same
    maintenance execution and compatible schema. Confirm the staged
    discovery (`--require-staged-discovery` on a batch with a saved listing
    cursor) and multipart coverage (`--require-checkpoint` on a parked batch),

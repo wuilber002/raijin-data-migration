@@ -10,6 +10,18 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Worker acknowledgements during rollback
+
+- EXPRESS-06.22 (isolated): PostgreSQL reproduced a false hold with a
+  40-second-old Raiju acknowledgement. Format 12 applies the 30-second
+  Express recovery bound to all six components in each phase, checks
+  the open run and one revision per phase, and rejects different worker
+  revisions across the two baseline captures. Recapture both sides.
+  Passed 179 local checks and eight PostgreSQL 16 checks, including
+  stop, lost part and lost commit across simulated worker restarts.
+  These checks do not demonstrate a real installation or authorize
+  resumption. UI-ASYNC, operational rollback and pilot gates remain open.
+
 ### 2026-12-26 — First-file metadata validation
 
 - EXPRESS-04.14o (isolated): malformed offsets such as `+00:60` and

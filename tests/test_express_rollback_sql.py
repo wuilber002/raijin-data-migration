@@ -32,7 +32,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '11', 'at': path},
+        load=lambda path: {'evidence_format': '12', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -60,10 +60,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'])
+@pytest.mark.parametrize('format_version', [None, *map(str, range(1, 12))])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n11\n')
+    before.write_text('evidence_format\n12\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -874,6 +874,28 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
             return subprocess.run([sys.executable, 'scripts/compare-express-rollback.py',
                 str(tmp_path / 'before.csv'), str(tmp_path / 'after.csv'), *args], capture_output=True, text=True)
 
+        def assert_unverified_worker(phase, **changes):
+            participants = maintenance.participants
+            worker = participants.c.component == 'raiju'
+            original = db.execute(select(participants).where(worker)).mappings().one()
+            db.execute(participants.update().where(worker).values(**changes))
+            db.commit()
+            export('unverified.csv')
+            with (tmp_path / 'unverified.csv').open(newline='') as handle:
+                row = next(csv.DictReader(handle))
+            assert row['maintenance_state'] == phase
+            assert row['maintenance_workers_held'] == 'f', changes
+            db.execute(participants.update().where(worker).values({key: original[key] for key in changes}))
+            db.commit()
+
+        # A matching generation and protocol are not evidence of a live hold.
+        start = main.utcnow() - timedelta(minutes=2)
+        db.execute(maintenance.runs.update().values(created_at=start))
+        db.commit()
+        stale = main.utcnow() - timedelta(seconds=40)
+        assert_unverified_worker('QUIESCENT', last_seen_at=stale)
+        assert_unverified_worker('QUIESCENT', last_seen_at=main.utcnow() + timedelta(seconds=60))
+        assert_unverified_worker('QUIESCENT', revision='b'*40)
         export('before.csv')
         transition = main.utcnow()
         db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
@@ -897,6 +919,13 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         export('after.csv')
         assert compare().returncode == 2  # Correct revision, but the acknowledgements predate the transition.
         db.execute(maintenance.participants.update().values(last_seen_at=main.utcnow()))
+        db.commit()
+        # A post-transition acknowledgement can also go stale. Simulate
+        # an older transition without sleeping or changing the server clock.
+        db.execute(maintenance.control.update().values(updated_at=start + timedelta(seconds=10)))
+        db.commit()
+        assert_unverified_worker('PAUSED_AFTER_UPDATE', last_seen_at=stale)
+        db.execute(maintenance.control.update().values(updated_at=transition))
         db.commit()
         export('after.csv')
         discovery_only = compare()

@@ -164,7 +164,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       11 AS evidence_format,
+       12 AS evidence_format,
        -- These grants are global. Expiry, a changed boot or maintenance
        -- alone is not explicit revocation. Never export a proposal.
        p.proposal IS NULL AS preparation_off,
@@ -192,19 +192,12 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            ) ORDER BY version)::text, 'UTF8')), 'hex')
            FROM schema_receipts
        ) END AS schema_lineage_fingerprint,
+       workers.revision AS worker_revision,
        CASE WHEN m.active THEN (
-           NOT EXISTS (
-               SELECT 1 FROM (VALUES ('raikou-shin'), ('raikou-sei'), ('raikou-ko'),
-                                     ('raikou-kai'), ('raiju'), ('raikou-kei')) required(component)
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM maintenance_participants p
-                   WHERE p.component = required.component AND p.protocol = 1
-                     AND p.generation = m.generation AND p.state = 'HELD'
-                     AND p.last_seen_at <= now()
-                     AND (m.state <> 'PAUSED_AFTER_UPDATE' OR p.revision = m.target_revision)
-                     AND (m.state <> 'PAUSED_AFTER_UPDATE' OR p.last_seen_at >= m.updated_at)
-               )
-           )
+           workers.revision IS NOT NULL
+           AND r.state = m.state AND r.generation = m.generation
+           AND r.target_revision = m.target_revision AND r.ended_at IS NULL
+           AND (m.state <> 'PAUSED_AFTER_UPDATE' OR workers.revision = m.target_revision)
            AND NOT EXISTS (SELECT 1 FROM maintenance_operations)
            AND NOT EXISTS (SELECT 1 FROM tasks WHERE state = 'RUNNING')
            AND NOT EXISTS (SELECT 1 FROM transfer_queue_items WHERE state = 'LEASED')
@@ -332,7 +325,21 @@ FROM bounds x LEFT JOIN batch b ON true
 LEFT JOIN express_preparation_control p ON p.id = 1
 LEFT JOIN express_dispatch_control d ON d.id = 1
 LEFT JOIN maintenance_control m ON m.id = 1
-LEFT JOIN maintenance_runs r ON r.id = m.execution_id;
+LEFT JOIN maintenance_runs r ON r.id = m.execution_id
+-- One row per component (primary key). Match the 30-second Express
+-- recovery fence. A hold can precede QUIESCENT but not the run itself.
+LEFT JOIN LATERAL (
+    SELECT min(w.revision) AS revision
+    FROM maintenance_participants w
+    WHERE w.component IN ('raikou-shin', 'raikou-sei', 'raikou-ko',
+                          'raikou-kai', 'raiju', 'raikou-kei')
+      AND w.protocol = 1 AND w.generation = m.generation AND w.state = 'HELD'
+      AND w.last_seen_at BETWEEN now() - interval '30 seconds' AND now()
+      AND w.last_seen_at >= r.created_at
+      AND (m.state <> 'PAUSED_AFTER_UPDATE' OR w.last_seen_at >= m.updated_at)
+      AND w.revision ~ '^[0-9a-f]{40}$'
+    HAVING count(*) = 6 AND count(DISTINCT w.revision) = 1
+) workers ON true;
 COMMIT;
 \else
 \echo 'Usage: psql -v job_id=ID -f inspect-express-rollback.sql'

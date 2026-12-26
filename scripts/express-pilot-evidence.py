@@ -605,7 +605,7 @@ def rollback_pairing(executions):
     if (listing['job'] == parked['job']
             or max(listing['before'], parked['before']) >= min(listing['after'], parked['after'])
             or any(listing[key] != parked[key] for key in (
-                'generation', 'schema', 'lineage', 'global_fence', 'authorization'))
+                'generation', 'baseline_revision', 'schema', 'lineage', 'global_fence', 'authorization'))
             or (listing['in_batch'] and parked['in_batch'])):
         return 'INCONSISTENT_MAINTENANCE_EVIDENCE'
     return 'SAME_MAINTENANCE_EXECUTION'

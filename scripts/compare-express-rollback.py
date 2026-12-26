@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint', 'discovery_scope_fingerprint', 'authorization_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 11
+EVIDENCE_FORMAT = 12
 
 
 class CaptureFormatError(ValueError):
@@ -70,6 +70,9 @@ def inspect(row, *, after=False):
     target = row['maintenance_target_revision']
     if not re.fullmatch(r'[0-9a-f]{40}', target):
         raise ValueError('Missing maintenance target revision')
+    worker_revision = row['worker_revision']
+    if not re.fullmatch(r'[0-9a-f]{40}', worker_revision) or (after and worker_revision != target):
+        raise ValueError('Missing or inconsistent worker revision')
     revision = count(row['revision'])
     if not revision or revision != count(row['current_configuration_revision']):
         raise ValueError('Configuration revision does not match the batch')
@@ -184,6 +187,7 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
         fence = original['express_lane_fence']
         report['_maintenance_execution'] = dict(
             identifier=execution[0], before=start, after=end, job=job,
+            baseline_revision=first['worker_revision'],
             generation=original['generation'], schema=original['schema_revision'],
             lineage=original['schema_lineage_fingerprint'],
             authorization=original['authorization_fingerprint'],
