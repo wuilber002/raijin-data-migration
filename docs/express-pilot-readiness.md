@@ -961,6 +961,17 @@ of one physical measurement do not confirm it. Older reports without the
 window yield `MULTIPART_END_UNMEASURED`. A guard different from the current
 simulation contract yields `MULTIPART_GUARD_MISMATCH`.
 
+Two positive polls alone do not establish a continuous opportunity.
+The collector breaks the streak if publication or measurement time
+goes backwards, or if the previous estimate expires by the next
+publication. The whole-file streak also stops when its remaining
+margin runs out. The multipart streak uses the strict latest start
+time for **one** part plus checkpoint guard, not the whole batch.
+An interruption in capacity does not increment the polling-gap counter.
+These are sampled opportunities, not proof of continuous service between
+polls. Earlier reports do not contain the per-poll cutoffs needed to
+reconstruct this check; use a current observer for pilot evidence.
+
 A candidate that fit earlier but stopped fitting by the end of the
 collection does not establish capacity for the next step. A latest fit
 seen on only one physical measurement is also insufficient. Older

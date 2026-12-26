@@ -236,6 +236,41 @@ def test_multipart_ending_fit_requires_continuity_and_same_part_geometry():
     assert add(65, 64, 2)['polls'] == 1
 
 
+@pytest.mark.parametrize('gap,stable,whole,parts', [
+    ('overlap', 2, 2, 2),
+    ('expiry', 1, 1, 1),
+    ('checkpoint', 2, 2, 1),
+    ('file', 2, 1, 2),
+    ('regression', 1, 1, 1),
+])
+def test_two_positive_polls_cannot_bridge_a_lost_opportunity(gap, stable, whole, parts):
+    from test_express_multipart_shadow import NOW, FILE
+
+    def row(at, observed, measured):
+        return dict(at=at, point=observed, basis=measured, state='STABLE',
+                    valid_until=measured+shadow.slack.TTL,
+                    candidate_parts=1, configured_part_mib=64, candidate_file_result='WOULD_FIT',
+                    reference_file_result='WOULD_FIT', candidate_file_margin_seconds=12,
+                    part_issue_before=at+timedelta(seconds=8))
+
+    transition = NOW+timedelta(seconds=4)
+    first = row(NOW, NOW, NOW-timedelta(seconds=10))
+    second = row(NOW+timedelta(seconds=5), transition, transition)
+    if gap == 'expiry':
+        first['valid_until'] = transition
+    if gap == 'checkpoint':
+        first['part_issue_before'] = transition
+    if gap == 'file':
+        first['candidate_file_margin_seconds'] = 3
+    if gap == 'regression':
+        second['basis'] = first['basis']-timedelta(seconds=1)
+    data = shadow.summarize([first, second], explain=True, candidate_bytes=FILE)['diagnostics']
+    assert data['ending_stable_run_polls'] == stable
+    assert data['interrupted_poll_gaps'] == 0
+    assert data['candidate_file']['ending_fit']['distinct_measurements'] == whole
+    assert data['new_upload_simulation']['ending_window']['polls'] == parts
+
+
 def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
     start = rm.now()
     def observation(at, stamp, basis):
@@ -512,6 +547,10 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     simulated = shadow.sample(engine, explain=True, candidate_bytes=50_000_000_000)
     assert simulated['candidate_parts'] == 4
     assert simulated['configured_part_mib'] == 64
+    assert simulated['valid_until'] == now + shadow.slack.TTL
+    # One 64 MiB part costs one second at 810 Mbps, plus the checkpoint guard.
+    assert simulated['part_issue_before'] == simulated['valid_until'] - timedelta(
+        seconds=1 + shadow.DISPATCH_CHECKPOINT_GUARD_SECONDS)
     assert pair['reference_file']['size_bytes'] == 50_000_000_000
     with factory.begin() as db:
         original_limit = db.get(main.RuntimeSettings, 1).max_throughput_mbps
@@ -545,7 +584,8 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     target = (snapshots.c.scope_type == shadow.slack.SCOPE) & (snapshots.c.scope_id == 0)
     with engine.connect() as conn:
         budget = json.loads(conn.scalar(select(snapshots.c.payload_json).where(target)))
-    for invalid in (dict(conservative_mbps=0), dict(windows=[dict(slack_seconds=-60)])):
+    for invalid in (dict(conservative_mbps=0), dict(windows=[dict(slack_seconds=-60)]),
+                    dict(healthy_samples=True), dict(healthy_samples=1, sample_at=(now-timedelta(seconds=1)).isoformat())):
         with engine.begin() as conn:
             conn.execute(snapshots.update().where(target).values(payload_json=json.dumps(dict(budget, **invalid))))
         for explain in (False, True):

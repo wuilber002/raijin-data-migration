@@ -145,6 +145,10 @@ def sample(engine, *, explain=False, candidate_bytes=None):
         return dict(result, state='NO_ESTIMATE')
     if not matches_samples:
         return dict(result, state='NEW_INPUT')
+    if (not slack.valid_observation_lifetime(budget, published_at=stamp)
+            or type(budget.get('healthy_samples')) is not int or budget['healthy_samples'] not in (0, 1, 2)):
+        return dict(result, state='INVALID_POINT')
+    result['valid_until'] = expiry
     stable = budget['healthy_samples'] == 2
     if stable:
         # No candidate, lease, or live work is examined. This exercises only
@@ -167,6 +171,12 @@ def sample(engine, *, explain=False, candidate_bytes=None):
                     result['candidate_parts'] = candidate_parts(budget, result['at'], candidate_bytes, part_mib)
                     if result['candidate_parts'] is not None:
                         result['configured_part_mib'] = part_mib
+                    if result['candidate_parts']:
+                        # The run needs one part to remain possible, not the entire batch.
+                        width = raiju_multipart.effective_multipart_part_size(
+                            candidate_bytes, part_mib * raiju_multipart.MIB)
+                        result['part_issue_before'] = slack.checkpoint_deadline(
+                            budget, min(candidate_bytes, width), expiry, DISPATCH_CHECKPOINT_GUARD_SECONDS)
             if 'INSUFFICIENT_SLACK' in (reference, result.get('candidate_file_result')):
                 result['shortfall_window'] = critical_window(
                     budget, stamp, basis, expiry, result['at'], shortfall=True)
@@ -187,26 +197,45 @@ def candidate_parts(budget, at, size, part_mib):
     return comparison.part_count
 
 
+def _continuous(previous, current, interval, *, file_key=None, multipart=False):
+    """Require the old opportunity to cover the next publication, not just nearby polls."""
+    if not 0 < (current['at'] - previous['at']).total_seconds() <= 2 * interval:
+        return False
+    for key in ('point', 'basis'):
+        if previous.get(key) is not None and current.get(key) is not None and current[key] < previous[key]:
+            return False
+    transition = current.get('point') or current['at']
+    if previous.get('valid_until') is not None and transition >= previous['valid_until']:
+        return False
+    if multipart and previous.get('part_issue_before') is not None and transition >= previous['part_issue_before']:
+        return False
+    if file_key:
+        margin = previous.get(f'{file_key}_margin_seconds')
+        if margin is not None and (transition - previous['at']).total_seconds() >= margin:
+            return False
+    return True
+
+
 def ending_multipart_window(rows, interval):
     """Count consecutive polls fitting at least one part at the final setting."""
     last = rows[-1]
     parts = last.get('candidate_parts') if last['state'] == 'STABLE' else None
     mib = last.get('configured_part_mib') if parts is not None else None
-    start = last['at']
+    earliest = last
     measurements = set()
     polls = 0
     if parts and mib:
         for row in reversed(rows):
             if (row['state'] != 'STABLE' or not row.get('candidate_parts')
                     or row.get('configured_part_mib') != mib
-                    or (polls and not 0 < (start - row['at']).total_seconds() <= 2 * interval)):
+                    or (polls and not _continuous(row, earliest, interval, multipart=True))):
                 break
             polls += 1
-            start = row['at']
+            earliest = row
             if row.get('basis') is not None:
                 measurements.add(row['basis'])
     return dict(parts=parts, configured_part_mib=mib, polls=polls,
-                seconds=(last['at'] - start).total_seconds(), distinct_measurements=len(measurements))
+                seconds=(last['at'] - earliest['at']).total_seconds(), distinct_measurements=len(measurements))
 
 
 def file_fit(rows, key, size_bytes, interval):
@@ -214,10 +243,10 @@ def file_fit(rows, key, size_bytes, interval):
     inputs, longest, distinct = set(), 0, 0
     for row in rows:
         at = row['at']
-        if previous is not None and not 0 < (at - previous).total_seconds() <= 2 * interval:
+        if previous is not None and not _continuous(previous, row, interval, file_key=key):
             start = None
             inputs.clear()
-        previous = at
+        previous = row
         if row['state'] != 'STABLE' or row.get(f'{key}_result') != 'WOULD_FIT':
             start = None
             inputs.clear()
@@ -280,19 +309,19 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
         stable_start = None
         longest_stable_run = 0
         stable_run_polls = 0
-        previous_at = None
+        previous = None
         missed_intervals = 0
         max_poll_gap = 0
         for row in rows:
-            gap = (row['at'] - previous_at).total_seconds() if previous_at is not None else None
-            previous_at = row['at']
+            gap = (row['at'] - previous['at']).total_seconds() if previous is not None else None
             interrupted = gap is not None and not 0 < gap <= 2 * interval
             if gap is not None:
                 max_poll_gap = max(max_poll_gap, gap)
                 missed_intervals += int(interrupted)
-            if interrupted or row['state'] != 'STABLE':
+            if row['state'] != 'STABLE' or (previous and not _continuous(previous, row, interval)):
                 stable_start = None
                 stable_run_polls = 0
+            previous = row
             if row['state'] != 'STABLE':
                 continue
             stable_start = row['at'] if stable_start is None else stable_start

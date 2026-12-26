@@ -10,6 +10,22 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Distinct sampled opportunities
+
+- EXPRESS-02A.1b (isolated): four false continuities reproduced across
+  positive observer polls. Break the run on a backwards measurement
+  or publication, or if the prior budget cannot reach the next
+  publication. Check the remaining file margin and the first part's
+  strict checkpoint cutoff independently. Preserve individual poll
+  totals. Use the dispatch deadline calculation with no extra SQL.
+- Observer, multipart and offline review regression: 246 passed,
+  six PostgreSQL variants deselected. Eight focused checks passed
+  separately (overlapping selection), including the persisted observer,
+  reservation parity and a 121-poll simulation with a checkpoint gap.
+  The final opportunity showed one measurement rather than 121; the
+  review flagged missing confirmation. No production evidence or
+  authorization. Earlier summaries cannot establish this continuity.
+
 ### 2026-12-26 — Recovery after invalid observations
 
 - EXPRESS-01.3j (isolated): reproduced six invalid histories counting

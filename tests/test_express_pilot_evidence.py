@@ -334,6 +334,7 @@ def test_new_upload_simulation_cannot_clear_whole_file_gaps(tmp_path, count, par
 
 @pytest.mark.parametrize('case,expected', [
     ('confirmed', None), ('single', 'MULTIPART_END_NOT_CONFIRMED_ACROSS_MEASUREMENTS'),
+    ('checkpoint_gap', 'MULTIPART_END_NOT_CONFIRMED_ACROSS_MEASUREMENTS'),
     ('late', 'MULTIPART_NO_PART_FITS_AT_END'), ('unknown', 'MULTIPART_END_UNMEASURED'),
     ('recovering', 'MULTIPART_END_UNMEASURED'), ('guard', 'MULTIPART_GUARD_MISMATCH'),
     ('invalid_tail', 'invalid'), ('short_stable_run', 'invalid'), ('impossible_fit', 'invalid'),
@@ -360,11 +361,17 @@ def test_review_multipart_ending_evidence(tmp_path, case, expected):
         rows.append(dict(at=at, point=at, basis=basis, latest=basis, state=state,
                          candidate_file_result='WOULD_FIT', reference_file_result='WOULD_FIT',
                          candidate_parts=parts, configured_part_mib=mib))
+    if case == 'checkpoint_gap':
+        # Positive at both polls but the first-part cutoff fell between them.
+        rows[-2]['part_issue_before'] = rows[-1]['point'] - timedelta(seconds=1)
     data = shadow.summarize(rows, explain=True, candidate_bytes=FILE)
     data.update(build_revision='a'*40, boot_id=BOOT_ID)
     diagnostics = data['diagnostics']
     simulation = diagnostics['new_upload_simulation']
     ending = simulation['ending_window']
+    if case == 'checkpoint_gap':
+        assert ending['polls'] == ending['distinct_measurements'] == 1
+        assert diagnostics['candidate_file']['ending_fit']['distinct_measurements'] == 121
     if case == 'guard':
         simulation['checkpoint_guard_seconds'] += 1
     elif case == 'impossible_parts':
