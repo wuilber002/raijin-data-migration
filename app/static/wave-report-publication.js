@@ -40,12 +40,15 @@
       title.textContent=point.kind==='SAVED'?t('Relatório histórico preservado','Preserved historical report'):
         t('Relatório persistido da wave','Persisted wave report');
       const details=`${t('Consolidado em','Consolidated at')}: ${new Date(point.sampled_at).toLocaleString(window.raijinLocale?.()||'pt-BR')} · `+
-        `${t('Versão de origem','Source version')}: ${point.source_version}. `+
-        (point.kind==='SAVED'?t('Evidência preservada; não representa o processamento atual.','Preserved evidence; not current processing.'):
-          t('Dados do mesmo ponto; abrir a tela não os recalcula.','Data from one point; opening the screen does not recalculate it.'));
+        `${t('Versão de origem','Source version')}: ${point.source_version}.`;
+      const context=point.kind==='SAVED'?t('Evidência preservada; não representa o processamento atual.','Preserved evidence; not current processing.'):
+        t('Dados do mesmo ponto; abrir a tela não os recalcula.','Data from one point; opening the screen does not recalculate it.');
       title.hidden=!stale && point.kind==='CURRENT';
-      if(title.hidden)RaijinFreshness.present(date,true,title.textContent+' · '+details);
-      else date.textContent=' '+details;
+      if(stale) date.textContent=' '+details+' '+context;
+      else {
+        RaijinFreshness.present(date,true,title.textContent+' · '+details+(title.hidden?' '+context:''));
+        if(!title.hidden) title.append(' — '+context);
+      }
       date.dataset.sampledAt=point.sampled_at;
       if(stale)stale.textContent=t('Desatualizado — exibindo a última publicação válida.','Stale — showing the last valid publication.');
       refresh.textContent=t('Atualizar relatório','Refresh report');

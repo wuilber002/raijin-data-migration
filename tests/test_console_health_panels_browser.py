@@ -380,6 +380,28 @@ def test_domain_cards_do_not_wait_for_slow_host(health):
     assert health.locator("#services .worker-primary-value").last.inner_text() == "5"
 
 
+def test_host_stamp_keeps_only_stale_warning_and_backup_date_visible(health):
+    health.evaluate("""() => {
+      document.querySelector('#view-queue').id='view-dashboard';
+      host.last_postgres_backup={storage:'OCI',modified_at:'2026-12-01T10:00:00Z',size_bytes:100};
+      return RaijinHealthPanels.refreshHost();
+    }""")
+    services = health.locator('#services')
+    stamp = services.locator('h3 [data-freshness]')
+    expected = health.evaluate("new Date(host.generated_at).toLocaleString('pt-BR')")
+    backup = health.evaluate("new Date(host.last_postgres_backup.modified_at).toLocaleString('pt-BR')")
+    assert stamp.get_attribute('data-popup-text') == f'Estado do host gerado em {expected}'
+    assert expected not in services.inner_text() and backup in services.inner_text()
+    health.evaluate("""() => {window.raijinLocale=()=> 'en-US';
+      document.dispatchEvent(new Event('raijin:language-changed'))}""")
+    assert 'Host status generated at' in stamp.get_attribute('aria-label')
+    health.evaluate("host.stale=true;RaijinHealthPanels.refreshHost()")
+    assert 'Host status is stale' in stamp.inner_text()
+    assert stamp.get_attribute('data-popup-text') is None
+    health.evaluate("host.stale=false;RaijinHealthPanels.refreshHost()")
+    assert stamp.inner_text() == 'i'
+
+
 def test_service_cards_share_size_and_show_host_health_not_occupancy(health):
     from test_copy_retry_browser import production_styles
     health.add_style_tag(content=production_styles(Path('app/static/index.html').read_text()))

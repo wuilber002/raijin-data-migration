@@ -56,7 +56,8 @@
       t('As páginas mantêm o mesmo ponto do relatório; o download entrega a evidência JSON completa de cada grupo.',
         'Pages keep the same report point; downloads contain the complete JSON evidence for each group.');
     const stamp = document.createElement('span');
-    RaijinFreshness.present(stamp, true, t('Consolidado em','Consolidated at') + ': ' + info.sampled_at);
+    RaijinFreshness.update(stamp, {availability: 'AVAILABLE', computed_at: info.sampled_at,
+      version: info.source_version}, 'transfer-failures');
     heading.append(stamp);
     root.append(note);
     const controls = document.createElement('div'); controls.className = 'row'; controls.style.flexWrap = 'wrap'; root.append(controls);

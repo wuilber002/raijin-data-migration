@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in local Chromium')
 
 
@@ -27,6 +29,7 @@ def page():
               restore_attempts:{limit:2,next:null,text_previews:{}}}};
           window.api=async (path,options)=>{calls.push({path,signal:options.signal});return {items:[{id:3,kind:'OLD',state:'FAILED',attempts:1,error:null}],next:null}};
         }''')
+        install_freshness(current)
         current.add_script_tag(content=Path('app/static/wave-report-history-pages.js').read_text())
         current.evaluate('RaijinWaveReportHistoryPages.attach(data)')
         current.locator('.wave-report-history-pages > summary').click()
@@ -57,7 +60,11 @@ def test_historical_diagnostic_is_explicit_dated_readonly_safe_and_reason_pages_
     page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
     section = page.locator('.wave-report-historical-diagnosis')
     section.wait_for()
-    assert 'Tentativa #15' in section.inner_text() and '2026-12-03T12:00:00Z' in section.inner_text()
+    assert 'Tentativa #15' in section.inner_text() and '2026' not in section.inner_text()
+    expected = page.evaluate("new Date(diagnostic.publication.computed_at).toLocaleString('pt-BR')")
+    stamp = section.locator('[data-freshness]')
+    assert stamp.inner_text() == 'i'
+    assert stamp.get_attribute('data-popup-text') == f'Diagnóstico do restore: Consolidado em {expected}'
     assert 'Somente consulta' in section.inner_text() and 'Historical summary' in section.inner_text()
     assert page.locator('#unsafe-diagnostic').count() == 0
     assert '<img' in section.locator('tbody').inner_text()
@@ -75,7 +82,13 @@ def test_stale_historical_diagnosis_keeps_date_but_never_pages_an_old_cursor(pag
     page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
     section = page.locator('.wave-report-historical-diagnosis')
     section.wait_for()
-    assert 'Desatualizado' in section.inner_text() and '2026-12-03T12:00:00Z' in section.inner_text()
+    warning = section.locator('.warning[data-freshness]')
+    expected = page.evaluate("new Date(diagnostic.publication.computed_at).toLocaleString('pt-BR')")
+    assert 'Dados desatualizados' in warning.inner_text() and expected in warning.inner_text()
+    assert 'Motivos adicionais aguardam consolidação' in section.inner_text()
+    page.evaluate("""() => {window.raijinLocale=()=> 'en-US';
+        document.dispatchEvent(new Event('raijin:language-changed'))}""")
+    assert 'Restore diagnosis: Outdated data' in warning.inner_text()
     assert section.get_by_role('button', name='Próxima página de motivos').count() == 0
     assert page.evaluate('calls.length') == 1
 

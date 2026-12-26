@@ -134,7 +134,11 @@
       const backup = data.last_postgres_backup;
       const backupText = backup ? `${backup.storage === 'OCI' ? text('Último backup lógico verificado no OCI durante sua execução', 'Latest logical backup verified in OCI at execution time') : text('Último backup lógico local legado', 'Latest legacy local logical backup')}: <code>${new Date(backup.modified_at).toLocaleString(raijinLocale())}</code> (${bytes(backup.size_bytes)}).`
         : data.postgres_remote_backup_available === false ? text('Estado do backup remoto indisponível.', 'Remote backup status unavailable.') : Object.hasOwn(data, 'last_postgres_backup') ? text('Nenhum backup lógico encontrado ainda.', 'No logical backup found yet.') : text('Estado do backup indisponível.', 'Backup status unavailable.');
-      node.innerHTML = `<h3>${text('Serviços da VM e workers', 'VM services and workers')}</h3><div class="service-grid service-grid-compact">${cards}</div><p class="${data.stale ? 'warning' : 'hint'}">${backupText} ${text('Estado gerado em', 'Status generated at')} ${data.generated_at ? new Date(data.generated_at).toLocaleString(raijinLocale()) : '—'}.${data.stale ? ' '+text('Estado do host desatualizado.', 'Host status is stale.') : ''}</p>`;
+      node.innerHTML = `<h3>${text('Serviços da VM e workers', 'VM services and workers')}</h3><div class="service-grid service-grid-compact">${cards}</div><p class="hint">${backupText}</p>`;
+      const stamp = document.createElement('span');
+      const date = new Date(data.generated_at).toLocaleString(locale());
+      RaijinFreshness.present(stamp, !data.stale, window.t(data.stale ? 'freshness.hostStale' : 'freshness.host', {date}));
+      node.querySelector('h3').append(stamp);
       window.raijinCompactServiceLabels?.();
     });
     backups();
@@ -214,6 +218,7 @@
   setInterval(() => { if (!document.hidden && visible()) hostReader.load({background: true}); }, 30000);
   document.addEventListener('raijin:language-changed', () => {
     if (queueVisible()) activity();
+    if (document.querySelector('#view-dashboard.active')) services();
   });
   window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived,
     refreshDaily: options => Promise.allSettled([taskFeed.load(options), eventFeed.load(options)]),

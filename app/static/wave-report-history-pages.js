@@ -233,8 +233,11 @@
         section.style.overflowWrap = 'anywhere'; section.style.minWidth = '0';
         const title = document.createElement('h4'); title.textContent = `${t('Tentativa', 'Attempt')} #${attempt}`;
         const provenance = document.createElement('p'); provenance.className = 'hint';
-        provenance.textContent = `${result.freshness.state === 'STALE' ? t('Desatualizado', 'Stale') : t('Persistido', 'Persisted')} · ${result.publication.computed_at}. `+
-          t('Somente consulta; não reenvia restore nem altera a operação.', 'Read only; does not resubmit restore or change operations.');
+        const stamp = document.createElement('span');
+        RaijinFreshness.update(stamp, {availability: result.freshness.state === 'READY' ? 'AVAILABLE' : 'STALE',
+          computed_at: result.publication.computed_at, version: result.publication.version}, 'restore-diagnosis');
+        title.append(stamp);
+        provenance.textContent = t('Somente consulta; não reenvia restore nem altera a operação.', 'Read only; does not resubmit restore or change operations.');
         if (result.freshness.state === 'STALE') provenance.textContent += ' '+t(
           'Motivos adicionais aguardam consolidação; consulte o diagnóstico novamente depois.',
           'Additional reasons await consolidation; read this diagnosis again later.');

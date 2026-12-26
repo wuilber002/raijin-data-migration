@@ -46,6 +46,19 @@ def test_current_notice_has_persisted_point_and_no_query_or_duplicate(page):
     assert note.evaluate('node=>getComputedStyle(node).position') == 'static'
 
 
+def test_saved_report_keeps_historical_context_but_moves_timestamp_to_help(page):
+    page.evaluate("data.report_publication.kind='SAVED';RaijinWaveReportPublication.attach(data)")
+    note = page.locator('.wave-report-publication-note')
+    assert 'não representa o processamento atual' in note.inner_text()
+    assert 'Consolidado em' not in note.inner_text()
+    assert 'Versão de origem: 44' in note.locator('.help').get_attribute('data-popup-text')
+    page.evaluate("""() => {window.raijinLocale=()=> 'en-US';
+        document.dispatchEvent(new Event('raijin:language-changed'))}""")
+    assert 'not current processing' in note.inner_text() and '2026' not in note.inner_text()
+    assert 'Consolidated at' in note.locator('.help').get_attribute('aria-label')
+    assert page.evaluate('calls.length') == 0
+
+
 def test_stale_historical_notice_is_explicit_and_reason_is_not_html(page):
     page.evaluate('''() => {data.report_publication.kind='SAVED';data.read_model={availability:'STALE',
       reason_codes:['<img id="unsafe-provenance" src=x>']};RaijinWaveReportPublication.attach(data)}''')

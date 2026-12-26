@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from console_freshness_browser import install_freshness
 from test_console_report_history_pages_browser import apply_theme
 
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in local Chromium')
@@ -38,6 +39,7 @@ def page():
                 value:{id:offset+index+1,error:'frozen-'+(offset+index+1)}})),details:{collections:[],texts:[]},
               next:seen<total?'tasks-'+seen:null,publication};};
         }''')
+        install_freshness(current)
         current.add_script_tag(content=Path('app/static/wave-report-archive-pages.js').read_text())
         current.evaluate('RaijinWaveReportArchivePages.attach(data)')
         current.locator('.wave-report-archive-pages > summary').click()
@@ -48,6 +50,22 @@ def page():
 def choose_tasks(page):page.get_by_role('button',name='Coleção: ["tasks"]',exact=True).click()
 def status(page):return page.locator('.wave-report-archive-pages [role="status"]')
 def value(page):return page.locator('.wave-report-archive-value')
+
+
+def test_archive_stamp_is_localized_without_fetching_or_hiding_preview_warning(page):
+    panel = page.locator('.wave-report-archive-pages')
+    stamp = panel.locator('summary [data-freshness]')
+    assert 'Consolidado em' not in panel.inner_text()
+    assert 'As prévias não são o relatório completo' in panel.inner_text()
+    assert stamp.inner_text() == 'i'
+    assert 'Evidência histórica: Consolidado em' in stamp.get_attribute('data-popup-text')
+    assert stamp.get_attribute('tabindex') == '0'
+    assert page.locator('a[download]').get_attribute('title') is None
+    page.evaluate("""() => {window.raijinLocale=()=> 'en-US';
+        document.dispatchEvent(new Event('raijin:language-changed'))}""")
+    expected = page.evaluate("new Date(publication.computed_at).toLocaleString('en-US')")
+    assert stamp.get_attribute('aria-label') == f'Saved evidence: Consolidated at {expected} · Version 12'
+    assert page.evaluate('calls.length') == 0
 
 
 def test_opening_and_selecting_preview_fetch_nothing_then_explicit_pages_keep_totals(page):

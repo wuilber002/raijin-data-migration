@@ -44,14 +44,18 @@
     const heading = document.createElement('summary');
     heading.textContent = t('Evidência histórica: coleções e textos completos', 'Saved evidence: collections and full text'); root.append(heading);
     const note = document.createElement('p'); note.className = 'hint';
-    note.textContent = `${t('Evidência histórica consolidada em', 'Saved evidence consolidated at')} ${info.computed_at}. ` + t(
+    const stamp = document.createElement('span');
+    RaijinFreshness.update(stamp, {availability: 'AVAILABLE', computed_at: info.computed_at,
+      version: info.source_version}, 'saved-evidence');
+    heading.append(stamp);
+    note.textContent = t(
       'As prévias não são o relatório completo. Consulte cada continuação explicitamente; a navegação não altera totais nem consulta tarefas atuais.',
       'Previews are not the complete report. Read each continuation explicitly; navigation does not change totals or read current tasks.');
     root.append(note);
     const download = content.querySelector(`a[download="wave-${wave}-report.json"]`);
     if (download) {
       download.textContent = t('Baixar prévia JSON (não é o relatório completo)', 'Download JSON preview (not the complete report)');
-      download.title = note.textContent;
+      download.dataset.popupText = note.textContent;
     }
     if (info.files !== undefined) {
       const files = document.createElement('section'); files.className = 'wave-report-archive-files'; root.append(files);
