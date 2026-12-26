@@ -1348,11 +1348,14 @@ To repeat the integrated reversal rehearsal locally, use a disposable
 PostgreSQL database named `maintenance_test` on loopback and set
 `RAIJIN_TEST_POSTGRES_URL` to its SQLAlchemy psycopg URL. Run
 `python3 -m pytest tests/test_express_rollback_sql.py -k 'two_batch and postgres' -rs`
-and require all four cases to pass, not skip. This test uses a separate schema, mock
+and require all five cases to pass, not skip. This test uses a separate schema, mock
 providers, a synthetic schema receipt and new Python processes for the
 two maintenance phases and release. It verifies the CSV comparison and
-ordinary delivery with Express disabled after a clean stop or a lost
-creation, part or commit response. A lost creation response must leave
+ordinary delivery with Express disabled after a clean stop, an operator
+pause or a lost creation, part or commit response. In the operator pause
+case, releasing maintenance must not release the paused wave or change
+its saved parts, even when the original approval is presented again.
+A lost creation response must leave
 the original marker and `EXPRESS_CREATE_UNCONFIRMED`, but no upload ID,
 lane reservation or parts. Require `--require-unconfirmed-create` for
 this pair. The general pilot review must still report insufficient
@@ -1436,10 +1439,16 @@ pass, `rollback_capture_pairing` distinguishes coverage in the same
 maintenance execution from coverage in two separate rehearsals, without
 exposing the execution IDs. Separate rehearsals can show preservation in
 each scenario, not that both scenarios survived one update together.
+The checklist reports `SEPARATE_MAINTENANCE_EXECUTIONS` in this case.
+If both baselines already name the target worker build, the checklist
+reports `UNCHANGED_WORKER_REVISION`: the data may be `PRESERVED`, but a
+restart alone does not prove a transition to the disabled artifact.
 For a single execution, use distinct jobs for discovery and parked
 multipart. Capture both baselines before either post-update snapshot.
-If the baseline worker revision, generation, schema history, authorization
-or global reservation differs, or both
+For jobs sharing a configuration, require the same configuration revision,
+scope and owner holds; discovery cursors and job-specific summaries can differ.
+If these shared fields, the baseline worker revision, generation, schema
+history, authorization or global reservation differ, or both
 jobs claim the reservation, the checklist flags
 `INCONSISTENT_MAINTENANCE_EVIDENCE`. Check the original files and repeat
 the isolated rehearsal if needed; do not combine incompatible captures.

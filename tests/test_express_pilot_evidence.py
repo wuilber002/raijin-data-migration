@@ -699,7 +699,8 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
           maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t')
     report = review((before, after), (multipart_before, multipart_after))
     assert report['rollback_capture_pairing'] == 'SEPARATE_MAINTENANCE_EXECUTIONS'
-    assert 'rollback_database_evidence' not in report['operational_checklist']
+    assert report['operational_checklist']['rollback_database_evidence'] == {
+        'pairing': 'SEPARATE_MAINTENANCE_EXECUTIONS'}
     assert 'OPERATIONAL_ROLLBACK_REHEARSAL' in report['operational_checklist']['required_manual_checks']
     row['maintenance_execution_id'] = 'c'*32
     write(before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT', expected_update_succeeded='')
@@ -709,8 +710,22 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     assert report['rollback_capture_pairing'] == 'SAME_MAINTENANCE_EXECUTION'
     assert not report['pilot_authorized']
     assert 'rollback_database_evidence' not in report['operational_checklist']
+    # A same-build restart can preserve every byte without exercising a rollback.
+    for path, job in ((before, 1), (multipart_before, 2)):
+        write(path, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT',
+              expected_update_succeeded='', job_id=job, requested_job_id=job, worker_revision='a'*40)
+    report = review((before, after), (multipart_before, multipart_after))
+    assert report['rollback_capture_pairing'] == 'UNCHANGED_WORKER_REVISION'
+    assert report['operational_checklist']['rollback_database_evidence'] == {
+        'pairing': 'UNCHANGED_WORKER_REVISION'}
+    assert all(item['state'] == 'PRESERVED' for item in report['rollback_database_evidence'].values())
+    assert not report['pilot_authorized']
+    write(multipart_before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT',
+          expected_update_succeeded='', job_id=2, requested_job_id=2)
     for changes, offset in (
         (dict(worker_revision='d'*40), 0),
+        (dict(revision=2, current_configuration_revision=2), 0),
+        (dict(configuration_scope_fingerprint='b'*64), 0),
         (dict(generation=3), 0),
         (dict(schema_revision=172), 0),
         (dict(authorization_fingerprint='b'*64), 0),
@@ -731,9 +746,20 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
               maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t', **changes)
         report = review((before, after), (multipart_before, multipart_after))
         assert report['rollback_capture_pairing'] == 'INCONSISTENT_MAINTENANCE_EVIDENCE'
+        assert 'b'*64 not in json.dumps(report)
         assert report['operational_checklist']['rollback_database_evidence'] == {
             'pairing': 'INCONSISTENT_MAINTENANCE_EVIDENCE'}
         assert not report['pilot_authorized']
+
+    # Job-specific scope and independent configurations need not match.
+    for path, phase, offset in ((before, 'QUIESCENT', 0), (after, 'PAUSED_AFTER_UPDATE', 1)):
+        write(path, captured_at=(STAMP+timedelta(seconds=offset)).isoformat(),
+              maintenance_state=phase, expected_update_succeeded='t' if offset else '',
+              configuration_id=5, revision=2, current_configuration_revision=2,
+              configuration_scope_fingerprint='b'*64, discovery_scope_fingerprint='c'*64)
+    report = review((before, after), (multipart_before, multipart_after))
+    assert report['rollback_capture_pairing'] == 'SAME_MAINTENANCE_EXECUTION'
+    assert 'b'*64 not in json.dumps(report)
 
     def capture_with_reservation(left, right, job, owns):
         fence = json.dumps(dict(reserved=True, in_batch=owns, commit_intent=False,

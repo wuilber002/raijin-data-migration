@@ -195,12 +195,14 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
         fence = original['express_lane_fence']
         report['_maintenance_execution'] = dict(
             identifier=execution[0], before=start, after=end, job=job,
-            baseline_revision=first['worker_revision'],
+            baseline_revision=first['worker_revision'], target_revision=execution[1],
             generation=original['generation'], schema=original['schema_revision'],
             lineage=original['schema_lineage_fingerprint'],
             authorization=original['authorization_fingerprint'],
             global_drain=original['global_drain_fingerprint'],
-            configuration=original['configuration_id'], owner_holds=original['owner_holds_fingerprint'],
+            configuration=original['configuration_id'], configuration_revision=original['revision'],
+            configuration_scope=original['configuration_scope_fingerprint'],
+            owner_holds=original['owner_holds_fingerprint'],
             global_fence={key: value for key, value in fence.items() if key != 'in_batch'},
             in_batch=fence['in_batch'])
     if require_checkpoint:

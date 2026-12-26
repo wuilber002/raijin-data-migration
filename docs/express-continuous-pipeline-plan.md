@@ -10,6 +10,20 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Separate data retention from rollback evidence
+
+- EXPRESS-06.26 (isolated): reproduced two false positives in format-15
+  review. A same-revision restart and incompatible revisions of a shared
+  configuration were reported as a single successful pairing. Compare
+  configuration revision, route fingerprint and owner holds only for
+  shared configurations. Report same-build and separate-execution gaps
+  without invalidating the individual preservation checks or exposing
+  private fingerprints. No new capture format or schema is needed.
+- 181 offline review tests and 16 comparator tests passed. A local
+  rehearsal cannot establish that the disabled artifact was installed
+  on the host. Operational reversal, UI-ASYNC, scope and pilot approval
+  remain required. No live activation or cloud operations.
+
 ### 2026-12-26 — Verify capacity at each restore deadline
 
 - EXPRESS-01.3l (isolated): SQLite and PostgreSQL 16 reproduced a Raiju

@@ -627,12 +627,16 @@ def rollback_pairing(executions):
     if (listing['job'] == parked['job']
             or max(listing['before'], parked['before']) >= min(listing['after'], parked['after'])
             or any(listing[key] != parked[key] for key in (
-                'generation', 'baseline_revision', 'schema', 'lineage', 'global_fence', 'authorization',
-                'global_drain'))
+                'generation', 'baseline_revision', 'target_revision', 'schema', 'lineage',
+                'global_fence', 'authorization', 'global_drain'))
             or (listing['configuration'] == parked['configuration']
-                and listing['owner_holds'] != parked['owner_holds'])
+                and any(listing[key] != parked[key] for key in (
+                    'configuration_revision', 'configuration_scope', 'owner_holds')))
             or (listing['in_batch'] and parked['in_batch'])):
         return 'INCONSISTENT_MAINTENANCE_EVIDENCE'
+    # Preservation across a restart does not demonstrate an artifact change.
+    if listing['baseline_revision'] == listing['target_revision']:
+        return 'UNCHANGED_WORKER_REVISION'
     return 'SAME_MAINTENANCE_EXECUTION'
 
 
@@ -765,7 +769,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
     binding['rollback_capture_pairing'] = pairing
     rollback_gaps = {name: result['state'] for name, result in rollback.items()
                      if result['state'] != 'PRESERVED'}
-    if pairing == 'INCONSISTENT_MAINTENANCE_EVIDENCE':
+    if pairing not in ('SAME_MAINTENANCE_EXECUTION', 'COVERAGE_INCOMPLETE'):
         rollback_gaps['pairing'] = pairing
     if rollback_gaps:
         checklist['rollback_database_evidence'] = rollback_gaps
