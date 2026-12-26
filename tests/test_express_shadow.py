@@ -304,6 +304,29 @@ def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
     assert 'diagnostics' not in report
 
 
+def test_expired_budget_requires_a_prior_read_of_newer_input_for_the_same_publication():
+    start = rm.now()
+
+    def poll(second, *, generation=1, newer=True, point=0, latest=20):
+        at = start + timedelta(seconds=second)
+        return dict(at=at, state='EXPIRED' if second >= 30 else 'AT_RISK',
+                    reason='AT_RISK', input_newer_than_point=newer,
+                    latest=start + timedelta(seconds=latest), _budget_key=(generation, point))
+
+    def count(*rows):
+        report = shadow.summarize(rows, explain=True)['diagnostics']
+        return report['expired_with_newer_input_seen_before_expiry']
+
+    assert count(poll(30), poll(35)) == 0
+    assert count(poll(25), poll(30), poll(35)) == 2
+    assert count(poll(25, newer=False), poll(30)) == 0
+    assert count(poll(25), poll(30, newer=False)) == 0
+    assert count(poll(25), poll(30, point=1)) == 0
+    assert count(poll(25), poll(30, generation=2)) == 0
+    assert count(poll(25), poll(30, latest=28)) == 0
+    assert count(poll(15), poll(30)) == 0  # Future-dated input.
+
+
 def test_first_seen_splits_delay_only_for_chronologically_valid_first_reads():
     start = rm.now()
 
@@ -695,11 +718,20 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     assert 'critical_window' not in expired
     report = shadow.summarize([at_risk, revised, newer, expired], explain=True)['diagnostics']
     assert report['expired_with_newer_input'] == report['at_risk_with_newer_input'] == 1
+    assert report['expired_with_newer_input_seen_before_expiry'] == 1
     assert report['changed_inputs_without_newer_timestamp'] == {'AT_RISK': 1}
     assert report['max_expired_by_seconds'] == 1
     assert report['expired_reasons'] == {'AT_RISK': 1}
     assert report['worst_at_risk_window']['slack_seconds'] == -70
     assert 'private_debug' not in json.dumps(report)
+    assert '_budget_key' not in json.dumps(report)
+    with factory.begin() as db:
+        latest = db.scalar(select(lane).order_by(lane.observed_at.desc()).limit(1))
+        latest.aggregate_mbps = 800
+    changed = shadow.sample(engine, explain=True)
+    fresh = shadow.summarize([newer, changed], explain=True)['diagnostics']
+    assert fresh['expired_with_newer_input'] == 1
+    assert fresh['expired_with_newer_input_seen_before_expiry'] == 0
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])

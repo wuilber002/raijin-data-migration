@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Distinguish observed input visibility from measurement time
+
+- EXPRESS-01.3b (observation only): replaying lane cadence for the Dec 25
+  21:06–21:16 UTC interval with matching build and boot found 28 physical
+  measurements. Longest gap including edges: 23.082 s, below the 30 s TTL.
+  Three polls still saw expired budgets and newer inputs. The historical
+  summary cannot show whether those inputs were visible before expiry.
+- Shadow diagnostics now correlate earlier reads of the same publication
+  and measurement. Report only the count, with a consistency check in
+  offline review. No new queries, pilot activation or scheduling changes.
+  Use the next first-file collection, not a repeat generic sample. Keep
+  UI-ASYNC, scope, rehearsal, capacity and pilot approval gates open.
+- Validation: 285 shadow, evidence and restore-slack tests passed locally;
+  seven PostgreSQL variants skipped. After tightening measurement identity,
+  targeted reruns covered same-timestamp rate changes, publication changes,
+  the read-only observation path and invalid visibility counts.
+
 ### 2026-12-26 — Keep Express source changes out of restore recovery
 
 - EXPRESS-04.14y (isolated): reproduced the legacy reapproval transition

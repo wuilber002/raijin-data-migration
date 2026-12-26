@@ -1136,6 +1136,15 @@ collection does not establish capacity for the next step. A latest fit
 seen on only one physical measurement is also insufficient. Older
 captures without this field remain readable but cannot verify ending fit.
 
+Check `observer.freshness.expired_with_newer_input_seen_before_expiry`
+in the offline review. It counts expired polls for which the same newer
+measurement (ID, timestamp and rate) was already visible in an earlier
+unexpired read of that same publication. Compare with
+`expired_with_newer_input`: the remainder lacks that evidence, not
+necessarily the measurement itself. Missing in older reports means unknown.
+These are polls, not distinct incidents or expired restores. They do not
+establish why publication lagged. Do not increase the TTL to cover them.
+
 Check `lane_cadence_gaps` separately from the observer and UI assessments.
 The review only pairs lane cadence with a shadow window if the bundle and
 observer report the same build and VM boot. Overlapping timestamps alone

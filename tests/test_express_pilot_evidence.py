@@ -924,6 +924,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'invalid_fit_duration', 'delayed_bundle',
                                      'late_verification', 'global_slice', *NO_TIMING,
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
+                                     'invalid_early_visibility',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
@@ -971,10 +972,11 @@ def test_review_is_never_authorization(tmp_path, scenario):
         summary['first_seen_p95_s'] = -1
     if scenario == 'idle':
         summary.update(latest_inputs_seen=0, observed_inputs=0, first_seen_p95_s=None)
-    if scenario in ('expired', 'invalid_freshness'):
+    if scenario in ('expired', 'invalid_freshness', 'invalid_early_visibility'):
         summary['states'] = {'STABLE': 120, 'EXPIRED': 1}
         summary['diagnostics'].update(max_expired_by_seconds=4.5,
                                       expired_reasons={'AT_RISK': 1},
+                                      expired_with_newer_input_seen_before_expiry=2 if scenario == 'invalid_early_visibility' else 1,
                                       expired_with_newer_input=2 if scenario == 'invalid_freshness' else 1)
     if scenario in ('no_estimate', 'invalid_reason_count', 'invalid_reason_name'):
         summary['states'] = {'STABLE': 110, 'NO_ESTIMATE': 11}
@@ -1068,6 +1070,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     elif scenario == 'expired':
         assert report['observer']['gaps'] == ['EXPIRED_BUDGET_OBSERVED']
         assert report['observer']['freshness']['expired_with_newer_input'] == 1
+        assert report['observer']['freshness']['expired_with_newer_input_seen_before_expiry'] == 1
         assert report['observer']['freshness']['max_expired_by_seconds'] == 4.5
     elif scenario == 'reference_held':
         assert report['observer']['gaps'] == ['REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK']

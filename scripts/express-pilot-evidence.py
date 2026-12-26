@@ -493,6 +493,12 @@ def observer_evidence(path):
         if count is not None and (type(count) is not int or not 0 <= count <= states.get(state, 0)):
             raise ValueError('Invalid freshness counts')
         freshness[key] = count
+    early = diagnostics.get('expired_with_newer_input_seen_before_expiry')
+    if early is not None and (type(early) is not int or freshness['expired_with_newer_input'] is None
+                              or not 0 <= early <= freshness['expired_with_newer_input']
+                              or (early and polls == states.get('EXPIRED'))):
+        raise ValueError('Invalid early visibility count')
+    freshness['expired_with_newer_input_seen_before_expiry'] = early
     expired_age = diagnostics.get('max_expired_by_seconds')
     if expired_age is not None and (type(expired_age) not in (int, float)
             or not math.isfinite(expired_age) or expired_age < 0 or not states.get('EXPIRED')):

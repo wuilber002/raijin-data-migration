@@ -93,7 +93,7 @@ def sample(engine, *, explain=False, candidate_bytes=None):
             conn.execute(text("SET LOCAL statement_timeout = '1500ms'"))
         point = conn.execute(select(s.computed_at, func.substr(s.payload_json, 1, 262145),
                                     RuntimeSettings.max_throughput_mbps, RuntimeSettings.multipart_part_size_mib,
-                                    s.tenant_id, s.generation, f.version)
+                                    s.tenant_id, s.generation, f.version, s.version)
             .select_from(models.control.join(models.snapshots, c.tenant_id == s.tenant_id)
                          .outerjoin(failure, (f.tenant_id == s.tenant_id) & (f.generation == s.generation)
                                     & (f.scope_type == slack.FAILURE_SCOPE) & (f.scope_id == 0))
@@ -107,7 +107,7 @@ def sample(engine, *, explain=False, candidate_bytes=None):
     result = dict(at=models.now(), latest=slack.timestamp(samples[0].observed_at) if samples else None)
     if not point:
         return dict(result, state='NO_CURRENT_POINT')
-    stamp, raw, bandwidth_limit, part_mib, tenant, generation, last_failure = point
+    stamp, raw, bandwidth_limit, part_mib, tenant, generation, last_failure, version = point
     if not raw or len(raw) > 262144:
         return dict(result, state='INVALID_POINT')
     budget = json.loads(raw)
@@ -133,6 +133,11 @@ def sample(engine, *, explain=False, candidate_bytes=None):
                 result['occupancy_uncertainty'] = uncertainty
         if samples and basis:
             result['input_newer_than_point'] = result['latest'] > basis
+            if basis < result['latest'] <= result['at']:
+                # Private correlation only. The sample timestamp alone does
+                # not establish when the input became visible to a reader.
+                result['_budget_key'] = (tenant, generation, version, stamp, basis, expiry,
+                                         samples[0].id, samples[0].aggregate_mbps)
             if published_basis:
                 result['input_changed_without_newer_timestamp'] = (
                     result['latest'] == basis and not matches_samples)
@@ -326,7 +331,15 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
         previous = None
         missed_intervals = 0
         max_poll_gap = 0
+        early_inputs = set()
+        expired_with_early_input = 0
         for row in rows:
+            key = row.get('_budget_key')
+            if key and row.get('input_newer_than_point') and row['latest'] <= row['at']:
+                if row['state'] == 'EXPIRED':
+                    expired_with_early_input += (key, row['latest']) in early_inputs
+                elif row['state'] != 'INVALID_POINT':
+                    early_inputs.add((key, row['latest']))
             gap = (row['at'] - previous['at']).total_seconds() if previous is not None else None
             interrupted = gap is not None and not 0 < gap <= 2 * interval
             if gap is not None:
@@ -359,6 +372,7 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
                 if row['state'] in ('NO_ESTIMATE', 'EXPIRED') and 'occupancy_uncertainty' in row)),
             expired_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'EXPIRED')),
             max_expired_by_seconds=max(expired, default=None),
+            expired_with_newer_input_seen_before_expiry=expired_with_early_input,
             expired_with_newer_input=sum(row['state'] == 'EXPIRED' and row.get('input_newer_than_point', False)
                                          for row in rows),
             at_risk_with_newer_input=sum(row.get('input_newer_than_point', False) for row in risk),
