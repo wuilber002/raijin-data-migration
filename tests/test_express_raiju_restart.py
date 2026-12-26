@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from app import express_priority, main, real_worker as worker, restore_submission
 from test_incremental_pipeline import inventory, listing, listed_batch, page, scope, session
 from test_express_first_batch import first_batch, prepared, ready_batch, scheduled_batch
+from test_express_dispatch_control import pilot as dispatch_pilot, stable_discovery_resources
 from app import console_read_models as rm, incremental_pipeline, restore_slack
 from app.express_pilot_scope import ApprovedBatch, inspect_batch
 from test_console_read_models import settle
@@ -147,7 +148,11 @@ def _release_urgent_restore(sessions, now):
         assert express_priority.risk_pending(db, main.runtime_settings(db), now)
 
 
-def _turn(schema, stage, modified, now, approval, sender):
+def _authorized_turn(*args):
+    _turn(*args, runtime_dispatch=True)
+
+
+def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=False):
     from app import transfer_execution as executor, transfer_timing
     url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
     assert url.host in ('127.0.0.1', 'localhost') and url.database == 'maintenance_test'
@@ -157,8 +162,16 @@ def _turn(schema, stage, modified, now, approval, sender):
     worker.WORKER_ID = 'raiju-restart'
     express_priority.APPROVED_BATCH = approval
     express_priority.PILOT_ENABLED = approval is not None
-    from express_test_grant import grant_in_child
-    grant_in_child()
+    if runtime_dispatch:
+        # Match the isolated transfer artifact in the parent. Each fresh
+        # worker must discover the current grant in PostgreSQL for itself.
+        from app import runtime_context
+        express_priority.PILOT_OPERATOR_APPROVED = True
+        main.RAIJIN_BUILD_REVISION = 'a' * 40
+        runtime_context.boot_identity = lambda: 'a' * 36
+    else:
+        from express_test_grant import grant_in_child
+        grant_in_child()
     telemetry = []
     transfer_timing._emit_console = lambda payload, **kw: telemetry.append(payload)
     main.utcnow = rm.now = worker.utcnow = lambda: now
@@ -209,7 +222,7 @@ def _turn(schema, stage, modified, now, approval, sender):
         worker.wait = lambda futures, timeout, return_when: wait(futures, return_when=return_when)
 
     in_flight = Barrier(4, action=hold_for_readers if sender.readable else None,
-                        timeout=15) if stage in ('arrival', 'reconcile') else None
+                        timeout=15) if stage in ('arrival', 'reconcile', 'revoke') else None
 
     def upload(ns, bucket, key, uid, number, payload, **kw):
         assert uid == 'restart' and 1 <= number <= 5
@@ -279,6 +292,8 @@ def _turn(schema, stage, modified, now, approval, sender):
     handoff = executor.run_once('raiju')
     if stage in ('arrival', 'before-commit'):
         assert handoff and failures == [('ExpressMultipartWindowClosed', 'RESTORE_RISK')], failures
+    if stage == 'revoke':
+        assert failures == [('ExpressMultipartWindowClosed', 'DISPATCH_PAUSED')], failures
     if stage == 'commit-only':
         s3.get_object.assert_not_called()
         dest.list_multipart_upload_parts.assert_called_once()
@@ -290,11 +305,11 @@ def _turn(schema, stage, modified, now, approval, sender):
     else:
         assert not archive.mock_calls
         dest.put_object.assert_not_called()
-    if stage in ('rollback', 'wrong-scope', 'owner-held', 'pressure', 'idle', 'fenced', 'part-fenced'):
+    if stage in ('rollback', 'wrong-scope', 'owner-held', 'pressure', 'idle', 'fenced', 'part-fenced', 'revoked'):
         assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
     first = (4, 4 * PART_BYTES)
-    expected = {'stop': [first], 'reconcile': [first], 'arrival': [first], 'resume': [(1, 1)],
+    expected = {'stop': [first], 'reconcile': [first], 'arrival': [first], 'revoke': [first], 'resume': [(1, 1)],
                 'lost-part': [(4, 3 * PART_BYTES)],
                 'before-commit': [first, (1, 1)], 'lost-commit': [first, (1, 1)]}
     with executor.SessionLocal() as db:
@@ -530,14 +545,29 @@ def test_lost_commit_fences_restart_until_assisted_delivery(listing, restart_lan
         main.Event.kind == 'EXPRESS_MULTIPART_COMMIT_RECONCILED')).all()) == 1
 
 
-@pytest.mark.parametrize('arrival', ['arrival', 'before-commit', 'queue-readers'])
-def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, restart_lane, monkeypatch, arrival):
+@pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])
+@pytest.mark.parametrize('arrival', ['arrival', 'before-commit', 'queue-readers', 'revoke'])
+def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
+        first_batch, dispatch_pilot, monkeypatch, arrival):
     from app import express_decisions
     from app.express_window_reservation import commit_intent, reservation
 
-    db = listing[0]
-    schema, modified, now, approval = restart_lane
+    db, approval, _, post = dispatch_pilot
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Independent workers require shared PostgreSQL')
+    assert post('authorize')['revision'] == 1
+    settings = main.runtime_settings(db)
+    worker.release_dynamic_restore_horizon(db, settings)
+    task = worker.claim_task(db, 300, worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task and task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, worker)
+    source = db.get(main.Source, approval.source_id)
+    schema, modified, now, approval = _restart_budget(
+        db, source, first_batch[1].modified, approval, monkeypatch)
     monkeypatch.setattr(main, 'utcnow', lambda: now)
+    # The parent can also enqueue a restore. Keep its dispatcher eligible
+    # on the same lane clock as the spawned workers, not host wall time.
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
     monkeypatch.setattr(rm, 'now', lambda: now)
 
     def refresh():
@@ -577,7 +607,8 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
             assert session.execute(select(reservation)).one() == grant
 
     def turn(stage, expected, on_upload=None):
-        assert _process_turn(_turn, schema, stage, modified, now, approval, on_upload=on_upload) == expected
+        db.commit()
+        assert _process_turn(_authorized_turn, schema, stage, modified, now, approval, on_upload=on_upload) == expected
         db.expire_all()
         assert not db.scalar(select(reservation.c.id))
         assert not db.scalar(select(commit_intent.c.token))
@@ -590,11 +621,18 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
     commit_only = arrival == 'before-commit'
     sent = [1, 2, 3, 4, 5] if commit_only else [1, 2, 3, 4]
     if arrival == 'queue-readers':
-        monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
         monkeypatch.setattr(main, 'utcnow', lambda: rm.panels.reference_time() or now)
         gate = rm.panels.configure_reader(db.bind, 'transfer-queue', 0, promote=True)
         assert gate['matches'] and gate['promoted']
         turn('arrival', (sent, 1, 0), on_upload=read_while_copying)
+    elif arrival == 'revoke':
+        def revoke():
+            assert db.execute(select(reservation.c.part_count)).scalar_one() == 4
+            assert post('revoke', 1)['state'] == 'REVOKED'
+            assert not express_priority.dispatch_permitted(db)
+            db.commit()
+        turn('revoke', (sent, 1, 0), on_upload=revoke)
+        _release_urgent_restore(sessionmaker(bind=db.bind), now)
     else:
         turn(arrival, (sent, 1, 0))
     hot = db.scalars(select(main.TransferQueueItem).where(
@@ -604,7 +642,8 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
     obj = db.get(main.ObjectRecord, hot.object_id)
     archived = db.get(main.ObjectRecord, cold.object_id)
     assert cold.state == 'READY' and cold.attempts == 0 and cold.retry_at is None
-    assert express_decisions.latest(db.connection(), [hot.wave_id])[hot.wave_id]['reason'] == 'RESTORE_RISK'
+    reason = 'DISPATCH_PAUSED' if arrival == 'revoke' else 'RESTORE_RISK'
+    assert express_decisions.latest(db.connection(), [hot.wave_id])[hot.wave_id]['reason'] == reason
 
     def parked():
         assert hot.state == 'MULTIPART_RESUME' and hot.attempts == 0 and hot.retry_at is None
@@ -625,6 +664,31 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
     assert archived.transferred_at < archived.restore_expires_at
     refresh()
     refresh()
+    if arrival == 'revoke':
+        # No urgent work left and healthy capacity: only the revoked
+        # grant prevents the next process from completing the file.
+        budget = express_priority.published(db, claim=True)['payload']
+        assert budget['reason'] == 'OBSERVED' and budget['healthy_samples'] == 2
+        assert worker.reconcile_restored_transfer_lane(db, settings) == 0
+        turn('revoked', ([], 0, 0))
+        assert parked() == saved
+        assert post('authorize', 2)['revision'] == 3
+        assert express_priority.dispatch_revision(db) == 3
+        # Revocation drained the previous dispatcher. Let the controller,
+        # not a manual task insert, release the parked work exactly once.
+        assert worker.reconcile_restored_transfer_lane(db, settings) == 1
+        db.commit()
+        assert worker.reconcile_restored_transfer_lane(db, settings) == 0
+        refresh()
+        lane = main.RuntimeLaneControlState
+        drained = db.execute(select(lane.approved_workers, lane.effective_worker_cap,
+            lane.active_workers, lane.target_workers, lane.host_worker_cap, lane.decision_reason)).one()
+        point = express_priority.published(db, claim=True)['payload']
+        assert drained[:5] == (0, 0, 0, 0, 8), drained
+        assert not point['occupancy']['batches'], point['occupancy']
+        holds = []
+        chosen = express_priority.candidate(db, {approval.source_id}, now, holds=holds)
+        assert chosen is hot, (drained, holds)
     turn('commit-only' if commit_only else 'resume', ([] if commit_only else [5], 0, 1))
     assert hot.state == 'TRANSFERRED' and hot.attempts == 1
     assert obj.delivery_integrity_status == 'OCI_ACCEPTED'

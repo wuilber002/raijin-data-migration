@@ -574,6 +574,32 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     budget['healthy_samples'] = 2
     assert choose(-1) is None
     assert choose(100) is older
+    # An empty controller after a drain can screen one part, never treat
+    # missing, busy, or explicitly unavailable capacity as an idle slot.
+    lane = db.get(main.RuntimeLaneControlState, 1)
+    lane.approved_workers = lane.effective_worker_cap = 0
+    lane.host_worker_cap = 8
+    lane.decision_reason = 'no eligible backlog'
+    db.flush()
+    assert choose(100) is older
+    lane.decision_reason = 'critical expiry mode; no eligible backlog'
+    db.flush()
+    assert choose(100) is older
+    assert choose(-1) is None
+    for field, value in [('host_worker_cap', 0), ('host_worker_cap', None),
+                         ('active_workers', 1), ('target_workers', 1),
+                         ('decision_reason', 'unavailable')]:
+        original = getattr(lane, field)
+        setattr(lane, field, value)
+        db.flush()
+        assert choose(100) is None
+        setattr(lane, field, original)
+    budget['occupancy'] = dict(leased_objects=1, batches={'11': 4})
+    assert choose(100) is None
+    budget['occupancy'] = dict(leased_objects=0, batches={})
+    assert lane.approved_workers == lane.effective_worker_cap == 0
+    lane.approved_workers = lane.effective_worker_cap = 3
+    db.flush()
     assert worker._continuous_ready_item_count(db, source.id, stamp) == 2
     assert worker._continuous_global_ready_item_count(db, stamp) == 2
     assert worker.ensure_transfer_task(db, wave, settings)

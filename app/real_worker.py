@@ -614,7 +614,7 @@ class LaneConcurrencyController:
             self._growth_baseline_mbps = None
             self._post_growth_mbps = []
             self._growth_blocked = False
-            return 0, "no eligible backlog"
+            return 0, express_priority.EMPTY_LANE
         ceiling = min(RAIJU_MAX_WORKERS, available_objects, max(1, int(effective_cap or RAIJU_MAX_WORKERS)))
         floor = min(self.minimum_workers, ceiling)
         self.target = min(ceiling, max(floor, self.target or floor))
@@ -5927,7 +5927,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             if not sample_is_new else "measured aggregate lane utilization is stable"
         )
         if critical:
-            policy_reason = f"critical expiry mode; {policy_reason}"
+            policy_reason = express_priority.CRITICAL_MODE_PREFIX + policy_reason
         result = {
             **allocation,
             "target": target,

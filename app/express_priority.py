@@ -19,6 +19,10 @@ PILOT_ENABLED = (PILOT_OPERATOR_APPROVED is True and APPROVED_BATCH is not None
                  and PREPARATION_SCOPE is None and not PREPARATION_OPERATOR_APPROVED
                  and not OPERATIONAL_PREPARATION)
 MAX_CANDIDATE_SCOPE_PROBES = 8
+# Stored controller decisions. Only these specific zero-demand outcomes
+# can be reconsidered after an independent risk and capacity check.
+EMPTY_LANE = 'no eligible backlog'
+CRITICAL_MODE_PREFIX = 'critical expiry mode; '
 
 metadata = MetaData()
 policies = Table('transfer_wave_priorities', metadata,
@@ -628,7 +632,8 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
             or busy.get('leased_objects') != len(accounted)):
         return 'OCCUPANCY_UNCERTAIN'
     lane = main.RuntimeLaneControlState
-    query = select(lane.approved_workers, lane.effective_worker_cap).where(lane.id == 1)
+    query = select(lane.approved_workers, lane.effective_worker_cap, lane.target_workers,
+                   lane.active_workers, lane.host_worker_cap, lane.decision_reason).where(lane.id == 1)
     if claim:
         query = query.with_for_update(skip_locked=True)
     limits = session.execute(query).first()
@@ -665,7 +670,18 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
     leases = session.execute(active.where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
     if part_bytes is not None and any(row.is_express for row in leases):
         return 'WINDOW_ALREADY_RESERVED'
-    if len(leases) >= min(*limits, restore_slack.MAX_ACTIVE):
+    slots = min(limits.approved_workers, limits.effective_worker_cap, restore_slack.MAX_ACTIVE)
+    # A drained controller sets both limits to zero because there was no
+    # backlog. Waiting for another ordinary copy to restart it would strand
+    # the only authorized file. Screen one item, never raise the stored
+    # target. The dispatcher still measures host capacity before starting I/O.
+    if (part_bytes is not None and not leases and not accounted
+            and limits.approved_workers == limits.effective_worker_cap == 0
+            and limits.active_workers == limits.target_workers == 0
+            and (limits.host_worker_cap or 0) > 0
+            and limits.decision_reason in (EMPTY_LANE, CRITICAL_MODE_PREFIX + EMPTY_LANE)):
+        slots = 1
+    if len(leases) >= slots:
         return 'NO_WORKER'
     if type(candidate.size_bytes) is not int or candidate.size_bytes < 0:
         return 'UNKNOWN_SIZE'
