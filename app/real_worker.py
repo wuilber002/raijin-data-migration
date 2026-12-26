@@ -4725,12 +4725,12 @@ def reconcile_completed_continuous_item_leases(session, source: Source, *, check
     interval, keeping the item as ``LEASED`` makes the dashboard report a
     fictitious Raiju and can strand the next dispatch cycle.  The destination
     evidence is decisive: a transferred or verified object completes its
-    queue item immediately, regardless of the former lease expiry.
+    queue item after the settlement grace, regardless of the former lease expiry.
     """
     now = utcnow()
     settlement_cutoff = now - timedelta(seconds=CONTINUOUS_SETTLEMENT_GRACE_SECONDS)
-    completed_items = list(session.scalars(
-        select(TransferQueueItem)
+    completed_items = list(session.execute(
+        select(TransferQueueItem, ObjectRecord.transferred_at)
         .join(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
         .where(
             TransferQueueItem.source_id == source.id,
@@ -4738,15 +4738,15 @@ def reconcile_completed_continuous_item_leases(session, source: Source, *, check
             ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
             ObjectRecord.transferred_at <= settlement_cutoff,
         ).order_by(TransferQueueItem.id)
+        .execution_options(populate_existing=True)
         .with_for_update(skip_locked=True)
         .limit(TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE)
     ))
-    for item in completed_items:
-        obj = session.get(ObjectRecord, item.object_id)
+    for item, delivered_at in completed_items:
         item.state = TransferQueueState.TRANSFERRED
         item.lease_token = item.lease_owner = None
         item.lease_expires_at = None
-        item.transferred_at = (obj.transferred_at if obj and obj.transferred_at else now)
+        item.transferred_at = delivered_at
         item.decision_reason = "reconciled after settlement grace; OCI delivery was already durable"
     session.flush()
     if not completed_items and not check_history:
@@ -4776,30 +4776,39 @@ def recover_expired_continuous_item_leases(session, source: Source, *, check_his
     # priority refresh; repeated dispatch cycles deterministically drain an
     # outage with millions of expired leases without creating one huge ORM
     # materialization or long transaction.
-    items = list(session.scalars(
-        select(TransferQueueItem).where(
+    # A receipt may have just committed, even after the settlement sweep.
+    # Leave delivered objects for that sweep, including rows beyond its
+    # page limit. Lock the object with its lease before declaring a retry.
+    from sqlalchemy.orm import load_only
+    items = list(session.execute(
+        select(TransferQueueItem, ObjectRecord)
+        .join(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
+        .options(load_only(ObjectRecord.state, ObjectRecord.multipart_upload_marker,
+                           ObjectRecord.multipart_upload_id))
+        .where(
             TransferQueueItem.source_id == source.id,
             TransferQueueItem.state == TransferQueueState.LEASED,
             TransferQueueItem.lease_expires_at.is_not(None),
             TransferQueueItem.lease_expires_at < now,
+            ObjectRecord.state.not_in([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
         ).order_by(TransferQueueItem.lease_expires_at, TransferQueueItem.id)
+        .execution_options(populate_existing=True)
         .with_for_update(skip_locked=True)
         .limit(TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE)
     ))
-    for item in items:
+    for item, obj in items:
         item.state = TransferQueueState.MULTIPART_RESUME
         item.lease_token = item.lease_owner = None
         item.lease_expires_at = None
         item.decision_reason = "Raiju lease expired; resumable object returned to the continuous lane"
         from app.transfer_retry_report import remember_resume
         remember_resume(item, "LEASE_EXPIRED")
-        obj = session.get(ObjectRecord, item.object_id)
-        if obj and obj.multipart_upload_marker and not obj.multipart_upload_id:
+        if obj.multipart_upload_marker and not obj.multipart_upload_id:
             from app import express_decisions
             item.decision_reason = "EXPRESS_CREATE_UNCONFIRMED"
             remember_resume(item, item.decision_reason)
             express_decisions.record(session, item.wave_id, item.id, item.decision_reason, now)
-        if obj and obj.state == ObjectState.TRANSFERRING:
+        if obj.state == ObjectState.TRANSFERRING:
             obj.state = ObjectState.RESTORED
     if items:
         session.flush()

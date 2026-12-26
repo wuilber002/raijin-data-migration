@@ -880,6 +880,18 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       with two capacity checks, verified the checkpoint and leased only
       that file. The oldest entry still wins when it fits. The worker
       must continue to reconcile and reserve before I/O.
+- [x] EXPRESS-02.6f (isolated) — keep durable delivery out of retry
+      when the lease expires within the 30-second settlement grace.
+      On SQLite and PostgreSQL both TRANSFERRED and VERIFIED objects
+      previously returned to MULTIPART_RESUME. Lock the object with its
+      expired claim, skip a concurrent receipt, and use the persisted
+      delivery time after grace. A second PostgreSQL connection held
+      the delivery open while an interrupted peer retained its upload
+      and resumed. A stale queue row for an already delivered file also
+      produced false EXPRESS_PRESSURE. Scoped worker counts and future
+      demand now require the same RESTORED state as selection. A live
+      lease or unresolved reservation remains protected. Reproduce with
+      `-k 'expired_express_lease or stale_resume_after_delivery or expiry_skips_committing'`.
 - [x] EXPRESS-02.6e (isolated) — an upload without an ID or marker
       but with retained part evidence passed the scoped selector even
       though Raiju's conditional create would refuse it. SQLite and

@@ -868,6 +868,49 @@ def test_scoped_parked_uploads_do_not_hide_the_last_dispatchable_file(listing, m
     assert objects[0].multipart_upload_id == 'upload' and objects[0].multipart_upload_marker is None
 
 
+@pytest.mark.parametrize('delivered', ['TRANSFERRED', 'VERIFIED'])
+def test_expired_express_lease_preserves_recent_delivery_until_settlement(listing, monkeypatch, delivered):
+    from datetime import timedelta
+    from app import express_admission, real_worker as worker
+
+    db, source, now, items, objects = _parked_batch(listing, monkeypatch)
+    item, obj = items[-1], objects[-1]
+    item.state, item.lease_token = 'LEASED', 'closing'
+    item.lease_expires_at = now - timedelta(seconds=1)
+    obj.state, obj.transferred_at = delivered, now
+    obj.delivery_integrity_status, obj.delivery_integrity_verified_at = 'OCI_ACCEPTED', now
+    db.commit()
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    # The receipt has committed but the dispatcher's settlement grace is still open.
+    assert worker.recover_expired_continuous_item_leases(db, source) == 0
+    assert (item.state, item.lease_token) == ('LEASED', 'closing')
+    assert not worker._continuous_global_ready_item_count(db, now)
+    now += timedelta(seconds=worker.CONTINUOUS_SETTLEMENT_GRACE_SECONDS)
+    assert worker.recover_expired_continuous_item_leases(db, source) == 1
+    assert item.state == 'TRANSFERRED' and item.lease_token is None
+    assert main.utc_timestamp(item.transferred_at) == main.utc_timestamp(obj.transferred_at)
+    assert worker.recover_expired_continuous_item_leases(db, source) == 0
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    assert obj.delivery_integrity_status == 'OCI_ACCEPTED'
+    assert express_admission.preflight(db, main.Wave(restore_days=1), 8_279_900_000_000, False).reason == 'NO_EXPRESS'
+
+
+def test_stale_resume_after_delivery_does_not_defer_new_restores(listing, monkeypatch):
+    from app import express_admission, real_worker as worker
+
+    db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)
+    item, obj = items[-1], objects[-1]
+    item.state = 'MULTIPART_RESUME'
+    obj.state, obj.transferred_at = 'TRANSFERRED', stamp
+    obj.delivery_integrity_status, obj.delivery_integrity_verified_at = 'OCI_ACCEPTED', stamp
+    db.commit()
+    assert express_priority.candidate(db, {source.id}, stamp) is None
+    assert express_admission.preflight(db, main.Wave(restore_days=1), 8_279_900_000_000, False).reason == 'NO_EXPRESS'
+    assert not worker._continuous_ready_item_count(db, source.id, stamp)
+    assert not worker._continuous_global_ready_item_count(db, stamp)
+    assert item.state == 'MULTIPART_RESUME' and obj.delivery_integrity_status == 'OCI_ACCEPTED'
+
+
 def test_scoped_parked_uploads_only_charge_committed_work(listing, monkeypatch):
     from datetime import timedelta
     from app import express_admission, real_worker as worker

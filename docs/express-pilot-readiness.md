@@ -284,6 +284,11 @@ in place for investigation; do not discard the request or retry the commit.
 A database rollback leaves the hold and checkpoints in place. A restart
 after a successful transaction can use normal completed-lease reconciliation
 without a second OCI commit. This is not a cleanup for historical holds.
+An expired lease does not reopen a delivered object during the dispatcher's
+30-second settlement grace. Recovery skips a locked delivery and reconciles
+the lease on a later pass using the original transfer timestamp. A stale
+resume row for a delivered file does not count as future Express demand.
+Neither the grace period nor lease expiry establishes a missing receipt.
 If the dispatcher survives a lost database acknowledgment, only the same
 lease and a matching object, size, timestamp, and accepted multipart
 checksum allow it to record success. An OCI timeout is not this case:

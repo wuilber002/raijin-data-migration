@@ -709,6 +709,41 @@ def test_warm_dispatch_rechecks_new_restore_and_excludes_expired(session):
     assert not expired.lease_token and not ordinary.lease_token
 
 
+def test_expiry_skips_committing_delivery_and_recovers_interrupted_peer(session, monkeypatch):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires PostgreSQL row locking')
+    source, _, copying, closing = queued(session, 'closing')
+    _, _, stopped, retry = queued(session, 'interrupted', source=source)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    for item, obj in ((closing, copying), (retry, stopped)):
+        item.state, item.lease_token = 'LEASED', 'owned'
+        item.lease_expires_at = now - timedelta(seconds=1)
+        obj.state = 'TRANSFERRING'
+    stopped.multipart_upload_id = 'keep'
+    session.commit()
+    with sessionmaker(bind=session.bind).begin() as writer:
+        receipt = writer.get(main.ObjectRecord, copying.id)
+        receipt.state, receipt.transferred_at = 'TRANSFERRED', now
+        writer.flush()
+        session.execute(text("SET LOCAL lock_timeout = '2s'"))
+        assert worker.recover_expired_continuous_item_leases(session, source) == 1
+        session.commit()
+        assert closing.state == 'LEASED' and closing.lease_token == 'owned'
+        assert retry.state == 'MULTIPART_RESUME' and not retry.lease_token
+        assert stopped.state == 'RESTORED' and stopped.multipart_upload_id == 'keep'
+    # The controller's identity map still predates the worker's receipt.
+    assert copying.state == 'TRANSFERRING'
+    assert worker.recover_expired_continuous_item_leases(session, source) == 0
+    now += timedelta(seconds=worker.CONTINUOUS_SETTLEMENT_GRACE_SECONDS + 1)
+    assert worker.recover_expired_continuous_item_leases(session, source) == 1
+    assert closing.state == 'TRANSFERRED' and not closing.lease_token
+    assert closing.transferred_at == now - timedelta(seconds=worker.CONTINUOUS_SETTLEMENT_GRACE_SECONDS + 1)
+    session.commit()
+    session.refresh(copying)
+    assert copying.state == 'TRANSFERRED' and copying.transferred_at == closing.transferred_at
+
+
 def test_warm_claim_skips_only_history_and_recovers_expired_lease(session, monkeypatch):
     source, wave, obj, item = queued(session, 'warm-recovery')
     task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
@@ -763,7 +798,8 @@ def test_single_slot_claim_limits_locked_candidate_page(session):
     sql, parameters = seen[-1]
     assert parameters.get('param_1') == 1
     if session.bind.dialect.name == 'postgresql':
-        assert 'for update skip locked' in sql
+        # The ordinary retry/fresh selector locks only the queue row.
+        assert 'for update of transfer_queue_items skip locked' in sql
 
 
 def test_fast_copy_during_initial_fill_returns_unstarted_leases(session, monkeypatch):

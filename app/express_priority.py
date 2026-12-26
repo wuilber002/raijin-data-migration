@@ -195,7 +195,7 @@ def scoped_multipart(queue):
     from app.raiju_multipart import DIRECT_SHA_LIMIT
     return (queue.size_bytes > DIRECT_SHA_LIMIT) & select(obj.id).where(
         obj.id == queue.object_id, obj.source_id == queue.source_id, obj.wave_id == queue.wave_id,
-        obj.size_bytes == queue.size_bytes, _multipart_ready(obj)).exists()
+        obj.size_bytes == queue.size_bytes, obj.state == 'RESTORED', _multipart_ready(obj)).exists()
 
 
 def active_owner(source, project):
