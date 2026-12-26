@@ -5,7 +5,7 @@ import re
 
 from fastapi import HTTPException
 from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData,
-                        String, Table, Text, select)
+                        String, Table, Text, func, select)
 
 from app import express_priority, pipeline_prefixes
 from app.express_first_file import first_batch, inspect_candidate, parse_candidate
@@ -148,6 +148,15 @@ def review(session, source_id, raw, expected=None):
     return result
 
 
+def lock_grant_issuance(session):
+    """Serialize both grant types across sources, even before either row exists."""
+    if session.get_bind().dialect.name == 'postgresql':
+        # Independent of worker admission and revocation. Never wait behind
+        # another admin or hold a global maintenance write lock.
+        if not session.scalar(select(func.pg_try_advisory_xact_lock(0x5241494A494E5030))):
+            raise HTTPException(409, 'EXPRESS_REFRESH_REQUIRED')
+
+
 def change(session, source_id, actor_id, *, revision, build, revoke, proposal=None, fingerprint=None,
            resume_job=None):
     """Caller commits the change and audit together. No automatic renewal."""
@@ -161,6 +170,10 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
             raise ValueError('Missing fingerprint')
         if maintenance.locked_control(session.connection(), shared=True)['active']:
             raise HTTPException(409, 'EXPRESS_MAINTENANCE')
+        from app.express_dispatch_control import dispatch_control
+        lock_grant_issuance(session)
+        if session.scalar(select(dispatch_control.c.id).where(dispatch_control.c.revoked_at.is_(None))):
+            raise HTTPException(409, 'EXPRESS_REVOKE_FIRST')
         wave_configurations.lock_source(session, source_id, nowait=True)
     row = session.execute(select(grants).where(grants.c.id == 1).with_for_update()).first()
     if (row.revision if row else 0) != revision:

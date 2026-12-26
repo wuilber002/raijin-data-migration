@@ -95,6 +95,42 @@ def test_recheck_and_revoke(enabled, monkeypatch):
     assert len(evidence) == 2 and all('private' not in row.detail_json for row in evidence)
 
 
+def test_preparation_requires_dispatch_revocation_even_after_expiry(enabled):
+    from datetime import timedelta
+    from app.express_dispatch_control import dispatch_control
+
+    db, source, post, body, _ = enabled
+    stamp = main.utcnow() - timedelta(hours=2)
+    db.execute(dispatch_control.insert().values(id=1, revision=1, source_id=source.id+1,
+        job_id=1, build='b'*40, boot='old-boot', generation=0, candidate='c'*64,
+        fingerprint='d'*64, issued_at=stamp, expires_at=stamp + timedelta(hours=1)))
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_REVOKE_FIRST'):
+        post('authorize', **body)
+    db.rollback()
+    assert not db.scalar(select(control.grants.c.id))
+    db.execute(dispatch_control.update().values(revision=2, revoked_at=main.utcnow()))
+    db.commit()
+    assert post('authorize', **body)['state'] == 'AUTHORIZED'
+
+
+def test_postgres_competing_authorization_preserves_revocation(enabled):
+    from sqlalchemy.orm import Session
+
+    db, _, post, body, _ = enabled
+    if db.get_bind().dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL transaction advisory locks')
+    with Session(db.bind) as other:
+        control.lock_grant_issuance(other)
+        with pytest.raises(HTTPException, match='EXPRESS_REFRESH_REQUIRED'):
+            post('authorize', **body)
+        db.rollback()
+        other.rollback()
+        assert post('authorize', **body)['state'] == 'AUTHORIZED'
+        control.lock_grant_issuance(other)
+        assert post('revoke', revision=1, build=body['build'], confirm=True)['state'] == 'OFF'
+
+
 def test_postgres_revocation_serializes_with_preparation(enabled):
     from sqlalchemy.exc import OperationalError
     from sqlalchemy.orm import Session

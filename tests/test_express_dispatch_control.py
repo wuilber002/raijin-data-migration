@@ -216,6 +216,23 @@ def test_live_grant_checked_again_in_new_snapshot(leased):
     assert not any(tx.is_active for tx in reads)
 
 
+def test_postgres_competing_grants_before_first_row(pilot):
+    from app.express_authorization import lock_grant_issuance
+    from sqlalchemy.orm import Session
+
+    db, batch, _, post = pilot
+    if db.get_bind().dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL transaction advisory locks')
+    with Session(db.bind) as other:
+        lock_grant_issuance(other)
+        with pytest.raises(HTTPException, match='EXPRESS_REFRESH_REQUIRED'):
+            post('authorize')
+        db.rollback()
+        assert not db.scalar(select(control.dispatch_control.c.id))
+        other.rollback()
+    assert post('authorize')['state'] == 'AUTHORIZED'
+
+
 def test_postgres_dispatch_lock_serializes_revocation(pilot):
     from sqlalchemy.exc import OperationalError
     from sqlalchemy.orm import Session

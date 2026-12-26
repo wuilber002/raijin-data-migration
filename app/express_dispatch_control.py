@@ -112,7 +112,7 @@ def status(session, source_id):
 def change(session, source_id, actor_id, payload, *, revoke):
     """Serialize decisions on a singleton. The worker still enforces all live risk checks."""
     from app import main, wave_configurations
-    from app.express_authorization import grants
+    from app.express_authorization import grants, lock_grant_issuance
     from app.express_window_reservation import reservation
     batch = artifact()
     if not batch or batch.source_id != source_id:
@@ -127,6 +127,7 @@ def change(session, source_id, actor_id, payload, *, revoke):
     bound_pilot_reads(session)
     if not revoke:
         fence = maintenance.locked_control(session.connection(), shared=True)
+        lock_grant_issuance(session)
         boot = runtime_context.boot_identity()
         checks = payload['gates_accepted']
         if (not isinstance(checks, dict) or checks.keys() != GATES
