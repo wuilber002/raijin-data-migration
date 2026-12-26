@@ -5657,12 +5657,13 @@ async function saveAwsConnectionRegion(event){
   .raiju-progress .lane-raijus>summary{padding:.3rem 0}
   .raiju-progress ul{margin:.4rem 0;padding-left:1.4rem;font-size:.9rem}
   .raiju-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,6.9rem),1fr));grid-auto-rows:1fr;gap:.65rem;margin-top:.6rem}
-  .raiju-card{display:grid;align-content:start;gap:.32rem;min-width:0;min-height:7rem;padding:.5rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
+  .raiju-card{display:grid;container-type:inline-size;align-content:start;gap:.32rem;min-width:0;min-height:7rem;padding:.5rem .4rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
   .raiju-card b,.raiju-stat{display:flex;gap:.4rem;align-items:center}
-  .raiju-card.copying{container-type:inline-size;padding-inline:.4rem}
   .raiju-stat{gap:.25rem;font-size:min(.76rem,11.2cqi)}
   .raiju-card b{font-size:.88rem;margin-bottom:.12rem}
   .raiju-card .help{width:.9rem;height:.9rem;margin:0;flex:none;font-size:.65rem}
+  .raiju-card .help::before{content:"i"}
+  .raiju-card.idle .help{color:inherit!important;border-color:currentColor!important}
   .raiju-stat svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
   .raiju-priority{color:#b4baff}.raiju-copiedBytes{color:#2dd4bf}.raiju-fileSize{color:#bfdbfe}.raiju-speed{color:#22d3ee}
   .raiju-card.idle{border-color:#626262;background:#202020;color:#bdbdbd}
@@ -5697,10 +5698,12 @@ async function saveAwsConnectionRegion(event){
         <svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>${value}</span>`;
       const cards=Array.from({length:capacity},(_,index)=>{
         const w=workers[index], name='Raiju '+fmt(w?.slot??index+1);
-        if(!w)return `<div class="raiju-card idle" aria-label="${name}: ${laneCopy('workerIdle')}"><b>${name}</b></div>`;
-        const info=laneCopy('raijuInfo',{source:w.source_name||'—',id:w.wave_id??'—',wave:w.wave_name||'—',file:w.object_key||'—'});
+        const info=w?laneCopy('raijuInfo',{source:w.source_name||'—',id:w.wave_id??'—',wave:w.wave_name||'—',file:w.object_key||'—'})
+          :laneCopy('idleInfo',{name});
+        const header=`<b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}"></span>${name}</b>`;
+        if(!w)return `<div class="raiju-card idle">${header}</div>`;
         const band=laneCopy('band.'+w.priority_band,{},w.priority_band||'—');
-        return `<div class="raiju-card copying"><b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}">i</span>${name}</b>
+        return `<div class="raiju-card copying">${header}
           ${line('priority',band)}
           ${line('copiedBytes',w.progress_bytes==null?'—':bytes(w.progress_bytes))}
           ${line('fileSize',w.total_bytes==null?'—':bytes(w.total_bytes))}
@@ -5709,7 +5712,8 @@ async function saveAwsConnectionRegion(event){
       const sources=lane.copying_sources?.length
         ? '<ul>'+lane.copying_sources.map(row=>`<li>${escape(row.project_name||'—')} - ${escape(row.source_name||'—')}: <strong>${fmt(row.files)}</strong></li>`).join('')+'</ul>'
         : laneCopy(active?'missingSources':'noWorkers');
-      return `<details class="lane-raijus"${raijusOpen?' open':''}><summary>${laneCopy('active',{count:fmt(active)})} · ${laneCopy('freeShort',{count:fmt(free)})}</summary>${sources}</details>
+      const summary=laneCopy(free===1?'summaryOneFree':'summary',{active:fmt(active),free:fmt(free)});
+      return `<details class="lane-raijus"${raijusOpen?' open':''}><summary>${summary}</summary>${sources}</details>
         <div class="raiju-grid">${cards}</div>`;
     }
     const expressDeadlines=new WeakMap();
@@ -7001,7 +7005,11 @@ async function saveAwsConnectionRegion(event){
       const details=document.querySelectorAll('#transfer-queue .queue-lane-details.shin-operation');
       const activityCard=$('#activity')?.closest('.raikou-shin-domain');
       if(!activityCard)return;
-      activityCard.querySelectorAll('.queue-lane-details.shin-operation').forEach(panel=>panel.remove());
+      activityCard.querySelectorAll('.queue-lane-details.shin-operation').forEach(panel=>{
+        // These panels moved outside #transfer-queue; dismiss their tooltips before replacing the snapshot.
+        panel.dispatchEvent(new Event('raijin:before-restore-render',{bubbles:true}));
+        panel.remove();
+      });
       for(const panel of details){
         panel.querySelector('.queue-panel-role-tags')?.remove();
         activityCard.append(panel);

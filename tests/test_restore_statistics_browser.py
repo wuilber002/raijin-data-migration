@@ -363,6 +363,13 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert panel.locator('li').first.is_hidden() and cards.first.is_visible()
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
     assert cards.last.inner_text() == 'Raiju 11'
+    idle_icon = cards.last.locator('.help')
+    assert panel.locator('.idle .help').count() == 3
+    assert idle_icon.evaluate("""el => {
+        const style = getComputedStyle(el);
+        return style.color === getComputedStyle(el.closest('.idle')).color &&
+               style.borderColor === style.color;
+    }""")
     assert cards.last.evaluate(r"""card => {
         const color = getComputedStyle(card).backgroundColor.match(/\d+/g);
         return new Set(color).size === 1;
@@ -378,6 +385,16 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     popup.wait_for(state='visible',timeout=3000)
     assert 'Origem: Lab <A>' in popup.inner_text() and 'Wave #31: batch "one"' in popup.inner_text()
     assert not icon.get_attribute('title')
+    idle_icon.hover()
+    assert popup.inner_text() == 'Raiju 11: Ocioso'
+    assert not idle_icon.get_attribute('title')
+    icon.hover()
+    assert 'Wave #31' in popup.inner_text()
+    # The pointer can enter the replacement icon on the next animation frame.
+    assert page.evaluate("""()=>{
+        renderTransferQueue(data);
+        return document.querySelector('#raijin-context-tooltip').classList.contains('hidden');
+    }""")
     summary.click()
     assert panel.locator('li').all_inner_texts() == ['Study - Lab <A>: 6', 'Other - Lab <A>: 2']
     role = page.locator('#transfer-queue .raiju-role-tag')
@@ -393,12 +410,24 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     icon.focus()
     assert 'Source: Lab <A>' in popup.inner_text()
     assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRITICAL','37.19 GB','40.62 GB','286.33 Mbps']
-    page.set_viewport_size({'width':390,'height':900})
-    assert panel.evaluate('p=>p.scrollWidth<=p.clientWidth')
+    page.mouse.move(0, 0)
+    assert popup.is_visible()
     page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{
         worker_capacity:11,active_items:0,workers:[],copying_sources:[]}})""")
+    assert popup.is_hidden()
+    assert not panel.locator('li').count()
+    assert 'No Raiju is copying right now.' in panel.inner_text()
+    cards.first.locator('.help').focus()
+    assert popup.inner_text() == 'Raiju 1: Idle'
+    page.set_viewport_size({'width':390,'height':900})
+    assert panel.evaluate('p=>p.scrollWidth<=p.clientWidth')
     assert panel.locator('.idle').count()==11 and not panel.locator('.raiju-stat').count()
     assert '0 copying now · 11 free' in summary.inner_text()
+    page.evaluate("""window.raijinLocale=()=> 'pt-BR';
+        renderTransferQueue({waves:[],continuous_lane:{...data.continuous_lane,
+            worker_capacity:9,idle_workers:1}})""")
+    assert summary.inner_text().endswith('8 em cópia agora · 1 livre')
+    assert panel.evaluate('p=>p.scrollWidth<=p.clientWidth')
     page.close()
 
 
