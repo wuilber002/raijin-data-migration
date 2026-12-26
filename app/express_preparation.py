@@ -9,6 +9,30 @@ from sqlalchemy import select
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
+def source_hold(session, source, *, own_job_id=None):
+    """The singleton rehearsal requires an otherwise idle, undrained source."""
+    from app import main, wave_configurations
+    from app.import_pipeline_pool import TERMINAL_WAVES
+
+    if source.status in ('DISCOVERING', 'DISCOVERY_QUEUED'):
+        return 'DISCOVERY_BUSY'
+    if session.get(main.RuntimeSettings, 1) is None:
+        return 'SETTINGS_UNAVAILABLE'
+    if main.continuous_transfer_drain_requested(session, source.id):
+        return 'TRANSFER_DRAIN'
+    busy = main.DiscoveryJob.state.in_(('READY', 'RUNNING', 'PAUSED'))
+    if own_job_id is not None:
+        busy &= main.DiscoveryJob.id != own_job_id
+    for model, predicate, reason in (
+        (main.DiscoveryJob, busy, 'DISCOVERY_BUSY'),
+        (main.DynamicPipelineRun, main.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL), 'PIPELINE_BUSY'),
+        (main.Wave, main.Wave.status.not_in(TERMINAL_WAVES), 'WAVE_BUSY'),
+    ):
+        if session.scalar(select(model.id).where(model.source_id == source.id, predicate).limit(1)) is not None:
+            return reason
+    return None
+
+
 @dataclass(frozen=True, repr=False)
 class FirstBatch:
     project_id: int

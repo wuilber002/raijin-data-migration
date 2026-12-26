@@ -3057,6 +3057,7 @@ function discoveryCheckpoint(j){
   return `<span class="discovery-checkpoint-pages">${escape(pages)}</span>${checkpointLine(copy('observed',{count})+volume+rate)}${prefix}`;
 }
 function discoveryErrorText(error){
+  if(error==='EXPRESS_PREPARATION_HELD')return t('incrementalConfig.preparationHeld');
   return error==='INCREMENTAL_LISTING_CONFLICT'?t('incrementalConfig.listingConflict'):(window.uiText?.(error)||error);
 }
 function discoveryMessageCopy(job){

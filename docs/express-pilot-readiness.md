@@ -380,6 +380,19 @@ both kinds of approval disables both modes.
    The inspection below and
    all other approval gates still apply before a separate transfer build.
 
+First-file availability is not reserved by the preflight. The preparation
+worker checks again before opening the listing client and, under the
+source lock, before reserving the file. If a drain, another active or
+paused discovery, an unfinished wave or pipeline, or missing settings
+prevent preparation, the same job returns to READY with
+`EXPRESS_PREPARATION_HELD`. It can retry after 30 seconds without
+spending an attempt. Keep the original configuration and preview.
+No approved work is displaced; do not release a drain to force progress.
+This check does not cancel an already issued LIST. A saved listing must
+still pass identity and scope checks. A cancelled or replaced claim
+cannot be requeued by the old worker. The isolation rule applies only
+to the approved first-file rehearsal, not to ordinary incremental batches.
+
 Rehearse the handoff on disposable PostgreSQL with
 `python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and restart_raiju_with_pressure' -rs`.
 Require both passes. Starting with transfer disabled, each case prepares

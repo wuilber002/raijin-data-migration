@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.express_preparation import FirstBatch
+from app.express_preparation import FirstBatch, source_hold
 from app.express_sample_contract import unique_fields
 
 
@@ -42,8 +42,7 @@ def parse_candidate(raw):
 
 def inspect_candidate(session, candidate, expected=None):
     """No ownership, approval or remote observations are created here."""
-    from app import express_priority, incremental_pipeline as inc, main, maintenance, wave_configurations
-    from app.import_pipeline_pool import TERMINAL_WAVES
+    from app import express_priority, incremental_pipeline as inc, main, maintenance
 
     def report(reason, **extra):
         return dict(reason=reason, local_checks_passed=reason in ('NEW', 'AVAILABLE'),
@@ -81,21 +80,9 @@ def inspect_candidate(session, candidate, expected=None):
         return report('OUTSIDE_FIRST_FILE_SCOPE')
     if expected is not None and expected != scope.request_id:
         return report('CANDIDATE_CHANGED')
-    if source.status in ('DISCOVERING', 'DISCOVERY_QUEUED'):
-        return report('DISCOVERY_BUSY')
-    if session.get(main.RuntimeSettings, 1) is None:
-        return report('SETTINGS_UNAVAILABLE')
-    if main.continuous_transfer_drain_requested(session, source.id):
-        return report('TRANSFER_DRAIN')
-    # Require an isolated source for the first rehearsal, even when the
-    # general scheduler might let an existing import yield a spare slot.
-    for model, predicate, reason in (
-        (main.DiscoveryJob, main.DiscoveryJob.state.in_(('READY', 'RUNNING', 'PAUSED')), 'DISCOVERY_BUSY'),
-        (main.DynamicPipelineRun, main.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL), 'PIPELINE_BUSY'),
-        (main.Wave, main.Wave.status.not_in(TERMINAL_WAVES), 'WAVE_BUSY'),
-    ):
-        if session.scalar(select(model.id).where(model.source_id == source.id, predicate).limit(1)) is not None:
-            return report(reason)
+    hold = source_hold(session, source)
+    if hold:
+        return report(hold)
     config = main.WaveCreationConfiguration
     configs = session.scalars(select(config.parameters_json).where(
         config.source_id == source.id, config.mode == inc.MODE).limit(101)).all()

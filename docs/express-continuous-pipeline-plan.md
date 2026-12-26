@@ -1775,6 +1775,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Read the successful local check on stdin with `--candidate-report`.
       No additional polls, object reads, dispatch or approval. Retain
       `--candidate-bytes` for unbound sizing only.
+- [x] EXPRESS-04.14h (isolated) — recheck source availability before
+      opening the first listing client and before reserving the observed
+      file. Six SQLite reproductions exposed changed source activity or
+      drains after preflight. A hold now defers the same discovery without
+      consuming an attempt or discarding an accepted preview. Checks on
+      SQLite and PostgreSQL cover recovery, cancellation and replacement
+      claims. Chromium covers the hold notice in both locales. No change
+      to ordinary incremental batches or authorization.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

@@ -472,6 +472,94 @@ def test_withdraw_preparation_after_claim(first_batch, monkeypatch):
     assert not db.scalar(select(inc.items.c.job_id))
 
 
+@pytest.mark.parametrize('boundary,blocker', [
+    ('listing', 'wave'), ('listing', 'project-drain'), ('listing', 'discovery'),
+    ('materialization', 'pipeline'), ('materialization', 'global-drain'),
+    ('materialization', 'source-drain'),
+])
+def test_first_file_waits_for_source_recovery(first_batch, monkeypatch, boundary, blocker):
+    db, scope, _, submit, step, accept = first_batch
+    source = db.get(main.Source, scope.source_id)
+    if boundary == 'materialization':
+        assert step().state == 'PAUSED'
+        accept()
+    if blocker == 'wave':
+        target = main.Wave(source_id=source.id, name='other', status='PAUSED',
+                           max_bytes=1024, restore_days=1, restore_tier='BULK')
+        db.add(target)
+    elif blocker == 'pipeline':
+        target = main.DynamicPipelineRun(source_id=source.id, status='SCHEDULED')
+        db.add(target)
+    elif blocker == 'discovery':
+        target = main.DiscoveryJob(source_id=source.id, state='PAUSED')
+        db.add(target)
+    else:
+        target = {'source-drain': source, 'global-drain': db.get(main.RuntimeSettings, 1),
+                  'project-drain': source.migration_project}[blocker]
+        target.continuous_transfer_drain_requested = True
+    db.commit()
+    with monkeypatch.context() as held:
+        held.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('Unexpected listing while held'))
+        job = step()
+    pages = int(boundary == 'materialization')
+    assert job.state == 'READY' and job.attempts == pages
+    assert not job.worker_id and not job.lease_expires_at and job.checkpoint_pages_completed == pages
+    assert main.utc_timestamp(job.available_at) > main.utcnow()
+    assert not db.scalar(select(inc.batch_runs.c.run_id))
+    assert not db.scalar(select(main.ObjectRecord.id).where(main.ObjectRecord.object_key == scope.key))
+    assert submit('retry-held')['job_id'] == job.id
+    parent = main.list_wave_configurations(source.id, None, 50, db, persisted_only=True)['items'][0]
+    assert parent['incremental']['preparation_held'] is True
+    assert not real_worker.claim_discovery_job(db, 300)
+    if blocker == 'discovery':
+        target.state = 'SUCCEEDED'
+    elif blocker in ('wave', 'pipeline'):
+        target.status = 'COMPLETED'
+    else:
+        target.continuous_transfer_drain_requested = False
+    db.commit()
+    retry_at = main.utc_timestamp(job.available_at) + timedelta(seconds=1)
+    monkeypatch.setattr(real_worker, 'utcnow', lambda: retry_at)
+    if not pages:
+        assert step().state == 'PAUSED'
+        accept()
+    assert step().state == 'SUCCEEDED' and job.error is None
+    assert job.checkpoint_pages_completed == 1
+    assert db.scalars(select(inc.batch_runs.c.job_id)).all() == [job.id]
+
+
+@pytest.mark.parametrize('action', ['cancel', 'replace'])
+def test_first_file_hold_cannot_overwrite_concurrent_action(first_batch, monkeypatch, action):
+    from sqlalchemy.orm import Session
+    from app import express_preparation
+
+    db, scope, _, submit, step, _ = first_batch
+    source = db.get(main.Source, scope.source_id)
+    source.continuous_transfer_drain_requested = True
+    db.commit()
+    check = express_preparation.source_hold
+
+    def intervene(session, source, *, own_job_id):
+        reason = check(session, source, own_job_id=own_job_id)
+        assert reason == 'TRANSFER_DRAIN'
+        with Session(db.bind) as concurrent:
+            if action == 'cancel':
+                main.cancel_discovery_job(own_job_id, concurrent)
+            else:
+                assert real_worker.claim_discovery_job(concurrent, 300).id == own_job_id
+        return reason
+
+    monkeypatch.setattr(express_preparation, 'source_hold', intervene)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('Unexpected listing'))
+    job = step()
+    assert not db.scalar(select(inc.items.c.job_id))
+    assert job.error != inc.PREPARATION_HELD
+    if action == 'cancel':
+        assert job.state == 'CANCELLED' and submit('retry-cancelled')['state'] == 'CANCELLED'
+    else:
+        assert job.state == 'RUNNING' and job.attempts == 2 and job.worker_id
+
+
 def test_route_drift_before_list_never_creates_client(first_batch, monkeypatch):
     db, scope, _, _, step, _ = first_batch
     db.execute(main.Source.__table__.update().where(main.Source.id == scope.source_id)

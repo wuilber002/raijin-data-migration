@@ -16,6 +16,7 @@ JOB_MODE = 'INCREMENTAL_PREFIX'
 CHILD_MODE = 'incremental-batch'
 RECONCILE_LIMIT = 500
 LISTING_CONFLICT = 'INCREMENTAL_LISTING_CONFLICT'
+PREPARATION_HELD = 'EXPRESS_PREPARATION_HELD'
 
 
 class ListingConflict(ValueError):
@@ -224,7 +225,8 @@ def summaries_for_page(session, configurations):
         func.coalesce(pending.c.blocked_runs, 0).label('blocked_runs'),
         job.checkpoint_objects_observed.label('observed_objects'),
         job.checkpoint_bytes_observed.label('observed_bytes'),
-        (job.error == LISTING_CONFLICT).label('listing_conflict')).select_from(summaries).join(
+        (job.error == LISTING_CONFLICT).label('listing_conflict'),
+        (job.error == PREPARATION_HELD).label('preparation_held')).select_from(summaries).join(
             batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
         ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
         ).where(summaries.c.configuration_id.in_(ids))
@@ -485,6 +487,22 @@ def _start(session, source, batch, selected, prefix):
         f'Discovery #{batch.job_id}: {len(selected)} objetos no pipeline #{pipeline.id}.', source_id=source.id)
 
 
+def _hold_first_file(session, source, identity):
+    """Keep the approved listing or preview intact if source availability changed."""
+    from app import main as m, real_worker as worker
+    from app.express_preparation import source_hold
+
+    if not source_hold(session, source, own_job_id=identity[0]):
+        return False
+    job = _owned(session, identity, lock=True)
+    job.state, job.worker_id, job.lease_expires_at = 'READY', None, None
+    job.attempts = max(0, job.attempts - 1)
+    job.available_at = m.utcnow() + timedelta(seconds=worker.DISCOVERY_RESOURCE_RETRY_SECONDS)
+    job.error = PREPARATION_HELD
+    session.commit()
+    return True
+
+
 def _reconcile(session, source_id, identity):
     from app import main as m, real_worker as worker
     source = wave_configurations.lock_source(session, source_id)
@@ -504,6 +522,9 @@ def _reconcile(session, source_id, identity):
             raise ValueError('First-batch scope changed')
         rows = session.execute(select(items).where(items.c.job_id == job.id).limit(2).with_for_update()).all()
         scope.verify_observation([row._mapping for row in rows])
+        if _hold_first_file(session, source, identity):
+            return
+        job.error = None
     else:
         rows = session.execute(query.order_by(items.c.object_key).limit(RECONCILE_LIMIT + 1)).all()
     if any(not row.object_key.startswith(prefix) or row.storage_class != 'STANDARD' for row in rows):
@@ -582,6 +603,8 @@ def run(session, source, settings, job):
         prefix = approved(session, source, batch.configuration_id, batch.revision)
         if job.checkpoint_prefix != prefix or source.id != source_id:
             raise ValueError('Incremental scope mismatch')
+        if scope is not None and _hold_first_file(session, source, identity):
+            return
         request = dict(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=2 if scope else worker.DISCOVERY_MAX_KEYS)
         if batch.cursor:
             request['ContinuationToken'] = batch.cursor

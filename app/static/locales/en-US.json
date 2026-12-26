@@ -522,6 +522,7 @@
   "updateCancel.installDuringMaintenance": "Install update during maintenance",
   "updateCancel.return": "If the update is cancelled before restart and your session is still valid, you will return to the console without signing in again.",
   "updateCancel.maintenance": "Maintenance remains active until you release it manually. Pauses and drains are preserved.",
+  "incrementalConfig.preparationHeld": "Express is waiting for the source to become available. Raijin will retry automatically from the last checkpoint.",
   "incrementalConfig.listingConflict": "S3 returned different metadata for the same file. The previous checkpoint was kept. Check that the approved prefix is stable, then start a new discovery.",
   "restoreMonitor.loaded": "{{count}} wave(s) being monitored",
   "restoreMonitor.loading": "Loading wave monitoring…",
