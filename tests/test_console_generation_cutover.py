@@ -50,6 +50,10 @@ def collect(db):
 
 def test_switch_is_atomic_monotonic_and_preserves_original_domain_and_flags(db):
     with db.begin() as connection:
+        # The retired generation can outlive the idle repair interval.
+        # Include the project catalog even when no project route is enabled.
+        connection.execute(text('CREATE TABLE migration_projects (id BIGINT PRIMARY KEY, name TEXT)'))
+        connection.execute(text('ALTER TABLE sources ADD COLUMN migration_project_id BIGINT'))
         obj(connection)
         active = rm.state(connection)
         connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(active), route='waves', scope_id=1,
@@ -59,7 +63,7 @@ def test_switch_is_atomic_monotonic_and_preserves_original_domain_and_flags(db):
     with db.begin() as connection:
         connection.execute(update(rm.control).where(rm.control.c.id == 1).values(version=10000))
         original = {table: list(connection.execute(text(f'SELECT * FROM {table} ORDER BY id')))
-            for table in ('objects', 'sources', 'waves', 'transfer_queue_items')}
+            for table in ('objects', 'sources', 'waves', 'transfer_queue_items', 'migration_projects')}
         flags = list(connection.execute(select(rm.routes)))
     stamp = rm.now()
     result = cutover.promote(db, job['execution_id'], grace_seconds=60)

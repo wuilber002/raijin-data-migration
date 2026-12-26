@@ -233,10 +233,14 @@ def test_serializers_cannot_mutate_retained_completion_evidence(db):
 
 
 def test_schema35_upgrade_preserves_baseline_and_only_registers_metadata_jobs(db):
+    from app import console_flight_live_inputs
     from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migration_checksum, migrate
     start(db)
     with db.begin() as connection:
         before = rm.state(connection)
+        # Bootstrapping today's fixture also seeds private v148 inputs.
+        # They must not exist in the pre-v37 schema being replayed.
+        console_flight_live_inputs.metadata.drop_all(connection)
         evidence.metadata.drop_all(connection)
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, '
             'applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))'))
