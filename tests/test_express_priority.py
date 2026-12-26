@@ -1508,6 +1508,44 @@ def test_urgent_lease_stays_protected_until_delivery(session, monkeypatch, state
     assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
 
 
+@pytest.mark.parametrize('state,tier', [
+    ('READY', 'GLACIER'), ('RETRY_WAIT', 'DEEP_ARCHIVE'),
+    ('MULTIPART_RESUME', 'GLACIER'), ('LEASED', 'DEEP_ARCHIVE'),
+    ('AVAILABLE', 'GLACIER'),
+])
+def test_undated_temporary_restore_blocks_only_until_reconciled(session, monkeypatch, state, tier):
+    from app import express_admission, real_worker
+
+    source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'new-restore')
+    _, _, archive, peer = queued(session, 'undated', restored=True)
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    archive.storage_class = tier
+    peer.state, peer.predicted_transfer_seconds = state, 120
+    if state == 'LEASED':
+        peer.lease_token, peer.lease_expires_at = 'other-worker', now + timedelta(minutes=2)
+        archive.state = 'TRANSFERRING'
+    session.commit()
+    assert express_admission.preflight(session, candidate, 10**12, True).reason == 'RESTORE_RISK'
+    assert priority.candidate(session, {source.id}, now) is None
+    assert not real_worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert not item.lease_token and not item.attempts and obj.multipart_upload_id == 'checkpoint'
+    assert peer.state == state and not peer.attempts
+    for untimed in ('STANDARD', 'INTELLIGENT_TIERING', 'INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS'):
+        archive.storage_class = untimed
+        session.flush()
+        assert not priority.risk_pending(session, settings, now)
+    archive.storage_class = tier
+    archive.restore_expires_at = now + timedelta(days=2)
+    session.commit()
+    assert express_admission.preflight(session, candidate, 10**12, True).allow
+    assert priority.candidate(session, {source.id}, now) == item
+    assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+
+
 def test_postgres_risk_with_mixed_deadlines(session, record_property):
     from time import perf_counter
     if session.bind.dialect.name != 'postgresql':
@@ -1536,6 +1574,9 @@ def test_postgres_risk_with_mixed_deadlines(session, record_property):
     p95 = sorted(timings)[37]
     record_property('express_risk_ms_p95', p95)
     print(f'EXPRESS_RISK_8000 p95_ms={p95:.2f}')
+    session.execute(q.__table__.update().where(q.object_id == ids[-1]).values(
+        restore_expires_at=None))
+    assert priority.risk_pending(session, settings, now)
     session.execute(q.__table__.update().where(q.object_id == ids[-1]).values(
         state='RETRY_WAIT', restore_expires_at=now+timedelta(hours=5)))
     assert priority.risk_pending(session, settings, now)

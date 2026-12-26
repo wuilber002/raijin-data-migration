@@ -280,18 +280,20 @@ def live_risk_settings(session):
 
 def risk_pending(session, settings, now):
     """Conservative global veto, including work beyond the dispatch page."""
-    from app import main
+    from app import main, restore_slack
     q, obj = main.TransferQueueItem, main.ObjectRecord
     # Leasing an urgent restore does not end its need for the shared link.
     # Polling can shorten the deadline without replacing the queue row.
     current = (obj.wave_id == q.wave_id) & obj.is_current_revision.is_(True)
     copying = obj.state.in_(('RESTORED', 'TRANSFERRING'))
+    temporary = copying & obj.storage_class.in_(restore_slack.PENDING_TIMED_TIERS)
     delivered = obj.state.in_(('TRANSFERRED', 'VERIFIED'))
     sqlite = session.get_bind().dialect.name == 'sqlite'
     if sqlite:
         # SQLite uses an indexed nested loop and lacks LATERAL.
         inputs = q.__table__.outerjoin(obj.__table__, (obj.id == q.object_id) & current)
         observed = case((copying, obj.restore_expires_at))
+        timed = temporary
         reconciled = delivered
     else:
         # Only probe the queue item's PK. Never hash the inventory or
@@ -299,10 +301,12 @@ def risk_pending(session, settings, now):
         # Check the wave and revision in the projection, not the predicate:
         # a wave/state index can otherwise be scanned once per waiting row.
         lookup = (select(case((current & copying, obj.restore_expires_at)).label('restore_expires_at'),
+                         (current & temporary).label('timed'),
                          (current & delivered).label('delivered'))
                   .where(obj.id == q.object_id).correlate(q).limit(1).lateral())
         inputs = q.__table__.outerjoin(lookup, true())
         observed = lookup.c.restore_expires_at
+        timed = lookup.c.timed
         reconciled = lookup.c.delivered
     earlier = observed.is_not(None) & (q.restore_expires_at.is_(None) | (observed < q.restore_expires_at))
     deadline = case((earlier, observed), else_=q.restore_expires_at)
@@ -312,15 +316,18 @@ def risk_pending(session, settings, now):
     copy = case((predicted < 1, 1.0), else_=predicted)
     retry = case((predicted < 300, 60.0), else_=predicted * .20)
     expiry = func.julianday(deadline) * 86400 if sqlite else func.extract('epoch', deadline)
-    invalid = or_(predicted.is_(None), predicted <= 0, predicted > float_info.max)
+    # A missing deadline is normal for STANDARD and Intelligent-Tiering,
+    # but neither an empty queue field nor a missing poll proves that a
+    # Glacier copy can wait. Rank unknown deadlines before known risks.
+    invalid = or_(deadline.is_(None), predicted.is_(None), predicted <= 0, predicted > float_info.max)
     row = session.execute(select(deadline, predicted).select_from(inputs)
-        .where(deadline.is_not(None),
+        .where(or_(deadline.is_not(None), timed),
                q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE', 'LEASED')),
                (q.state != 'LEASED') | reconciled.is_not(True))
         .order_by(invalid.desc(), expiry - copy - retry).limit(1)).first()
     if row:
         deadline, seconds = row
-        if seconds is None or seconds <= 0 or not isfinite(seconds):
+        if deadline is None or seconds is None or seconds <= 0 or not isfinite(seconds):
             return True
         # Include the maximum age and availability bonuses, even for stale scores.
         if main.transfer_priority(deadline, seconds, settings, now, wave_available_ratio=1,

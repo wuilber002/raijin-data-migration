@@ -1817,6 +1817,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       upload after the source read and commit after intent. Two confirmed
       parts survived. Each check uses its own repeatable-read snapshot;
       no guarantee is made about changes after that snapshot.
+- [x] EXPRESS-03.29 (isolated) — veto Express when a queued or leased
+      GLACIER or DEEP_ARCHIVE copy has no expiry on either its queue
+      entry or its current RESTORED/TRANSFERRING object. Reproduced
+      unsafe admission and simulated create, upload and commit before
+      the fix. Verified all five queue states, recovery after polling,
+      and a single missing deadline among 8,000 queued copies. Local
+      PostgreSQL risk P95 75.26 ms; separate SDK pre-issue P95 148.16 ms
+      with 100,000 measurements (40 checks each). No live pilot or
+      cloud requests. This check does not scan unqueued inventory.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 

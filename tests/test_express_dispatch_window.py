@@ -262,7 +262,7 @@ def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(disp
 def seed_boundary_load(sessions, point):
     at = point['computed_at']
     with sessions() as db:
-        source, wave, _, _ = queued(db, 'non-urgent', restored=True)
+        source, wave, _, _ = queued(db, 'non-urgent')
         source_id, project_id, wave_id = source.id, source.migration_project_id, wave.id
     with sessions.begin() as db:
         db.execute(text("""
@@ -694,6 +694,8 @@ def add_restore_pressure(sessions, now, kind):
         elif kind == 'unqueued-risk':
             db.delete(queued_item)
             obj.restore_expires_at = now + timedelta(minutes=10)
+        elif kind == 'undated-restore':
+            queued_item.predicted_transfer_seconds = 120
         elif kind in ('stale-deadline', 'urgent-lease'):
             obj.restore_expires_at = now + timedelta(minutes=10)
             queued_item.restore_expires_at = now + timedelta(days=2)
@@ -712,7 +714,7 @@ def add_restore_pressure(sessions, now, kind):
 
 
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease', 'maintenance',
-                                  'paused_source', 'urgent-lease', 'buffer-change',
+                                  'paused_source', 'urgent-lease', 'buffer-change', 'undated-restore',
                                   'retry-risk', 'unqueued-risk', 'stale-deadline', 'pending-capture', 'large-lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
@@ -750,7 +752,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
             now = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
         elif hold == 'large-lease':
             lease_ordinary_file(sessions, now, 50_000_000_000)
-        elif hold in ('retry-risk', 'unqueued-risk', 'stale-deadline', 'urgent-lease', 'pending-capture'):
+        elif hold in ('retry-risk', 'unqueued-risk', 'stale-deadline', 'urgent-lease', 'pending-capture', 'undated-restore'):
             add_restore_pressure(sessions, now, hold)
         elif hold == 'shortened-lease':
             with sessions.begin() as db:
@@ -820,6 +822,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
               'maintenance': 'MAINTENANCE_ACTIVE',
               'retry-risk': 'RESTORE_RISK', 'unqueued-risk': 'RESTORE_RISK', 'stale-deadline': 'RESTORE_RISK',
               'pending-capture': 'RESTORE_CAPTURE_PENDING', 'urgent-lease': 'RESTORE_RISK',
+              'undated-restore': 'RESTORE_RISK',
               'buffer-change': 'RESTORE_RISK',
               'large-lease': 'INSUFFICIENT_SLACK',
               'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
@@ -880,6 +883,7 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
     ('maintenance', 'MAINTENANCE_ACTIVE'), ('drain', 'DRAINING'), ('lease', 'LEASE_LOST'),
     ('paused_source', 'DISPATCH_PAUSED'),
     ('expiry', 'STALE_BUDGET'), ('restore', 'RESTORE_CAPTURE_PENDING'), ('buffer-change', 'RESTORE_RISK'),
+    ('undated-restore', 'RESTORE_RISK'),
     ('guard', 'INSUFFICIENT_SLACK'), ('publication', 'NEW_INPUT'),
     ('marker', 'EXPRESS_CREATE_UNCONFIRMED'), ('part', 'EXPRESS_CREATE_UNCONFIRMED'),
 ])
@@ -901,6 +905,8 @@ def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reas
 
     def after_marker(**kwargs):
         nonlocal now
+        if change == 'undated-restore':
+            add_restore_pressure(sessions, now, change)
         with sessions.begin() as db:
             obj = db.get(main.ObjectRecord, item.object_id)
             assert obj.multipart_upload_marker and not obj.multipart_upload_id
@@ -1136,7 +1142,7 @@ def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
-                                       'MAINTENANCE_ACTIVE', 'paused_source', 'buffer-change',
+                                       'MAINTENANCE_ACTIVE', 'paused_source', 'buffer-change', 'undated-restore',
                                        'RESTORE_RISK', 'stale-deadline', 'urgent-lease', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
                                        'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced',
@@ -1183,7 +1189,7 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
         elif stop_reason == 'buffer-change':
             with sessions.begin() as db:
                 raise_buffer(db)
-        elif stop_reason in ('stale-deadline', 'urgent-lease'):
+        elif stop_reason in ('stale-deadline', 'urgent-lease', 'undated-restore'):
             add_restore_pressure(sessions, now, stop_reason)
         elif stop_reason in ('RESTORE_RISK', 'RESTORE_CAPTURE_PENDING'):
             add_restore_pressure(sessions, now, 'retry-risk' if stop_reason == 'RESTORE_RISK' else 'pending-capture')
@@ -1220,6 +1226,7 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
 
     monkeypatch.setattr(gate, 'prepare_commit', after_intent)
     expected = {'guard': 'STALE_BUDGET', 'paused_source': 'DISPATCH_PAUSED',
+                'undated-restore': 'RESTORE_RISK',
                 'buffer-change': 'RESTORE_RISK',
                 'stale-deadline': 'RESTORE_RISK', 'urgent-lease': 'RESTORE_RISK'}.get(stop_reason, stop_reason)
     conflict = stop_reason.startswith('intent-') or stop_reason == 'mixed-evidence'

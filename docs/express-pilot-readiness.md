@@ -104,11 +104,18 @@ work, not an urgent copy. Occupancy checks still apply. A missing queue
 deadline must not hide the object's deadline. Charge the same item's copy
 and retry time before testing slack. Do not edit deadlines or resubmit
 restores to clear a hold. Once the risk clears, all other gates still apply.
+
+If both deadlines are missing on a queued or leased GLACIER or
+DEEP_ARCHIVE copy, Express waits for evidence. Check the restore poll
+and the current object revision. An unknown expiry is not proof of
+expiration. STANDARD and Intelligent-Tiering copies need no temporary
+expiry. This live guard covers queue entries, not an inventory scan.
+
 Rehearse locally with the isolated PostgreSQL fixture:
 
 ```sh
 python3 -m pytest tests/test_express_priority.py tests/test_express_dispatch_window.py \
-  -k 'earlier_object_deadline or urgent_lease or (not sqlite and (stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
+  -k 'earlier_object_deadline or urgent_lease or undated or (not sqlite and (risk_with_mixed_deadlines or stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
 ```
 
 Require the independent polling transaction to block the claim and no
