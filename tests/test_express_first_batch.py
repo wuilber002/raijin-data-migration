@@ -122,6 +122,7 @@ def test_observe_prepared_file_after_restart(first_batch, prepared, monkeypatch)
     for row, field, value in (
             (obj, 'multipart_upload_marker', 'a'*32), (obj, 'transfer_progress_bytes', 10),
             (obj, 'delivery_integrity_status', 'OCI_ACCEPTED'), (obj, 'state', 'TRANSFERRED'),
+            (obj, 'delivery_integrity_algorithm', 'SHA256_MULTIPART'),
             (wave, 'status', 'PAUSED'), (source, 'continuous_transfer_drain_requested', True),
             (wave, 'restore_reapproval_required', True), (wave, 'active_transfer_workers', 1),
             (wave, 'manifest_key', 'unconfirmed'), (source, 'status', 'PAUSED'),
@@ -563,7 +564,8 @@ def test_reject_unapproved_listing(first_batch, change):
     assert not db.scalar(select(main.Wave.id))
 
 
-@pytest.mark.parametrize('evidence', ['marker', 'upload', 'part', 'legacy', 'progress', 'clean'])
+@pytest.mark.parametrize('evidence', ['marker', 'upload', 'part', 'legacy', 'progress', 'clean',
+                                      'multipart-time', 'receipt'])
 def test_first_batch_does_not_adopt_unowned_transfer_evidence(first_batch, evidence):
     db, scope, _, _, step, accept = first_batch
     assert step().state == 'PAUSED'
@@ -584,7 +586,13 @@ def test_first_batch_does_not_adopt_unowned_transfer_evidence(first_batch, evide
         obj.multipart_parts_json = '{"1":"private-etag"}'
     elif evidence == 'progress':
         obj.transfer_progress_bytes = 4096
+    elif evidence == 'multipart-time':
+        obj.multipart_updated_at = main.utcnow()
+    elif evidence == 'receipt':
+        obj.destination_checksum = 'private-receipt'
     db.commit()
+    db.refresh(obj)
+    residual = obj.multipart_updated_at, obj.destination_checksum
     before = (obj.multipart_upload_marker, obj.multipart_upload_id, obj.multipart_parts_json,
               obj.transfer_progress_bytes, db.scalar(select(main.MultipartCheckpointPart.etag)))
     job = step()
@@ -596,6 +604,7 @@ def test_first_batch_does_not_adopt_unowned_transfer_evidence(first_batch, evide
         assert not db.scalar(select(main.DynamicPipelineRun.id))
         assert not db.scalar(select(main.Wave.id))
         assert db.scalar(select(inc.items.c.state)) == 'REVIEW_STATE'
+        assert (obj.multipart_updated_at, obj.destination_checksum) == residual
         assert before == (obj.multipart_upload_marker, obj.multipart_upload_id, obj.multipart_parts_json,
                           obj.transfer_progress_bytes, db.scalar(select(main.MultipartCheckpointPart.etag)))
 

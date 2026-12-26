@@ -112,14 +112,7 @@ def _unstarted_hold(session, source, wave, object_id, prefix):
         return 'ROUTE_OR_SOURCE_UNAVAILABLE'
     if reason := source_hold(session, source, prepared_wave=wave):
         return reason
-    if (obj.state != main.ObjectState.WAVE_ASSIGNED or obj.restored_at or obj.transferred_at or obj.transfer_started_at
-            or obj.transfer_progress_bytes or obj.transfer_progress_at or obj.transfer_elapsed_seconds
-            or obj.transfer_rate_mbps or obj.multipart_upload_marker is not None
-            or obj.multipart_upload_id is not None or obj.multipart_part_size is not None
-            or obj.multipart_parts_json != '{}' or obj.multipart_updated_at
-            or obj.delivery_integrity_status or obj.delivery_integrity_verified_at
-            or obj.delivery_integrity_checksum or obj.destination_checksum or obj.integrity_error
-            or obj.integrity_verified_at):
+    if obj.state != main.ObjectState.WAVE_ASSIGNED or inc.prior_copy_evidence(obj):
         return 'PRIOR_COPY_EVIDENCE'
     queue = main.TransferQueueItem
     if session.scalar(select(

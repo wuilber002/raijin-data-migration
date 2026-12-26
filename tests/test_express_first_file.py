@@ -95,6 +95,32 @@ def test_prior_work_and_identity(proposed):
     assert not db.scalar(select(main.Wave.id))
 
 
+def test_first_file_refuses_residual_copy_evidence(proposed):
+    db, source, record = proposed
+    candidate = check.parse_candidate(json.dumps(record).encode())
+    obj = main.ObjectRecord(source_id=source.id, object_key=candidate.key,
+        destination_object_key=candidate.key, storage_class='STANDARD', etag=candidate.etag,
+        size_bytes=candidate.size_bytes, last_modified=candidate.last_modified,
+        source_checksum='from-inventory', checksum_algorithm='SHA256', planned_transfer_seconds=42)
+    db.add(obj)
+    baseline = check.inspect_candidate(db, candidate)
+    assert baseline['reason'] == 'AVAILABLE'
+    now = main.utcnow()
+    for field, value in (
+            ('multipart_updated_at', now), ('transfer_progress_at', now), ('restored_at', now),
+            ('transfer_elapsed_seconds', 3), ('transfer_rate_mbps', 1),
+            ('destination_checksum', 'private-receipt'), ('integrity_verified_at', now),
+            ('delivery_integrity_algorithm', 'SHA256_MULTIPART')):
+        previous = getattr(obj, field)
+        setattr(obj, field, value)
+        result = check.inspect_candidate(db, candidate, baseline['candidate_fingerprint'])
+        assert result['reason'] == 'REVIEW_STATE' and not result['local_checks_passed'], field
+        assert 'candidate_fingerprint' not in result and 'private' not in repr(result)
+        assert getattr(obj, field) == value
+        setattr(obj, field, previous)
+    assert check.inspect_candidate(db, candidate) == baseline
+
+
 def test_first_file_rechecks_local_route_and_blockers(proposed, monkeypatch):
     from app import maintenance
     db, source, record = proposed

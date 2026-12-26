@@ -400,6 +400,11 @@ or that OCI has not already received it outside Raijin.
   configurations (including a previously configured identical prefix),
   and sources with more than 100 incremental configurations. Preserve
   the existing jobs and receipts. Do not release a drain to force a pass.
+  A REVIEW_STATE result or a PRIOR_COPY_EVIDENCE hold after preparation
+  can indicate residual restore, progress, multipart or destination
+  integrity records. Preserve them for reconciliation with the original
+  transfer; never clear them to retry as a new upload. An inventory
+  checksum or planned duration alone does not imply prior copy work.
 - Exit 2: malformed input or unavailable check, including query timeout.
   There is no positive evidence. The PostgreSQL statement and lock
   budgets are at most 250 ms and 100 ms respectively.

@@ -1893,6 +1893,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       listing and materialized a preview in three separate SQLite cases.
       Hold before either operation and preserve the preview and attempt
       count until the source is available again.
+- [x] EXPRESS-04.14j (isolated) — use the same prior-copy evidence
+      check at first-file preflight, materialization and prepared-file
+      restart. Four regressions reproduced false eligibility, admission
+      after a multipart timestamp or destination receipt appeared, and
+      a false clean restart. Keep the evidence for review; inventory
+      checksums and planning estimates alone do not indicate a copy.
+      No production observation or approval is implied.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

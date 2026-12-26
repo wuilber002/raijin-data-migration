@@ -355,6 +355,22 @@ def _unseen_page_rows(session, job_id, rows):
     return list(unique.values())
 
 
+def prior_copy_evidence(obj):
+    """Reject a fresh start if the object still carries execution evidence.
+
+    Source checksums and planned duration can come from inventory and
+    planning alone. Queue ownership and normalized parts are checked in bulk.
+    """
+    return bool(obj.restored_at or obj.transferred_at or obj.transfer_started_at
+                or obj.transfer_progress_bytes or obj.transfer_progress_at or obj.transfer_elapsed_seconds
+                or obj.transfer_rate_mbps or obj.multipart_upload_marker is not None
+                or obj.multipart_upload_id is not None or obj.multipart_part_size is not None
+                or obj.multipart_parts_json != '{}' or obj.multipart_updated_at
+                or obj.delivery_integrity_status or obj.delivery_integrity_verified_at
+                or obj.delivery_integrity_algorithm or obj.delivery_integrity_checksum
+                or obj.destination_checksum or obj.integrity_error or obj.integrity_verified_at)
+
+
 def _classify(m, source, row, obj, reserved, checkpointed):
     if obj is None:
         return 'NEW'
@@ -374,12 +390,9 @@ def _classify(m, source, row, obj, reserved, checkpointed):
         return 'RESERVED'
     # A fresh admission must not inherit an earlier upload or an unresolved
     # creation. Only the original queue owner may resume a checkpoint.
-    if (obj.state != 'DISCOVERED' or obj.transferred_at or obj.delivery_integrity_status
+    if (obj.state != 'DISCOVERED' or prior_copy_evidence(obj)
             or obj.restore_requested_at or obj.restore_expires_at or obj.restore_attempt_id is not None
-            or obj.multipart_upload_id is not None or obj.multipart_upload_marker is not None
-            or obj.multipart_part_size is not None or obj.multipart_parts_json != '{}'
-            or obj.id in checkpointed or obj.transfer_progress_bytes or obj.transfer_started_at
-            or obj.delivery_integrity_verified_at or obj.delivery_integrity_checksum):
+            or obj.id in checkpointed):
         return 'REVIEW_STATE'
     return 'AVAILABLE'
 
