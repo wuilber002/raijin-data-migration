@@ -3906,11 +3906,11 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
 
             def report(*values):
                 if _transfer_timing_settings.enabled:
-                    emit_multipart_timing(source_id, *values)
+                    emit_multipart_timing(source_id, *values, express=express_window is not None)
 
             def report_incomplete(*values):
                 if _transfer_timing_settings.enabled:
-                    emit_multipart_timing(source_id, *values, outcome='incomplete')
+                    emit_multipart_timing(source_id, *values, outcome='incomplete', express=express_window is not None)
 
             @contextmanager
             def admit_window(sizes, **evidence):
@@ -3924,8 +3924,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                             yield allowed
                             finished = time.monotonic() if measure else None
                         if measure:
+                            settled = time.monotonic()
                             emit_multipart_reservation_timing(
-                                source_id, allowed, entered - before, time.monotonic() - finished,
+                                source_id, allowed, entered - before, settled - finished, settled - before,
                             )
                     else:
                         allowed = express_window(sizes)

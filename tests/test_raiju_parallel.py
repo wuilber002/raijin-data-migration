@@ -482,6 +482,10 @@ def test_incremental_rejects_mismatched_range_before_upload(session, monkeypatch
 
 @pytest.mark.parametrize("mode", ["fresh", "retry", "resume", "stop", "changed", "incremental"])
 def test_parallel_copy(session, monkeypatch, mode, tiny_parts):
+    from app import transfer_timing
+    telemetry = []
+    monkeypatch.setattr(worker, "_transfer_timing_settings", SimpleNamespace(enabled=True))
+    monkeypatch.setattr(transfer_timing, "_emit_console", lambda row, **_: telemetry.append(row))
     source, wave, obj, _ = queued(session, "parallel")
     if mode == "incremental":
         config = main.WaveCreationConfiguration(source_id=source.id, mode='incremental-batch')
@@ -550,6 +554,8 @@ def test_parallel_copy(session, monkeypatch, mode, tiny_parts):
     if mode in ("resume", "changed", "incremental"):
         with pytest.raises(TimeoutError):
             copy()
+        partial, = [row['multipart'] for row in telemetry if 'multipart' in row]
+        assert partial['outcome'] == 'incomplete' and partial['express'] is False
         dest.commit_multipart_upload.assert_not_called()
         session.refresh(obj)
         assert obj.transfer_progress_bytes == 12
@@ -570,6 +576,8 @@ def test_parallel_copy(session, monkeypatch, mode, tiny_parts):
     session.refresh(obj)
     assert obj.state == main.ObjectState.TRANSFERRED
     assert obj.source_checksum == (None if mode in ("resume", "incremental") else hashlib.sha256(data).hexdigest())
+    completed = [row['multipart'] for row in telemetry if row.get('multipart', {}).get('outcome') == 'success']
+    assert completed and all(batch['express'] is False for batch in completed)
     assert calls.count(2) == (2 if mode == "changed" else 1)
     assert b"".join(remote[n] for n in sorted(remote)) == data
     assert not session.query(main.MultipartCheckpointPart).count()

@@ -80,6 +80,10 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
     remote = {}
     dest.list_multipart_upload_parts.side_effect = lambda *_a, **_kw: _parts(remote)
     first_sent = Event()
+    from app import transfer_timing
+    timings = []
+    monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(enabled=True))
+    monkeypatch.setattr(transfer_timing, '_emit_console', lambda record, **_: timings.append(record))
     read = s3.get_object.side_effect
     sent = []
     peer_id = None
@@ -157,6 +161,9 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
     with pytest.raises(error, match=reason):
         copy()
     assert sent == [1]
+    incomplete, = [row['multipart'] for row in timings if 'multipart' in row]
+    assert incomplete['express'] is True and incomplete['outcome'] == 'incomplete'
+    assert incomplete['bytes'] == (4 if confirmed else 0)
     dest.commit_multipart_upload.assert_not_called()
     with sessions() as db:
         assert list(db.scalars(select(main.MultipartCheckpointPart.part_number))) == ([1] if confirmed else [])

@@ -175,6 +175,16 @@ def test_replan_log_has_independent_bounded_rate_limit(monkeypatch):
     assert transfer_timing._outbox.get_nowait().startswith('RAIJIN_REPLAN_TIMING ')
 
 
+def test_multipart_lanes_and_outcomes_have_independent_sampling(monkeypatch):
+    messages = []
+    monkeypatch.setattr(transfer_timing, '_emit_console', lambda payload, key: messages.append((payload, key)))
+    for express in (True, False):
+        for outcome in ('success', 'incomplete'):
+            transfer_timing.emit_multipart_timing(31, 2, 128, .1, {}, outcome=outcome, express=express)
+    assert len({key for _, key in messages}) == 4
+    assert [row['multipart']['express'] for row, _ in messages] == [True, True, False, False]
+
+
 def test_reservation_sample_does_not_suppress_the_copy_sample(monkeypatch):
     import json
 
@@ -188,15 +198,16 @@ def test_reservation_sample_does_not_suppress_the_copy_sample(monkeypatch):
     monkeypatch.setattr(transfer_timing, '_output_thread', Alive())
     monkeypatch.setattr(transfer_timing, '_last_output', transfer_timing.OrderedDict())
     monkeypatch.setattr(transfer_timing.time, 'monotonic', clock)
-    transfer_timing.emit_multipart_reservation_timing(31, 2, .042, .008)
-    transfer_timing.emit_multipart_reservation_timing(31, 2, .050, .009)
+    transfer_timing.emit_multipart_reservation_timing(31, 2, .042, .008, .25)
+    transfer_timing.emit_multipart_reservation_timing(31, 2, .050, .009, .27)
     transfer_timing.emit_multipart_timing(31, 2, 1024, .2, {})
     clock.value = 161
-    transfer_timing.emit_multipart_reservation_timing(31, 1, .040, .007)
+    transfer_timing.emit_multipart_reservation_timing(31, 1, .040, .007, .2)
     assert transfer_timing._outbox.qsize() == 3
     reservation, batch, next_reservation = (json.loads(transfer_timing._outbox.get_nowait().split(' ', 1)[1])
                                             for _ in range(3))
-    assert reservation['multipart_reservation'] == {'parts': 2, 'admission_ms': 42, 'settlement_ms': 8}
+    assert reservation['multipart_reservation'] == {
+        'parts': 2, 'admission_ms': 42, 'settlement_ms': 8, 'elapsed_ms': 250}
     assert batch['multipart']['parallel_parts'] == 2 and batch['suppressed_windows'] == 0
     assert next_reservation['suppressed_windows'] == 1
 

@@ -80,18 +80,20 @@ def _best_effort(function):
 
 
 @_best_effort
-def emit_multipart_timing(source_id, count, size, elapsed, stats, *, outcome='success'):
+def emit_multipart_timing(source_id, count, size, elapsed, stats, *, outcome='success', express=False):
     _emit_console(dict(protocol=1, source_id=source_id, multipart={
+        "express": express,
         "parallel_parts": count, "bytes": size, "window_ms": round(elapsed * 1000, 2), "outcome": outcome,
         "phase_total_ms": {k: round(v * 1000, 2) for k, v in stats.items()},
-    }), key=("multipart" if outcome == 'success' else "multipart-incomplete", source_id))
+    }), key=("multipart", outcome, express, source_id))
 
 
 @_best_effort
-def emit_multipart_reservation_timing(source_id, parts, admission_seconds, settlement_seconds):
+def emit_multipart_reservation_timing(source_id, parts, admission_seconds, settlement_seconds, elapsed_seconds):
     """Sample the local cost around a successfully settled Express part batch."""
     point = {'parts': parts, 'admission_ms': round(admission_seconds * 1000, 2),
-             'settlement_ms': round(settlement_seconds * 1000, 2)}
+             'settlement_ms': round(settlement_seconds * 1000, 2),
+             'elapsed_ms': round(elapsed_seconds * 1000, 2)}
     _emit_console(dict(protocol=1, source_id=source_id, multipart_reservation=point),
                   key=('multipart-reservation', source_id))
 

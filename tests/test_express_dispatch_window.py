@@ -101,7 +101,7 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
         lambda *_: worker.RaijuHostCapacity(8, 1, 'test', 8 << 30, 12 << 30))
     monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_, **__: (1, None))
     monkeypatch.setattr(worker, 'emit_multipart_timing',
-        lambda _source, count, size, seconds, phases, **_: batch_timings.append((count, size, seconds, phases)))
+        lambda _source, count, size, seconds, phases, **kw: batch_timings.append((count, size, seconds, phases, kw)))
     monkeypatch.setattr(worker, 'emit_multipart_reservation_timing',
         lambda *values: reservation_timings.append(values))
     settle_window = windows.DurableWindow._settle
@@ -132,11 +132,12 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     assert sorted(uploaded) == [1, 2, 3, 4]
     assert b''.join(uploaded[i] for i in sorted(uploaded)) == data[:16]
     assert len(elapsed) == 1 and 0 <= elapsed[0] <= released[0]
-    assert [(count, size) for count, size, _, _ in batch_timings] == [(4, 16)]
-    (measured_source, granted, admission, settlement), = reservation_timings
+    assert [(count, size) for count, size, *_ in batch_timings] == [(4, 16)]
+    (measured_source, granted, admission, settlement, held), = reservation_timings
     assert (measured_source, granted) == (source_id, 4)
     assert admission > 0 and settlement > 0
-    _, _, seconds, phases = batch_timings[0]
+    _, _, seconds, phases, options = batch_timings[0]
+    assert options['express'] is True and held >= admission + seconds + settlement
     assert seconds > 0 and {'download', 'upload', 'checkpoint', 'client', 'express_guard'} <= phases.keys()
     print(f'Express isolated restore-pressure rehearsal: batch={seconds:.4f}s '
           f'pressure_to_reservation_release={elapsed[0]:.4f}s '
