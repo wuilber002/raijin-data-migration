@@ -105,12 +105,12 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
         lambda *values: reservation_timings.append(values))
     settle_window = windows.DurableWindow._settle
 
-    def observe_settlement(gate, token):
+    def observe_settlement(gate, grant):
         with sessions() as db:
             checkpoints = list(db.scalars(select(main.MultipartCheckpointPart.part_number)
                 .where(main.MultipartCheckpointPart.object_id == object_id)))
             assert sorted(checkpoints) == [1, 2, 3, 4]
-        settle_window(gate, token)
+        settle_window(gate, grant)
         elapsed.append(time.monotonic() - veto[0])
 
     monkeypatch.setattr(windows.DurableWindow, '_settle', observe_settlement)
@@ -480,6 +480,101 @@ def test_replaced_reservation_is_not_authority_to_send_or_settle(dispatch):
         assert db.scalar(select(windows.reservation.c.token)) == 'b' * 32
 
 
+@pytest.mark.parametrize('change', ['request', 'missing', 'extra', 'upload', 'size', 'intent',
+                                    'after-checkpoint', 'after-veto'])
+def test_part_batch_requires_exact_durable_requests(dispatch, change):
+    sessions, _, item, gate, _ = dispatch
+    upload = ('upload', 'a' * 32, 4)
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload
+    issuance, trace = windows.PartIssuance(), {}
+    requests = windows.part_requests
+    with pytest.raises(windows.WindowUnavailable, match='EXPRESS_OUTCOME_UNCONFIRMED'):
+        with gate.admit((4, 1), part_numbers=(2, 4), request_ids=trace, upload_id='upload', issuance=issuance):
+            assert gate.issue_hold(upload) is None
+            if change == 'after-checkpoint':
+                for number in trace:
+                    gate.before_part_call(issuance, upload, number, trace[number])
+                    issuance.checkpointed(number, trace[number])
+            with sessions.begin() as db:
+                token = db.scalar(select(windows.reservation.c.token))
+                sibling = requests.c.part_number == 4
+                if change == 'missing':
+                    db.execute(requests.delete().where(sibling))
+                elif change == 'extra':
+                    db.execute(requests.insert().values(token=token, part_number=3,
+                        client_request_id='extra', upload_id='upload', size_bytes=4))
+                elif change == 'intent':
+                    db.execute(windows.commit_intent.insert().values(token=token, object_id=item.object_id,
+                        upload_id='upload', upload_marker='a' * 32, endpoint='endpoint', namespace='namespace',
+                        bucket='bucket', object_key='key', size_bytes=13, source_etag='source', checksum='sum'))
+                else:
+                    edits = {'upload': dict(upload_id='other'), 'size': dict(size_bytes=2)}
+                    db.execute(requests.update().where(sibling).values(
+                        **edits.get(change, dict(client_request_id='replacement'))))
+                saved = db.execute(select(requests).order_by(requests.c.part_number)).all()
+            if change == 'after-veto':
+                raise windows.WindowUnavailable('DISPATCH_PAUSED')
+            if change != 'after-checkpoint':
+                # Even the unchanged part cannot start under a mixed grant.
+                with pytest.raises(windows.WindowUnavailable):
+                    gate.before_part_call(issuance, upload, 2, trace[2])
+    assert not trace
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.token)) == token
+        assert db.execute(select(requests).order_by(requests.c.part_number)).all() == saved
+        assert db.scalar(select(windows.commit_intent.c.token)) == (token if change == 'intent' else None)
+
+
+@pytest.mark.parametrize('race', ['replace', 'append', 'intent'])
+def test_concurrent_trace_change_rolls_back_entire_settlement(dispatch, race):
+    sessions, _, item, gate, _ = dispatch
+    engine = sessions.kw['bind']
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('Settlement and evidence changes require independent transactions')
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = ('upload', 'a' * 32, 4)
+    requests = windows.part_requests
+
+    def change_after_grant_delete(_conn, _cursor, sql, *_args):
+        if sql.startswith('DELETE FROM express_multipart_part_requests'):
+            with sessions.begin() as db:
+                if race == 'replace':
+                    db.execute(requests.update().where(requests.c.part_number == 2)
+                        .values(client_request_id='replacement'))
+                elif race == 'append':
+                    token = db.scalar(select(requests.c.token))
+                    db.execute(requests.insert().values(token=token, part_number=3, size_bytes=4,
+                        client_request_id='extra', upload_id='upload'))
+                else:
+                    token = db.scalar(select(requests.c.token))
+                    db.execute(windows.commit_intent.insert().values(token=token, object_id=item.object_id,
+                        upload_id='upload', upload_marker='a' * 32, endpoint='endpoint', namespace='namespace',
+                        bucket='bucket', object_key='key', size_bytes=8, source_etag='source', checksum='sum'))
+
+    event.listen(engine, 'before_cursor_execute', change_after_grant_delete)
+    try:
+        with pytest.raises(windows.WindowUnavailable, match='EXPRESS_OUTCOME_UNCONFIRMED'):
+            with gate.admit((4, 4), part_numbers=(1, 2), request_ids={}, upload_id='upload'):
+                pass
+    finally:
+        event.remove(engine, 'before_cursor_execute', change_after_grant_delete)
+    with sessions() as db:
+        token = db.scalar(select(windows.reservation.c.token))
+        assert token
+        rows = dict(db.execute(select(requests.c.part_number, requests.c.client_request_id)
+            .where(requests.c.token == token)).all())
+        assert rows[1].startswith('raijin-')
+        if race == 'replace':
+            assert rows[2] == 'replacement'
+        elif race == 'append':
+            assert rows[2].startswith('raijin-') and rows[3] == 'extra'
+        else:
+            assert rows[2].startswith('raijin-') and db.scalar(select(windows.commit_intent.c.token)) == token
+
+
 def test_already_budgeted_lease_is_not_recharged_or_replaced(dispatch):
     sessions, _, _, gate, point = dispatch
     start = point['computed_at']
@@ -526,7 +621,7 @@ def add_restore_pressure(sessions, now, kind):
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
                                   'new-sample', 'revised-sample', 'guard', 'shortened-lease',
-                                  'object-state', 'queue-size', 'queue-expiry', 'queue-batch'])
+                                  'object-state', 'queue-size', 'queue-expiry', 'queue-batch', 'part-trace'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -564,7 +659,9 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                 db.get(main.TransferQueueItem, item.id).lease_expires_at = now + timedelta(seconds=2)
         else:
             with sessions.begin() as db:
-                if hold == 'source':
+                if hold == 'part-trace':
+                    db.execute(windows.part_requests.update().values(client_request_id='replacement'))
+                elif hold == 'source':
                     db.get(main.Source, source.id).continuous_transfer_drain_requested = True
                 elif hold == 'project':
                     db.get(main.MigrationProject, source.migration_project_id).continuous_transfer_drain_requested = True
@@ -620,6 +717,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
               'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
               'object-state': 'SCOPE_CHANGED', 'queue-size': 'SCOPE_CHANGED',
+              'part-trace': 'EXPRESS_OUTCOME_UNCONFIRMED',
               'queue-expiry': 'SCOPE_CHANGED', 'queue-batch': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
               'upload-marker': 'EXPRESS_UPLOAD_CHANGED', 'part-size': 'EXPRESS_UPLOAD_CHANGED',
@@ -631,6 +729,10 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     dest.upload_part.assert_not_called()
     dest.commit_multipart_upload.assert_not_called()
     with sessions() as db:
+        if hold == 'part-trace':
+            assert db.scalar(select(windows.reservation.c.id)) == 1
+            assert db.scalar(select(windows.part_requests.c.client_request_id)) == 'replacement'
+            return
         assert db.scalar(select(windows.reservation.c.id)) is None
         assert db.scalar(select(windows.part_requests.c.token)) is None
         assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == (

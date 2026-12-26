@@ -66,14 +66,14 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
                 0, "AT_RISK" if at_risk.is_set() else None)
 
     class ObservedWindow(windows.DurableWindow):
-        def _settle(self, token):
+        def _settle(self, grant):
             with sessions() as db:
                 record = db.execute(windows.reservation.select()).one()
-                assert record.token == token
+                assert record.token == grant.token
                 current = db.get(main.ObjectRecord, obj.id)
                 assert record.part_count and current.transfer_progress_bytes > 0
                 tokens.append(record.part_count)
-            super()._settle(token)
+            super()._settle(grant)
 
     gate = ObservedWindow(sessions, item.id, "lease", observe=observe,
                           clock=main.utcnow, checkpoint_guard_seconds=5)

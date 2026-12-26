@@ -130,6 +130,15 @@ has recovered from a timeout. The worker drains requests already started
 and saves their receipts. Resuming missing parts requires a fresh grant.
 The local fence does not resolve a lost provider response.
 
+Before each part, the worker checks all the admitted part numbers,
+request IDs, upload IDs and byte counts in the same database snapshot as
+the grant. A missing, extra or changed row or a conflicting commit intent
+blocks issuance. Settlement requires the same set, even after a local veto.
+The isolated orphan recovery path accepts only exact independent request
+evidence for a part batch, never a blanket assertion or missing traces.
+Do not reconstruct evidence from the reservation being reviewed. Older
+untraced part reservations stay held. No automatic OCI verifier exists.
+
 After OCI accepts a commit, the worker verifies the lease, source, upload
 and persisted intent and retires the grant in the delivery transaction.
 Both normal delivery and assisted recovery require a commit-only grant:

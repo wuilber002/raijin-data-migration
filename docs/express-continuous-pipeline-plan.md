@@ -1180,6 +1180,16 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   Local P95: 59.66 ms over 40 checks with 100,000 samples and 8,000
   restored items; 235.98 ms over 40 scoped checks with four concurrent
   parts and a 100-object batch. Not production timing or guard calibration.
+- [x] EXPRESS-02A.3d.26 (isolated) — bind each part start and settlement
+  to every request in its grant. Reject mixed commit evidence and
+  preserve replacement or extra traces during settlement. After worker
+  death, require independent evidence for the exact set of requests;
+  a blanket assertion no longer clears an untraced part batch.
+  Tested with SQLite and disposable PostgreSQL, including nine reproduced
+  failures, three settlement races and a simulated provider. Local P95
+  was 73.77 ms for 40 boundary reads (eight statements each) and
+  341.49 ms for 40 scoped checks with four siblings and 100 objects.
+  Not production timing, provider verification or pilot authorization.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

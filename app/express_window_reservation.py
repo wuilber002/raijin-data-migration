@@ -5,12 +5,13 @@ parts and settle only after all in-flight operations and checkpoints stop.
 An expired observation is not proof that an outstanding upload has stopped.
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from threading import Lock
+from typing import NamedTuple
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, text, update
+from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, text, tuple_, update
 from sqlalchemy.orm import Bundle
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -49,6 +50,13 @@ part_requests = Table('express_multipart_part_requests', metadata,
     CheckConstraint('part_number BETWEEN 1 AND 10000 AND size_bytes > 0'))
 
 
+class PartRequest(NamedTuple):
+    part_number: int
+    client_request_id: str
+    upload_id: str
+    size_bytes: int
+
+
 @dataclass(frozen=True)
 class Grant:
     reason: str
@@ -57,6 +65,7 @@ class Grant:
     reserved_bytes: int = 0
     valid_until: datetime | None = None
     issue_before: datetime | None = None
+    requests: tuple[PartRequest, ...] = ()
 
 
 class WindowUnavailable(RuntimeError):
@@ -209,14 +218,39 @@ def retire_commit(session, item_id, lease_token, token, intent):
         raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
 
 
-def settle(session, item_id, lease_token, token):
+def _exact_parts(token, requests):
+    """Check the complete batch, including siblings that have not started."""
+    rows = select(part_requests.c.part_number).where(part_requests.c.token == token)
+    if not requests:
+        return ~rows.exists()
+    numbers = [part.part_number for part in requests]
+    exact = ~rows.where(part_requests.c.part_number.not_in(numbers)).exists()
+    for part in requests:
+        exact &= rows.filter_by(**part._asdict()).exists()
+    return (exact & (reservation.c.part_count == len(requests))
+            & (reservation.c.reserved_bytes == sum(part.size_bytes for part in requests)))
+
+
+def settle(session, item_id, lease_token, token, *, requests=(), recovery=False):
     """Release drained parts or an unarmed commit, never an armed intent."""
+    # A live caller can positively account for an unused, untraced
+    # reservation. A replacement process cannot infer that from missing rows.
+    shape = commit_only() if recovery and not requests else (reservation.c.part_count > 0) | commit_only()
     released = session.execute(delete(reservation).where(reservation.c.id == 1,
         reservation.c.item_id == item_id, reservation.c.lease_token == lease_token,
-        reservation.c.token == token, (reservation.c.part_count > 0) | commit_only(),
+        reservation.c.token == token, shape, _exact_parts(token, requests),
         ~select(commit_intent.c.token).where(commit_intent.c.token == token).exists())).rowcount == 1
-    if released:
-        session.execute(delete(part_requests).where(part_requests.c.token == token))
+    if released and requests:
+        # A concurrent replacement between statements must survive. Roll
+        # back the whole settlement if even one exact row was not retired.
+        c = part_requests.c
+        unexpected = select(c.token).where(c.token == token,
+            c.part_number.not_in([part.part_number for part in requests])).exists()
+        retired = session.execute(delete(part_requests).where(c.token == token,
+            ~unexpected, ~select(commit_intent.c.token).where(commit_intent.c.token == token).exists(),
+            tuple_(c.part_number, c.client_request_id, c.upload_id, c.size_bytes).in_(requests)))
+        if retired.rowcount != len(requests):
+            raise WindowUnavailable('EXPRESS_OUTCOME_UNCONFIRMED')
     return released
 
 
@@ -290,15 +324,15 @@ class DurableWindow:
                 if current_upload != upload_id:
                     raise WindowUnavailable('EXPRESS_UPLOAD_CHANGED')
                 authorized = {n: 'raijin-' + uuid4().hex for n in part_numbers[:grant.part_count]}
+                grant = replace(grant, requests=tuple(
+                    PartRequest(n, authorized[n], upload_id, size) for n, size in zip(authorized, sizes)))
                 session.execute(insert(part_requests), [
-                    dict(token=grant.token, part_number=n, client_request_id=authorized[n],
-                         upload_id=upload_id, size_bytes=size)
-                    for n, size in zip(part_numbers[:grant.part_count], sizes)])
+                    dict(token=grant.token, **part._asdict()) for part in grant.requests])
         if grant.token is None:
             raise WindowUnavailable(grant.reason)
         if grant.issue_before is None or restore_slack.timestamp(self.clock()) >= grant.issue_before:
             # This process knows it has issued no cloud work for this token.
-            self._settle(grant.token)
+            self._settle(grant)
             raise WindowUnavailable('STALE_BUDGET')
         # No database transaction remains open while the worker calls OCI.
         # If copy/checkpoint/commit raises we do not assume OCI stopped.
@@ -323,7 +357,7 @@ class DurableWindow:
             raise
         except Exception:
             if issuance is not None and not issuance.close():
-                self._settle(grant.token)
+                self._settle(grant)
             raise
         finally:
             self._active_grant = None
@@ -334,11 +368,13 @@ class DurableWindow:
                 for n in authorized:
                     request_ids.pop(n, None)
         if not staged:
-            self._settle(grant.token)
+            self._settle(grant)
 
-    def _settle(self, token):
+    def _settle(self, grant):
         with self.sessions.begin() as session:
-            if not settle(session, self.item_id, self.lease_token, token):
+            if not settle(session, self.item_id, self.lease_token, grant.token, requests=grant.requests):
+                if session.scalar(select(reservation.c.id).where(reservation.c.token == grant.token)):
+                    raise WindowUnavailable('EXPRESS_OUTCOME_UNCONFIRMED')
                 raise RuntimeError('Express multipart reservation lost before settlement')
 
     def prepare_commit(self, session, *, obj, endpoint, namespace, bucket, key, checksum):
@@ -495,6 +531,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             if intent is not None:
                 reserved = reserved.where(commit_only(),
                     select(commit_intent.c.token).filter_by(**intent).exists())
+            else:
+                reserved = reserved.where(
+                    _exact_parts(grant.token, grant.requests),
+                    ~select(commit_intent.c.token).where(commit_intent.c.token == grant.token).exists())
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
                 settings.continuous_transfer_drain_requested,
@@ -679,6 +719,17 @@ def recover_orphan(session, item_id, lease_token, token, *, evidence):
             evidence.worker_fenced is True and evidence.remote_settled is True
             and (evidence.item_id, evidence.lease_token, evidence.token) == (item_id, lease_token, token)):
         return False
+    requests = evidence.requests
+    if (not isinstance(requests, tuple) or len(requests) > MAX_BATCH_PARTS
+            or any(not isinstance(part, PartRequest) or type(part.part_number) is not int
+                   or not 1 <= part.part_number <= 10000 or type(part.size_bytes) is not int
+                   or not 0 < part.size_bytes < 2**63 or not isinstance(part.upload_id, str)
+                   or not part.upload_id or not isinstance(part.client_request_id, str)
+                   or not part.client_request_id for part in requests)
+            or len({part.part_number for part in requests}) != len(requests)
+            or len({part.client_request_id for part in requests}) != len(requests)
+            or len({part.upload_id for part in requests}) > 1):
+        return False
     if not _lock_lane(session):
         return False
     from app.main import TransferQueueItem
@@ -691,7 +742,7 @@ def recover_orphan(session, item_id, lease_token, token, *, evidence):
         return False
     if session.scalar(select(commit_intent.c.token).where(commit_intent.c.token == token)):
         return False  # An armed commit must be reconciled together with delivery.
-    return settle(session, item_id, lease_token, token)
+    return settle(session, item_id, lease_token, token, requests=requests, recovery=True)
 
 
 @dataclass(frozen=True)
@@ -701,3 +752,4 @@ class RecoveryEvidence:
     token: str
     worker_fenced: bool
     remote_settled: bool
+    requests: tuple[PartRequest, ...] = ()

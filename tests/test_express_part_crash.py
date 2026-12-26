@@ -409,6 +409,9 @@ def test_raiju_process_death_after_part_acceptance_keeps_reservation_until_evide
     # is implied, and listing alone still does not prove remote settlement.
     with sessions.begin() as db:
         proved = windows.RecoveryEvidence(item_id, old_lease, grant.token, True, True)
+        assert not windows.recover_orphan(db, item_id, old_lease, grant.token, evidence=proved)
+        proved = windows.RecoveryEvidence(item_id, old_lease, grant.token, True, True,
+            requests=(windows.PartRequest(number, request_id, UPLOAD, len(body)),))
         assert windows.recover_orphan(db, item_id, old_lease, grant.token, evidence=proved)
         assert db.scalar(select(windows.part_requests.c.token)) is None
     monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)

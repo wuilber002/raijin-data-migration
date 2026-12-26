@@ -187,29 +187,43 @@ def test_replacement_process_does_not_reuse_an_unsettled_grant(session):
     owner = session.get(main.TransferQueueItem, first[0])
     owner.state, owner.lease_token = 'MULTIPART_RESUME', None
     session.flush()
-    assert windows.recover_orphan(session, *first, original.token, evidence=evidence)
+    # This synthetic grant has no durable request IDs. A new process
+    # cannot reconstruct them from lease expiry or a blanket assertion.
+    assert not windows.recover_orphan(session, *first, original.token, evidence=evidence)
     session.commit()
-    assert turn(second, later).part_count == 2
+    assert turn(second, later).reason == 'WINDOW_ALREADY_RESERVED'
 
 
 def test_uncertain_copy_retains_grant_until_exact_recovery(session):
     now, (first, second) = prepare(session)
+    item = session.get(main.TransferQueueItem, first[0])
+    session.get(main.ObjectRecord, item.object_id).multipart_upload_id = 'upload'
+    session.commit()
     sessions = sessionmaker(bind=session.bind)
     window = windows.DurableWindow(sessions, *first, observe=lambda _: (budget(now), 0, None),
                                    clock=lambda: now, checkpoint_guard_seconds=4)
     with pytest.raises(TimeoutError):
-        with window.admit((2_000_000,)):
+        trace = {}
+        with window.admit((2_000_000,) * 2, part_numbers=(2, 4), request_ids=trace, upload_id='upload'):
+            requests = tuple(windows.PartRequest(n, trace[n], 'upload', 2_000_000) for n in (2, 4))
             raise TimeoutError("unknown remote outcome")
     with sessions.begin() as db:
         token = db.scalar(select(windows.reservation.c.token))
         assert token and claim(db, second, now).reason == 'WINDOW_ALREADY_RESERVED'
-        evidence = windows.RecoveryEvidence(*first, token, worker_fenced=False, remote_settled=True)
+        evidence = windows.RecoveryEvidence(*first, token, worker_fenced=False, remote_settled=True,
+                                            requests=requests)
         assert not windows.recover_orphan(db, *first, token, evidence=evidence)
-        evidence = windows.RecoveryEvidence(*first, token, worker_fenced=True, remote_settled=True)
+        evidence = replace(evidence, worker_fenced=True)
         owner = db.get(main.TransferQueueItem, first[0])
         owner.state, owner.lease_token = 'MULTIPART_RESUME', None
         db.flush()
+        for changed in ((), requests[:1], requests[:1] * 2,
+                        (requests[0], requests[1]._replace(client_request_id='other'))):
+            assert not windows.recover_orphan(db, *first, token, evidence=replace(evidence, requests=changed))
+        assert len(db.execute(select(windows.part_requests)).all()) == 2
         assert windows.recover_orphan(db, *first, token, evidence=evidence)
+        assert db.scalar(select(windows.part_requests.c.token)) is None
+        assert claim(db, second, now).part_count == 2
 
 
 def test_part_trace_rejects_changed_upload_without_leaving_reservation(session):
