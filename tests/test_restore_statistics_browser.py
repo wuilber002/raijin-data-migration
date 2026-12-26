@@ -459,10 +459,10 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
             sources.y>boxes[0].y && sources.y===boxes[11].y &&
             sources.x===boxes[5].x && Math.abs(sources.right-boxes[10].right)<1;
     }""")
-    page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{...data.continuous_lane,
+    page.evaluate("""renderTransferQueue(window.largeRateSnapshot={waves:[],continuous_lane:{...data.continuous_lane,
         worker_capacity:16,active_items:12,idle_workers:4,
         workers:Array.from({length:12},(_,i)=>({...data.continuous_lane.workers[i%8],slot:i+1,
-          source_id:i===11?12345:123})),
+          source_id:i===11?12345:123,rate_mbps:[1431.65,10435.68,123456.78][i%3]})),
         copying_sources:Array.from({length:12},(_,i)=>({
           project_name:'Project',source_name:'source-'+i+'x'.repeat(55),files:1}))}})""")
     sources = panel.locator('.raiju-sources')
@@ -472,6 +472,14 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
         Math.abs(id.getBoundingClientRect().y-id.parentElement.querySelector('.help').getBoundingClientRect().y)<3)""")
     for width in (1470, 1458, 1024, 390):
         page.set_viewport_size({'width':width,'height':900})
+        for locale, speed in [('pt-BR','10.435,68 Mbps'), ('en-US','10,435.68 Mbps')]:
+            page.evaluate("""locale=>{
+                window.raijinLocale=()=>locale;
+                renderTransferQueue(window.largeRateSnapshot);
+            }""", locale)
+            assert cards.nth(1).locator('.raiju-stat').last.inner_text() == speed
+            assert cards.locator('.raiju-stat').evaluate_all("""rows=>rows.every(row=>
+                row.scrollWidth<=row.clientWidth+1 && row.offsetHeight<=16)"""), (width, locale)
         assert cards.evaluate_all("""cards=>{
           const boxes=cards.map(card=>card.getBoundingClientRect());
           const firstRow=boxes.filter(box=>box.y===boxes[0].y);

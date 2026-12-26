@@ -5747,7 +5747,8 @@ async function saveAwsConnectionRegion(event){
   .raiju-card[data-priority="CRITICAL"]{border-color:#f87171}
   .raiju-card{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:.32rem;padding:.5rem .32rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
   .raiju-card b,.raiju-stat{display:flex;gap:.4rem;align-items:center}
-  .raiju-stat{gap:.25rem;font-size:.69rem}
+  .raiju-stat{gap:.25rem;font-size:.69rem;white-space:nowrap}
+  .raiju-stat.long-rate{font-size:.6rem;letter-spacing:-.025em}
   .raiju-card b{height:1rem;font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
   .raiju-source-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650;min-width:0;text-overflow:ellipsis;overflow:hidden}
   .raiju-card b:has(.raiju-source-id.long-id){font-size:.625rem;letter-spacing:-.04em}
@@ -5800,7 +5801,10 @@ async function saveAwsConnectionRegion(event){
           bySlot.set(slot,worker);
       });
       const icon=key=>`<svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>`;
-      const line=(key,value)=>`<span class="raiju-stat" aria-label="${laneCopy(key)}: ${value}">${icon(key)}${value}</span>`;
+      const line=(key,value)=>{
+        const compact=key==='speed'&&value.length>=13;
+        return `<span class="raiju-stat${compact?' long-rate':''}" aria-label="${laneCopy(key)}: ${value}">${icon(key)}${value}</span>`;
+      };
       const placeholders=Object.keys(raijuSymbols).map(key=>
         `<span class="raiju-placeholder" aria-hidden="true">${icon(key)}</span>`).join('');
       const cards=Array.from({length:capacity},(_,index)=>{
