@@ -706,7 +706,12 @@ both kinds of approval disables both modes.
 2. Use the existing manual incremental configuration (priority zero)
    and discovery flow. The worker requests at most two entries to detect
    overflow, never follows continuation tokens, and requires one exact
-   match. Keep the normal historical preview and operator decision.
+   match. Before saving a page, Raijin requires the returned bucket name,
+   prefix and MaxKeys to match the request, exactly one entry and no
+   pagination, grouping or start offset. A missing or conflicting scope
+   stops preparation before preview. Check the approved route and the
+   provider response; do not bypass the check or assume an empty prefix.
+   Keep the normal historical preview and operator decision.
    If the only approved file predates the configuration, **New files
    only** excludes it. **Include listed history** allows preparation
    of the reviewed file, not its transfer. Neither choice is automatic.

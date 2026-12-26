@@ -304,7 +304,8 @@ def test_operational_single_listing(enabled, monkeypatch, revoke):
         assert kwargs == dict(Bucket=scope.bucket, Prefix=scope.prefix, MaxKeys=2)
         if revoke == 'during_list':
             post('revoke', revision=1, build=body['build'], confirm=True)
-        return dict(IsTruncated=False, KeyCount=1, Contents=[dict(Key=scope.key, Size=scope.size,
+        return dict(Name=scope.bucket, Prefix=scope.prefix, MaxKeys=2,
+                    IsTruncated=False, KeyCount=1, Contents=[dict(Key=scope.key, Size=scope.size,
             ETag=scope.etag, LastModified=scope.modified, StorageClass='STANDARD')])
     monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: (SimpleNamespace(list_objects_v2=fetch), None, None))
 

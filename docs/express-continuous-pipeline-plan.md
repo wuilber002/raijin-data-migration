@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Bind the first Express listing to the approved request
+
+- EXPRESS-04.14x (isolated): reproduced three incorrect previews on
+  SQLite with identical file metadata but another bucket, another prefix
+  or no bucket name. Require a matching bucket, prefix and two-entry
+  request limit, exactly one result and no grouping, offset or cursor.
+  Reject before staging, saving the first checkpoint or creating a wave.
+  This only tightens single-file preparation; no new queries or provider
+  calls, and no changes to ordinary paginated discovery.
+- Local validation with simulated S3: 135 SQLite/offline checks passed
+  (five PostgreSQL-only skips); eight targeted PostgreSQL 16 checks passed,
+  including all three regressions, successful preview and revocation.
+  Response fields: [S3 ListObjectsV2](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html).
+- Live preparation and dispatch remain disabled. UI-ASYNC acceptance,
+  exact approved scope, real file evidence, operational rehearsal and
+  separate authorization are still required.
+
 ### 2026-12-26 — Separate ordinary and Express multipart calibration
 
 - EXPRESS-02A.4b.3 (isolated): reproduced mixed batch percentiles, a

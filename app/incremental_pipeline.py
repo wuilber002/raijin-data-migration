@@ -320,6 +320,17 @@ def _owned(session, identity, lock=False):
     return job
 
 
+def _verify_first_page(page, request):
+    """A single-file grant requires positive evidence of an unfiltered first page."""
+    if (page.get('Name') != request['Bucket'] or page.get('Prefix') != request['Prefix']
+            or type(page.get('MaxKeys')) is not int or page['MaxKeys'] != request['MaxKeys']
+            or page.get('IsTruncated') is not False or page.get('CommonPrefixes')
+            or any(key in page for key in ('ContinuationToken', 'NextContinuationToken', 'StartAfter', 'Delimiter'))
+            or type(page.get('KeyCount')) is not int or page['KeyCount'] != 1
+            or not isinstance(page.get('Contents'), list) or len(page['Contents']) != 1):
+        raise ValueError('First batch listing does not match its request')
+
+
 def _page(page, job_id, prefix, cursor):
     contents = page.get('Contents', [])
     token = page.get('NextContinuationToken')
@@ -654,10 +665,10 @@ def run(session, source, settings, job):
         page = s3.list_objects_v2(**request)
         if _park_if_disabled(session, identity):
             return
+        if scope is not None:
+            _verify_first_page(page, request)
         rows, token = _page(page, identity[0], prefix, batch.cursor)
         if scope is not None:
-            if token or page.get('CommonPrefixes'):
-                raise ValueError('First batch must fit one page')
             scope.verify_observation(rows)
         source = wave_configurations.lock_source(session, source_id)
         job = _owned(session, identity, lock=True)

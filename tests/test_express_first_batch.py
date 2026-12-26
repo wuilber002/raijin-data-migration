@@ -28,6 +28,7 @@ def first_batch(inventory, monkeypatch, request):
         region_id=source.aws_connection_region_id, endpoint=source.aws_endpoint_snapshot_json,
         destination='target', route='', prefix='approved/', key=entry['Key'],
         size=entry['Size'], etag='opaque', modified=entry['LastModified'])
+    sample.update(Name=scope.bucket, Prefix=scope.prefix, MaxKeys=2)
     assert not priority.PILOT_ENABLED and priority.APPROVED_BATCH is None
     assert priority.PREPARATION_SCOPE is None and not priority.PREPARATION_OPERATOR_APPROVED
     from app import express_first_file
@@ -722,12 +723,31 @@ def test_prepared_multipart_refuses_ungated_worker_call(ready_batch, monkeypatch
     assert db.get(main.ObjectRecord, item.object_id).state == 'RESTORED'
 
 
+@pytest.mark.parametrize('change', [
+    {'MaxKeys': 1}, {'MaxKeys': 2.0}, {'KeyCount': True}, {'Prefix': None},
+    {'StartAfter': 'approved/a'}, {'ContinuationToken': 'cursor'}, {'NextContinuationToken': ''},
+    {'Delimiter': '/'}, {'CommonPrefixes': [{'Prefix': 'approved/group/'}]},
+])
+def test_first_page_rejects_filtered_or_ambiguous_results(change):
+    request = dict(Bucket='source', Prefix='approved/', MaxKeys=2)
+    response = dict(Name='source', Prefix='approved/', MaxKeys=2, **page('approved/first'))
+    inc._verify_first_page(response, request)
+    with pytest.raises(ValueError, match='First batch listing'):
+        inc._verify_first_page(response | change, request)
+
+
 @pytest.mark.parametrize('change', ['extra', 'truncated', 'archive', 'wrong_size', 'wrong_key', 'changed_date',
-                                    'malformed_etag'])
+                                    'malformed_etag', 'other_bucket', 'other_prefix', 'missing_scope'])
 def test_reject_unapproved_listing(first_batch, change):
     db, scope, sample, submit, step, _ = first_batch
     entry = sample['Contents'][0]
-    if change == 'extra':
+    if change == 'other_bucket':
+        sample['Name'] = 'unexpected-bucket'
+    elif change == 'other_prefix':
+        sample['Prefix'] = 'unexpected-prefix/'
+    elif change == 'missing_scope':
+        del sample['Name']
+    elif change == 'extra':
         sample['Contents'].append(page('approved/other')['Contents'][0])
         sample['KeyCount'] = 2
     elif change == 'truncated':
@@ -744,6 +764,8 @@ def test_reject_unapproved_listing(first_batch, change):
         entry['LastModified'] += timedelta(seconds=1)
     job = step()
     assert job.state == 'FAILED'
+    assert job.checkpoint_pages_completed == job.checkpoint_objects_observed == 0
+    assert 'unexpected-' not in job.error
     assert submit('after-failure') == dict(job_id=job.id, state='FAILED')
     assert not db.scalar(select(inc.items.c.job_id))
     assert not db.scalar(select(main.Wave.id))
