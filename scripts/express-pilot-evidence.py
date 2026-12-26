@@ -432,10 +432,13 @@ def observer_evidence(path):
                 if inputs is None:
                     raise ValueError('Invalid conservative rate inputs')
                 limiting['rate_inputs'] = inputs
-    switch = data.get('express_pilot_switch')
-    if switch is not None and (not isinstance(switch, dict) or set(switch) != {'start', 'end'}
-                               or any(type(value) is not bool for value in switch.values())):
-        raise ValueError('Invalid observer pilot switch evidence')
+    switches = {}
+    for key in ('express_pilot_switch', 'express_preparation_switch'):
+        switch = data.get(key)
+        if switch is not None and (not isinstance(switch, dict) or set(switch) != {'start', 'end'}
+                                   or any(type(value) is not bool for value in switch.values())):
+            raise ValueError('Invalid observer switch evidence')
+        switches[key] = switch
     read_timing = data.get('poll_read_timing')
     if read_timing is not None:
         if not isinstance(read_timing, dict) or set(read_timing) != {
@@ -454,7 +457,7 @@ def observer_evidence(path):
         if overruns:
             gaps.append('OBSERVER_READS_EXCEEDED_POLL_INTERVAL')
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
-                express_pilot_switch=switch,
+                **switches,
                 poll_read_timing=read_timing,
                 first_seen_timing=first_seen_timing,
                 build_revision=revision(data.get('build_revision')), boot_id=boot_id(data.get('boot_id')),
@@ -600,8 +603,6 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
     lane = (lane_evidence(bundle_path, dict(observer, boot_id=observer_boot)) if not gaps
             else dict(available=False, reason='RUNTIME_NOT_MATCHED'))
     lane_gaps = cadence_gaps(lane)
-    pilot_switch = runtime.get('express_pilot_enabled')
-    pilot_mode = ('DISABLED' if pilot_switch is False else 'ENABLED' if pilot_switch is True else 'UNCONFIRMED')
     multipart = multipart_evidence(bundle_path, dict(observer, boot_id=observer_boot),
                                    matched_runtime=not gaps)
     runtime_gaps = gaps.copy()
@@ -614,16 +615,19 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
             gaps.append(binding['candidate_scope']['reason'])
     checklist = operational_checklist(observer, runtime_gaps, lane_gaps, multipart, binding.get('candidate_scope'),
                                       ui_deferred=express_only)
-    if pilot_mode != 'DISABLED':
-        checklist['runtime_pilot_switch'] = [pilot_mode]
-    observer_switch = observer['express_pilot_switch']
-    if observer_switch is None:
-        checklist['observer_pilot_switch'] = ['UNCONFIRMED']
-    elif observer_switch['start'] != observer_switch['end']:
-        checklist['observer_pilot_switch'] = ['CHANGED']
-    elif observer_switch['start']:
-        checklist['observer_pilot_switch'] = ['ENABLED']
-    binding['bundle_pilot_mode'] = pilot_mode
+    for gate in ('pilot', 'preparation'):
+        enabled = runtime.get(f'express_{gate}_enabled')
+        mode = 'DISABLED' if enabled is False else 'ENABLED' if enabled is True else 'UNCONFIRMED'
+        binding[f'bundle_{gate}_mode'] = mode
+        if mode != 'DISABLED':
+            checklist[f'runtime_{gate}_switch'] = [mode]
+        edges = observer[f'express_{gate}_switch']
+        if edges is None:
+            checklist[f'observer_{gate}_switch'] = ['UNCONFIRMED']
+        elif edges['start'] != edges['end']:
+            checklist[f'observer_{gate}_switch'] = ['CHANGED']
+        elif edges['start']:
+            checklist[f'observer_{gate}_switch'] = ['ENABLED']
     rollback, pairing = rollback_evidence(rollback_discovery, rollback_multipart,
                                           reviewed_revision=build if not runtime_gaps else None)
     binding['rollback_database_evidence'] = rollback

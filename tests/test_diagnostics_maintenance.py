@@ -150,8 +150,11 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
     assert set(data['rows'][0]) == {'observed_at', 'aggregate_mbps', 'active_workers'}
 
 
-def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runtime, monkeypatch):
+@pytest.mark.parametrize('preparation', [False, True])
+def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runtime, monkeypatch, preparation):
     from app import console_read_facts as facts,console_read_models as models
+    monkeypatch.setattr(main.express_priority, 'PREPARATION_SCOPE', 'private-route')
+    monkeypatch.setattr(main.express_priority, 'PREPARATION_OPERATOR_APPROVED', preparation)
     engine,root=http_runtime
     boot_id='12345678-1234-4567-89ab-123456789abc'
     monkeypatch.setattr(main, 'boot_identity', lambda: boot_id)
@@ -173,6 +176,8 @@ def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runti
         runtime = json.loads(archive.read('runtime.json'))
         assert runtime['boot_id'] == boot_id
         assert runtime['express_pilot_enabled'] is False
+        assert runtime['express_preparation_enabled'] is preparation
+        assert 'private-route' not in str(runtime)
         manifest=json.loads(archive.read('manifest.json'))
         assert 'async-read-metadata.json' in manifest['contains']
         assert 'async-read-metadata.json' not in metadata['unavailable_datasets']

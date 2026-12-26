@@ -115,6 +115,8 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch,
     assert report['multipart_calibration']['reason'] == 'OBSERVER_WINDOW_NOT_COVERED'
     checklist = report['operational_checklist']
     assert report['bundle_pilot_mode'] == expected
+    assert report['bundle_preparation_mode'] == 'UNCONFIRMED'
+    assert checklist['runtime_preparation_switch'] == checklist['observer_preparation_switch'] == ['UNCONFIRMED']
     assert checklist.get('runtime_pilot_switch') == (None if expected == 'DISABLED' else [expected])
     assert checklist.get('observer_pilot_switch') == (
         ['UNCONFIRMED'] if type(switch) is not bool else None if switch else ['CHANGED'])
@@ -128,6 +130,35 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch,
         'staged_discovery': 'NOT_PROVIDED', 'parked_multipart': 'NOT_PROVIDED'}
     assert report['rollback_capture_pairing'] == 'COVERAGE_INCOMPLETE'
     assert 'UI_ASYNC_ACCEPTANCE_DEFERRED' in checklist['required_manual_checks']
+
+
+@pytest.mark.parametrize('start,end,expected', [
+    (True, True, ['ENABLED']), (False, True, ['CHANGED']), (False, False, None),
+    ('false', False, ['INVALID']),
+])
+def test_preparation_switch_is_distinct_from_dispatch(tmp_path, start, end, expected):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID,
+            express_pilot_enabled=False, express_preparation_enabled=end)))
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
+        build_revision='a'*40, boot_id=BOOT_ID, express_pilot_switch=dict(start=False, end=False),
+        express_preparation_switch=dict(start=start, end=end))))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if expected == ['INVALID']:
+        assert process.returncode == 2
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert report['pilot_authorized'] is False
+    assert report['bundle_pilot_mode'] == 'DISABLED'
+    assert report['bundle_preparation_mode'] == ('ENABLED' if end else 'DISABLED')
+    checks = report['operational_checklist']
+    assert checks.get('observer_preparation_switch') == expected
+    assert checks.get('runtime_preparation_switch') == (['ENABLED'] if end else None)
+    assert not any(key in checks for key in ('observer_pilot_switch', 'runtime_pilot_switch'))
 
 
 @pytest.mark.parametrize('scenario, reason', [

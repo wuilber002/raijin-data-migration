@@ -1673,6 +1673,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       rollback on failed inspection and rejection of a changed fingerprint.
       The shipped release has no
       scope or approval. No live listing, restore or transfer was run.
+- [x] EXPRESS-04.14b (isolated) — distinguish transfer permission from
+      preparation permission in the bundle, shadow collector and paired
+      evidence review. Treat missing preparation evidence as unconfirmed;
+      do not disclose the route, file or approval details. The review
+      never authorizes the pilot, even with both switches disabled.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

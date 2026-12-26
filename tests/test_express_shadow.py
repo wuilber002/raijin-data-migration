@@ -128,6 +128,20 @@ def test_observer_samples_its_own_pilot_switch_at_capture_edges(monkeypatch):
     assert report['mode'] == 'OBSERVE_ONLY'
 
 
+def test_preparation_evidence_never_reports_a_scope_or_transfer_approval(monkeypatch):
+    from app import express_priority
+    monkeypatch.setattr(express_priority, 'PREPARATION_SCOPE', 'private-route')
+    monkeypatch.setattr(express_priority, 'PREPARATION_OPERATOR_APPROVED', True)
+    def sample(*args, **kwargs):
+        monkeypatch.setattr(express_priority, 'PREPARATION_OPERATOR_APPROVED', False)
+        return dict(at=rm.now(), state='NO_ESTIMATE')
+    monkeypatch.setattr(shadow, 'sample', sample)
+    report = shadow.collect(None, 1, 5)
+    assert report['express_preparation_switch'] == {'start': True, 'end': False}
+    assert report['express_pilot_switch'] == {'start': False, 'end': False}
+    assert 'private-route' not in str(report)
+
+
 def test_observer_counts_query_time_without_catch_up_bursts(monkeypatch):
     stamp = rm.now()
     current = 0

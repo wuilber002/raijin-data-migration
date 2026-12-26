@@ -322,6 +322,7 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
         raise ValueError('Candidate bytes must be a positive 64-bit integer and require explanations')
     rows, read_seconds = [], []
     initial_switch = express_priority.PILOT_ENABLED is True
+    initial_preparation = express_priority.preparation_scope() is not None
     next_poll = time.monotonic()
     for index in range(count):
         if index == count - 1 and rows:
@@ -349,7 +350,9 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
                 poll_read_timing=dict(interval_s=interval, samples=len(read_seconds),
                     p95_s=p95(read_seconds),
                     max_s=max(read_seconds), overruns=sum(seconds >= interval for seconds in read_seconds)),
-                boot_id=boot_identity(), express_pilot_switch=dict(
+                boot_id=boot_identity(), express_preparation_switch=dict(
+                    start=initial_preparation, end=express_priority.preparation_scope() is not None),
+                express_pilot_switch=dict(
                     start=initial_switch, end=express_priority.PILOT_ENABLED is True))
 
 

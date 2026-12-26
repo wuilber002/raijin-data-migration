@@ -540,10 +540,16 @@ revision. For the observe-only step verify `bundle_pilot_mode=DISABLED`.
 Older bundles lack this evidence. This switch comes from the application
 process collecting the bundle, not from each worker; verify installation
 and worker acknowledgements separately in the reversal rehearsal.
-The observer also records its own process switch at the first and last
-poll. A missing, enabled or changed switch is flagged separately from
-the bundle. Two disabled readings are not proof of worker state between
-polls; the command remains read-only regardless of its process switch.
+The observer records separate first/last process readings for transfer
+(`express_pilot_switch`) and preparation (`express_preparation_switch`).
+The bundle reports `express_pilot_enabled` and `express_preparation_enabled`
+for the application producing it. Review both modes: transfer disabled
+alone does not establish that a build cannot list the approved prefix.
+The checklist flags missing, enabled or changed readings separately from
+the bundle. Older captures have unconfirmed preparation state. Only
+booleans are collected, never the approved route or file identity. Two
+disabled readings are not proof of worker state between polls; the
+command remains read-only regardless of either switch.
 The observer reports P95 and maximum read time and the count of reads
 that exceeded its interval. These are observer-side timings, not
 consolidator latency. If reads overrun the interval, inspect the
