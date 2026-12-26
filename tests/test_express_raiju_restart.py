@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import io
+import json
 import os
 from dataclasses import replace
 from datetime import timedelta
@@ -542,6 +543,9 @@ def test_lost_commit_fences_restart_until_assisted_delivery(listing, restart_lan
     assert len(db.scalars(select(main.Event.id).where(
         main.Event.wave_id == item.wave_id, main.Event.kind == 'CONTINUOUS_WAVE_COMPLETED')).all()) == 1
     assert not obj.multipart_upload_id and not db.scalar(select(main.MultipartCheckpointPart.part_number))
+    assert json.loads(obj.multipart_parts_json) == {
+        str(part.part_number): dict(etag=part.etag, size=part.size_bytes, sha256=part.checksum_sha256)
+        for part in saved[2]}
     assert not db.scalar(select(main.RestoreAttempt.id))
     assert not db.scalar(select(commit_intent.c.token))
     assert len(db.scalars(select(main.Event.id).where(

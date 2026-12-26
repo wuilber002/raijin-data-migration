@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Preserve Deep Audit evidence on assisted recovery
+
+- EXPRESS-02A.3d.27 (isolated): reproduced a false Deep Audit failure
+  after recovery with missing historical JSON. A changed part ETag
+  during the simulated HEAD also went undetected. Compare the exact
+  normalized receipts across both reads, then write their audit JSON
+  in the delivery transaction. A read-only check does not repair data.
+- 88 recovery cases passed on SQLite and PostgreSQL 16. A subsequent
+  Deep Audit accepted the original bytes and rejected a modified tail.
+  Running two restart fixtures against the same database caused a
+  consolidator lock conflict at setup in one run. The five-part process
+  rehearsal passed separately with one delivery, no replay, one wave
+  completion and all five receipts retained for audit. Use a dedicated
+  database for each concurrent bootstrap. No live provider or pilot.
+
 ### 2026-12-26 — Validate Express receipts before reserving commit
 
 - EXPRESS-03.38 (isolated): reproduced a shared grant left behind after

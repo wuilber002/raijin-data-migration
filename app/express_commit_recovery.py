@@ -19,7 +19,8 @@ class RecoveryBlocked(RuntimeError):
     """The exact commit cannot be independently settled."""
 
 
-def _checkpoint_count(db, obj, checksum, *, lock):
+def _checkpoint_evidence(db, obj, checksum, *, lock):
+    """Keep the exact checked receipts for the second read and later Deep Audit."""
     part_size = obj.multipart_part_size
     if not part_size or part_size < 1 or obj.size_bytes < 1:
         raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
@@ -41,7 +42,8 @@ def _checkpoint_count(db, obj, checksum, *, lock):
         digest.update(base64.b64decode(row.checksum_sha256, validate=True))
     if base64.b64encode(digest.digest()).decode('ascii') != checksum:
         raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
-    return count
+    return {str(row.part_number): dict(etag=row.etag, size=row.size_bytes, sha256=row.checksum_sha256)
+            for row in rows}
 
 
 def _fence(db, execution_id, *, lock):
@@ -97,8 +99,8 @@ def _read(db, item_id, *, lock):
             or obj.etag != intent['source_etag'] or obj.version_id != intent['source_version']
             or windows.dispatch_fingerprint(item, obj, source) != intent['dispatch_fingerprint']):
         raise RecoveryBlocked('LOCAL_IDENTITY_CHANGED')
-    count = _checkpoint_count(db, obj, intent['checksum'], lock=lock)
-    return (dict(grant), dict(intent), count), item, obj
+    evidence = _checkpoint_evidence(db, obj, intent['checksum'], lock=lock)
+    return (dict(grant), dict(intent), evidence), item, obj
 
 
 def _verify(client, intent, part_count):
@@ -131,7 +133,8 @@ def reconcile(sessions, item_id, execution_id, *, client_factory, apply=False, w
     with sessions() as db:
         fence = _fence(db, execution_id, lock=False)
         snapshot, _, _ = _read(db, item_id, lock=False)
-    _verify(client_factory(), snapshot[1], snapshot[2])
+    grant, intent, evidence = snapshot
+    _verify(client_factory(), intent, len(evidence))
     with sessions.begin() as db:
         if _fence(db, execution_id, lock=apply) != fence or (apply and not windows._lock_lane(db)):
             raise RecoveryBlocked('WORKER_OR_LANE_CHANGED')
@@ -143,19 +146,21 @@ def reconcile(sessions, item_id, execution_id, *, client_factory, apply=False, w
         now = utcnow()
         obj.state, obj.transferred_at = ObjectState.TRANSFERRED, now
         obj.delivery_integrity_algorithm = 'SHA256_MULTIPART'
-        obj.delivery_integrity_checksum = snapshot[1]['checksum']
+        obj.delivery_integrity_checksum = intent['checksum']
         obj.delivery_integrity_status, obj.delivery_integrity_verified_at = 'OCI_ACCEPTED', now
         obj.source_checksum, obj.destination_checksum = None, None
         obj.checksum_algorithm, obj.integrity_verified_at, obj.integrity_error = 'SHA256_MULTIPART_PARTS', None, None
         obj.transfer_progress_bytes, obj.transfer_progress_at, obj.transfer_rate_mbps = obj.size_bytes, now, 0
         obj.multipart_upload_id = obj.multipart_upload_marker = None
         obj.multipart_updated_at = now
+        # Publish the same audit record as normal delivery before retiring
+        # the checkpoints. Never rely on the pre-commit JSON cache.
+        obj.multipart_parts_json = json.dumps(evidence, separators=(',', ':'))
         db.execute(delete(MultipartCheckpointPart).where(MultipartCheckpointPart.object_id == obj.id))
         item.state, item.transferred_at, item.retry_at = TransferQueueState.TRANSFERRED, now, None
         item.decision_reason = 'OCI multipart commit independently verified by operator'
-        grant = snapshot[0]
         try:
-            windows.retire_commit(db, item.id, grant['lease_token'], grant['token'], snapshot[1])
+            windows.retire_commit(db, item.id, grant['lease_token'], grant['token'], intent)
         except windows.WindowUnavailable as error:
             raise RecoveryBlocked('COMMIT_RESERVATION_CHANGED') from error
         record_event(db, 'EXPRESS_MULTIPART_COMMIT_RECONCILED',

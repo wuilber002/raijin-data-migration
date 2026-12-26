@@ -108,6 +108,15 @@ one wave completion across two controller passes, and no additional remote
 work after release. This covers a committed object, not an ambiguous part;
 the synthetic heartbeat and provider are not evidence for live approval.
 
+The assisted path compares all part receipts before and after the HEAD,
+including each ETag. If any changes, preserve the reservation and investigate.
+On apply, the same transaction saves the verified part evidence for later
+Deep Audit, records the delivery and retires the working checkpoints. Verify
+alone never repairs missing or stale audit JSON. Run
+`python3 -m pytest tests/test_express_commit_recovery.py -k 'deep_audit or checkpoint_etag_change'`
+to exercise the handoff and a concurrent receipt change with simulated OCI.
+Recovery does not run Deep Audit automatically.
+
 Immediately before each Express UploadPart or CommitMultipartUpload,
 check restore pressure against the submissions accounted for by the
 grant. A new submission, urgent restore or inconclusive SQL check

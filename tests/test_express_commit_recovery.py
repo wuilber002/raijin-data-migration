@@ -1,5 +1,7 @@
 import base64
 import hashlib
+import io
+import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -107,6 +109,59 @@ def test_verified_commit_only_settles_on_apply(candidate, suffix):
     with pytest.raises(recovery.RecoveryBlocked, match='NO_EXACT_COMMIT_RESERVATION'):
         recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
     assert [call[0] for call in client.mock_calls] == ['head_object', 'head_object']
+
+
+@pytest.mark.parametrize('payload', [b'abc', b'abX'])
+def test_deep_audit_uses_verified_receipts_after_assisted_delivery(candidate, monkeypatch, payload):
+    from app import real_worker as worker
+
+    dbs, item_id, object_id, run, client = candidate
+    saved = '{}' if payload == b'abc' else '{"1":{"sha256":"stale"}}'
+    with dbs.begin() as db:
+        db.get(main.ObjectRecord, object_id).multipart_parts_json = saved
+    assert recovery.reconcile(dbs, item_id, run, client_factory=lambda: client) == 'OCI_COMMIT_VERIFIED'
+    with dbs() as db:
+        assert db.get(main.ObjectRecord, object_id).multipart_parts_json == saved
+    assert recovery.reconcile(dbs, item_id, run, client_factory=lambda: client,
+                              apply=True, worker_fenced=True) == 'DELIVERY_RECONCILED'
+    client.get_object.assert_not_called()
+    client.get_object.return_value.data.raw = io.BytesIO(payload)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda signer: client)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *a, **kw: ('namespace', None))
+    monkeypatch.setattr(worker, 'deep_audit_pause_requested', lambda _: False)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    with dbs() as db:
+        obj = db.get(main.ObjectRecord, object_id)
+        assert db.scalar(select(main.MultipartCheckpointPart.object_id)) is None
+        task = main.Task(wave_id=obj.wave_id, kind='VERIFY_INTEGRITY', state='RUNNING')
+        db.add(task)
+        db.commit()
+        worker.verify_wave(db, task)
+        assert obj.state == ('VERIFIED' if payload == b'abc' else 'FAILED')
+        assert obj.integrity_error == (None if payload == b'abc' else 'SHA-256 source/destination mismatch')
+        client.get_object.assert_called_once()
+        assert json.loads(obj.multipart_parts_json) == {
+            str(n): dict(etag='part-etag', size=len(part), sha256=worker.sha256_b64(part))
+            for n, part in enumerate((b'ab', b'c'), 1)}
+
+
+def test_checkpoint_etag_change_during_head_keeps_reservation(candidate):
+    dbs, item_id, object_id, run, client = candidate
+
+    def replace_tag(*args, **kwargs):
+        with dbs.begin() as db:
+            db.get(main.MultipartCheckpointPart, (object_id, 2)).etag = 'different-receipt'
+        return client.head_object.return_value
+
+    client.head_object.side_effect = replace_tag
+    with pytest.raises(recovery.RecoveryBlocked, match='COMMIT_RESERVATION_CHANGED'):
+        recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
+    with dbs() as db:
+        assert db.scalar(select(windows.reservation.c.id)) == 1
+        assert db.get(main.TransferQueueItem, item_id).state == 'MULTIPART_RESUME'
+        assert db.get(main.MultipartCheckpointPart, (object_id, 2)).etag == 'different-receipt'
 
 
 @pytest.mark.parametrize('apply', [False, True])
