@@ -2463,7 +2463,8 @@ def test_activity_auto_refresh_is_a_compact_horizontal_control():
     assert 'class="toggle-box activity-auto-refresh-toggle"' in page
     assert 'class="activity-auto-refresh-label"' in page
     assert ".activity-auto-refresh-toggle{display:inline-flex!important;flex-direction:row!important" in page
-    assert "grid-template-columns:minmax(230px,1fr) auto auto minmax(220px,300px)" in page
+    assert ".activity-actions .field{display:flex;flex-direction:row;align-items:center" in page
+    assert ".activity-actions #activity-refresh-seconds{width:auto;" in page
 
 
 def test_aws_connection_actions_are_compact_and_region_never_wraps():
