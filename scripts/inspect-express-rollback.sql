@@ -18,7 +18,7 @@ WITH batch AS MATERIALIZED (
                    p.job_id, p.preview_job_id, p.choice, p.historical_objects, p.historical_bytes,
                    p.admitted_objects, p.admitted_bytes
                )::text, 'UTF8')), 'hex') END AS discovery_scope_fingerprint,
-           c.revision AS current_configuration_revision,
+           c.revision AS current_configuration_revision, c.source_id,
            CASE WHEN c.id IS NOT NULL AND s.id IS NOT NULL THEN
                encode(sha256(convert_to(jsonb_build_array(
                    c.source_id, c.mode, c.revision, c.parameters_json::jsonb,
@@ -39,11 +39,37 @@ WITH batch AS MATERIALIZED (
         FROM incremental_discovery_items
         WHERE job_id = b.job_id ORDER BY object_key LIMIT 10001
     ) i
-), runs AS MATERIALIZED (
-    SELECT r.run_id, r.priority FROM incremental_batch_runs r JOIN batch b USING (job_id)
+), run_links AS MATERIALIZED (
+    SELECT r.run_id, r.priority, b.configuration_id, b.source_id
+    FROM incremental_batch_runs r JOIN batch b USING (job_id)
     ORDER BY r.run_id LIMIT 513
+), runs AS MATERIALIZED (
+    -- Keep broken links visible. A paused run is valid evidence, but its
+    -- hold and the child selection must survive the change of build.
+    SELECT l.run_id, l.priority,
+           (l.priority = 0 AND o.configuration_id = l.configuration_id
+            AND d.source_id = l.source_id AND c.source_id = l.source_id
+            AND c.mode = 'incremental-batch' AND c.parameters_json <> ''
+            AND d.selection_storage_class = 'STANDARD') IS TRUE AS owned,
+           CASE WHEN octet_length(c.parameters_json) <= 131072
+                     AND char_length(left(c.parameters_json, 32769)) <= 32768 THEN
+               encode(sha256(convert_to(jsonb_build_array(
+                   o.configuration_id, d.source_id, d.status, d.planner_version,
+                   d.selection_prefix, d.selection_storage_class, d.scheduled_restores,
+                   d.target_max_bytes, d.max_objects, d.target_transfer_seconds,
+                   d.restore_safety_seconds, d.restore_horizon_waves, d.restore_days,
+                   d.restore_tier, d.transfer_strategy, d.discovery_generation,
+                   d.next_sequence, d.queue_position, d.restore_validation_wave_id,
+                   extract(epoch FROM d.completed_at), extract(epoch FROM d.generation_completed_at),
+                   c.id, c.source_id, c.mode, c.revision, c.parameters_json
+               )::text, 'UTF8')), 'hex') END AS run_fingerprint
+    FROM run_links l
+    LEFT JOIN incremental_run_owners o ON o.run_id = l.run_id
+    LEFT JOIN dynamic_pipeline_runs d ON d.id = l.run_id
+    LEFT JOIN wave_creation_configurations c ON c.pipeline_run_id = l.run_id
 ), batch_waves AS MATERIALIZED (
     SELECT w.id, w.pipeline_run_id, w.creation_configuration_id, w.status,
+           w.restore_reapproval_required,
            w.batch_job_id IS NOT NULL AS aws_job, p.priority,
            jsonb_build_array(w.source_id, p.source_id, p.pipeline_run_id, p.configuration_id,
                              p.revision, p.prefix, p.bucket, p.destination, p.route) AS frozen_scope
@@ -161,6 +187,7 @@ WITH batch AS MATERIALIZED (
     WHERE r.id = 1
 ), bounds AS (
     SELECT (SELECT count(*) FROM runs) > 512
+        OR EXISTS (SELECT 1 FROM runs WHERE owned AND run_fingerprint IS NULL)
         OR (SELECT count(*) FROM staged_items) > 10000
         OR (SELECT count(*) FROM batch_waves) > 512
         OR (SELECT count(*) FROM members) > 10000
@@ -180,7 +207,11 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       13 AS evidence_format,
+       14 AS evidence_format,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
+           NOT EXISTS (SELECT 1 FROM runs WHERE NOT owned)
+           AND (b.state <> 'ADMITTED' OR EXISTS (SELECT 1 FROM runs))
+       END AS run_ownership_verified,
        -- These grants are global. Expiry, a changed boot or maintenance
        -- alone is not explicit revocation. Never export a proposal.
        p.proposal IS NULL AS preparation_off,
@@ -242,9 +273,10 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            (SELECT count(*) FROM lane WHERE active_lease) END AS active_transfer_leases,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(convert_to(jsonb_build_array(
-               (SELECT jsonb_agg(jsonb_build_array(run_id, priority) ORDER BY run_id) FROM runs),
+               (SELECT jsonb_agg(jsonb_build_array(run_id, priority, run_fingerprint) ORDER BY run_id) FROM runs),
                (SELECT jsonb_agg(jsonb_build_array(id, pipeline_run_id, creation_configuration_id,
-                                                   status, priority, frozen_scope) ORDER BY id) FROM batch_waves)
+                                                   status, restore_reapproval_required, priority, frozen_scope)
+                                 ORDER BY id) FROM batch_waves)
            )::text, 'UTF8')), 'hex')
        ) END AS wave_membership_fingerprint,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (

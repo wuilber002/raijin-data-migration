@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Preserve P0 pipeline ownership across rollback
+
+- EXPRESS-06.24 (isolated): reproduced a change to PAUSED passing the
+  comparison on PostgreSQL 16. Format 14 requires verified run ownership
+  on both sides, including at least one linked run for admitted batches.
+  An unfinished listing without runs remains valid. Compare the run state,
+  completion stamps, planner settings, child parameters and reapproval holds
+  without exporting raw prefixes or parameters. Keep the 512-run limit
+  and reject child parameters over 32,768 characters. Recapture both
+  sides with the new SQL; no schema change is required.
+- 175 evidence checks and 23 rollback checks passed; eight SQLite
+  variants skipped because the SQL requires PostgreSQL. The isolated
+  two-batch lost-commit rehearsal also passed across worker
+  restarts. This is not an operational rollback or a grant. The pilot
+  remains disabled pending UI-ASYNC acceptance, approved prefix and
+  first-file evidence, capacity, operational rehearsal and authorization.
+
 ### 2026-12-26 — Enforce pipeline holds throughout P0 dispatch
 
 - EXPRESS-02 / EXPRESS-04.14s (isolated): SQLite and PostgreSQL 16 both
@@ -3131,7 +3148,7 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; refazer as duas capturas se alguma for anterior ao formato 13.
+lados; refazer as duas capturas se alguma for anterior ao formato 14.
 O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.
@@ -3176,7 +3193,7 @@ estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
 Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
-11 (schema 171 ou posterior). Os dois controles globais devem estar ausentes
+14 (schema 171 ou posterior). Os dois controles globais devem estar ausentes
 ou revogados. Expiração não basta. A impressão digital das autorizações
 deve ser igual nos dois lados e entre lotes da mesma manutenção.
 Além do checksum de entrega, o formato cobre a

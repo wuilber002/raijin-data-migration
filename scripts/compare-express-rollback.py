@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint', 'discovery_scope_fingerprint', 'authorization_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 13
+EVIDENCE_FORMAT = 14
 
 
 class CaptureFormatError(ValueError):
@@ -60,6 +60,8 @@ def inspect(row, *, after=False):
         ('non_p0_waves', '0'), ('aws_restore_evidence', 'f'),
     )):
         raise ValueError('Capture is truncated, not quiescent, or has unexpected restore evidence')
+    if row.get('run_ownership_verified') != 't':
+        raise ValueError('Pipeline run ownership could not be verified')
     if row['maintenance_state'] != ('PAUSED_AFTER_UPDATE' if after else 'QUIESCENT'):
         raise ValueError('Unexpected maintenance phase')
     if after and row['expected_update_succeeded'] != 't':

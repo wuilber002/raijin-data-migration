@@ -32,7 +32,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '13', 'at': path},
+        load=lambda path: {'evidence_format': '14', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -60,10 +60,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, *map(str, range(1, 13))])
+@pytest.mark.parametrize('format_version', [None, *map(str, range(1, 14))])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n13\n')
+    before.write_text('evidence_format\n14\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -334,6 +334,38 @@ def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_
     assert initial['evidence_matches'] and not initial['resume_authorized']
     assert initial['baseline_coverage']['import_membership']
     assert initial['baseline_coverage']['sei_receipt']
+    child = db.get(main.WaveCreationConfiguration, wave.creation_configuration_id)
+    for record, field, changed in (
+        (run, 'status', 'PAUSED'), (run, 'completed_at', main.utcnow()),
+        (run, 'selection_prefix', 'private-drift/'), (run, 'next_sequence', run.next_sequence + 1),
+        (child, 'revision', child.revision + 1), (child, 'parameters_json', '{"prefix":"private-scope"}'),
+        (wave, 'restore_reapproval_required', True),
+    ):
+        original = getattr(record, field)
+        setattr(record, field, changed)
+        assert review()['changed_fields'] == ['wave_membership_fingerprint'], field
+        setattr(record, field, original)
+    original = child.parameters_json
+    child.parameters_json = 'x' * 32769
+    with pytest.raises(ValueError, match='truncated'):
+        review()
+    child.parameters_json = original
+    owners = incremental_pipeline.run_owners
+    owner = db.execute(select(owners).where(owners.c.run_id == run.id)).mappings().one()
+    db.execute(owners.update().where(owners.c.run_id == run.id).values(configuration_id=child.id))
+    with pytest.raises(ValueError, match='ownership'):
+        review()
+    db.execute(owners.delete().where(owners.c.run_id == run.id))
+    with pytest.raises(ValueError, match='ownership'):
+        review()
+    db.execute(owners.insert().values(**owner))
+    links = incremental_pipeline.batch_runs
+    link_row = db.execute(select(links).where(links.c.run_id == run.id)).mappings().one()
+    db.execute(links.delete().where(links.c.run_id == run.id))
+    with pytest.raises(ValueError, match='ownership'):
+        review()
+    db.execute(links.insert().values(**link_row))
+    assert review()['evidence_matches']
     db.execute(grants.update().values(proposal='private-proposal'))
     with pytest.raises(ValueError, match='authorization'):
         review()
@@ -936,6 +968,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
 
         before = read()
         assert before['has_cursor'] and before['waves'] == 0
+        assert before['run_ownership_verified'] is True
         assert before['checkpoint_pages_completed'] == before['checkpoint_objects_observed'] == 1
         assert before['checkpoint_bytes_observed'] == 50 * 1024**3
         assert before['discovery_state'] == 'READY' and before['active_discovery_lease'] is False
