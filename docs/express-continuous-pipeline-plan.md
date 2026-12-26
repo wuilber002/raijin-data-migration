@@ -10,6 +10,20 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Preserve the original batch during legacy recovery
+
+- EXPRESS-04.14v (isolated): an unstarted paused P0 wave could be
+  reassigned to a legacy successor on both engines. Deletion succeeded
+  on SQLite and hit a foreign key violation on PostgreSQL. Refuse
+  deletion and legacy import recovery before changing membership. Either
+  frozen P0 record is sufficient, independently of dispatch activation.
+- 23 integration and regression checks passed (SQLite and PostgreSQL 16),
+  including missing-policy and missing-batch cases, ordinary recovery
+  history and copy-only retry. Three Chromium tests passed including
+  live language switching. No live pilot, provider or schema change.
+  Direct wave resume remains unsupported; verify a safe in-place pause
+  and resume path before operating the pilot.
+
 ### 2026-12-26 — Protect parked P0 copies from manual restore actions
 
 - EXPRESS-04.14u (isolated): reproduced the legacy reprocess endpoint

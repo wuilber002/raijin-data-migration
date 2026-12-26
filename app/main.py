@@ -19995,6 +19995,14 @@ def _create_import_continuous_pipeline_once(source_id: int, payload: Prioritized
     return response
 
 
+def _reject_express_detachment() -> None:
+    code = "EXPRESS_BATCH_OWNED"
+    raise HTTPException(status_code=409, detail={
+        "code": code,
+        "message": "This wave belongs to an Express P0 batch. It cannot be deleted or moved to a replacement pipeline.",
+    }, headers={"X-Raijin-Error-Code": code})
+
+
 def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRun) -> dict:
     """Reject ambiguous AWS outcomes before returning objects to a new plan."""
     blockers: list[str] = []
@@ -20002,6 +20010,16 @@ def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRu
     if recovery:
         return {"original_run_id": run.id, "successor_run_id": recovery.successor_run_id,
                 "recoverable": False, "already_recovered": True, "blockers": [], "waves": 0, "objects": 0}
+    # A legacy successor would lose the batch, owner and approved fingerprint.
+    # Check both frozen records, even if one was lost or no wave exists yet.
+    batch = incremental_pipeline.batch_runs.c
+    policy = express_priority.policies.c
+    if session.scalar(select(
+        select(batch.run_id).where(batch.run_id == run.id, batch.priority == 0).exists()
+        | select(Wave.id).join(express_priority.policies, policy.wave_id == Wave.id)
+            .where(Wave.pipeline_run_id == run.id, policy.priority == 0).exists()
+    )):
+        _reject_express_detachment()
     if not import_pipeline_run(run):
         blockers.append("Only import-driven continuous pipelines can be reassimilated")
     if run.status in {"COMPLETED", "HISTORICAL"}:
@@ -22553,6 +22571,8 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
 @app.delete("/api/waves/{wave_id}")
 def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
+    if session.scalar(select(express_priority.requires_window(wave.id))):
+        _reject_express_detachment()
     if session.scalar(select(WaveRecoverySnapshot.wave_id).where(
             WaveRecoverySnapshot.wave_id == wave_id)) is not None:
         raise HTTPException(status_code=409, detail="Reassimilated wave history cannot be deleted")

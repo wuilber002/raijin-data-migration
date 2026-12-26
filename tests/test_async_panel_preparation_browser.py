@@ -116,7 +116,8 @@ def test_express_restore_guard_localizes_before_confirmation_without_post():
             window.fetch = async (path, opts) => {
                 calls.push([path, opts.method || 'GET']);
                 return new Response(JSON.stringify({detail:{message:'fallback'}}),
-                    {status:409, headers:{'X-Raijin-Error-Code':'EXPRESS_RESTORE_FORBIDDEN'}});
+                    {status:409, headers:{'X-Raijin-Error-Code':path.includes('reprocess')
+                        ? 'EXPRESS_RESTORE_FORBIDDEN' : 'EXPRESS_BATCH_OWNED'}});
             };
         }""")
         page.add_script_tag(content=shell[shell.index('function apiErrorMessage('):
@@ -132,6 +133,14 @@ def test_express_restore_guard_localizes_before_confirmation_without_post():
             message, error = page.evaluate('messages.at(-1)')
             assert error and text in message and 'STANDARD' in message and 'P0' in message
         assert page.evaluate('calls') == [['/api/waves/7/reprocess-preview?managed_read=true', 'GET']] * 2
+        for locale, text in (('pt-BR', 'lote Express P0'), ('en-US', 'Express P0 batch')):
+            message = page.evaluate("""async lang => {
+                window.locale = lang;
+                document.dispatchEvent(new Event('raijin:language-changed'));
+                return api('/api/pipeline-runs/2/recovery-preview', {signal: new AbortController().signal})
+                    .catch(error => error.message);
+            }""", locale)
+            assert text in message
         browser.close()
 
 

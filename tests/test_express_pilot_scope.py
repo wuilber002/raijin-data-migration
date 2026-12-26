@@ -161,6 +161,37 @@ def test_manual_queue_does_not_submit_express_restore(listing, monkeypatch):
     assert db.scalars(select(main.Task)).one().wave_id == ordinary.id
 
 
+@pytest.mark.parametrize('evidence', ['both', 'policy', 'batch'])
+def test_paused_express_batch_cannot_be_detached_by_legacy_actions(listing, monkeypatch, evidence):
+    from fastapi import HTTPException
+
+    db, _, _, _ = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+    wave = db.scalars(select(main.Wave)).one()
+    run_id, wave_id = wave.pipeline_run_id, wave.id
+    main.pause_wave(wave_id, db)
+    if evidence == 'policy':
+        db.execute(inc.batch_runs.delete().where(inc.batch_runs.c.run_id == run_id))
+    if evidence == 'batch':
+        db.execute(express_priority.policies.delete().where(express_priority.policies.c.wave_id == wave_id))
+    db.commit()
+    for action in (
+        lambda: main.delete_wave(wave_id, db),
+        lambda: main.import_pipeline_recovery_preview(run_id, db, managed_read=True),
+        lambda: main.recover_import_pipeline(run_id, main.PipelineRecoveryRequest(confirmed=True), db),
+    ):
+        with pytest.raises(HTTPException) as error:
+            action()
+        assert error.value.status_code == 409
+        assert error.value.headers['X-Raijin-Error-Code'] == 'EXPRESS_BATCH_OWNED'
+        db.rollback()
+    assert wave.status == 'PAUSED'
+    assert db.scalars(select(main.DynamicPipelineRun.id)).all() == [run_id]
+    assert not db.get(main.PipelineRecovery, run_id)
+    assert approval.matches(db) == (evidence == 'both')
+
+
 def test_transfer_approval_refuses_restore_work_even_without_job_id(listing, monkeypatch):
     from dataclasses import asdict
 

@@ -17,6 +17,13 @@ For an eligible failed copy, correct the cause and use **Retry failed copy
 (without a new restore)**. This does not approve dispatch or clear an
 uncertain provider outcome. A parked checkpoint is not a failed copy.
 
+Do not delete a P0 wave or use import-pipeline recovery to recreate it.
+These actions return `EXPRESS_BATCH_OWNED` (HTTP 409) because the original
+batch owns the wave even while paused or disabled. Preserve the existing
+wave, batch, queue and receipts. For planned stops use the dispatch
+revocation and maintenance procedure below, not the legacy wave pause
+and resume controls.
+
 An observation is not a renewable lease. For measured capacity the
 publication timestamp must match the observation. Expiry cannot exceed
 either that observation plus 30 seconds or the newest physical sample

@@ -1045,6 +1045,7 @@
   "migrationHistory.empty": "Nenhum evento registrado.",
   "Interrompido pelo operador; checkpoints já confirmados foram preservados.": "Interrompido pelo operador; checkpoints já confirmados foram preservados.",
   "waveReprocess.invalidPreview": "Prévia de reprocessamento incompatível.",
+  "waveReprocess.expressBatchOwned": "Esta wave pertence a um lote Express P0. Não é possível excluí-la nem movê-la para outro pipeline.",
   "waveReprocess.expressRestoreForbidden": "Waves Express P0 usam apenas arquivos STANDARD. As ações de restore não estão disponíveis. Se uma cópia falhou, use Retentar cópia com falha (sem novo restore).",
   "waveReprocess.invalidAttempt": "Tentativa de restore inválida. Atualize a prévia.",
   "waveReprocess.rejected": "A AWS recusou a criação do job na tentativa #{{attempt}}. Após corrigir as permissões, solicitar novo restore para {{objects}} objeto(s), totalizando {{size}}? A AWS poderá cobrar pelo restore. Arquivos já entregues serão preservados.",
