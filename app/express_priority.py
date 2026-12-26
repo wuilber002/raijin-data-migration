@@ -5,7 +5,7 @@ import json
 from math import isfinite
 from sys import float_info
 
-from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select, true
 from sqlalchemy.exc import NoResultFound
 
 # Both gates must be supplied in a separately approved pilot artifact. The
@@ -272,18 +272,35 @@ def published(session, *, claim):
 def risk_pending(session, settings, now):
     """Conservative global veto, including work beyond the dispatch page."""
     from app import main
-    q = main.TransferQueueItem
+    q, obj = main.TransferQueueItem, main.ObjectRecord
+    # Polling updates the object; an existing waiting row is not re-enqueued.
+    # A newer observation may shorten, but must never extend, its deadline.
+    current = ((obj.wave_id == q.wave_id) & obj.is_current_revision.is_(True) & (obj.state == 'RESTORED'))
+    sqlite = session.get_bind().dialect.name == 'sqlite'
+    if sqlite:
+        # SQLite uses an indexed nested loop and lacks LATERAL.
+        inputs = q.__table__.outerjoin(obj.__table__, (obj.id == q.object_id) & current)
+        observed = obj.restore_expires_at
+    else:
+        # Only probe the waiting item's PK. Never hash the inventory or
+        # materialize an entire wave for each part about to be sent.
+        # Check the wave and revision in the projection, not the predicate:
+        # a wave/state index can otherwise be scanned once per waiting row.
+        lookup = (select(case((current, obj.restore_expires_at)).label('restore_expires_at'))
+                  .where(obj.id == q.object_id).correlate(q).limit(1).lateral())
+        inputs = q.__table__.outerjoin(lookup, true())
+        observed = lookup.c.restore_expires_at
+    earlier = observed.is_not(None) & (q.restore_expires_at.is_(None) | (observed < q.restore_expires_at))
+    deadline = case((earlier, observed), else_=q.restore_expires_at)
     predicted = q.predicted_transfer_seconds
     # Rank by each object's own remaining slack, never a synthetic pair of
     # unrelated extrema. Retry and minimum copy costs mirror transfer_priority.
     copy = case((predicted < 1, 1.0), else_=predicted)
     retry = case((predicted < 300, 60.0), else_=predicted * .20)
-    expiry = (func.julianday(q.restore_expires_at) * 86400
-              if session.get_bind().dialect.name == 'sqlite'
-              else func.extract('epoch', q.restore_expires_at))
+    expiry = func.julianday(deadline) * 86400 if sqlite else func.extract('epoch', deadline)
     invalid = or_(predicted.is_(None), predicted <= 0, predicted > float_info.max)
-    row = session.execute(select(q.restore_expires_at, predicted)
-        .where(q.restore_expires_at.is_not(None),
+    row = session.execute(select(deadline, predicted).select_from(inputs)
+        .where(deadline.is_not(None),
                q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE')))
         .order_by(invalid.desc(), expiry - copy - retry).limit(1)).first()
     if row:

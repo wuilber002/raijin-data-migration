@@ -1779,6 +1779,18 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       submitted one simulated job. The observer covered that job and the
       previous 1 TB of pending restores before the idle turn. Simulated
       providers and time; no live pilot or production timing evidence.
+- [x] EXPRESS-03.25 (isolated) — protect the earlier live deadline when
+      an existing queue row lacks the expiry observed by polling or has
+      a later one. Reproduced unsafe restore admission, P0 claim, part
+      issuance and commit with simulated providers. The fix retains the
+      queue deadline if earlier and uses the same file's predicted copy
+      and retry time, without changing the normal queue or AWS requests.
+      PostgreSQL 16: 8,000 waiting restores, 40 risk probes P95 74.47 ms;
+      40 complete preflights P95 132.02 ms with 100,000 measurements.
+      Four concurrent parts with a synthetic 100-object approval measured
+      440.45 ms P95 over 40 preflights. Separate 400 TB admission rehearsal:
+      164.63 ms P95 over 60 decisions. Local results only, not production
+      timing or pilot approval. See [rehearsal](express-pilot-readiness.md).
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 

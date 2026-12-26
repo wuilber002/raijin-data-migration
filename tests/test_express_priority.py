@@ -562,8 +562,8 @@ def test_claim_rechecks_protected_restore_after_entering_lane_barrier(session, m
     assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESTORE_RISK'
 
 
-@pytest.mark.parametrize('enqueue', [False, True])
-def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(session, monkeypatch, enqueue):
+@pytest.mark.parametrize('queue_snapshot', ['absent', 'current', 'stale-deadline'])
+def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(session, monkeypatch, queue_snapshot):
     from sqlalchemy.orm import Session
     from app import express_decisions, real_worker as worker
 
@@ -573,7 +573,7 @@ def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(sess
     _, _, restored, pending = queued(session, 'other-source', restored=True, expires=True)
     restored.restore_expires_at = pending.restore_expires_at = main.utcnow() + timedelta(hours=48)
     pending.predicted_transfer_seconds = 10
-    if not enqueue:
+    if queue_snapshot == 'absent':
         session.delete(pending)
     session.commit()
     assert priority.candidate(session, {source.id}, main.utcnow()) == item
@@ -582,7 +582,7 @@ def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(sess
         with Session(session.bind) as poller, poller.begin():
             deadline = main.utcnow() + timedelta(minutes=5)
             poller.get(main.ObjectRecord, restored.id).restore_expires_at = deadline
-            if enqueue:
+            if queue_snapshot == 'current':
                 poller.get(main.TransferQueueItem, pending.id).restore_expires_at = deadline
         return point
 
@@ -1385,6 +1385,47 @@ def test_measured_restore_admission_rechecks_urgent_work_after_publication(
     assert session.scalar(select(main.RestoreAttempt.id)) is None
     session.commit()
     assert admit().reason == 'WITHIN_CAPACITY'
+
+
+@pytest.mark.parametrize('state, missing', [
+    ('READY', True), ('RETRY_WAIT', False), ('MULTIPART_RESUME', True), ('AVAILABLE', False),
+])
+def test_earlier_object_deadline_protects_queued_restore(session, monkeypatch, state, missing):
+    from app import express_admission
+
+    source, _, _, item, _, settings, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'new-restore')
+    _, wave, obj, protected = queued(session, 'prior-restore', restored=True, expires=not missing)
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    protected.state = state
+    protected.predicted_transfer_seconds = 3600
+    protected.retry_at = now + timedelta(minutes=10) if state == 'RETRY_WAIT' else None
+    # Six hours of viable slack, including this file's own copy and retry time.
+    boundary = now + timedelta(hours=7, seconds=720 + settings.continuous_transfer_min_buffer_seconds)
+    obj.restore_expires_at = boundary
+    session.commit()
+    assert main.enqueue_available_transfer_objects(session, wave) == 0
+    assert express_admission.preflight(session, candidate, 5*10**12, True).reason == 'RESTORE_RISK'
+    assert priority.candidate(session, {source.id}, now) is None
+    assert protected.state == state and not protected.lease_token and not protected.attempts
+    assert session.scalar(select(main.RestoreAttempt.id)) is None
+    obj.restore_expires_at = boundary + timedelta(seconds=1)
+    session.commit()
+    assert express_admission.preflight(session, candidate, 5*10**12, True).reason == 'WITHIN_CAPACITY'
+    assert priority.candidate(session, {source.id}, now) == item
+    # The reverse discrepancy must never relax the original queue veto.
+    protected.restore_expires_at = boundary
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+    protected.restore_expires_at = None
+    obj.restore_expires_at = now + timedelta(minutes=5)
+    obj.is_current_revision = False
+    session.commit()
+    assert not priority.risk_pending(session, settings, now)
+    assert not item.lease_token and not item.attempts
 
 
 def test_postgres_risk_with_mixed_deadlines(session, record_property):

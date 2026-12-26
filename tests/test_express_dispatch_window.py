@@ -300,11 +300,14 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
             identity_query.append((sql, _args[0]))
         if 'FROM runtime_lane_measurements' in sql and not measured:
             measured.append((sql, _args[0]))
+        if 'FROM transfer_queue_items LEFT OUTER JOIN LATERAL' in sql and not queued_deadlines:
+            queued_deadlines.append((sql, _args[0]))
 
     timings = []
     statements = []
     identity_query = []
     measured = []
+    queued_deadlines = []
     trace = {}
     with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload'):
         event.listen(engine, 'before_cursor_execute', record)
@@ -327,6 +330,9 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
             connection.exec_driver_sql('SET LOCAL join_collapse_limit = 1')
             identity_plan = connection.exec_driver_sql(
                 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + identity_sql, identity_params).scalar()[0]
+            risk_sql, risk_params = queued_deadlines[0]
+            risk_plan = connection.exec_driver_sql(
+                'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + risk_sql, risk_params).scalar()[0]['Plan']
     assert len(statements) == 40 * 8
     for start in range(0, len(statements), 8):
         mode, limits, identity, samples, capture, queued_risk, unqueued, peers = statements[start:start+8]
@@ -350,6 +356,10 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         for child in node.get('Plans', []):
             yield from nodes(child)
 
+    probes = [node for node in nodes(risk_plan) if node.get('Relation Name') == 'objects']
+    assert len(probes) == 1 and probes[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
+    assert 'object_id' in probes[0]['Index Cond']
+    assert probes[0]['Actual Rows'] <= 1 and probes[0]['Actual Loops'] == 8001
     for relation in ('transfer_queue_items', 'objects'):
         lookups = [node for node in nodes(identity_plan['Plan']) if node.get('Relation Name') == relation]
         assert len(lookups) == 1 and lookups[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
@@ -667,6 +677,10 @@ def add_restore_pressure(sessions, now, kind):
         elif kind == 'unqueued-risk':
             db.delete(queued_item)
             obj.restore_expires_at = now + timedelta(minutes=10)
+        elif kind == 'stale-deadline':
+            obj.restore_expires_at = now + timedelta(minutes=10)
+            queued_item.restore_expires_at = now + timedelta(days=2)
+            queued_item.predicted_transfer_seconds = 120
         else:
             queued_item.state = 'RETRY_WAIT'
             queued_item.retry_at = now + timedelta(minutes=10)
@@ -678,7 +692,7 @@ def add_restore_pressure(sessions, now, kind):
 
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease', 'maintenance',
                                   'paused_source',
-                                  'retry-risk', 'unqueued-risk', 'pending-capture', 'large-lease',
+                                  'retry-risk', 'unqueued-risk', 'stale-deadline', 'pending-capture', 'large-lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
                                   'new-sample', 'revised-sample', 'guard', 'shortened-lease',
@@ -713,7 +727,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
             now = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
         elif hold == 'large-lease':
             lease_ordinary_file(sessions, now, 50_000_000_000)
-        elif hold in ('retry-risk', 'unqueued-risk', 'pending-capture'):
+        elif hold in ('retry-risk', 'unqueued-risk', 'stale-deadline', 'pending-capture'):
             add_restore_pressure(sessions, now, hold)
         elif hold == 'shortened-lease':
             with sessions.begin() as db:
@@ -779,7 +793,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
               'paused_source': 'DISPATCH_PAUSED',
               'maintenance': 'MAINTENANCE_ACTIVE',
-              'retry-risk': 'RESTORE_RISK', 'unqueued-risk': 'RESTORE_RISK',
+              'retry-risk': 'RESTORE_RISK', 'unqueued-risk': 'RESTORE_RISK', 'stale-deadline': 'RESTORE_RISK',
               'pending-capture': 'RESTORE_CAPTURE_PENDING',
               'large-lease': 'INSUFFICIENT_SLACK',
               'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
@@ -1093,7 +1107,7 @@ def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
                                        'MAINTENANCE_ACTIVE', 'paused_source',
-                                       'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
+                                       'RESTORE_RISK', 'stale-deadline', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
                                        'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced',
                                        'intent-replaced-pause', 'intent-removed', 'mixed-evidence'])
@@ -1134,6 +1148,8 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
         elif stop_reason == 'MAINTENANCE_ACTIVE':
             with sessions.begin() as db:
                 db.execute(maintenance.control.update().values(active=True))
+        elif stop_reason == 'stale-deadline':
+            add_restore_pressure(sessions, now, stop_reason)
         elif stop_reason in ('RESTORE_RISK', 'RESTORE_CAPTURE_PENDING'):
             add_restore_pressure(sessions, now, 'retry-risk' if stop_reason == 'RESTORE_RISK' else 'pending-capture')
         elif stop_reason == 'INSUFFICIENT_SLACK':
@@ -1168,7 +1184,8 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
         return deadline
 
     monkeypatch.setattr(gate, 'prepare_commit', after_intent)
-    expected = {'guard': 'STALE_BUDGET', 'paused_source': 'DISPATCH_PAUSED'}.get(stop_reason, stop_reason)
+    expected = {'guard': 'STALE_BUDGET', 'paused_source': 'DISPATCH_PAUSED',
+                'stale-deadline': 'RESTORE_RISK'}.get(stop_reason, stop_reason)
     conflict = stop_reason.startswith('intent-') or stop_reason == 'mixed-evidence'
     if conflict:
         expected = 'COMMIT_IDENTITY_CHANGED'
