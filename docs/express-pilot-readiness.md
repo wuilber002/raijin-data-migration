@@ -135,6 +135,12 @@ of delivery: the worker still reconciles the remote parts, reserves the
 actual bytes and checks the commit window separately. A narrower screen
 does not relax the pilot's whole-file observation requirement.
 
+If the oldest part cannot fit, the selector can skip peers whose minimum
+part charge is at least as large. It still checks smaller files, different
+frozen widths and possible short tails or commits, in original order.
+The eight-probe limit remains; a progress counter alone cannot discount
+a part or authorize a transfer.
+
 The isolated process restart rehearsal also stops a Raiju between simulated
 OCI part acceptance and the local checkpoint. Lease expiry does not clear
 the reservation. With the old process fenced and independent settlement

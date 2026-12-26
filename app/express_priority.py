@@ -242,6 +242,25 @@ def _part_charge(obj, settings):
     return min(obj.size_bytes, size)
 
 
+def _possibly_smaller_part(queue, obj, settings, rejected_bytes):
+    """Prune known full-size peers, without trusting progress as evidence.
+
+    A new upload cannot start below the configured width unless the
+    file itself is smaller. A resumed upload can have a different width
+    or a short tail (including a commit). Only _resume_charge may award
+    that discount after checking the actual receipts.
+    """
+    configured = settings.multipart_part_size_mib
+    if type(configured) is not int or not 16 <= configured <= 512:
+        return True
+    return or_(
+        queue.size_bytes < rejected_bytes,
+        obj.multipart_upload_id.is_(None) & (configured * 1024**2 < rejected_bytes),
+        obj.multipart_upload_id.is_not(None) & or_(
+            obj.multipart_part_size < rejected_bytes,
+            obj.transfer_progress_bytes > queue.size_bytes - rejected_bytes))
+
+
 def _resume_charge(session, item, full):
     """Narrow a scoped screen only for a complete local prefix, never grant I/O."""
     from app import main
@@ -372,7 +391,10 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             if reason == 'INSUFFICIENT_SLACK':
                 # Frozen parts can differ even for files of identical size.
                 hold(reason)
-                query = query.where(q.id != item.id if part_bytes is not None else q.size_bytes < item.size_bytes)
+                if part_bytes is not None:
+                    query = query.where(q.id != item.id, _possibly_smaller_part(q, o, settings, part_bytes))
+                else:
+                    query = query.where(q.size_bytes < item.size_bytes)
                 continue
             if reason != 'WOULD_FIT':
                 return hold(reason)

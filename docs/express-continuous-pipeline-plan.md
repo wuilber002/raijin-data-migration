@@ -807,6 +807,12 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       candidates without leasing or consuming retries. A valid new window
       preserved the existing upload and leased only the eligible file.
       Independent part and commit checks remain mandatory.
+- [x] EXPRESS-02.6c (isolated) — avoid repeatedly spending all eight
+      probes on equally oversized parts. In a 100-object approved batch,
+      the selector reached a one-byte tail after 99 full-width peers
+      with two capacity checks, verified the checkpoint and leased only
+      that file. The oldest entry still wins when it fits. The worker
+      must continue to reconcile and reserve before I/O.
 - [x] EXPRESS-02.7 (local) — após encontrar a primeira rota alterada,
       a próxima sondagem já filtra todas as waves com o mesmo tipo de
       incompatibilidade entre origem/destino congelados e atuais. Um

@@ -521,6 +521,97 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     assert newer.state == 'READY' and newer.attempts == 0
 
 
+def test_scoped_fit_looks_past_full_parts_at_batch_cap(listing, monkeypatch):
+    from datetime import timedelta
+    from app import real_worker as worker
+    from app.express_pilot_scope import MAX_OBJECTS
+    from app.express_window_reservation import metadata
+    from test_express_priority import snapshot
+
+    db, source, _, _ = listing
+    part = 512 * 1024**2
+    data = page(*(f'approved/file-{i:03}' for i in range(MAX_OBJECTS)))
+    for entry in data['Contents']:
+        entry['Size'] = part + 1
+    listed_batch(listing, 'fit-at-cap', data)
+    wave = db.scalars(select(main.Wave)).one()
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), source_id=source.id,
+                   project_id=source.migration_project_id, prefix='approved/', destination='target',
+                   route='', max_objects=MAX_OBJECTS, max_bytes=MAX_OBJECTS * (part + 1))
+    approval = ApprovedBatch(**options, expected_fingerprint=inspect_scope(db, **options)['scope_fingerprint'])
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    metadata.create_all(db.connection())
+    settings = main.runtime_settings(db)
+    settings.multipart_part_size_mib = 512
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=3))
+    wave.status = 'TRANSFER_DRAINING'
+    objects = db.scalars(select(main.ObjectRecord).where(
+        main.ObjectRecord.wave_id == wave.id).order_by(main.ObjectRecord.id)).all()
+    for obj in objects:
+        obj.state = 'RESTORED'
+    main.enqueue_available_transfer_objects(db, wave)
+    db.commit()
+    items = db.scalars(select(main.TransferQueueItem).where(
+        main.TransferQueueItem.wave_id == wave.id).order_by(main.TransferQueueItem.object_id)).all()
+    assert len(items) == MAX_OBJECTS
+    stamp = main.utcnow()
+    for index, current in enumerate(items):
+        current.available_at = stamp - timedelta(seconds=MAX_OBJECTS-index)
+    last = objects[-1]
+    last.multipart_upload_id, last.multipart_upload_marker = 'saved', 'marker'
+    last.multipart_part_size, last.transfer_progress_bytes = part, part
+    items[-1].state = 'MULTIPART_RESUME'
+    db.commit()
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    point = snapshot(stamp)
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: point)
+    budget = point['payload']
+    probes = []
+    check = express_priority.shared_capacity
+
+    def count(*args, **kwargs):
+        probes.append(args[2].id)
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(express_priority, 'shared_capacity', count)
+
+    def choose(slack):
+        probes.clear()
+        db.flush()
+        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = slack
+        return express_priority.candidate(db, {source.id}, stamp)
+
+    assert choose(7) is None  # A progress counter is not a part receipt.
+    assert probes == [items[0].id, items[-1].id]
+    # A smaller frozen part also qualifies when the default width does not.
+    peer = objects[-2]
+    peer.multipart_upload_id, peer.multipart_upload_marker = 'other', 'other-marker'
+    peer.multipart_part_size = 64 * 1024**2
+    assert choose(7) is items[-2]
+    assert probes == [items[0].id, items[-2].id]
+    peer.multipart_part_size = part
+    db.add(main.MultipartCheckpointPart(object_id=last.id, part_number=1, size_bytes=part,
+        etag='saved', checksum_sha256=worker.sha256_b64(b'saved')))
+    assert choose(7) is items[-1]
+    assert probes == [items[0].id, items[-1].id]
+    assert choose(12) is items[0]  # No reordering when the oldest fits.
+    assert choose(6) is None
+    assert choose(7) is items[-1]
+    # Do not drain the normal lane for a tail in a changed batch.
+    objects[1].version_id = 'changed'
+    assert choose(7) is None
+    objects[1].version_id = None
+    db.flush()
+    assert worker.ensure_transfer_task(db, wave, settings)
+    db.commit()
+    task = worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+    assert task and worker.claim_continuous_transfer_batch(db, source, settings, task) == [items[-1]]
+    db.commit()
+    assert items[-1].state == 'LEASED' and last.multipart_upload_id == 'saved'
+    assert all(row.state == 'READY' and not row.lease_token and not row.attempts for row in items[:-1])
+
+
 def test_scoped_resume_screens_short_tail_and_commit_without_skipping_receipts(listing, monkeypatch):
     import pytest
     from sqlalchemy.orm import sessionmaker
