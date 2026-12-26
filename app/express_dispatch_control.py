@@ -82,7 +82,12 @@ def active_revision(session, *, lock=False, bounded=False):
         return row.revision
 
 
-def _checkpoint_state(batch):
+def paused_checkpoint(batch, wave_id):
+    """Check only the named paused wave; never use this to issue a grant."""
+    return _checkpoint_state(batch, paused_wave_id=wave_id)
+
+
+def _checkpoint_state(batch, *, paused_wave_id=None):
     """Probe only the singleton's local checkpoint, never the whole inventory."""
     from app import incremental_pipeline as inc, main
     member, obj = main.ImportPipelineItem, main.ObjectRecord
@@ -110,6 +115,8 @@ def _checkpoint_state(batch):
     # grant, never to recording a completed delivery or revoking the old grant.
     wave, run, source = main.Wave, main.DynamicPipelineRun, main.Source
     project, settings = main.MigrationProject, main.RuntimeSettings
+    lifecycle = (wave.status.in_(('RESTORE_SCHEDULED', *priority.TRANSFER_STATES))
+                 if paused_wave_id is None else (wave.id == paused_wave_id) & (wave.status == 'PAUSED'))
     active = (select(wave.id).select_from(wave)
         .join(run, run.id == wave.pipeline_run_id)
         .join(source, source.id == wave.source_id)
@@ -117,7 +124,7 @@ def _checkpoint_state(batch):
         .join(settings, settings.id == 1)
         .where(wave.id == obj.wave_id, wave.source_id == obj.source_id,
                run.source_id == source.id, project.id == batch.project_id,
-               wave.status.in_(('RESTORE_SCHEDULED', *priority.TRANSFER_STATES)),
+               lifecycle,
                wave.restore_reapproval_required.is_(False), priority.active_run(run),
                priority.active_owner(source, project),
                settings.continuous_transfer_drain_requested.is_(False),

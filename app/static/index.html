@@ -1178,6 +1178,7 @@ async function api(path, options={}){
         const error=new Error(apiErrorMessage(d));error.code=code||r.headers?.get?.('X-Raijin-Error-Code')||'';error.status=r.status;
         if(error.code==='EXPRESS_RESTORE_FORBIDDEN')error.message=t('waveReprocess.expressRestoreForbidden');
         if(error.code==='EXPRESS_BATCH_OWNED')error.message=t('waveReprocess.expressBatchOwned');
+        if(error.code==='EXPRESS_WAVE_HELD')error.message=t('waveReprocess.expressWaveHeld');
         if(r.status===422&&Array.isArray(d))error.invalidFields=d.filter(issue=>issue?.loc?.[0]==='body').map(issue=>issue.loc[1]);
         if(error.code==='DATABASE_READ_TIMEOUT'||error.code==='DATABASE_READ_CANCELED')error.retryable=false;
         throw error;

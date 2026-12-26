@@ -21,8 +21,19 @@ Do not delete a P0 wave or use import-pipeline recovery to recreate it.
 These actions return `EXPRESS_BATCH_OWNED` (HTTP 409) because the original
 batch owns the wave even while paused or disabled. Preserve the existing
 wave, batch, queue and receipts. For planned stops use the dispatch
-revocation and maintenance procedure below, not the legacy wave pause
-and resume controls.
+revocation and maintenance procedure below.
+
+For an individual wave, **Pause** stops admission without cancelling
+the queue. Allow any operation already in flight to settle. Resuming
+the project does not release this hold. **Resume** on the same wave
+requires a recorded Express pause, the matching single-file pilot build
+and a consistent local checkpoint. An interrupted STANDARD preparation
+can be reclaimed after its lease expires. Wait for active leases and
+multipart reservations to settle; never delete unresolved evidence.
+A confirmed delivery is closed without another upload. Resume does not
+issue or renew a grant, bypass a retry deadline or open a transfer window.
+If the previous grant is still valid, eligible work can proceed. Revoke
+it first when an independent approval is required before restarting.
 
 An observation is not a renewable lease. For measured capacity the
 publication timestamp must match the observation. Expiry cannot exceed

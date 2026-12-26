@@ -3666,6 +3666,13 @@ def refresh_dynamic_pipeline_run(session: Session, run: DynamicPipelineRun) -> s
     # implementation hid a failed submission behind PAUSED and resumed the
     # horizon, materializing more waves while the first ones were stopped.
     if import_pipeline_run(run) and "PAUSED" in statuses:
+        # Keep the singleton P0 owner intact. A legacy attention state would
+        # invalidate the very scope required to lift the operator pause.
+        if statuses == ["PAUSED"] and session.scalar(select(
+                incremental_pipeline.batch_runs.c.run_id).where(
+                    incremental_pipeline.batch_runs.c.run_id == run.id,
+                    incremental_pipeline.batch_runs.c.priority == 0)):
+            return run.status
         run.status = "NEEDS_ATTENTION"
         return run.status
     succeeded = {"COMPLETED", "VERIFIED", "TRANSFERRED"}
@@ -15708,6 +15715,7 @@ def resume_migration_project(project_id: int, session: Session = Depends(get_ses
     # admission model. New project pauses leave wave state untouched.
     paused_waves = list(session.scalars(select(Wave).join(Source).where(
         Source.migration_project_id == project.id, Wave.status == "PAUSED",
+        express_priority.ordinary(Wave.id),
     ).order_by(Wave.id)))
     for wave in paused_waves:
         resume_wave(wave.id, session)
@@ -20811,6 +20819,8 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
             Wave.planned_restore_at, Wave.id
         )))
+        if import_pipeline_run(run) and any(wave.status == "PAUSED" for wave in waves):
+            continue
         horizon = continuous_pipeline_wave_horizon(session, run, waves)
         # A file-import pipeline starts with a configuration gate: before
         # releasing a second Batch restore, one initial wave must have passed
@@ -23578,9 +23588,83 @@ def verify_wave(wave_id: int, payload: DeepAuditStart, session: Session = Depend
     return {"wave_id": wave.id, "status": wave.status, "message": "Deep audit queued"}
 
 
+def _express_wave_held() -> None:
+    code = "EXPRESS_WAVE_HELD"
+    raise HTTPException(409, detail={
+        "code": code,
+        "message": "Check the Express P0 batch, active holds and multipart checkpoint before trying again.",
+    }, headers={"X-Raijin-Error-Code": code})
+
+
+def _change_express_wave_pause(session: Session, wave: Wave, *, resume: bool) -> dict:
+    """Change admission only. Never cancel a lease, issue a grant or reconstruct a queue."""
+    wave_configurations.lock_source(session, wave.source_id, nowait=True, allow_reference_inserts=True)
+    session.refresh(wave, with_for_update=True)
+    scheduled = "RESTORE_SCHEDULED"
+    stages = (scheduled, *express_priority.TRANSFER_STATES)
+    resumed = "EXPRESS_WAVE_RESUMED"
+    markers = {f"EXPRESS_PAUSED_{stage}": stage for stage in stages}
+    if not resume:
+        if wave.status == "PAUSED":
+            return {"wave_id": wave.id, "status": wave.status}
+        if wave.status not in stages:
+            _express_wave_held()
+        kind = f"EXPRESS_PAUSED_{wave.status}"
+        wave.status = "PAUSED"
+        message = "Express P0 admission paused. In-flight work may settle at its checkpoint."
+    else:
+        # The latest marker identifies a reversible operator pause only. It
+        # cannot authorize work or release a legacy cancellation or source hold.
+        marker = session.scalar(select(Event.kind).where(
+            Event.wave_id == wave.id, Event.source_id == wave.source_id,
+            Event.kind.in_((*markers, resumed))).order_by(Event.id.desc()).limit(1))
+        if marker not in markers:
+            _reject_express_restore()
+        batch = express_dispatch_control.artifact()
+        if (wave.status != "PAUSED" or not batch or not batch.matches(session, required_wave_id=wave.id)
+                or session.scalar(select(express_window_reservation_table.c.id).limit(1))):
+            _express_wave_held()
+        checkpoint = session.scalar(select(express_dispatch_control.paused_checkpoint(batch, wave.id)))
+        items = session.scalars(select(TransferQueueItem).where(
+            TransferQueueItem.wave_id == wave.id).limit(2).execution_options(populate_existing=True)).all()
+        if len(items) > 1:
+            _express_wave_held()
+        item = items[0] if items else None
+        if checkpoint == "DELIVERY_RECORDED":
+            # A final commit already in flight at pause can still settle.
+            wave.status = "COMPLETED"
+        elif checkpoint != "READY":
+            _express_wave_held()
+        elif markers[marker] == scheduled:
+            # An interrupted Sei cannot park its own task after a crash. Let
+            # normal lease recovery reclaim it, without changing its owner here.
+            expired = and_(Task.state == TaskState.RUNNING, Task.lease_expires_at.is_not(None),
+                           Task.lease_expires_at < utcnow())
+            if item or session.scalar(select(Task.id).where(
+                    Task.wave_id == wave.id, Task.kind == "PREPARE_STANDARD",
+                    Task.state != TaskState.READY, ~expired).limit(1)):
+                _express_wave_held()
+            wave.status = scheduled
+        elif (not item or item.state not in ("READY", "RETRY_WAIT", "MULTIPART_RESUME")
+              or item.lease_token or item.lease_owner or item.lease_expires_at
+              or item.project_id != batch.project_id or item.source_id != batch.source_id
+              or not session.scalar(select(TransferQueueItem.id).where(
+                  TransferQueueItem.id == item.id, express_priority.scoped_multipart(TransferQueueItem)))):
+            _express_wave_held()
+        else:
+            wave.status = markers[marker]
+        kind = resumed
+        message = "Express P0 wave pause lifted. Dispatch still requires a valid grant and safe window."
+    record_event(session, kind, message, source_id=wave.source_id, wave_id=wave.id)
+    session.commit()
+    return {"wave_id": wave.id, "status": wave.status}
+
+
 @app.post("/api/waves/{wave_id}/pause")
 def pause_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
+    if session.scalar(select(express_priority.requires_window(wave.id))):
+        return _change_express_wave_pause(session, wave, resume=False)
     if wave.status == "SUPERSEDED":
         raise HTTPException(status_code=409, detail="Reassimilated wave history cannot be paused")
     if wave.status == "PAUSED":
@@ -23718,7 +23802,8 @@ def resume_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
     if wave.status != "PAUSED":
         raise HTTPException(status_code=409, detail="Only a paused wave can be resumed")
-    _require_manual_restore_scope(session, wave.id)
+    if session.scalar(select(express_priority.requires_window(wave.id))):
+        return _change_express_wave_pause(session, wave, resume=True)
     if wave.pipeline_run_id is not None:
         run = session.get(DynamicPipelineRun, wave.pipeline_run_id)
         if run and import_pipeline_run(run):

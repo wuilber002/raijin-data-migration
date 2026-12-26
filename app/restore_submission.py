@@ -68,7 +68,9 @@ def _park_submission(session, task, worker, message, delay, *, event_kind=None):
         session.rollback()
         return
     wave_status = session.scalar(select(m.Wave.status).where(m.Wave.id == wave_id))
-    if wave_status in {'PAUSED', 'SUPERSEDED', 'COMPLETED', 'VERIFIED', 'RESTORE_REAPPROVAL_REQUIRED'}:
+    paused_standard = (wave_status == 'PAUSED' and current.kind == 'PREPARE_STANDARD'
+                       and session.scalar(select(m.express_priority.requires_window(wave_id))))
+    if not paused_standard and wave_status in {'PAUSED', 'SUPERSEDED', 'COMPLETED', 'VERIFIED', 'RESTORE_REAPPROVAL_REQUIRED'}:
         session.rollback()
         release_held(session, task, worker)
         return
@@ -129,6 +131,9 @@ def _check(session, task, worker):
         express_priority.requires_window(m.Task.wave_id).label('express')).select_from(m.Task)
         .join(m.Wave).join(m.Source).outerjoin(m.MigrationProject)
         .where(m.Task.id == task.id, m.Task.wave_id == task.wave_id)).first()
+    if (status and status.express and status.kind == 'PREPARE_STANDARD' and status[2] == 'PAUSED'
+            and status[0] == 'RUNNING' and status[1] == worker.WORKER_ID):
+        raise ExpressScopeHeld('PILOT_SCOPE_UNVERIFIED')
     if (not status or status[0] != 'RUNNING' or status[1] != worker.WORKER_ID
             or status[2] in {'PAUSED', 'SUPERSEDED', 'COMPLETED', 'VERIFIED', 'RESTORE_REAPPROVAL_REQUIRED'}):
         raise SubmissionHeld('Restore preparation held by durable execution policy')

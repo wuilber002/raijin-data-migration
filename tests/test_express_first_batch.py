@@ -388,6 +388,118 @@ def test_pending_standard_task_does_not_bypass_rollback(scheduled_batch, prepare
     assert not db.scalar(select(main.TransferQueueItem.id))
 
 
+def test_operator_pause_parks_claimed_standard_preparation(scheduled_batch, prepared):
+    from app import restore_submission
+
+    db, settings, task = scheduled_batch
+    def claim():
+        return real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert claim() == task
+    wave_id = task.wave_id
+    main.pause_wave(wave_id, db)
+    with pytest.raises(restore_submission.SubmissionHeld) as held:
+        restore_submission.submit(db, task, settings, real_worker)
+    restore_submission.release_submission_held(db, task, real_worker, held.value)
+    db.expire_all()
+    assert task.state == 'READY' and not task.worker_id and not task.attempts
+    assert not task.failure_count and not task.lease_expires_at
+    task.available_at = main.utcnow()
+    db.commit()
+    assert claim() is None
+    assert main.resume_wave(wave_id, db)['status'] == 'RESTORE_SCHEDULED'
+    assert claim() == task
+    restore_submission.submit(db, task, settings, real_worker)
+    assert db.scalars(select(main.TransferQueueItem)).one().state == 'READY'
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
+def test_operator_pause_allows_reclaim_only_after_lost_preparation_lease_expires(scheduled_batch):
+    db, settings, task = scheduled_batch
+    kinds = real_worker.RAIKOU_RESTORE_TASK_KINDS
+    assert real_worker.claim_task(db, 300, kinds) == task
+    main.pause_wave(task.wave_id, db)
+    with pytest.raises(HTTPException):
+        main.resume_wave(task.wave_id, db)
+    db.rollback()
+    task.lease_expires_at = main.utcnow() - timedelta(seconds=1)
+    db.commit()
+    assert real_worker.claim_task(db, 300, kinds) is None
+    assert main.resume_wave(task.wave_id, db)['status'] == 'RESTORE_SCHEDULED'
+    assert real_worker.claim_task(db, 300, kinds) == task
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
+def test_operator_pause_survives_stale_dispatcher_reconciliation(ready_batch):
+    from sqlalchemy.orm import Session
+
+    db, source, item = ready_batch
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Two independent sessions require PostgreSQL')
+    wave = db.get(main.Wave, item.wave_id)
+    wave.status = 'TRANSFERRING'
+    db.commit()
+    assert wave.status == 'TRANSFERRING'
+    with Session(db.bind) as operator:
+        assert main.pause_wave(wave.id, operator)['status'] == 'PAUSED'
+    assert wave.status == 'TRANSFERRING'
+    real_worker.reconcile_continuous_source_waves(db, source)
+    db.commit()
+    db.refresh(wave)
+    assert wave.status == 'PAUSED'
+    assert main.resume_wave(wave.id, db)['status'] == 'TRANSFERRING'
+
+
+@pytest.mark.parametrize('state', ['MULTIPART_RESUME', 'RETRY_WAIT'])
+def test_operator_pause_preserves_copy_checkpoint(ready_batch, prepared, state, monkeypatch):
+    db, source, item = ready_batch
+    wave = db.get(main.Wave, item.wave_id)
+    obj = db.get(main.ObjectRecord, item.object_id)
+    wave.status = 'TRANSFER_DRAINING'
+    item.state, item.attempts = state, 2
+    if state == 'RETRY_WAIT':
+        item.retry_at = main.utcnow() + timedelta(hours=1)
+    obj.multipart_upload_id, obj.multipart_upload_marker = 'parked', 'marker'
+    obj.multipart_part_size = obj.transfer_progress_bytes = 64 * 1024**2
+    db.commit()
+    db.expire_all()
+    before = (item.id, item.state, item.attempts, item.retry_at, obj.multipart_upload_id,
+              obj.multipart_upload_marker, obj.multipart_part_size, obj.transfer_progress_bytes)
+    tasks = db.execute(select(main.Task.id, main.Task.state)).all()
+    for _ in range(2):
+        assert main.pause_wave(wave.id, db)['status'] == 'PAUSED'
+    real_worker.reconcile_continuous_source_waves(db, source)
+    run = db.get(main.DynamicPipelineRun, wave.pipeline_run_id)
+    assert main.refresh_dynamic_pipeline_run(db, run) in ('IN_PROGRESS', 'SCHEDULED')
+    db.commit()
+    assert item.state == state and wave.status == 'PAUSED'
+    project = source.migration_project
+    project.status = 'PAUSED'
+    db.commit()
+    main.resume_migration_project(project.id, db)
+    assert wave.status == 'PAUSED'
+    version = obj.version_id
+    obj.version_id = 'unexpected-version'
+    db.commit()
+    with pytest.raises(HTTPException) as error:
+        main.resume_wave(wave.id, db)
+    assert error.value.headers['X-Raijin-Error-Code'] == 'EXPRESS_WAVE_HELD'
+    assert wave.status == 'PAUSED'
+    obj.version_id = version
+    db.commit()
+    monkeypatch.setattr(priority, 'dispatch_revision', lambda *a, **kw: None)
+    assert main.resume_wave(wave.id, db)['status'] == 'TRANSFER_DRAINING'
+    db.expire_all()
+    assert before == (item.id, item.state, item.attempts, item.retry_at, obj.multipart_upload_id,
+                      obj.multipart_upload_marker, obj.multipart_part_size, obj.transfer_progress_bytes)
+    assert db.execute(select(main.Task.id, main.Task.state)).all() == tasks
+    assert not db.scalar(select(main.TransferQueueItem.id).where(priority.dispatchable(main.TransferQueueItem, db)))
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    wave.status = 'PAUSED'
+    db.commit()
+    with pytest.raises(HTTPException):
+        main.resume_wave(wave.id, db)
+
+
 @pytest.mark.parametrize('hold', ['paused_source', 'archived_project', 'paused_project', 'paused_run'])
 def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, hold):
     from app import restore_submission

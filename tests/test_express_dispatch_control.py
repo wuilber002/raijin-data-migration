@@ -261,6 +261,38 @@ def test_held_execution_blocks_issue_without_losing_the_grant_or_upload(leased, 
     assert post('revoke', 3)['state'] == 'REVOKED'
 
 
+def test_operator_pause_during_part_requires_settlement_and_preserves_revocation(leased):
+    db, post, gate, _ = leased
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    obj = db.get(main.ObjectRecord, item.object_id)
+    wave = db.get(main.Wave, item.wave_id)
+    stage, token = wave.status, item.lease_token
+    upload = ('upload', 'marker', 16777216)
+    with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        assert gate.issue_hold(upload) is None
+        assert main.pause_wave(wave.id, db)['status'] == 'PAUSED'
+        assert gate.issue_hold(upload) == 'DISPATCH_PAUSED'
+        assert item.state == 'LEASED' and item.lease_token == token
+        with pytest.raises(HTTPException) as held:
+            main.resume_wave(wave.id, db)
+        assert held.value.headers['X-Raijin-Error-Code'] == 'EXPRESS_WAVE_HELD'
+        db.rollback()
+        assert db.scalar(select(windows.reservation.c.lease_token)) == token
+        db.commit()
+    with pytest.raises(HTTPException):
+        main.resume_wave(wave.id, db)
+    db.rollback()
+    real_worker.release_express_window_at_checkpoint(item, obj)
+    db.commit()
+    post('revoke', 3)
+    assert control.status(db, item.source_id)['state'] == 'LIFECYCLE_HELD'
+    assert main.resume_wave(wave.id, db)['status'] == stage
+    assert not priority.dispatch_permitted(db)
+    assert control.status(db, item.source_id)['state'] == 'REVOKED'
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'upload'
+    assert post('authorize', 4)['state'] == 'AUTHORIZED'
+
+
 def test_dispatch_reissue_obeys_active_lifecycle_and_drain(leased):
     db, post, _, _ = leased
     item = db.scalars(select(main.TransferQueueItem)).one()
@@ -294,6 +326,25 @@ def test_dispatch_reissue_obeys_active_lifecycle_and_drain(leased):
         db.commit()
     assert post('authorize', 4)['state'] == 'AUTHORIZED'
     assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'upload'
+
+
+def test_operator_pause_does_not_hide_an_already_committed_delivery(leased):
+    db, post, _, _ = leased
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    obj = db.get(main.ObjectRecord, item.object_id)
+    wave = db.get(main.Wave, item.wave_id)
+    main.pause_wave(wave.id, db)
+    item.state = obj.state = 'TRANSFERRED'
+    item.lease_token = item.lease_owner = item.lease_expires_at = None
+    obj.multipart_upload_id = obj.multipart_upload_marker = None
+    obj.transferred_at = item.transferred_at = main.utcnow()
+    obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
+    db.commit()
+    post('revoke', 3)
+    assert main.resume_wave(wave.id, db)['status'] == 'COMPLETED'
+    assert control.status(db, item.source_id)['state'] == 'DELIVERY_RECORDED'
+    assert not priority.dispatch_permitted(db)
+    assert item.state == 'TRANSFERRED' and not db.scalar(select(main.RestoreAttempt.id))
 
 
 def test_new_authorization_cannot_revive_an_old_dispatcher(leased):

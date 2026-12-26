@@ -5508,7 +5508,18 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
     superseded_wave_ids = set(session.scalars(
         select(WaveRecoverySnapshot.wave_id).join(Wave).where(Wave.source_id == source.id)
     ))
-    for wave in session.scalars(select(Wave).where(Wave.source_id == source.id)):
+    waves = select(Wave, express_priority.requires_window(Wave.id).label('express')).where(
+        Wave.source_id == source.id)
+    for wave, express in session.execute(waves):
+        if express:
+            # A long-lived Raiju may have loaded the wave before the operator
+            # paused it. Serialize derived status writes with that decision;
+            # skip a busy wave until the next pass rather than wait on it.
+            current = session.scalar(select(Wave.status).where(Wave.id == wave.id)
+                                     .with_for_update(skip_locked=True, key_share=True))
+            if current != wave.status:
+                session.expire(wave, ['status'])
+                continue
         # Recovery detaches every object from historical waves. An empty wave
         # is not a completed transfer: its immutable snapshot proves supersession.
         if wave.id in superseded_wave_ids:

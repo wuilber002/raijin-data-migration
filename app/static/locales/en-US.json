@@ -1056,6 +1056,7 @@
   "Interrompido pelo operador; checkpoints já confirmados foram preservados.": "Stopped by the operator; committed checkpoints were preserved.",
   "waveReprocess.invalidPreview": "Invalid reprocessing preview.",
   "waveReprocess.expressBatchOwned": "This wave belongs to an Express P0 batch. It cannot be deleted or moved to a replacement pipeline.",
+  "waveReprocess.expressWaveHeld": "Check the Express P0 batch, active holds and multipart checkpoint before trying again.",
   "waveReprocess.expressRestoreForbidden": "Express P0 waves use STANDARD files only. Restore actions are unavailable. If a copy failed, use Retry failed copy (without a new restore).",
   "waveReprocess.invalidAttempt": "Invalid restore attempt. Refresh the preview.",
   "waveReprocess.rejected": "AWS rejected job creation in attempt #{{attempt}}. After fixing permissions, request a new restore for {{objects}} object(s), totaling {{size}}? AWS may charge for the restore. Already delivered files will be preserved.",

@@ -10,6 +10,24 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Pause a single-file P0 wave in place
+
+- EXPRESS-04.14w (isolated): reproduced cancellation of STANDARD
+  preparation, parked uploads and delayed retries on both engines. The
+  operator pause now preserves these records and the original run. Project
+  resume skips P0. Only a matching single-file dispatch artifact may lift
+  a recorded wave pause; no grant, restore or replacement task is issued.
+  An expired preparation lease can be reclaimed. An active lease or
+  unsettled reservation blocks resume. A late confirmed delivery closes
+  the wave without another copy.
+- Reproduced a stale Raiju replacing PAUSED with TRANSFER_DRAINING across
+  two PostgreSQL sessions. Reconciliation now rechecks the locked P0
+  status and skips a busy or changed wave. 27 distinct P0 checks passed
+  across SQLite and PostgreSQL 16, plus nine ordinary flow regressions
+  and three Chromium checks including live locale switching. No schema
+  change, provider access or operational authorization. The live rollback
+  rehearsal, UI-ASYNC acceptance and exact first-file scope remain open.
+
 ### 2026-12-26 — Preserve the original batch during legacy recovery
 
 - EXPRESS-04.14v (isolated): an unstarted paused P0 wave could be

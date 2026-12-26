@@ -117,7 +117,8 @@ def test_express_restore_guard_localizes_before_confirmation_without_post():
                 calls.push([path, opts.method || 'GET']);
                 return new Response(JSON.stringify({detail:{message:'fallback'}}),
                     {status:409, headers:{'X-Raijin-Error-Code':path.includes('reprocess')
-                        ? 'EXPRESS_RESTORE_FORBIDDEN' : 'EXPRESS_BATCH_OWNED'}});
+                        ? 'EXPRESS_RESTORE_FORBIDDEN' : path.endsWith('/resume')
+                        ? 'EXPRESS_WAVE_HELD' : 'EXPRESS_BATCH_OWNED'}});
             };
         }""")
         page.add_script_tag(content=shell[shell.index('function apiErrorMessage('):
@@ -141,6 +142,9 @@ def test_express_restore_guard_localizes_before_confirmation_without_post():
                     .catch(error => error.message);
             }""", locale)
             assert text in message
+            hold = page.evaluate("""() => api('/api/waves/7/resume', {method:'POST'})
+                .catch(error => error.message)""")
+            assert ('bloqueios ativos' if locale == 'pt-BR' else 'active holds') in hold
         browser.close()
 
 
