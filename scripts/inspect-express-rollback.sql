@@ -15,7 +15,8 @@ WITH batch AS MATERIALIZED (
                encode(sha256(convert_to(jsonb_build_array(
                    c.source_id, c.mode, c.revision, c.parameters_json::jsonb,
                    s.s3_bucket, s.s3_prefix, s.aws_region, s.destination_bucket, s.destination_prefix,
-                   s.migration_project_id, s.aws_connection_id, s.aws_connection_region_id
+                   s.migration_project_id, s.aws_connection_id, s.aws_connection_region_id,
+                   s.aws_endpoint_snapshot_json
                )::text, 'UTF8')), 'hex') END AS configuration_scope_fingerprint
     FROM incremental_discovery_batches b
     LEFT JOIN discovery_jobs j ON j.id = b.job_id
@@ -40,6 +41,34 @@ WITH batch AS MATERIALIZED (
     FROM runs r JOIN waves w ON w.pipeline_run_id = r.run_id
     LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
     ORDER BY w.id LIMIT 513
+), members AS MATERIALIZED (
+    -- A materialized file can still be waiting for Sei, without a queue row.
+    SELECT i.id, encode(sha256(convert_to(jsonb_build_array(
+        i.id, i.pipeline_run_id, i.sequence, i.wave_id, i.object_id,
+        o.id, o.source_id, o.wave_id, o.state, o.object_key, o.destination_object_key,
+        o.version_id, o.etag, extract(epoch FROM o.last_modified), o.size_bytes,
+        o.storage_class, o.is_current_revision, o.archive_status,
+        extract(epoch FROM o.restore_requested_at), extract(epoch FROM o.restore_expires_at)
+    )::text, 'UTF8')), 'hex') AS member_digest
+    FROM runs r CROSS JOIN LATERAL (
+        SELECT id, pipeline_run_id, sequence, wave_id, object_id
+        FROM import_pipeline_items WHERE pipeline_run_id = r.run_id OFFSET 0
+    ) i LEFT JOIN objects o ON o.id = i.object_id
+    LIMIT 10001
+), preparation_tasks AS MATERIALIZED (
+    SELECT t.id, t.kind, t.state, t.attempts, t.failure_count, t.wave_id,
+           extract(epoch FROM t.available_at) AS available_at,
+           p.task_id IS NOT NULL AS has_receipt, p.protocol, p.wave_id AS receipt_wave,
+           encode(sha256(convert_to(left(p.context_json, 32768), 'UTF8')), 'hex') AS context_digest,
+           encode(sha256(convert_to(left(p.progress_json, 32768), 'UTF8')), 'hex') AS progress_digest,
+           length(left(p.context_json, 32769)) > 32768
+               OR length(left(p.progress_json, 32769)) > 32768 AS over_limit
+    FROM batch_waves w CROSS JOIN LATERAL (
+        SELECT id, kind, state, attempts, failure_count, wave_id, available_at
+        FROM tasks WHERE wave_id = w.id AND kind IN ('PREPARE_STANDARD', 'SUBMIT_BATCH_RESTORE')
+        OFFSET 0
+    ) t LEFT JOIN restore_submission_preparations p ON p.task_id = t.id
+    LIMIT 1025
 ), lane AS MATERIALIZED (
     SELECT q.id, q.wave_id, q.object_id, q.state, q.size_bytes, q.attempts,
            q.project_id, q.source_id, q.priority_band, q.priority_score,
@@ -110,6 +139,9 @@ WITH batch AS MATERIALIZED (
     SELECT (SELECT count(*) FROM runs) > 512
         OR (SELECT count(*) FROM staged_items) > 10000
         OR (SELECT count(*) FROM batch_waves) > 512
+        OR (SELECT count(*) FROM members) > 10000
+        OR (SELECT count(*) FROM preparation_tasks) > 1024
+        OR EXISTS (SELECT 1 FROM preparation_tasks WHERE over_limit)
         OR (SELECT count(*) FROM lane) > 10000
         OR (SELECT count(*) FROM checkpoint_parts) > 20000
         OR (SELECT count(*) FROM unconfirmed_creates) > 10000
@@ -118,7 +150,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       6 AS evidence_format,
+       7 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -182,6 +214,19 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            )::text, 'UTF8')), 'hex')
        ) END AS wave_membership_fingerprint,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT jsonb_build_object('items', count(*), 'fingerprint',
+               encode(sha256(decode(coalesce(string_agg(member_digest, '' ORDER BY id), ''), 'hex')), 'hex'))
+           FROM members
+       ) END AS import_membership,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT jsonb_build_object('tasks', count(*), 'receipts', count(*) FILTER (WHERE has_receipt),
+               'fingerprint', encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
+                   id, wave_id, kind, state, attempts, failure_count, available_at,
+                   receipt_wave, protocol, context_digest, progress_digest
+               ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex'))
+           FROM preparation_tasks
+       ) END AS sei_preparation,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
                id, wave_id, object_id, state, size_bytes, attempts,
                project_id, source_id, priority_band, priority_score, object_digest,
@@ -201,6 +246,7 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        ) END AS decision_history,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT EXISTS (SELECT 1 FROM batch_waves w JOIN restore_attempts a ON a.wave_id = w.id)
+                OR EXISTS (SELECT 1 FROM preparation_tasks WHERE kind = 'SUBMIT_BATCH_RESTORE')
                 OR EXISTS (SELECT 1 FROM batch_waves WHERE aws_job)) END AS aws_restore_evidence,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT coalesce(jsonb_object_agg(state, metrics), '{}'::jsonb)

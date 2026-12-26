@@ -29,16 +29,17 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
     }, multipart_parts=(2, 'parts'), parked_parts=2, decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
+        import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '6', 'at': path},
+        load=lambda path: {'evidence_format': '7', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
         discovery_cursor=False, staged_discovery=False, parked_transfer=True, multipart_checkpoint=True,
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
         express_reservation=True, express_reservation_in_batch=True, express_commit_intent=False, express_part_requests=True,
-        unconfirmed_multipart_creation=False)
+        import_membership=True, sei_receipt=True, unconfirmed_multipart_creation=False)
     assert api['compare'](1, 2, require_checkpoint=True)['missing_required_coverage'] == []
     assert api['compare'](1, 2, require_staged_discovery=True)['missing_required_coverage'] == [
         'staged_discovery', 'discovery_cursor']
@@ -54,10 +55,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n6\n')
+    before.write_text('evidence_format\n7\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -194,6 +195,93 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
         db.commit()
         assert read(default, item.id)['multipart_evidence'] == 'QUEUE_OBJECT_MISMATCH'
         cursor.execute('COMMIT')
+
+
+def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_receipt, tmp_path, monkeypatch):
+    from app import maintenance, real_worker, restore_submission, restore_submission_state as store
+    db, source, _, _ = listing
+    listed_batch(listing, 'prequeue-rehearsal', page('approved/private-before-queue'))
+    job_id = db.scalar(select(incremental_pipeline.batches.c.job_id))
+    run = db.scalars(select(main.DynamicPipelineRun)).one()
+    wave = db.scalars(select(main.Wave)).one()
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == wave.id)).one()
+    settings = main.runtime_settings(db)
+    assert main._prepare_standard_waves(db, run, [wave], 1, main.utcnow()) == {wave.id}
+    db.commit()
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task.kind == 'PREPARE_STANDARD'
+    save = restore_submission._save
+    def stop(*args):
+        save(*args)
+        monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+    monkeypatch.setattr(restore_submission, '_save', stop)
+    with pytest.raises(restore_submission.ExpressScopeHeld) as held:
+        restore_submission.submit(db, task, settings, real_worker)
+    restore_submission.release_submission_held(db, task, real_worker, held.value)
+    assert not db.scalar(select(main.TransferQueueItem.id))
+    db.commit()
+    target = 'a'*40
+    execution = maintenance.enter(db.bind, actor='test', reason='prequeue', revision=target)
+    script = Path('scripts/inspect-express-rollback.sql').read_text()
+    def capture(filename):
+        db.commit()
+        with closing(db.bind.raw_connection()) as raw, raw.driver_connection.cursor() as cursor:
+            cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            export_rollback(cursor, script, job_id, tmp_path / filename)
+        assert 'private-' not in (tmp_path / filename).read_text()
+    def acknowledge(revision):
+        db.execute(maintenance.participants.delete())
+        db.execute(maintenance.participants.insert(), [
+            dict(component=component, protocol=maintenance.PROTOCOL_VERSION, generation=execution['generation'],
+                 state='HELD', revision=revision, process_id='e'*32, last_seen_at=main.utcnow())
+            for component in maintenance.COMPONENTS])
+        db.commit()
+        assert maintenance.status(db.bind, inspect_work=False)['quiescent']
+    acknowledge('b'*40)
+    capture('before.csv')
+    maintenance.mark(db.bind, 'UPDATING', execution_id=execution['execution_id'])
+    maintenance.mark(db.bind, 'PAUSED_AFTER_UPDATE', execution_id=execution['execution_id'],
+        update_result=dict(maintenance_id=execution['execution_id'], state='SUCCEEDED', current_revision=target))
+    acknowledge(target)
+    compare = runpy.run_path('scripts/compare-express-rollback.py')['compare']
+    def review():
+        capture('after.csv')
+        return compare(tmp_path / 'before.csv', tmp_path / 'after.csv')
+    initial = review()
+    assert initial['evidence_matches'] and not initial['resume_authorized']
+    assert initial['baseline_coverage']['import_membership']
+    assert initial['baseline_coverage']['sei_receipt']
+    original = obj.version_id
+    obj.version_id = 'private-replacement'
+    assert review()['changed_fields'] == ['import_membership']
+    obj.version_id = original
+    link = db.scalars(select(main.ImportPipelineItem)).one()
+    link.sequence += 1
+    assert review()['changed_fields'] == ['import_membership']
+    link.sequence -= 1
+    task.attempts += 1
+    assert review()['changed_fields'] == ['sei_preparation']
+    task.attempts -= 1
+    route = source.aws_endpoint_snapshot_json
+    source.aws_endpoint_snapshot_json = '{"endpoint":"private-changed"}'
+    assert review()['changed_fields'] == ['configuration_scope_fingerprint']
+    source.aws_endpoint_snapshot_json = route
+    assert review()['evidence_matches']
+    task.kind = 'SUBMIT_BATCH_RESTORE'
+    with pytest.raises(ValueError, match='unexpected restore evidence'):
+        review()
+    task.kind = 'PREPARE_STANDARD'
+    db.execute(store.preparations.update().values(progress_json='x'*(store.MAX_JSON + 1)))
+    with pytest.raises(ValueError, match='truncated'):
+        review()
+    db.execute(store.preparations.update().values(progress_json='{"cursor":0}'))
+    assert review()['changed_fields'] == ['sei_preparation']
+    db.execute(store.preparations.delete())
+    assert review()['changed_fields'] == ['sei_preparation']
+    db.execute(main.Task.__table__.insert(), [
+        dict(kind='PREPARE_STANDARD', wave_id=wave.id) for _ in range(1024)])
+    with pytest.raises(ValueError, match='truncated'):
+        review()
 
 
 def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(listing, schema_receipt):
@@ -697,7 +785,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
             discovery_cursor=True, staged_discovery=True, parked_transfer=False, multipart_checkpoint=False,
             normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False,
             express_reservation=False, express_reservation_in_batch=False, express_commit_intent=False, express_part_requests=False,
-            unconfirmed_multipart_creation=False)
+            import_membership=False, sei_receipt=False, unconfirmed_multipart_creation=False)
         missing_create = compare('--require-unconfirmed-create')
         assert missing_create.returncode == 3
         assert json.loads(missing_create.stdout)['missing_required_coverage'] == ['unconfirmed_multipart_creation']

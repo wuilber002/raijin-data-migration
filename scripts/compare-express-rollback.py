@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 6
+EVIDENCE_FORMAT = 7
 
 
 class CaptureFormatError(ValueError):
@@ -115,6 +115,17 @@ def inspect(row, *, after=False):
             or type(creates['items']) is not int or not 0 <= creates['items'] <= 10000):
         raise ValueError('Invalid unconfirmed creation evidence')
     state['unconfirmed_creates'] = (creates['items'], digest(creates['fingerprint']))
+    members = json.loads(row['import_membership'])
+    if (not isinstance(members, dict) or set(members) != {'items', 'fingerprint'}
+            or type(members['items']) is not int or not 0 <= members['items'] <= 10000):
+        raise ValueError('Invalid import membership evidence')
+    state['import_membership'] = members['items'], digest(members['fingerprint'])
+    preparation = json.loads(row['sei_preparation'])
+    if (not isinstance(preparation, dict) or set(preparation) != {'tasks', 'receipts', 'fingerprint'}
+            or type(preparation['tasks']) is not int or type(preparation['receipts']) is not int
+            or not 0 <= preparation['receipts'] <= preparation['tasks'] <= 1024):
+        raise ValueError('Invalid preparation evidence')
+    state['sei_preparation'] = preparation['tasks'], preparation['receipts'], digest(preparation['fingerprint'])
     for field, metric, fingerprint in (('decision_history', 'records', 'fingerprint'),
                                        ('multipart_parts', 'parts', 'parts_fingerprint'),
                                        ('staged_discovery', 'items', 'fingerprint')):
@@ -148,6 +159,8 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
     coverage = dict(
         discovery_cursor=original['cursor_fingerprint'] is not None,
         staged_discovery=original['staged_discovery'][0] > 0,
+        import_membership=original['import_membership'][0] > 0,
+        sei_receipt=original['sei_preparation'][1] > 0,
         parked_transfer=any(queue.get(state, {}).get('items', 0) for state in PARKED_STATES),
         multipart_checkpoint=any(queue.get(state, {}).get('checkpoints', 0) for state in PARKED_STATES),
         normalized_multipart_parts=original['multipart_parts'][0] > 0,

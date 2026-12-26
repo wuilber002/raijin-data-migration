@@ -417,7 +417,9 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     before, after = tmp_path/'before.csv', tmp_path/'after.csv'
     observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
     fingerprint = 'a'*64
-    row = dict(evidence_format=6, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+    row = dict(evidence_format=7, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+        import_membership=json.dumps(dict(items=0, fingerprint=fingerprint)),
+        sei_preparation=json.dumps(dict(tasks=0, receipts=0, fingerprint=fingerprint)),
         maintenance_workers_held='t', active_discovery_lease='f', active_transfer_leases=0, non_p0_waves=0,
         aws_restore_evidence='f', maintenance_execution_id='c'*32, maintenance_target_revision='a'*40,
         revision=1, current_configuration_revision=1, discovery_attempts=1, checkpoint_pages_completed=1,
@@ -467,6 +469,14 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     assert not report['pilot_authorized']
     report = review((before, after), (after, before))
     assert report['rollback_database_evidence']['parked_multipart']['state'] == 'INVALID_CAPTURE'
+    for invalid in (dict(sei_preparation=json.dumps(dict(tasks=0, receipts=1, fingerprint=fingerprint))),
+                    dict(import_membership=json.dumps(dict(items=10001, fingerprint=fingerprint))),
+                    dict(sei_preparation=''), dict(import_membership='')):
+        write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
+              maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t', **invalid)
+        report = review((before, after), (before, after))
+        assert report['rollback_database_evidence']['staged_discovery']['state'] == 'INVALID_CAPTURE'
+        assert not report['pilot_authorized']
     row['maintenance_target_revision'] = 'b'*40
     write(before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT', expected_update_succeeded='')
     write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
