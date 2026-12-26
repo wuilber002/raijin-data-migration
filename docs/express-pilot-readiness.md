@@ -421,11 +421,15 @@ To repeat the integrated reversal rehearsal locally, use a disposable
 PostgreSQL database named `maintenance_test` on loopback and set
 `RAIJIN_TEST_POSTGRES_URL` to its SQLAlchemy psycopg URL. Run
 `python3 -m pytest tests/test_express_rollback_sql.py -k 'two_batch and postgres' -rs`
-and require a pass, not a skip. This test uses a separate schema, mock
+and require both cases to pass, not skip. This test uses a separate schema, mock
 providers, a synthetic schema receipt and new Python processes for the
 two maintenance phases and release. It verifies the CSV comparison and
-ordinary delivery with Express disabled. It does not replace the host
-update, service restart or remote integrity checks.
+ordinary delivery with Express disabled, both after a clean stop and after a
+lost part response. In the latter case, both batches see the same lane-wide
+`express_reservation` and `express_part_requests` in `baseline_coverage`.
+Only the batch holding that reservation reports `express_reservation_in_batch`.
+These flags do not establish whether OCI stored the part. The rehearsal
+does not replace the host update, service restart or remote integrity checks.
 
 Use the following order. Stop at a failed gate; no result in this list
 authorizes a production write by itself.

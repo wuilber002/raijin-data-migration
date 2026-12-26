@@ -154,6 +154,7 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
         dispatch_history=original['decision_history'][0] > 0,
         completed_transfer_stamps=queue.get('TRANSFERRED', {}).get('transfer_stamps', 0) > 0,
         express_reservation=original['express_lane_fence']['reserved'],
+        express_reservation_in_batch=original['express_lane_fence']['in_batch'],
         express_commit_intent=original['express_lane_fence']['commit_intent'],
         express_part_requests=original['express_lane_fence']['part_requests'] > 0,
         unconfirmed_multipart_creation=original['unconfirmed_creates'][0] > 0,

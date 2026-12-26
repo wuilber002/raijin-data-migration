@@ -29,7 +29,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
     }, multipart_parts=(2, 'parts'), parked_parts=2, decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
-        express_lane_fence=dict(reserved=True, commit_intent=False, part_requests=1))
+        express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
         load=lambda path: {'evidence_format': '6', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
@@ -37,7 +37,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
         discovery_cursor=False, staged_discovery=False, parked_transfer=True, multipart_checkpoint=True,
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
-        express_reservation=True, express_commit_intent=False, express_part_requests=True,
+        express_reservation=True, express_reservation_in_batch=True, express_commit_intent=False, express_part_requests=True,
         unconfirmed_multipart_creation=False)
     assert api['compare'](1, 2, require_checkpoint=True)['missing_required_coverage'] == []
     assert api['compare'](1, 2, require_staged_discovery=True)['missing_required_coverage'] == [
@@ -390,7 +390,8 @@ def _maintenance_turn(schema, revision, approval, ordinary_key, sender):
     sender.close()
 
 
-def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkeypatch, tmp_path):
+@pytest.mark.parametrize('interruption', ['stop', 'lost-part'])
+def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkeypatch, tmp_path, interruption):
     from app import aws_permission_jobs, console_read_models, maintenance
     from test_console_read_models import settle
 
@@ -404,10 +405,34 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     db.commit()
     settle(db.bind, max_turns=200)
     install_schema_receipt(db)
-    assert _process_turn(_turn, schema, 'stop', modified, now, approval) == ([1, 2, 3, 4], 1, 0)
+    assert _process_turn(_turn, schema, interruption, modified, now, approval) == ([1, 2, 3, 4], 1, 0)
     db.expire_all()
     parked = db.scalars(select(main.TransferQueueItem)).one()
     assert parked.state == 'MULTIPART_RESUME' and parked.lease_token is None
+    uncertain = interruption == 'lost-part'
+
+    def evidence():
+        db.expire_all()
+        parts = db.execute(select(main.MultipartCheckpointPart.__table__).where(
+            main.MultipartCheckpointPart.object_id == parked.object_id).order_by(
+            main.MultipartCheckpointPart.part_number)).all()
+        assert {part.part_number for part in parts} == ({1, 3, 4} if uncertain else {1, 2, 3, 4})
+        grant = db.execute(select(windows.reservation)).one_or_none()
+        traces = db.execute(select(windows.part_requests).order_by(windows.part_requests.c.part_number)).all()
+        assert not db.scalar(select(windows.commit_intent.c.token))
+        if uncertain:
+            assert grant.item_id == parked.id and grant.reserved_bytes == 4 * PART_BYTES
+            assert [trace.part_number for trace in traces] == [1, 2, 3, 4]
+            assert all(trace.token == grant.token and trace.upload_id == 'restart' for trace in traces)
+        else:
+            assert not grant and not traces
+        assert parked.state == 'MULTIPART_RESUME' and not parked.lease_token and parked.attempts == 0
+        obj = db.get(main.ObjectRecord, parked.object_id)
+        assert obj.multipart_upload_id == 'restart' and obj.transfer_progress_bytes == len(parts) * PART_BYTES
+        return grant, traces, parts, obj.multipart_upload_marker
+
+    saved = evidence()
+    db.commit()
     listing_id = submit('staged-at-rollback')['job_id']
     job = step(lambda **_: page('approved/staged', token='private-marker'))
     assert job.id == listing_id and job.state == 'READY'
@@ -448,6 +473,15 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     report, pairing = review(*pairs, reviewed_revision=target)
     assert pairing == 'SAME_MAINTENANCE_EXECUTION', report
     assert all(result['state'] == 'PRESERVED' for result in report.values())
+    for name, result in report.items():
+        coverage = result['baseline_coverage']
+        assert coverage['express_reservation'] is uncertain
+        assert coverage['express_part_requests'] is uncertain
+        assert coverage['express_reservation_in_batch'] is (uncertain and name == 'parked_multipart')
+    for pair in pairs:
+        for capture in pair:
+            data = capture.read_text()
+            assert all(trace.client_request_id not in data for trace in saved[1])
     assert not maintenance.resume(db.bind, execution_id=run['execution_id'])['active']
     released = _process_turn(_maintenance_turn, schema, target, None, ordinary.object_key)
     assert released not in (previous, current)
@@ -456,10 +490,13 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     assert job.state == 'READY' and job.attempts == 1
     assert db.scalar(select(incremental_pipeline.batches.c.cursor).where(
         incremental_pipeline.batches.c.job_id == listing_id)) == 'private-marker'
-    assert parked.state == 'MULTIPART_RESUME' and parked.lease_token is None
-    obj = db.get(main.ObjectRecord, parked.object_id)
-    assert obj.multipart_upload_id == 'restart' and obj.transfer_progress_bytes == 4 * PART_BYTES
-    assert set(db.scalars(select(main.MultipartCheckpointPart.part_number))) == {1, 2, 3, 4}
+    assert evidence() == saved
+    if uncertain:
+        db.commit()
+        # Restoring the original approval in a fresh process does not
+        # prove that the provider rejected the unconfirmed part.
+        assert _process_turn(_turn, schema, 'part-fenced', modified, now, approval) == ([], 0, 0)
+        assert evidence() == saved
     assert not db.scalar(select(main.RestoreAttempt.id))
 
 
@@ -584,7 +621,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
             discovery_cursor=True, staged_discovery=True, parked_transfer=False, multipart_checkpoint=False,
             normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False,
-            express_reservation=False, express_commit_intent=False, express_part_requests=False,
+            express_reservation=False, express_reservation_in_batch=False, express_commit_intent=False, express_part_requests=False,
             unconfirmed_multipart_creation=False)
         missing_create = compare('--require-unconfirmed-create')
         assert missing_create.returncode == 3

@@ -218,6 +218,10 @@ def _turn(schema, stage, modified, now, approval, sender):
         assert payload.count(bytes([number])) == len(payload)
         if stage == 'lost-commit':
             part_digests[number] = hashlib.sha256(payload).digest()
+        if stage == 'lost-part':
+            assert isinstance(kw['retry_strategy'], worker.oci.retry.NoneRetryStrategy)
+            if number == 2:
+                raise TimeoutError('part response lost')
         if in_flight and number <= 4:
             in_flight.wait()
             if number == 1:
@@ -287,11 +291,12 @@ def _turn(schema, stage, modified, now, approval, sender):
     else:
         assert not archive.mock_calls
         dest.put_object.assert_not_called()
-    if stage in ('rollback', 'wrong-scope', 'pressure', 'idle', 'fenced'):
+    if stage in ('rollback', 'wrong-scope', 'pressure', 'idle', 'fenced', 'part-fenced'):
         assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
     first = (4, 4 * PART_BYTES)
     expected = {'stop': [first], 'arrival': [first], 'resume': [(1, 1)],
+                'lost-part': [(4, 3 * PART_BYTES)],
                 'before-commit': [first, (1, 1)], 'lost-commit': [first, (1, 1)]}
     with executor.SessionLocal() as db:
         item = db.scalars(select(main.TransferQueueItem).where(
@@ -306,7 +311,19 @@ def _turn(schema, stage, modified, now, approval, sender):
                    item.available_at, item.retry_at, now,
                    list(db.execute(select(main.Task.state, main.Task.available_at, main.Task.error))))
     assert [(row['parallel_parts'], row['bytes']) for row in windows] == expected.get(stage, []), context
-    assert retained == ([(0, 0)] if stage in ('lost-commit', 'fenced') else []), context
+    if stage in ('lost-part', 'part-fenced'):
+        assert retained == [first], context
+        if stage == 'lost-part':
+            assert failures == [('TimeoutError', 'part response lost')], context
+            assert windows[0]['outcome'] == 'incomplete'
+            from app.express_window_reservation import part_requests
+            with executor.SessionLocal() as db:
+                requests = dict(db.execute(select(part_requests.c.part_number, part_requests.c.client_request_id)).all())
+            assert len(set(requests.values())) == 4
+            assert requests == {call.args[4]: call.kwargs['opc_client_request_id']
+                                for call in dest.upload_part.call_args_list}
+    else:
+        assert retained == ([(0, 0)] if stage in ('lost-commit', 'fenced') else []), context
     commits = [row['multipart_commit'] for row in telemetry if 'multipart_commit' in row]
     if stage == 'lost-commit':
         assert failures == [('TimeoutError', 'commit response lost')], context
