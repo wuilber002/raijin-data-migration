@@ -90,6 +90,7 @@
   "transferLane.free": "{{count}} free Raiju(s)",
   "transferLane.freeShort": "{{count}} free",
   "transferLane.active": "Raijus — {{count}} copying now",
+  "transferLane.raijuRole": "Raiju copies files to the destination.",
   "transferLane.raijuInfo": "Source: {{source}}\nWave #{{id}}: {{wave}}\nFile: {{file}}",
   "transferLane.copiedBytes": "Transferred",
   "transferLane.fileSize": "File size",

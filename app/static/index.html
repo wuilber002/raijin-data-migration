@@ -6991,7 +6991,8 @@ async function saveAwsConnectionRegion(event){
       for(const tag of document.querySelectorAll('#transfer-queue .lane-operation .queue-panel-tag')){
         if(tag.textContent.trim()!=='Raiju')continue;
         tag.className='raiju-role-tag';
-        tag.title='Responsável pela cópia: Raiju (Transfer)';
+        tag.tabIndex=0;
+        tag.dataset.popupText=t('transferLane.raijuRole');
         tag.innerHTML='Raiju <small>Transfer</small>';
       }
       const details=document.querySelectorAll('#transfer-queue .queue-lane-details.shin-operation');

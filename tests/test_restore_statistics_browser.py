@@ -174,7 +174,7 @@ def test_express_point_expires_in_place_without_another_response(browser):
     page.close()
 
 
-def render(browser, width=1440, *, page=None, block_network=True):
+def render(browser, width=1440, *, page=None, block_network=True, queue_formatters=False):
     page = page or browser.new_page(viewport={'width': width, 'height': 1000})
     if block_network:
         page.route('**/*', lambda route: route.abort())
@@ -182,18 +182,20 @@ def render(browser, width=1440, *, page=None, block_network=True):
     page.set_content('<section class="card"><h2>Restores e transferência contínua</h2><div id="transfer-queue"></div></section>')
     for style in re.findall(r'<style[^>]*>(.*?)</style>', shell, re.S):
         page.add_style_tag(content=style)
+    formatters = '\n'.join(line for line in shell.splitlines() if line.startswith(('const fmt =', 'const bytes ='))) if queue_formatters else '''
+      const fmt=n=>Number(n).toLocaleString('pt-BR');
+      const bytes=n=>`${n} B`;
+    '''
     page.add_script_tag(content='''
       const $=selector=>document.querySelector(selector);
-      const raijinLocale=()=> 'pt-BR';
-      window.raijinLocale=raijinLocale;
-      const fmt=n=>Number(n).toLocaleString('pt-BR');
-      const bytes=n=>`${n} B`,duration=n=>`${n}s`;
+      window.raijinLocale=()=> 'pt-BR';
+      const duration=n=>`${n}s`;
       const escape=value=>String(value??'').replaceAll('&','&amp;')
         .replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
       let renderTransferQueue=()=>{};
       let addRestoreAvailabilityIndicators=()=>{};
       window.showQueuedRestore=id=>window.openedWave=id;
-    ''')
+    ''' + formatters)
     catalogs = {locale: json.loads((ROOT / f'app/static/locales/{locale}.json').read_text())
                 for locale in ('pt-BR', 'en-US')}
     page.evaluate(r"""catalogs=>{
@@ -324,7 +326,7 @@ def test_lane_tiers_are_scoped_centered_and_removed_on_refresh(browser):
 
 
 def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
-    page = render(browser, width=1470)
+    page = render(browser, width=1470, queue_formatters=True)
     shell = (ROOT/'app/static/index.html').read_text()
     page.evaluate("""()=>document.body.insertAdjacentHTML('afterbegin',
       '<section class="card raikou-shin-domain"><div id="activity"></div></section>')""")
@@ -335,9 +337,11 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     page.evaluate("""()=>{
       window.data={waves:[],continuous_lane:{active_items:8,worker_capacity:11,idle_workers:3,
         runtime_control:{target_workers:8,effective_worker_cap:11},
-        copying_sources:[{project_name:'Study',source_name:'Lab <A>',files:8}],
+        copying_sources:[{project_name:'Study',source_name:'Lab <A>',files:6},
+                         {project_name:'Other',source_name:'Lab <A>',files:2}],
         workers:Array.from({length:8},(_,i)=>({slot:i+1,state:'TRANSFERRING',source_name:'Lab <A>',
-          wave_id:31,wave_name:'batch "one"',object_key:'file',progress_bytes:37,total_bytes:40,
+          wave_id:i<6?31:32,wave_name:'batch "one"',object_key:'file',
+          progress_bytes:Math.round(37.19*2**30),total_bytes:Math.round(40.62*2**30),
           rate_mbps:286.33,priority_band:'CRITICAL'}))}};
       renderTransferQueue(data);
     }""")
@@ -345,10 +349,10 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     cards = panel.locator('.raiju-card')
     summary = panel.locator('summary')
     assert '8 em cópia agora · 3 livres' in summary.inner_text()
-    assert panel.locator('li').is_hidden() and cards.first.is_visible()
+    assert panel.locator('li').first.is_hidden() and cards.first.is_visible()
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
     assert cards.last.inner_text() == 'Raiju 11'
-    assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRÍTICA','37 B','40 B','286,33 Mbps']
+    assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRÍTICA','37,19 GB','40,62 GB','286,33 Mbps']
     assert cards.first.bounding_box()['y'] == cards.last.bounding_box()['y']
     icon = cards.first.locator('.help')
     icon.hover()
@@ -357,13 +361,19 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert 'Origem: Lab <A>' in popup.inner_text() and 'Wave #31: batch "one"' in popup.inner_text()
     assert not icon.get_attribute('title')
     summary.click()
-    assert 'Study - Lab <A>: 8' in panel.locator('li').inner_text()
+    assert panel.locator('li').all_inner_texts() == ['Study - Lab <A>: 6', 'Other - Lab <A>: 2']
+    role = page.locator('#transfer-queue .raiju-role-tag')
+    assert not role.get_attribute('title')
+    role.hover()
+    assert 'O Raiju copia os arquivos para o destino.' in popup.inner_text()
     page.evaluate("window.raijinLocale=()=> 'en-US';renderTransferQueue(data)")
-    assert panel.count() == 1 and panel.locator('li').is_visible()
+    assert panel.count() == 1 and panel.locator('li').first.is_visible()
     assert '8 copying now · 3 free' in summary.inner_text()
+    role.focus()
+    assert 'Raiju copies files to the destination.' in popup.inner_text()
     icon.focus()
     assert 'Source: Lab <A>' in popup.inner_text()
-    assert 'CRITICAL' in cards.first.inner_text()
+    assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRITICAL','37.19 GB','40.62 GB','286.33 Mbps']
     page.set_viewport_size({'width':390,'height':900})
     assert panel.evaluate('p=>p.scrollWidth<=p.clientWidth')
     page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{

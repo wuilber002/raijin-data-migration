@@ -90,6 +90,7 @@
   "transferLane.free": "{{count}} Raiju(s) livre(s)",
   "transferLane.freeShort": "{{count}} livres",
   "transferLane.active": "Raijus — {{count}} em cópia agora",
+  "transferLane.raijuRole": "O Raiju copia os arquivos para o destino.",
   "transferLane.raijuInfo": "Origem: {{source}}\nWave #{{id}}: {{wave}}\nArquivo: {{file}}",
   "transferLane.copiedBytes": "Transferido",
   "transferLane.fileSize": "Tamanho do arquivo",
