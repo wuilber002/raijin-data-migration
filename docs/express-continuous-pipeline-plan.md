@@ -10,6 +10,18 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Undated restores before queue insertion
+
+- EXPRESS-03.30 (isolated): reproduced missing protection in restore
+  admission, upload creation, part upload and commit. A sparse index
+  protects current undated GLACIER and DEEP_ARCHIVE restores outside the
+  queue. Tested recovery with a confirmed safe expiry, cancelled rows,
+  grant refusal, revocation, explicit online preparation and index plans.
+  PostgreSQL 16: 40 pre-issue checks, 8,000 queued objects and 100,000
+  measurements; local P95 137.21 ms. Not production evidence. Existing
+  installations require the [index check](express-pilot-readiness.md)
+  before dispatch. The authorization and UI-ASYNC gates remain closed.
+
 ### 2026-12-26 — Multipart commit timing boundaries
 
 - 734c5dc6: the worker separates local checks, SDK time and receipt

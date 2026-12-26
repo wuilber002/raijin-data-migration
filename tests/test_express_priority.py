@@ -1567,6 +1567,69 @@ def test_undated_temporary_restore_blocks_only_until_reconciled(session, monkeyp
     assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
 
 
+@pytest.mark.parametrize('tier,cancelled', [('GLACIER', False), ('DEEP_ARCHIVE', True)])
+def test_undated_restore_before_queue_insertion_protects_live_lane(session, monkeypatch, tier, cancelled):
+    from app import express_admission, real_worker
+
+    source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'new-restore')
+    other, _, archive, peer = queued(session, 'not-enqueued', restored=True)
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    archive.storage_class = tier
+    if cancelled:
+        peer.state = 'CANCELLED'
+    else:
+        session.delete(peer)
+    session.commit()
+    assert express_admission.preflight(session, candidate, 10**12, True).reason == 'RESTORE_RISK'
+    assert priority.candidate(session, {source.id}, now) is None
+    assert not real_worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert not item.attempts and not item.lease_token and obj.multipart_upload_id == 'checkpoint'
+    assert archive.state == 'RESTORED' and archive.restore_expires_at is None
+    assert not session.scalar(select(main.RestoreAttempt.id))
+    for field, value in [('storage_class', 'STANDARD'), ('storage_class', 'INTELLIGENT_TIERING'),
+                         ('state', 'TRANSFERRED'), ('is_current_revision', False), ('wave_id', None)]:
+        original = getattr(archive, field)
+        setattr(archive, field, value)
+        session.flush()
+        assert not priority.risk_pending(session, settings, now)
+        setattr(archive, field, original)
+    other.archived_at = now
+    session.flush()
+    assert not priority.risk_pending(session, settings, now)
+    other.archived_at = None
+    archive.restore_expires_at = now + timedelta(minutes=3)
+    session.flush()
+    assert priority.risk_pending(session, settings, now)
+    archive.restore_expires_at = now + timedelta(days=2)
+    session.commit()
+    assert express_admission.preflight(session, candidate, 10**12, True).allow
+    assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+
+
+def test_postgres_undated_index_online_preparation_and_refusal(session):
+    from app import express_restore_index as sparse, maintenance
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Concurrent builds require PostgreSQL')
+    assert sparse.status(session.connection()) == 'READY'
+    session.connection().exec_driver_sql(f'DROP INDEX {sparse.NAME}')
+    session.commit()
+    with pytest.raises(ValueError):
+        sparse.prepare(session.bind)
+    assert sparse.status(session.connection()) == 'MISSING'
+    session.commit()
+    assert sparse.prepare(session.bind, confirmed=True) == 'READY'
+    assert sparse.prepare(session.bind, confirmed=True) == 'READY'
+    session.connection().exec_driver_sql(f'ALTER INDEX {sparse.NAME} RENAME TO parked_index')
+    session.connection().exec_driver_sql(f'CREATE INDEX {sparse.NAME} ON objects (wave_id, id, source_id)')
+    session.commit()
+    assert sparse.prepare(session.bind, confirmed=True) == 'INCOMPATIBLE'
+    assert not session.scalar(select(maintenance.operations.c.id))
+
+
 def test_postgres_risk_with_mixed_deadlines(session, record_property):
     from time import perf_counter
     if session.bind.dialect.name != 'postgresql':

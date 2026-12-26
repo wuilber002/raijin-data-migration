@@ -128,6 +128,9 @@ def change(session, source_id, actor_id, payload, *, revoke):
         raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
     bound_pilot_reads(session)
     if not revoke:
+        from app import express_restore_index
+        if session.get_bind().dialect.name == 'postgresql' and not session.scalar(select(express_restore_index.READY)):
+            raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         fence = maintenance.locked_control(session.connection(), shared=True)
         lock_grant_issuance(session)
         boot = runtime_context.boot_identity()
