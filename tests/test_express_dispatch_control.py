@@ -57,6 +57,29 @@ def pilot(first_batch, prepared, monkeypatch):
     return db, prepared, principal, post
 
 
+def test_dispatch_panel_reports_conflicts_without_exposing_another_scope(pilot, monkeypatch):
+    from app.express_authorization import grants
+    db, batch, _, post = pilot
+    db.execute(grants.insert().values(id=1, source_id=batch.source_id+1, revision=1,
+        proposal='private', build='b'*40, fingerprint='c'*64, expires_at=main.utcnow()-timedelta(hours=1)))
+    db.commit()
+    pending = control.status(db, batch.source_id)
+    assert pending['state'] == 'PREPARATION_PENDING' and 'private' not in str(pending)
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize')
+    db.rollback()
+    db.execute(grants.update().values(proposal=None, revision=2))
+    db.commit()
+    assert post('authorize')['state'] == 'AUTHORIZED'
+    with monkeypatch.context() as drift:
+        drift.setattr(priority, 'APPROVED_BATCH', replace(batch, expected_candidate='e'*64))
+        assert control.status(db, batch.source_id)['state'] == 'OTHER_BATCH'
+        with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_CHANGED'):
+            post('revoke', 1)
+        db.rollback()
+    assert post('revoke', 1)['state'] == 'REVOKED'
+
+
 def test_admin_fence_and_stale_decisions(pilot, monkeypatch):
     db, batch, principal, post = pilot
     def controls():

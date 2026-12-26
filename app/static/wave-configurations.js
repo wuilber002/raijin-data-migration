@@ -79,7 +79,8 @@
     el('express-dispatch-scope').textContent=dispatchText('scope',{project:dispatch.project_id,source:context,
       job:dispatch.job_id,size:bytes(dispatch.size_bytes),build:dispatch.build});
     const state=el('express-dispatch-state');
-    state.className=dispatchError||!listTrusted?'warning':'hint';
+    const blocked=['PREPARATION_PENDING','OTHER_BATCH'].includes(dispatch.state);
+    state.className=dispatchError||!listTrusted||blocked?'warning':'hint';
     state.textContent=dispatchText(dispatchError?'unknown':!listTrusted?'refresh':dispatch.state,
       {date:date(dispatch.expires_at)});
     const off=['OFF','REVOKED'].includes(dispatch.state);
@@ -90,8 +91,8 @@
     for(const input of checks)input.disabled=busy||!off;
     authorize.classList.toggle('hidden',!off);
     authorize.disabled=busy||!off||!canWrite()||!checks.every(input=>input.checked);
-    revoke.classList.toggle('hidden',off);
-    revoke.disabled=busy||off;
+    revoke.classList.toggle('hidden',off||blocked);
+    revoke.disabled=busy||off||blocked;
   }
   dispatchPanel.addEventListener('change',renderDispatch);
   dispatchPanel.addEventListener('click',async event=>{
@@ -134,7 +135,9 @@
     if(!allowed)return;
     for(const node of prep.querySelectorAll('[data-prep-copy]'))node.textContent=prepText(node.dataset.prepCopy);
     const state=control.enabled?control.state:'disabled';
-    el('express-prep-state').textContent=prepText(state,{date:date(control.expires_at)});
+    const status=el('express-prep-state');
+    status.textContent=prepText(state,{date:date(control.expires_at)});
+    status.classList.toggle('warning',['OTHER_SOURCE','DISPATCH_PENDING'].includes(state));
     const busy=prepBusy||!listTrusted||saving||creationRequests;
     const button=key=>prep.querySelector('[data-prep-copy="'+key+'"]');
     const open=control.state==='OFF';

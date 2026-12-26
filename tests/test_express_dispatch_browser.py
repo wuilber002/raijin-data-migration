@@ -33,6 +33,16 @@ def test_dispatch_panel(page):
     assert 'Job #91' in panel.inner_text()
     assert 'Transfer is not authorized' in panel.inner_text()
     authorize = panel.locator('[data-dispatch-copy="authorize"]')
+    for state, en, pt in [
+        ('PREPARATION_PENDING', 'Revoke the previous preparation', 'Revogue a autorização de preparação'),
+        ('OTHER_BATCH', 'A different batch', 'Outro lote'),
+    ]:
+        page.evaluate("value=>{currentLocale='en-US';grant.state=value;return loadWaveConfigurations()}", state)
+        assert en in panel.inner_text()
+        assert not panel.locator('button:visible, input:visible').count()
+        page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert pt in panel.inner_text()
+    page.evaluate("currentLocale='en-US';grant.state='OFF';loadWaveConfigurations()")
     assert authorize.is_disabled()
     checks = panel.locator('input')
     assert checks.count() == 5

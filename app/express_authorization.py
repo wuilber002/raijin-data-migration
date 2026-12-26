@@ -5,7 +5,7 @@ import re
 
 from fastapi import HTTPException
 from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData,
-                        String, Table, Text, func, select)
+                        String, Table, Text, func, literal, select)
 
 from app import express_priority, pipeline_prefixes
 from app.express_first_file import first_batch, inspect_candidate, parse_candidate
@@ -69,11 +69,24 @@ def status(session, source_id):
     if not (express_priority.observer_build() or express_priority.operational_build()):
         return None
     enabled = express_priority.operational_build()
-    row = _read(session) if enabled else None
+    if not enabled:
+        return dict(state='OFF', enabled=False, revision=0, expires_at=None,
+                    build=main.RAIJIN_BUILD_REVISION)
+    from app.express_dispatch_control import dispatch_control
+    # Keep this one read on preparation builds. Do not load the private proposal.
+    p, d = grants.c, dispatch_control.c
+    anchor = select(literal(1).label('id')).subquery()
+    row = session.execute(select(p.source_id, p.build, p.revision, p.expires_at,
+        p.proposal.is_not(None).label('proposal'),
+        (d.id.is_not(None) & d.revoked_at.is_(None)).label('dispatch_pending'))
+        .select_from(anchor.outerjoin(grants, p.id == anchor.c.id)
+                           .outerjoin(dispatch_control, d.id == anchor.c.id))).one()
     state = _state(row)
     if state != 'OFF' and row.source_id != source_id:
         state = 'OTHER_SOURCE'
-    return dict(state=state, enabled=enabled, revision=row.revision if row else 0,
+    elif state == 'OFF' and row.dispatch_pending:
+        state = 'DISPATCH_PENDING'
+    return dict(state=state, enabled=enabled, revision=row.revision or 0,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None,
                 build=main.RAIJIN_BUILD_REVISION)
 

@@ -105,12 +105,14 @@ def test_preparation_requires_dispatch_revocation_even_after_expiry(enabled):
         job_id=1, build='b'*40, boot='old-boot', generation=0, candidate='c'*64,
         fingerprint='d'*64, issued_at=stamp, expires_at=stamp + timedelta(hours=1)))
     db.commit()
+    assert control.status(db, source.id)['state'] == 'DISPATCH_PENDING'
     with pytest.raises(HTTPException, match='EXPRESS_REVOKE_FIRST'):
         post('authorize', **body)
     db.rollback()
     assert not db.scalar(select(control.grants.c.id))
     db.execute(dispatch_control.update().values(revision=2, revoked_at=main.utcnow()))
     db.commit()
+    assert control.status(db, source.id)['state'] == 'OFF'
     assert post('authorize', **body)['state'] == 'AUTHORIZED'
 
 

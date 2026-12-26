@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import re
 
 from fastapi import HTTPException
-from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, select
+from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, literal, select
 
 from app import express_priority as priority, maintenance, runtime_context
 from app.express_pilot_scope import ApprovedBatch, bound_pilot_reads
@@ -42,13 +42,6 @@ def artifact():
         return scope
 
 
-def _read(session, *, lock=False):
-    query = select(dispatch_control).where(dispatch_control.c.id == 1)
-    if lock:
-        query = query.with_for_update(read=True)
-    return session.execute(query).first()
-
-
 def _matches(row, batch):
     return (row.job_id == batch.job_id and row.source_id == batch.source_id
             and row.fingerprint == batch.expected_fingerprint and row.candidate == batch.expected_candidate)
@@ -68,11 +61,6 @@ def _state(row, batch, maintenance_active, generation, boot):
     if not start <= _now() < end <= start + TTL:
         return 'EXPIRED'
     return 'AUTHORIZED'
-
-
-def _fence(session):
-    table = maintenance.control.c
-    return session.execute(select(table.active, table.generation).where(table.id == 1)).first()
 
 
 def active_revision(session, *, lock=False, bounded=False):
@@ -99,13 +87,27 @@ def status(session, source_id):
     batch = artifact()
     if not batch or batch.source_id != source_id:
         return None
-    row = _read(session)
-    fence = _fence(session)
+    from app.express_authorization import grants
+    # Read all three decisions at the same instant, including when a
+    # control has no row yet. A missing fence must not hide revocation.
+    anchor = select(literal(1).label('id')).subquery()
+    fence = maintenance.control.c
+    info = session.execute(select(dispatch_control, fence.active,
+        fence.generation.label('current_generation'),
+        grants.c.proposal.is_not(None).label('preparation_pending'))
+        .select_from(anchor.outerjoin(dispatch_control, dispatch_control.c.id == anchor.c.id)
+                           .outerjoin(maintenance.control, fence.id == anchor.c.id)
+                           .outerjoin(grants, grants.c.id == anchor.c.id))).one()
+    row = info if info.id is not None else None
     boot = runtime_context.boot_identity()
-    state = _state(row, batch, fence.active if fence else None, fence.generation if fence else None, boot)
+    state = _state(row, batch, info.active, info.current_generation, boot)
+    if row and not row.revoked_at and not _matches(row, batch):
+        state = 'OTHER_BATCH'
+    elif state in ('OFF', 'REVOKED') and info.preparation_pending:
+        state = 'PREPARATION_PENDING'
     return dict(state=state, job_id=batch.job_id, source_id=source_id, project_id=batch.project_id,
                 size_bytes=batch.max_bytes, revision=row.revision if row else 0,
-                build=main.RAIJIN_BUILD_REVISION, boot=boot, generation=fence.generation if fence else None,
+                build=main.RAIJIN_BUILD_REVISION, boot=boot, generation=info.current_generation,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None)
 
 
