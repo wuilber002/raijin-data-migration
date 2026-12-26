@@ -4,6 +4,8 @@ import json
 from math import isclose, isfinite
 import re
 import sys
+from zipfile import BadZipFile, ZipFile
+from zlib import error as CompressionError
 
 from app.express_calibration import stamp
 from app.express_sample_contract import MAX_RESTORE_EVENTS, unique_fields
@@ -203,18 +205,68 @@ def _delta(baseline, current):
     return changes
 
 
-def compare(baseline, *, pressure=None, pilot=None):
+def _panel_window(path, identity, start, end):
+    """Recompute per-panel P95 from retained GETs in exactly [start, end)."""
+    from scripts.compare_ui_reads import global_evidence
+
+    with open(path, 'rb') as stream:
+        with ZipFile(stream) as archive:
+            runtime = [info for info in archive.infolist() if info.filename == 'runtime.json']
+            _require(len(runtime) == 1 and runtime[0].file_size <= 1024**2, 'invalid bundle runtime')
+            meta = json.loads(archive.read(runtime[0]), object_pairs_hook=unique_fields)
+            _require((meta['build_revision'], meta['boot_id']) == identity, 'different bundle build or boot')
+        evidence = global_evidence(stream, 60, within=(start, end), half_open=True)
+    _require((stamp(evidence['start']), stamp(evidence['end'])) == (start, end),
+             'bundle predates the end of this window')
+    gaps = []
+    if (end-start).total_seconds() < 600:
+        gaps.append('SHORT_HTTP_WINDOW')
+    if not evidence.get('timing_started_at') or stamp(evidence['timing_started_at']) > start:
+        gaps.append('HTTP_PROCESS_COVERAGE_UNCONFIRMED')
+    if not evidence['ring_state_known'] or evidence['ring_may_have_truncated']:
+        gaps.append('HTTP_RETENTION_UNCONFIRMED')
+    control = evidence['control']
+    if (not control['available'] or not control['capture_enabled'] or not control['baseline_complete']
+            or control['consecutive_failures'] != 0 or control['last_error_in_http_window']
+            or stamp(control['observed_at']) < end):
+        gaps.append('CONSOLIDATOR_HEALTH_UNCONFIRMED')
+    panels = {}
+    for panel in evidence['panels']:
+        verification = panel['route_verification']
+        issues = list(panel['gaps'])
+        if verification['state'] != 'RECORDED' or stamp(verification['verified_at']) > start:
+            issues.append('ROUTE_NOT_VERIFIED_BEFORE_WINDOW')
+        reads, persisted = panel['all_reads'], panel['persisted']
+        # Slow results are evidence too. Never suppress a regression just
+        # because the measured percentile crossed the 500 ms target.
+        comparable = not gaps and not (set(issues) - {'PERSISTED_P95_AT_LEAST_500MS'})
+        panels[panel['family']] = dict(p95_ms=persisted['p95_ms'], persisted_200=persisted['ok'],
+            persisted_304=persisted['unchanged'], errors=reads['errors'], waiting=reads['waiting'],
+            max_gap_s=panel['max_persisted_sample_gap_seconds'], comparable=comparable, gaps=issues)
+    return dict(gaps=gaps, panels=panels)
+
+
+def compare(baseline, *, pressure=None, pilot=None, bundles=None):
     """Scenario labels are supplied by the operator, not inferred from traffic."""
     _require(pressure is not None or pilot is not None, 'supply a pilot or pressure scenario')
     windows, scenarios, changes, gaps = [], {}, {}, []
     slack_changes = {}
     event_changes = {}
+    panel_changes = {}
+    if bundles is not None:
+        _require(set(bundles) == {'baseline'} | ({'pilot'} if pilot is not None else set())
+                 | ({'pressure'} if pressure is not None else set()), 'supply one bundle per scenario')
     _require(baseline is not None, 'baseline: missing evidence')
     for label, reports in [('baseline', baseline), ('pilot', pilot), ('pressure', pressure)]:
         if reports is None:
             continue
         try:
             identity, (start, end), summary = scenario(reports)
+            if bundles is not None:
+                http = _panel_window(bundles[label], identity, start, end)
+                summary['http'] = http
+                if http['gaps'] or any(p['gaps'] for p in http['panels'].values()):
+                    gaps.append(f'{label}:HTTP_REVIEW_REQUIRED')
             if label == 'baseline':
                 reader, duration = identity, end-start
                 original = summary.get('restore_slack')
@@ -239,6 +291,12 @@ def compare(baseline, *, pressure=None, pilot=None):
                 _require(end-start == duration and all(end <= a or start >= b for a, b in windows),
                          'overlapping or unequal windows')
                 changes[label] = _delta(scenarios['baseline']['lanes'], summary['lanes'])
+                if bundles is not None:
+                    before = scenarios['baseline']['http']['panels']
+                    panel_changes[label] = {
+                        family: row['p95_ms'] - before[family]['p95_ms']
+                        if row['comparable'] and before[family]['comparable'] else None
+                        for family, row in http['panels'].items()}
                 if not any(delta.get('completed_mbps') is not None for delta in changes[label].values()):
                     gaps.append(f'{label}:NO_COMMON_DELIVERY_LANE')
                 if label == 'pilot' and not summary['express_dispatched']:
@@ -250,11 +308,13 @@ def compare(baseline, *, pressure=None, pilot=None):
             scenarios[label] = summary
         except IncompatibleEvidence as error:
             raise ValueError(f'{label}: {error}') from None
-        except (TypeError, AttributeError, KeyError, OverflowError, ValueError):
+        except (TypeError, AttributeError, KeyError, OverflowError, ValueError, OSError,
+                BadZipFile, CompressionError, RuntimeError, EOFError):
             raise ValueError(f'{label}: invalid, incomplete or incompatible evidence') from None
     return dict(status='INCOMPLETE' if gaps else 'COMPARED', pilot_authorized=False, gaps=gaps,
                 minimum_slack_change_seconds=slack_changes,
                 restore_event_changes=event_changes,
+                panel_p95_change_ms=panel_changes,
                 build_revision=reader[0], boot_id=reader[1], scenarios=scenarios, changes_from_baseline=changes)
 
 
@@ -267,12 +327,19 @@ def _load(path):
 
 def run(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('baseline', 'pilot', 'pressure'):
+    labels = ('baseline', 'pilot', 'pressure')
+    for name in labels:
+        parser.add_argument('--'+name+'-bundle', metavar='ZIP',
+                            help='Optional local diagnostic bundle. Supply for all scenarios or none.')
         parser.add_argument('--'+name, nargs='+', required=name == 'baseline', metavar='REPORT',
                             help='Delivery, dispatch and backlog JSON files, optionally followed by shadow JSON.')
     args = parser.parse_args(argv)
     inputs = {}
-    for label, paths in vars(args).items():
+    bundles = {}
+    for label in labels:
+        paths = getattr(args, label)
+        if bundle := getattr(args, label+'_bundle'):
+            bundles[label] = bundle
         if paths:
             if len(paths) not in (3, 4):
                 parser.error('Expected three or four reports per scenario.')
@@ -282,7 +349,7 @@ def run(argv=None):
                 print(f'{label}: cannot read evidence files', file=sys.stderr)
                 return 2
     try:
-        result = compare(**inputs)
+        result = compare(**inputs, bundles=bundles or None)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 2

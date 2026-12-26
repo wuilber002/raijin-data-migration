@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Compare global panel latency inside each lane window
+
+- EXPRESS-06.33 (isolated): optional [global panel P95](express-pilot-readiness.md#global-panel-p95)
+  uses the diagnostic bundle for each scenario, the same revision, boot
+  and half-open delivery interval. Keep real slow deltas visible. Do not
+  infer a delta from insufficient or mixed reader evidence.
+- 272 offline tests passed across the comparator, UI read analysis
+  and pilot review. The actual timing snapshot producer preserved 120
+  simulated global reads despite a one-row general sample. Synthetic
+  pressure and pilot comparisons exercised all six panels, including
+  the 500 ms boundary. No cloud requests or route changes.
+- These results are not a production comparison, simultaneous-user
+  validation or UI-ASYNC acceptance. Confirmed scope, real evidence
+  and authorization are still required before a live pilot.
+
 ### 2026-12-26 — Separate deadline reapprovals from other restore signals
 
 - EXPRESS-06.32 (isolated): [retained restore events](express-pilot-readiness.md#retained-restore-events)

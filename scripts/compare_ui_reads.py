@@ -18,6 +18,13 @@ MODES = {'PERSISTED', 'LEGACY', 'OPERATIONAL', 'PROJECTED_ON_DEMAND', 'MANAGED_P
 SCOPES = {'SOURCE', 'GLOBAL', 'PROJECT'}
 
 
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('Repeated diagnostic field')
+    return result
+
+
 def instant(value):
     stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if stamp.tzinfo is None:
@@ -30,7 +37,7 @@ def unavailable_timing(archive):
     entries = [info for info in archive.infolist() if info.filename == 'manifest.json']
     if len(entries) != 1 or entries[0].file_size > 1024**2:
         raise ValueError('invalid timing collection manifest')
-    manifest = json.loads(archive.read(entries[0]))
+    manifest = json.loads(archive.read(entries[0]), object_pairs_hook=_unique_fields)
     unavailable = manifest.get('unavailable_datasets')
     if (manifest.get('format') != 'raijin-diagnostic-bundle/v1'
             or manifest.get('partial') is not True or not isinstance(unavailable, list)
@@ -39,17 +46,20 @@ def unavailable_timing(archive):
     return dict(captured_at=manifest['capture_finished_at'], samples=[])
 
 
-def load(path, minutes, *, within=None, global_panels=False, timing_metadata=None, persisted_times=None):
+def load(path, minutes, *, within=None, global_panels=False, timing_metadata=None, persisted_times=None,
+         half_open=False):
     with zipfile.ZipFile(path) as archive:
         entries = [info for info in archive.infolist() if info.filename == 'api-latency.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 4 * 1024**2):
             raise ValueError('missing, duplicated or oversized timing file')
-        data = json.loads(archive.read(entries[0])) if entries else None
+        data = json.loads(archive.read(entries[0]), object_pairs_hook=_unique_fields) if entries else None
         if global_panels and (not entries or (isinstance(data, dict) and data.get('available') is False)):
             data = unavailable_timing(archive)
         elif not entries or (isinstance(data, dict) and data.get('available') is False):
             raise ValueError('timing collection unavailable')
     end = instant(data['captured_at'])
+    if timing_metadata is not None and half_open:
+        timing_metadata['ring_state_known'] = type(data.get('sample_ring_full')) is bool
     if timing_metadata is not None and data.get('timing_started_at') is not None:
         started = instant(data['timing_started_at'])
         if started > end:
@@ -80,7 +90,8 @@ def load(path, minutes, *, within=None, global_panels=False, timing_metadata=Non
         at = instant(sample['at'])
         oldest = min(oldest, at)
         route = sample['path']
-        if not start < at <= end or sample['method'] != 'GET' or route not in ROUTES:
+        included = start <= at < end if half_open else start < at <= end
+        if not included or sample['method'] != 'GET' or route not in ROUTES:
             continue
         code, elapsed = sample['status_code'], sample['elapsed_ms']
         if (type(code) is not int or not 100 <= code <= 599 or
@@ -151,7 +162,7 @@ def compare(windows):
     return result
 
 
-def control_evidence(data, start, end):
+def control_evidence(data, start, end, *, half_open=False):
     """The control stores only its last error, not an event stream."""
     control = data.get('control') if data.get('available') is True else None
     if not control:
@@ -169,7 +180,7 @@ def control_evidence(data, start, end):
                 baseline_complete=control.get('baseline_complete') is True,
                 last_error_at=at.isoformat() if at else None,
                 last_error_is_cancellation=canceled if control.get('last_error_code') else None,
-                last_error_in_http_window=start < at <= end if at else None)
+                last_error_in_http_window=(start <= at < end if half_open else start < at <= end) if at else None)
 
 
 def global_reports(paths, minutes):
@@ -210,20 +221,26 @@ def route_verification(row, observed_at):
                 verified_version=version, snapshot_version=saved_version)
 
 
-def global_evidence(path, minutes, *, within=None):
+def global_evidence(path, minutes, *, within=None, half_open=False):
     """Report missing evidence, never authorize a rollout from one ZIP."""
     timing_metadata = {}
     persisted_times = defaultdict(list)
     start, end, oldest, groups = load(path, minutes, within=within, global_panels=True,
-                                     timing_metadata=timing_metadata, persisted_times=persisted_times)
+                                     timing_metadata=timing_metadata, persisted_times=persisted_times,
+                                     half_open=half_open)
     with zipfile.ZipFile(path) as archive:
         entries = [i for i in archive.infolist() if i.filename == 'async-read-metadata.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):
             raise ValueError('invalid async metadata')
-        data = json.loads(archive.read(entries[0])) if entries else {}
+        data = json.loads(archive.read(entries[0]), object_pairs_hook=_unique_fields) if entries else {}
     observed_at = instant(data['observed_at']) if data.get('observed_at') else None
     retained_at = timing_metadata.get('oldest_retained_at')
     ring_may_have_truncated = retained_at is not None and instant(retained_at) > start
+    # For a fixed scenario, the first request can legitimately be after
+    # the window starts. Require process and retention evidence plus the
+    # per-panel gap check below before relying on that shorter sample span.
+    covers_start = (half_open and timing_metadata.get('ring_state_known') and not ring_may_have_truncated
+                    and 'timing_started_at' in timing_metadata and instant(timing_metadata['timing_started_at']) <= start)
     rows = {}
     if data.get('available') is True:
         for row in data['panels']:
@@ -239,7 +256,7 @@ def global_evidence(path, minutes, *, within=None):
         persisted = stats([s for s in samples if s[2] == 'PERSISTED'])
         legacy = stats([s for s in samples if s[2] == 'LEGACY'])
         gaps = []
-        if oldest is None or oldest > start:
+        if oldest is None or (oldest > start and not covers_start):
             gaps.append('SHORT_WINDOW')
         if row.get('route_policy') != 'ON':
             gaps.append('GLOBAL_ROUTE_NOT_CONFIRMED')
@@ -279,7 +296,7 @@ def global_evidence(path, minutes, *, within=None):
                 ring_may_have_truncated=ring_may_have_truncated,
                 oldest_sample=oldest.isoformat() if oldest is not None else None, panels=panels,
                 timing_history_available=oldest is not None,
-                control=control_evidence(data, start, end),
+                control=control_evidence(data, start, end, half_open=half_open),
                 note='Amostra global do processo; políticas e snapshots refletem a captura do bundle, '
                      'não todo o intervalo. Não atesta equivalência, simultaneidade, '
                      'tempo entre mudança e publicação ou ausência de timeouts recorrentes. '
