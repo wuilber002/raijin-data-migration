@@ -36,6 +36,9 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
         health.add_style_tag(content=style)
     health.add_style_tag(path="app/static/operational-shell.css")
     health.add_style_tag(path="app/static/transfer-history.css")
+    health.evaluate("""()=>document.body.insertAdjacentHTML('beforeend',
+        '<div id="transfer-history-modal" hidden><div id="transfer-history-content"></div><button id="transfer-history-refresh"></button></div>')""")
+    health.add_script_tag(path="app/static/transfer-history.js")
     health.add_script_tag(path="app/static/operational-shell.js")
     health.evaluate("OperationalShell.enhanceCards()")
     health.evaluate("""async locale => {
@@ -49,6 +52,7 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
       await raijinRefreshOperationsPanel();
     }""", locale)
     cards = health.locator("#activity .activity-metric")
+    assert cards.locator(".transfer-history-trigger").count() == 2
     assert cards.evaluate_all("nodes=>nodes.map(node=>node.dataset.activityMetric)") == [
         'cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores']
     estimate = health.locator('[data-activity-metric="transfer-planning"]')

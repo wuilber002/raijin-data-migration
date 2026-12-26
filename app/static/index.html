@@ -5758,7 +5758,7 @@ async function saveAwsConnectionRegion(event){
   .raiju-card{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:.32rem;padding:.5rem .32rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
   .raiju-card b,.raiju-stat{display:flex;gap:.4rem;align-items:center}
   .raiju-stat{gap:.25rem;font-size:.69rem}
-  .raiju-card b{font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
+  .raiju-card b{height:1rem;font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
   .raiju-source-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650;min-width:0;text-overflow:ellipsis;overflow:hidden}
   .raiju-card b:has(.raiju-source-id.long-id){font-size:.625rem;letter-spacing:-.04em}
   .raiju-source-id.long-id{font-size:.56rem}
@@ -5766,10 +5766,11 @@ async function saveAwsConnectionRegion(event){
   .raiju-card .help::before{content:"i"}
   .raiju-card.idle .help{color:inherit!important;border-color:currentColor!important}
   .raiju-card svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
-  .raiju-placeholder{display:flex;align-items:center;gap:.25rem}
+  .raiju-placeholder{display:flex;align-items:center;gap:.25rem;min-width:0}
   .raiju-placeholder svg{color:#d4d4d4}
-  .raiju-placeholder::after{content:"•••• •••";font-size:.72rem;font-weight:900;line-height:1;letter-spacing:.08em;filter:blur(2px);opacity:.8}
-  .raiju-placeholder:last-child::after{content:"••••• •••••"}
+  .raiju-placeholder::after{content:"••••• ••";white-space:nowrap;overflow:hidden;font-size:.77rem;font-weight:900;line-height:1;letter-spacing:-.08em;filter:blur(2.5px);opacity:.85}
+  .raiju-placeholder:has(.raiju-priority)::after{content:"•••••••"}
+  .raiju-placeholder:has(.raiju-speed)::after{content:"•••••• ••••"}
   .raiju-priority{color:#b4baff}.raiju-copiedBytes{color:#2dd4bf}.raiju-fileSize{color:#bfdbfe}.raiju-speed{color:#22d3ee}
   .raiju-card.idle{border-color:#626262;background:#202020;color:#bdbdbd}
   .raiju-card.incomplete{border-style:dashed;color:#fcd34d}

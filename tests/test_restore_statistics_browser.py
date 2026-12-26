@@ -376,6 +376,13 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
     assert cards.last.inner_text() == 'Raiju 11'
     assert cards.last.locator('.raiju-placeholder[aria-hidden=true] svg').count() == 4
+    assert cards.evaluate_all("""cards=>{
+        const active = [...cards[0].querySelectorAll('.raiju-stat svg')];
+        return cards.filter(card=>card.classList.contains('idle')).every(card=>
+          [...card.querySelectorAll('.raiju-placeholder')].every((row,i)=>
+            Math.abs(row.querySelector('svg').getBoundingClientRect().y-active[i].getBoundingClientRect().y)<1 &&
+            row.clientHeight<=Math.ceil(active[i].getBoundingClientRect().height)));
+    }""")
     assert cards.last.locator('.raiju-placeholder').evaluate_all(r"""rows=>rows.every(row=>{
         const color=getComputedStyle(row.querySelector('svg')).color.match(/\d+/g);
         return new Set(color).size===1 && getComputedStyle(row,'::after').filter.startsWith('blur(');
