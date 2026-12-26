@@ -2050,6 +2050,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       scope, budget and lease checks still run separately. Twenty targeted
       cases passed on SQLite and PostgreSQL, including an approved batch
       creating its own task and claiming only one multipart object.
+- [x] EXPRESS-06.2b (isolated) — preserve the P0 fence when a wave
+      priority is missing or downgraded but the batch still records P0.
+      Both faults reproduced ordinary selection with the switch off.
+      Tested with the one-file preparation, scheduler and STANDARD path on
+      SQLite and PostgreSQL. The ordinary file on the same source remains
+      eligible, the P0 lease still counts against capacity, and an ungated
+      multipart attempt stops before S3 HEAD. The PostgreSQL handoff probes
+      with 10,000 ordinary entries also passed. This is a local fault
+      injection, not evidence of damaged production data.
 - [x] EXPRESS-06.5 (local) — reinício de um Raiju com piloto desligado após
       interrupção multipart. Mesmo com orçamento saudável, nenhuma chamada
       aos clientes simulados S3/OCI. As partes, configurações, política,

@@ -194,8 +194,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
             or_(obj.multipart_upload_marker.is_(None), obj.multipart_upload_id.is_not(None))).exists()
     queued = (q.wave_id.in_(eligible) & usable_object &
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
-    leased = ((q.state == 'LEASED') &
-              q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
+    leased = (q.state == 'LEASED') & ~priority.ordinary(q.wave_id)
     reserved = select(reservation.c.id).where(reservation.c.id == 1, reservation.c.reserved_bytes > 0)
     future_demand = select(q.id).where(queued).exists()
     committed_demand = select(q.id).where(leased).exists() | reserved.exists()

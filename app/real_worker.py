@@ -3471,11 +3471,12 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         membership = (select(Wave.id).join(configuration, configuration.id == Wave.creation_configuration_id)
                       .where(Wave.id == ObjectRecord.wave_id, configuration.mode == incremental_pipeline.CHILD_MODE)
                       .exists())
-        result = worker_session.execute(select(ObjectRecord, membership)
+        result = worker_session.execute(select(ObjectRecord, membership,
+            express_priority.requires_window(ObjectRecord.wave_id))
             .where(ObjectRecord.id == object_id)).first()
         if result is None:
             return
-        obj, incremental = result
+        obj, incremental, protected = result
         if obj.multipart_upload_marker and not obj.multipart_upload_id:
             raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED")
         if express_window is None and obj.multipart_upload_marker:
@@ -3487,6 +3488,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         if obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
             return
         direct = obj.size_bytes <= DIRECT_SHA_LIMIT
+        if not direct and protected and express_window is None:
+            raise ExpressMultipartWindowClosed("PILOT_SCOPE_UNVERIFIED")
         if express_window is not None and (direct or obj.storage_class != 'STANDARD' or not obj.etag):
             raise ValueError("Express multipart windows require a pinned STANDARD multipart object")
         destination_key = object_destination_key(obj)
@@ -5531,10 +5534,7 @@ def express_dispatch_options(session, item, source):
     """Resolve the same frozen policy for anchor and borrowed Raiju slots."""
     from app.express_window_reservation import WindowUnavailable, for_dispatch
 
-    policies = express_priority.policies.c
-    is_express = session.scalar(select(policies.wave_id).where(
-        policies.wave_id == item.wave_id, policies.priority == 0))
-    if is_express is None:
+    if not session.scalar(select(express_priority.requires_window(item.wave_id))):
         return {}
     if not express_priority.PILOT_ENABLED or not item.lease_token or item.size_bytes <= DIRECT_SHA_LIMIT:
         raise WindowUnavailable("EXPRESS_DISPATCH_NOT_ELIGIBLE")

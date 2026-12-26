@@ -790,6 +790,9 @@ def test_scoped_parked_uploads_only_charge_committed_work(listing, monkeypatch):
     items[0].state, items[0].lease_token = 'LEASED', 'owned'
     items[0].lease_expires_at = stamp + timedelta(minutes=1)
     assert admit().reason == 'RESTORE_RISK'
+    # A partial rollback must not refund an in-flight P0 lease.
+    db.execute(express_priority.policies.delete())
+    assert admit().reason == 'RESTORE_RISK'
     items[0].state, items[0].lease_token = 'MULTIPART_RESUME', None
     db.execute(reservation.insert().values(id=1, token='d'*32, item_id=items[0].id,
         lease_token='owned', part_count=1, reserved_bytes=worker.DIRECT_SHA_LIMIT, valid_until=stamp))

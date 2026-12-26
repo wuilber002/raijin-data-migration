@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app import express_priority as priority, incremental_pipeline as inc, main, real_worker
 from app.express_pilot_scope import inspect_batch
+from app.main import release_dynamic_restore_horizon
 from test_incremental_pipeline import inventory, page, request_body, session
 
 
@@ -56,7 +57,8 @@ def first_batch(inventory, monkeypatch):
     return db, scope, sample, submit, step, accept
 
 
-def test_prepare_one_file_without_dispatch(first_batch, monkeypatch):
+@pytest.fixture
+def prepared(first_batch):
     from app.express_pilot_scope import ApprovedBatch
     db, scope, _, submit, step, accept = first_batch
     job = step()
@@ -76,18 +78,94 @@ def test_prepare_one_file_without_dispatch(first_batch, monkeypatch):
     assert not priority.PILOT_ENABLED
     for model in (main.Task, main.RestoreAttempt, main.TransferQueueItem):
         assert not db.scalar(select(model.id))
+    return ApprovedBatch(**options, expected_fingerprint=report['scope_fingerprint'])
+
+
+def test_prepare_one_file_without_dispatch(first_batch, prepared, monkeypatch):
+    from dataclasses import replace
+    db, _, _, submit, _, _ = first_batch
+    run = db.scalars(select(main.DynamicPipelineRun)).one()
     monkeypatch.setattr(priority, 'PREPARATION_SCOPE', None)
     monkeypatch.setattr(priority, 'PREPARATION_OPERATOR_APPROVED', False)
     assert not main.wave_configurations.admit_run(db, run)
     monkeypatch.setattr(priority, 'PILOT_OPERATOR_APPROVED', True)
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
-    monkeypatch.setattr(priority, 'APPROVED_BATCH', ApprovedBatch(**options, expected_fingerprint='0'*64))
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', replace(prepared, expected_fingerprint='0'*64))
     assert not main.wave_configurations.admit_run(db, run)
-    monkeypatch.setattr(priority, 'APPROVED_BATCH',
-                        ApprovedBatch(**options, expected_fingerprint=report['scope_fingerprint']))
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', prepared)
     assert main.wave_configurations.admit_run(db, run)
     with pytest.raises(HTTPException):
         submit('not-permitted')
+
+
+@pytest.fixture
+def ready_batch(first_batch, prepared, monkeypatch):
+    from app import restore_submission
+    db, scope, *_ = first_batch
+    settings = main.runtime_settings(db)
+    def schedule():
+        release_dynamic_restore_horizon(db, settings)
+        db.commit()
+    schedule()
+    assert not db.scalar(select(main.Task.id))
+    monkeypatch.setattr(priority, 'PREPARATION_SCOPE', None)
+    monkeypatch.setattr(priority, 'PREPARATION_OPERATOR_APPROVED', False)
+    monkeypatch.setattr(priority, 'PILOT_OPERATOR_APPROVED', True)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', prepared)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('unexpected AWS access'))
+    schedule()
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task and task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, real_worker)
+    db.expire_all()
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    assert item.state == 'READY' and item.size_bytes == scope.size
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    assert prepared.matches_item(db, item)
+    return db, db.get(main.Source, scope.source_id), item
+
+
+@pytest.mark.parametrize('change', ['missing', 'downgraded'])
+def test_rollback_does_not_demote_prepared_p0_to_ordinary(ready_batch, monkeypatch, change):
+    from app.express_window_reservation import WindowUnavailable
+    from test_restored_transfer_priority import queued
+    db, source, item = ready_batch
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    monkeypatch.setattr(priority, 'PILOT_OPERATOR_APPROVED', False)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', None)
+    if change == 'missing':
+        db.execute(priority.policies.delete())
+    else:
+        db.execute(priority.policies.update().values(priority=1))
+    item.priority_details_json = '{}'
+    db.commit()
+    assert main.select_global_transfer_lane_candidate(db, {source.id}) is None
+    assert real_worker._continuous_ready_item_count(db, source.id, main.utcnow()) == 0
+    with pytest.raises(WindowUnavailable):
+        real_worker.express_dispatch_options(db, item, source)
+    _, _, _, ordinary = queued(db, 'unrelated', source=source)
+    task = db.scalars(select(main.Task).where(main.Task.kind == 'TRANSFER_CONTINUOUS')).one()
+    assert real_worker.claim_continuous_transfer_batch(db, source, main.runtime_settings(db), task) == [ordinary]
+    assert item.state == 'READY' and not item.lease_token
+
+
+def test_prepared_multipart_refuses_ungated_worker_call(ready_batch, monkeypatch):
+    from unittest.mock import Mock
+    from sqlalchemy.orm import sessionmaker
+    db, source, item = ready_batch
+    db.execute(priority.policies.delete())
+    db.commit()
+    monkeypatch.setattr(real_worker, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(real_worker, 'worker_pause_requested', lambda: False)
+    s3 = Mock()
+    s3.head_object.side_effect = AssertionError('unexpected HEAD before Express admission')
+    with pytest.raises(real_worker.ExpressMultipartWindowClosed, match='PILOT_SCOPE_UNVERIFIED'):
+        real_worker.transfer_object(s3, 'ns', source.s3_bucket, source.destination_bucket,
+                                    item.object_id, 0, False)
+    assert not s3.mock_calls
+    db.expire_all()
+    assert db.get(main.ObjectRecord, item.object_id).state == 'RESTORED'
 
 
 @pytest.mark.parametrize('change', ['extra', 'truncated', 'archive', 'wrong_size', 'wrong_key', 'changed_date'])

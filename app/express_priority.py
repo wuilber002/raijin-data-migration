@@ -129,9 +129,37 @@ def for_wave(session, wave):
     return policy
 
 
+def _protected_waves():
+    """Either frozen P0 record is enough to veto ordinary dispatch.
+
+    Use wave-level sets, not a correlated lookup for every queued file.
+    A positive Express grant still requires both records and the fingerprint.
+    """
+    from app.incremental_pipeline import batch_runs
+    from app.main import Wave
+    waves = Wave.__table__.alias('batch_wave')
+    by_policy = select(policies.c.wave_id).where(policies.c.priority == 0)
+    by_batch = select(waves.c.id).join(
+        batch_runs, batch_runs.c.run_id == waves.c.pipeline_run_id
+    ).where(batch_runs.c.priority == 0)
+    return by_policy.union_all(by_batch)
+
+
 def ordinary(wave_id):
     """P0 cannot bypass shared admission via legacy claims or handoffs."""
-    return wave_id.not_in(select(policies.c.wave_id).where(policies.c.priority == 0))
+    return wave_id.not_in(_protected_waves())
+
+
+def requires_window(wave_id):
+    """Point lookups for an individual handoff or the worker's object read."""
+    from app.incremental_pipeline import batch_runs
+    from app.main import Wave
+    wave = Wave.__table__.alias('handoff_wave')
+    by_policy = select(policies.c.wave_id).where(
+        policies.c.wave_id == wave_id, policies.c.priority == 0)
+    by_batch = select(wave.c.id).join(batch_runs, batch_runs.c.run_id == wave.c.pipeline_run_id).where(
+        wave.c.id == wave_id, batch_runs.c.priority == 0)
+    return by_policy.exists() | by_batch.exists()
 
 
 _BLANK = ' \t\r\n'
@@ -521,8 +549,7 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes):
             return 'PILOT_SCOPE_UNVERIFIED'
         # Protect the gap between leasing an item and reserving the first
         # window, as well as the time between successive grants.
-        is_express = select(policies.c.wave_id).where(
-            policies.c.wave_id == queue.wave_id, policies.c.priority == 0).exists()
+        is_express = ~ordinary(queue.wave_id)
         active = active.add_columns(is_express.label('is_express'))
     leases = session.execute(active.where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
     if part_bytes is not None and any(row.is_express for row in leases):

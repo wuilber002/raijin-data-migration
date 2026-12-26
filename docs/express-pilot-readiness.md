@@ -307,6 +307,14 @@ objects from other jobs, projects or sources and objects too small for
 multipart. The 64-task page still admits a P0 anchor if the same source
 can serve ordinary work. These filters do not check live capacity or
 authorize an upload.
+Either the wave policy or its incremental run recording P0 is enough
+to exclude the wave from ordinary dispatch, including on rollback.
+Neither record alone is enough to grant scoped Express admission.
+Keep charging existing leases if the wave policy is lost. Raiju also
+rejects a protected multipart file without its window before starting
+source I/O. Investigate missing or conflicting records; do not downgrade
+the wave or clear checkpoints to force a retry.
+
 In a separately approved pilot artifact the dispatcher restricts selection
 to one explicit batch, source and project. The advisory selector checks
 the first fitting candidate's fingerprint before asking another source
