@@ -1484,6 +1484,24 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       one submission on a fresh budget. The 400 TB rehearsal (8,000 queued
       files, 60 decisions) measured local preflight P95 114.67 ms with
       synthetic publications; not a production latency or pilot approval.
+- [x] EXPRESS-03.20 (isolated) — charge unclaimed Express work only
+      from the first protected deadline at or after both availability
+      and retry time, accumulating it through every later deadline.
+      Previously a retry deferred to day two could block day one even
+      when all 16 TB fit within the two-day 16.92 TB budget. At 17 TB
+      the same fixture still defers. Active leases and unsettled parts
+      remain protected regardless of retry time. The query coalesces
+      ready work; above 512 release groups it falls back to charging
+      the entire horizon rather than truncating demand.
+      Six reproductions failed before the change and passed afterwards
+      on SQLite and PostgreSQL. The simulated Sei submission reused
+      one manifest, spent no retry while held and issued exactly one
+      request after the competing retry moved past the early deadline.
+      Local PostgreSQL 16 preflight P95: 129.56 ms over 60 decisions
+      on 8,000 synthetic files (400 TB). Not HTTP or production latency.
+      Run the admission and retry horizon cases in test_express_priority,
+      test_express_admission and test_restore_preparation. No pilot switch
+      or provider changes.
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
       Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.

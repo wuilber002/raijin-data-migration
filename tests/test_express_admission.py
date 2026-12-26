@@ -46,3 +46,21 @@ def test_missing_evidence_is_never_permission():
     for budget in (None, {}, observation(pending=None), dict(observation(), healthy_samples=1)):
         assert not check(budget, due=True).allow
     assert not check(observation(), express=-1).allow
+
+
+def test_deferred_pressure_is_cumulative_from_each_release():
+    early, late = AT + timedelta(days=1), AT + timedelta(days=2)
+    budget = observation([(late, 6*TB)])
+    # At 720 Mbps the first deadline has 7.452 TB capacity and the
+    # second has 15.228 TB. Do not charge late work to the first one.
+    def decide(deferred, due=False):
+        return admission.evaluate(budget, AT, size_bytes=5*TB, retention_days=1,
+            queued_express_bytes=TB, unobserved_bytes=0, continuity_due=due, deferred=deferred)
+
+    releases = [(late, 2*TB), (early, TB)]
+    assert decide(releases).reason == 'WITHIN_CAPACITY'
+    assert decide(releases + [(late + timedelta(seconds=1), TB)]).allow
+    assert decide(releases + [(late, TB)]).reason == 'EXPRESS_PRESSURE'
+    assert decide(releases + [(late, TB)], due=True).reason == 'PROTECT_CONTINUITY'
+    assert decide([(None, TB)], due=True).reason == 'UNKNOWN_DEMAND'
+    assert not decide([(early, -1)], due=True).allow

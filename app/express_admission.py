@@ -20,12 +20,13 @@ class Decision:
 
 
 def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
-             unobserved_bytes, continuity_due):
+             unobserved_bytes, continuity_due, deferred=()):
     """Test the new restore at immediate availability and every later deadline.
 
     Work already leased is included in occupancy or unobserved_bytes, never
     queued_express_bytes. At continuity deadline only future, unclaimed P0
-    work can give way. The ordinary restore safety checks still apply.
+    work can give way. Deferred groups are additional bytes, charged from
+    their first eligible instant onward, not against an earlier expiry.
     """
     try:
         if (any(type(n) is not int or n < 0 for n in
@@ -52,15 +53,22 @@ def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
         if type(occupied) is not int or occupied < 0:
             return Decision('UNKNOWN_OCCUPANCY')
         total = occupied + unobserved_bytes
-        minimum = float('inf')
+        releases = sorted((timestamp(at), amount) for at, amount in deferred)
+        if any(at is None or type(amount) is not int or amount < 0 for at, amount in releases):
+            return Decision('UNKNOWN_DEMAND')
+        next_release = 0
+        minimum = residual = float('inf')
         for deadline, volume in sorted(due.items()):
             total += volume
             slack = ((deadline - now).total_seconds() - restore_slack.MARGIN
                      - ceil(total * 8 / 1_000_000 / rate))
             minimum = min(minimum, slack)
+            while next_release < len(releases) and releases[next_release][0] <= deadline:
+                queued_express_bytes += releases[next_release][1]
+                next_release += 1
+            residual = min(residual, slack - ceil(queued_express_bytes * 8 / 1_000_000 / rate))
         if minimum <= 0:
             return Decision('RESTORE_RISK', False, minimum)
-        residual = minimum - ceil(queued_express_bytes * 8 / 1_000_000 / rate)
         if residual <= 0:
             if continuity_due:
                 return Decision('PROTECT_CONTINUITY', True, minimum)
@@ -84,6 +92,33 @@ def demand_deadline(budget, now, retention_days):
         return max([now + timedelta(days=retention_days), *deadlines])
     except (KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
         return None
+
+
+def _queued_demand(session, queue, queued, future_bytes, started, deadline):
+    """Coalesce ready items; keep bounded release groups for future retries."""
+    if deadline is not None:
+        # The final clock check may move the candidate expiry forward. Read
+        # through the budget lifetime, then use the actual expiry in evaluate.
+        horizon = deadline + restore_slack.TTL
+        queued = queued & (queue.available_at <= horizon) & or_(
+            queue.retry_at.is_(None), queue.retry_at <= horizon)
+    eligible_at = case((queue.retry_at > queue.available_at, queue.retry_at), else_=queue.available_at)
+    release = case((eligible_at > started, eligible_at)).label('release_at')
+    volume = func.sum(future_bytes)
+    groups = session.execute(select(release, volume).where(queued)
+                             .group_by('release_at').limit(restore_slack.MAX_GROUPS + 1)).all()
+    if len(groups) > restore_slack.MAX_GROUPS:
+        # Never truncate demand. Fall back to charging the whole horizon
+        # immediately if a fragmented retry schedule exceeds the bound.
+        return int(session.scalar(select(volume).where(queued)) or 0), []
+    ready = 0
+    deferred = []
+    for at, amount in groups:
+        if at is None:
+            ready = int(amount)
+        else:
+            deferred.append((at, int(amount)))
+    return ready, deferred
 
 
 def awaiting_capture(session, budget, *, issuing_task_id=None):
@@ -228,16 +263,12 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
             remaining = case((q.size_bytes >= held_bytes, q.size_bytes - held_bytes), else_=0)
             future_bytes = case((q.id == grant.item_id, remaining), else_=q.size_bytes)
     deadline = demand_deadline(budget, started, wave.restore_days)
-    demand_query = select(func.coalesce(func.sum(future_bytes), 0)).where(queued)
-    if deadline is not None:
-        demand_query = demand_query.where(q.available_at <= deadline,
-                                          or_(q.retry_at.is_(None), q.retry_at <= deadline))
     # Recheck under the lane barrier. This never refunds an active lease or
     # unresolved provider reservation.
     scope = True if approved is None else (approved_scope() if session.scalar(select(future_demand)) else False)
     if scope is None:
         return Decision('PILOT_SCOPE_UNVERIFIED')
-    volume = session.scalar(demand_query) if scope else 0
+    volume, deferred = _queued_demand(session, q, queued, future_bytes, started, deadline) if scope else (0, [])
     # Scope verification and the demand aggregate can outlive the original
     # measurement. Check live risk, cap and the three indexed samples after
     # that work, while the lane and publication are still locked.
@@ -274,4 +305,5 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
             return Decision('ORDINARY_COLD_START', True)
         return Decision('STALE_BUDGET')
     return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
-                    queued_express_bytes=int(volume), unobserved_bytes=extra, continuity_due=continuity_due)
+                    queued_express_bytes=volume, deferred=deferred,
+                    unobserved_bytes=extra, continuity_due=continuity_due)

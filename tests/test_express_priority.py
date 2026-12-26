@@ -1104,16 +1104,97 @@ def test_restore_admission_respects_the_express_retry_horizon(session, monkeypat
     setattr(item, defer_column, deadline + timedelta(seconds=1))
     session.commit()
     assert admit().reason == 'WITHIN_CAPACITY'
-    # A later protected window extends the horizon; it is not safe to
-    # disregard merely because the new wave has the shorter retention.
+    # The deferred 2 TB cannot affect the first deadline. At day two
+    # the 7 + 7 + 2 TB fit, but 7 + 8 + 2 TB exceed the available 16.92 TB.
     budget.update(windows=[dict(expires_at=deadline + timedelta(days=1),
-        remaining_bytes=7 * 10**12, slack_seconds=100)], minimum_slack_seconds=100)
+        remaining_bytes=7 * 10**12, slack_seconds=99200)], minimum_slack_seconds=99200)
+    assert admit().reason == 'WITHIN_CAPACITY'
+    budget['windows'][0].update(remaining_bytes=8 * 10**12, slack_seconds=89200)
+    budget['minimum_slack_seconds'] = 89200
     assert admit().reason == 'EXPRESS_PRESSURE'
     budget.update(windows=[], minimum_slack_seconds=None)
     setattr(item, defer_column, deadline)
     session.commit()
     assert admit().reason == 'EXPRESS_PRESSURE'
     assert not session.scalar(select(main.RestoreAttempt.id))
+
+
+def test_late_retry_does_not_spend_an_earlier_restore_window(session, monkeypatch):
+    from app import express_admission as admission
+
+    _, _, _, item, _, _, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'later-restore')
+    candidate.restore_days = 2
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    early = now + timedelta(days=1)
+    budget = point['payload']
+    budget.update(windows=[dict(expires_at=early, remaining_bytes=8_250_000_000_000,
+                                slack_seconds=300)], minimum_slack_seconds=300)
+    budget['occupancy']['additional_bytes'] = 0
+    item.state = 'RETRY_WAIT'
+    item.available_at = now
+    item.retry_at = early + timedelta(microseconds=1)
+    session.commit()
+    assert admission.preflight(session, candidate, 7 * 10**12, False).reason == 'WITHIN_CAPACITY'
+    item.retry_at = early
+    session.commit()
+    assert admission.preflight(session, candidate, 7 * 10**12, False).reason == 'EXPRESS_PRESSURE'
+    assert not session.scalar(select(main.RestoreAttempt.id))
+
+
+def test_retry_reaches_candidate_deadline_during_scope_check(session, monkeypatch):
+    from app import express_admission as admission
+
+    _, _, _, item, _, _, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'shifted-deadline')
+    candidate.restore_days = 1
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    item.retry_at = now + timedelta(days=1, seconds=1)
+    item.state = 'RETRY_WAIT'
+    session.commit()
+
+    def decide():
+        return admission.preflight(session, candidate, 8_250_000_000_000, False)
+
+    assert decide().reason == 'WITHIN_CAPACITY'
+    aggregate = admission._queued_demand
+
+    def delayed(*args):
+        nonlocal now
+        result = aggregate(*args)
+        now += timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(admission, '_queued_demand', delayed)
+    assert decide().reason == 'EXPRESS_PRESSURE'
+
+
+def test_fragmented_retries_never_truncate_demand(session, monkeypatch):
+    from app import express_admission as admission, restore_slack
+
+    item = queued(session, 'earlier-express')[3]
+    peer = queued(session, 'later-express')[3]
+    now = main.utcnow()
+    # Exercise the aggregate directly with two independent eligible groups.
+    item.retry_at, peer.retry_at = now + timedelta(seconds=1), now + timedelta(seconds=2)
+    item.size_bytes, peer.size_bytes = 100, 200
+    session.commit()
+    q = main.TransferQueueItem
+
+    def demand():
+        return admission._queued_demand(session, q, q.id.in_([item.id, peer.id]), q.size_bytes,
+                                        now, now + timedelta(days=1))
+
+    ready, groups = demand()
+    assert ready == 0 and sorted(size for _, size in groups) == [100, 200]
+    monkeypatch.setattr(restore_slack, 'MAX_GROUPS', 1)
+    assert demand() == (300, [])
 
 
 def test_restore_admission_accounts_for_unsettled_parts_after_lease_recovery(session, monkeypatch):

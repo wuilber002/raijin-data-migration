@@ -378,6 +378,38 @@ def scheduled_pilot(inv, monkeypatch):
                         lambda *a, **kw: {'candidate_bytes': 3, 'safe': True})
 
 
+def test_sei_rechecks_deferred_express_pressure_before_new_restore(inventory, monkeypatch):
+    from test_express_priority import pilot, snapshot
+
+    inv = inventory
+    inv.add(3)
+    scheduled_pilot(inv, monkeypatch)
+    _, _, _, item, _, _, point = pilot(inv.session, monkeypatch)
+    now = m.utcnow()
+    monkeypatch.setattr(m, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    early = now + timedelta(days=1)
+    point['payload'].update(windows=[dict(expires_at=early, remaining_bytes=8_250_000_000_000,
+                                          slack_seconds=300)], minimum_slack_seconds=300)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    item.state, item.retry_at = 'RETRY_WAIT', early
+    inv.session.commit()
+
+    with pytest.raises(prep.ExpressCapacityHeld, match='EXPRESS_PRESSURE') as held:
+        run(inv)
+    assert not inv.requests and not receipt(inv)['families']['GLACIER']['issue_started']
+    prep.release_submission_held(inv.session, inv.task, w, held.value)
+    assert (inv.task.state, inv.task.attempts, inv.task.failure_count) == ('READY', 0, 0)
+    # A future retry no longer competes for the first window. The same
+    # preparation can proceed without uploading a second manifest.
+    item.retry_at = early + timedelta(seconds=1)
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.session.commit()
+    run(inv)
+    assert inv.task.state == 'SUCCEEDED' and item.state == 'RETRY_WAIT'
+    assert len(inv.uploads) == len(inv.requests) == len(inv.jobs) == 1
+
+
 def test_fresh_temporary_restore_waits_without_reupload_or_spending_retry(inventory, monkeypatch):
     from app import express_admission as admission
 
