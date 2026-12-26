@@ -96,8 +96,11 @@ applies to partial restore failures and paused waves with a Batch job.
 A later snapshot cannot authorize a part under an older grant. Legacy
 STANDARD-only completions without a job do not require restore capture.
 
-For a waiting transfer, use the earlier of its queued expiry and the
-current RESTORED object's expiry in the same wave. A missing queue
+For waiting or leased work, use the earlier of its queued expiry and
+the current RESTORED or TRANSFERRING object's expiry in the same wave.
+Another worker taking the lease does not free the link. A lease whose
+current object has reached TRANSFERRED or VERIFIED is reconciliation
+work, not an urgent copy. Occupancy checks still apply. A missing queue
 deadline must not hide the object's deadline. Charge the same item's copy
 and retry time before testing slack. Do not edit deadlines or resubmit
 restores to clear a hold. Once the risk clears, all other gates still apply.
@@ -105,14 +108,14 @@ Rehearse locally with the isolated PostgreSQL fixture:
 
 ```sh
 python3 -m pytest tests/test_express_priority.py tests/test_express_dispatch_window.py \
-  -k 'earlier_object_deadline or (not sqlite and (stale-deadline or sdk_boundary_reads))' -rs
+  -k 'earlier_object_deadline or urgent_lease or (not sqlite and (stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
 ```
 
 Require the independent polling transaction to block the claim and no
 simulated part or commit to start after a newly urgent deadline is
-observed. The live check uses one indexed object probe per waiting item
-inside the existing risk statement. Its cost scales with the waiting
-queue; repeat with representative queue depth before pilot approval.
+observed. The live check uses one indexed object probe per waiting or
+leased item inside the existing risk statement. Its cost scales with
+queue depth; repeat with representative load before pilot approval.
 
 Changing the operating reserve affects the next live risk check, even
 when the dispatcher already has an older settings object in memory.

@@ -588,7 +588,7 @@ def test_claim_rechecks_protected_restore_after_entering_lane_barrier(session, m
     assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESTORE_RISK'
 
 
-@pytest.mark.parametrize('queue_snapshot', ['absent', 'current', 'stale-deadline', 'buffer-change'])
+@pytest.mark.parametrize('queue_snapshot', ['absent', 'current', 'stale-deadline', 'buffer-change', 'urgent-lease'])
 def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(session, monkeypatch, queue_snapshot):
     from sqlalchemy.orm import Session
     from app import express_decisions, real_worker as worker
@@ -615,6 +615,12 @@ def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(sess
             poller.get(main.ObjectRecord, restored.id).restore_expires_at = deadline
             if queue_snapshot == 'current':
                 poller.get(main.TransferQueueItem, pending.id).restore_expires_at = deadline
+            elif queue_snapshot == 'urgent-lease':
+                # The old queue deadline is still safe, but another Raiju
+                # already claimed the newly urgent object in this interval.
+                peer = poller.get(main.TransferQueueItem, pending.id)
+                peer.state, peer.lease_token, peer.lease_expires_at = 'LEASED', 'peer', deadline
+                poller.get(main.ObjectRecord, restored.id).state = 'TRANSFERRING'
         return point
 
     original_risk = priority.risk_pending
@@ -1464,6 +1470,42 @@ def test_earlier_object_deadline_protects_queued_restore(session, monkeypatch, s
     session.commit()
     assert not priority.risk_pending(session, settings, now)
     assert not item.lease_token and not item.attempts
+
+
+@pytest.mark.parametrize('state, deadline_source', [
+    ('RESTORED', 'object'), ('TRANSFERRING', 'object'), ('TRANSFERRING', 'queue'),
+])
+def test_urgent_lease_stays_protected_until_delivery(session, monkeypatch, state, deadline_source):
+    from app import express_admission, real_worker
+
+    source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'next-restore')
+    _, _, archive, peer = queued(session, 'running-restore', restored=True)
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    peer.predicted_transfer_seconds = 120
+    deadline = now + timedelta(minutes=30)
+    archive.restore_expires_at = deadline if deadline_source == 'object' else now + timedelta(days=2)
+    peer.restore_expires_at = deadline if deadline_source == 'queue' else None
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+    peer.state, peer.lease_token, peer.lease_expires_at = 'LEASED', 'other-worker', now + timedelta(minutes=2)
+    archive.state = state
+    session.commit()
+    assert express_admission.preflight(session, candidate, 10**12, True).reason == 'RESTORE_RISK'
+    assert priority.candidate(session, {source.id}, now) is None
+    assert not real_worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert peer.lease_token == 'other-worker' and archive.state == state
+    assert not item.lease_token and not item.attempts and obj.multipart_upload_id == 'checkpoint'
+    # A confirmed delivery awaiting queue reconciliation no longer competes for bandwidth.
+    archive.state = 'TRANSFERRED'
+    archive.transferred_at = now
+    session.commit()
+    assert express_admission.preflight(session, candidate, 10**12, True).allow
+    assert priority.candidate(session, {source.id}, now) == item
+    assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
 
 
 def test_postgres_risk_with_mixed_deadlines(session, record_property):

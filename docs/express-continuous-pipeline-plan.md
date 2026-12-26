@@ -1800,6 +1800,16 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       lost checkpoint or retry charge, then one successful claim on a
       stable setting. This is not a change to the configured margin,
       existing restore jobs, pilot authorization or production state.
+- [x] EXPRESS-03.27 (isolated) — preserve the urgent restore veto while
+      another Raiju owns the lease, including the handoff from RESTORED
+      to TRANSFERRING. Previously, leasing removed the file from both
+      waiting and unqueued checks. Eight failing reproductions covered
+      restore preflight and simulated part and commit issuance. The same
+      risk statement now checks leased work; a delivered object awaiting
+      reconciliation stops competing for priority without refunding
+      occupancy. PostgreSQL 16 with 8,000 synthetic restores: risk P95
+      80.35 ms; pre-issue P95 143.84 ms with 100,000 measurements (40
+      checks each). No cloud calls, production changes or pilot approval.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 
