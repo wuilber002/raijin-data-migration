@@ -304,10 +304,16 @@ def dispatchable(queue, session=None, *, now=None):
     """Omit now only to schedule future work. This never authorizes a claim."""
     if not dispatch_permitted(session):
         return ordinary(queue.wave_id)
+    from app.express_window_reservation import multipart_reserved
+
+    # Match candidate() before counting slots or paging dispatcher tasks.
+    # A recovered lease is not settlement, even for a zero-byte commit.
+    # Keep ordinary work visible on the same source during this hold.
+    window_free = ~multipart_reserved()
     approved = APPROVED_BATCH
     if approved is None:
-        return True
-    scoped = ((queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
+        return or_(ordinary(queue.wave_id), window_free)
+    scoped = (window_free & (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
               & queue.wave_id.in_(_approved_waves(approved)) & scoped_multipart(queue))
     if now is not None:
         scoped &= queue.available_at <= now

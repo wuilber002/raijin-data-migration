@@ -206,6 +206,79 @@ def leased(pilot, monkeypatch):
     return db, post, gate, stamp
 
 
+@pytest.mark.parametrize('stage', ['part', 'commit'])
+def test_unsettled_window_does_not_occupy_dispatch_slots_after_lease_recovery(leased, stage):
+    from test_restored_transfer_priority import queued
+
+    db, _, gate, stamp = leased
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    source = db.get(main.Source, item.source_id)
+    wave = db.get(main.Wave, item.wave_id)
+    task = db.scalars(select(main.Task).where(main.Task.kind == 'TRANSFER_CONTINUOUS')).one()
+    db.commit()
+    requests = ()
+    upload = ('upload', 'marker', 16777216)
+    with pytest.raises(TimeoutError):
+        if stage == 'part':
+            issuance, ids = windows.PartIssuance(), {}
+            with gate.admit((100,), part_numbers=(1,), request_ids=ids, upload_id='upload', issuance=issuance):
+                gate.before_part_call(issuance, upload, 1, ids[1])
+                requests = (windows.PartRequest(1, ids[1], 'upload', 100),)
+                raise TimeoutError
+        else:
+            with gate.admit(()):
+                obj = db.get(main.ObjectRecord, item.object_id)
+                until = gate.prepare_commit(db, obj=obj, endpoint='https://oci.test', namespace='ns',
+                                            bucket=source.destination_bucket, key=obj.object_key,
+                                            checksum='B' * 43 + '=')
+                gate.before_commit_call(until, upload)
+                raise TimeoutError
+    grant = db.execute(select(windows.reservation)).one()
+    assert grant.item_id == item.id and grant.reserved_bytes == (100 if stage == 'part' else 0)
+    item.lease_expires_at = stamp - timedelta(seconds=1)
+    task.state, task.worker_id, task.lease_expires_at = 'SUCCEEDED', None, None
+    db.commit()
+    assert real_worker.recover_expired_continuous_item_leases(db, source) > 0
+    db.commit()
+    assert priority.dispatch_permitted(db)
+    assert item.state == 'MULTIPART_RESUME' and item.lease_token is None
+    assert priority.candidate(db, {source.id}, stamp) is None
+    assert real_worker._continuous_ready_item_count(db, source.id, stamp) == 0
+    assert real_worker._continuous_global_ready_item_count(db, stamp) == 0
+    assert not real_worker.ensure_transfer_task(db, wave)
+
+    # Earlier P0 anchors must not hide ordinary work beyond the task page.
+    task.state = 'READY'
+    task.available_at = stamp - timedelta(minutes=2)
+    db.add_all(main.Task(wave_id=wave.id, kind=task.kind, available_at=task.available_at) for _ in range(63))
+    peer, other_wave, _, normal = queued(db, 'ordinary')
+    db.add(main.Task(wave_id=other_wave.id, kind=task.kind, available_at=stamp))
+    db.commit()
+    kinds = frozenset({task.kind})
+    claimed = real_worker.claim_task(db, 300, kinds)
+    assert claimed and claimed.wave_id == other_wave.id
+    settings = main.runtime_settings(db)
+    assert real_worker.claim_continuous_transfer_batch(db, peer, settings, claimed) == [normal]
+    claimed.state = 'SUCCEEDED'
+    _, _, _, local = queued(db, 'same-source', source=source)
+    assert real_worker._continuous_ready_item_count(db, source.id, stamp) == 1
+    claimed = real_worker.claim_task(db, 300, kinds)
+    assert claimed and claimed.wave_id == wave.id
+    assert real_worker.claim_continuous_transfer_batch(db, source, settings, claimed) == [local]
+    assert db.execute(select(windows.reservation)).one() == grant
+    assert item.state == 'MULTIPART_RESUME' and item.lease_token is None
+    assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'upload'
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+    # Simulated external proof can settle an exact part, not an armed
+    # commit. The latter still requires separate delivery reconciliation.
+    proof = windows.RecoveryEvidence(item.id, grant.lease_token, grant.token, True, True, requests)
+    assert windows.recover_orphan(db, item.id, grant.lease_token, grant.token, evidence=proof) == (stage == 'part')
+    db.commit()
+    assert real_worker._continuous_ready_item_count(db, source.id, stamp) == int(stage == 'part')
+    assert bool(db.scalar(select(windows.commit_intent.c.token))) == (stage == 'commit')
+
+
 def test_drained_lane_needs_measured_capacity_even_with_a_live_grant(pilot, monkeypatch):
     db, batch, _, post = pilot
     settings = main.runtime_settings(db)

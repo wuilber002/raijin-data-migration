@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Keep unsettled P0 uploads out of dispatcher slots
+
+- EXPRESS-02.20 (isolated): after lease recovery, a pending part request
+  or armed commit blocked the actual claim but still counted as runnable
+  work. Apply the same singleton reservation check inside the dispatcher
+  predicate, before counting local/global slots, scheduling a new task
+  or paging existing tasks. No provider call, extra round trip, change
+  to restore budget accounting or automatic release of reservations.
+- Reproduced a false ready count of one in both cases. With the fix, 64
+  parked task anchors no longer hide another source; an ordinary file on
+  the same source can also use the dispatcher. In simulation, exact part
+  settlement restores visibility while an armed commit retains its intent
+  and remains blocked. The original upload survives without a new restore.
+- Passed 70 SQLite and 12 PostgreSQL 16 checks, including the two cases
+  skipped on SQLite and four mixed traffic scenarios on both engines.
+  No change to pilot defaults or operational acceptance.
+
 ### 2026-12-26 — Compare confirmed deliveries across lane classes
 
 - EXPRESS-06.27 (isolated): added a bounded, read-only PostgreSQL

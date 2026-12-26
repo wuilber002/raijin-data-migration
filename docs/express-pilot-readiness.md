@@ -29,6 +29,15 @@ and correcting the cause. An inconsistent queue expiry blocks admission
 even with the pilot disabled; reconcile its provenance separately.
 An uncertain OCI operation still requires the assisted recovery path.
 
+**Recovered lease with an unsettled window:** A P0 file may appear as
+`MULTIPART_RESUME` without being runnable. A reservation, including an
+expired window or a zero-byte commit, keeps P0 out of ready counts and
+new dispatcher scheduling until settlement. Ordinary files on the same
+or another source can still use the lane. The reservation itself is not
+released by a task retry, a lease timeout or a restart. Never delete it
+to make the count change. An armed commit requires reconciliation with
+the delivery receipt; confirming a part cannot release it.
+
 Do not delete a P0 wave or use import-pipeline recovery to recreate it.
 These actions return `EXPRESS_BATCH_OWNED` (HTTP 409) because the original
 batch owns the wave even while paused or disabled. Preserve the existing
