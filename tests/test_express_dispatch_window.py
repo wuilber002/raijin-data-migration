@@ -219,7 +219,10 @@ def test_part_requires_the_original_healthy_publication(dispatch, change):
         assert db.scalar(select(windows.part_requests.c.token)) is None
 
 
-def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(dispatch):
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(dispatch, interrupted):
+    from app import restore_submission_state as store
+
     sessions, _, item, gate, point = dispatch
     with sessions() as db:
         _, wave, _, restored = queued(db, 'accounted', restored=True, expires=True)
@@ -243,6 +246,12 @@ def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(disp
             task = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED')
             db.add(task)
             db.flush()
+            if interrupted:
+                wave.status, task.state = 'PAUSED', 'CANCELLED'
+                family = dict(phase='AWS_ACCEPTED', applied_cursor=0, issue_started=True)
+                db.execute(store.preparations.insert().values(task_id=task.id, wave_id=wave.id,
+                    protocol=store.VERSION, context_json='{}', updated_at=main.utcnow(),
+                    progress_json=json.dumps(dict(phase='SUBMIT', families={'GLACIER': family}))))
             # A later publication cannot retroactively fund this grant.
             point['payload']['observed_submissions'].append(task.id)
             db.commit()

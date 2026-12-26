@@ -1443,24 +1443,94 @@ def test_report_partial_updates_rollback_on_regional_change(inventory, monkeypat
     assert len(inv.jobs) == 1 and inv.wave.batch_job_id == 'job-1'
 
 
-def test_pause_during_create_job_keeps_pause_and_records_accepted_job(inventory, monkeypatch):
+@pytest.mark.parametrize('pause', ['operator', 'task'])
+def test_pause_during_create_job_keeps_pause_and_records_accepted_job(inventory, monkeypatch, pause):
+    from app import express_admission as admission
     from sqlalchemy.orm import Session
     inv=inventory;inv.add(3)
     original=w.aws_clients(inv.settings,inv.source.aws_region,inv.source)
     def create(**kwargs):
         result=original[1].create_job(**kwargs)
         with Session(inv.session.get_bind()) as operator:
-            operator.execute(update(m.Wave).where(m.Wave.id==inv.wave.id).values(status='PAUSED'))
-            operator.execute(update(m.Task).where(m.Task.id==inv.task.id).values(state='PAUSED'))
-            operator.commit()
+            if pause == 'operator':
+                m.pause_wave(inv.wave.id, session=operator)
+            else:
+                operator.execute(update(m.Wave).where(m.Wave.id==inv.wave.id).values(status='PAUSED'))
+                operator.execute(update(m.Task).where(m.Task.id==inv.task.id).values(state='PAUSED'))
+                operator.commit()
+        # CreateJob has not returned to Sei. Only the persisted intent exists.
+        with Session(inv.session.get_bind()) as independent:
+            assert independent.get(m.Wave, inv.wave.id).batch_job_id is None
+            assert admission.awaiting_capture(independent, {})
         return result
     monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:(original[0],SimpleNamespace(create_job=create),original[2]))
     with pytest.raises(prep.SubmissionHeld):run(inv)
     inv.session.expire_all()
-    assert inv.wave.status=='PAUSED' and inv.task.state=='PAUSED'
+    assert inv.wave.status=='PAUSED' and inv.task.state==('CANCELLED' if pause == 'operator' else 'PAUSED')
     assert inv.wave.batch_job_id=='job-1'
     assert receipt(inv)['families']['GLACIER']['phase']=='AWS_ACCEPTED'
     assert len(inv.jobs)==1
+    assert set(inv.session.scalars(select(m.ObjectRecord.state))) == {'WAVE_ASSIGNED'}
+    assert admission.awaiting_capture(inv.session, {})
+
+
+@pytest.mark.parametrize('boundary', ['manifest', 'intent', 'legacy', 'partial'])
+def test_interrupted_temporary_submission_fences_express_until_recovery(inventory, monkeypatch, boundary):
+    from app import express_admission as admission
+    from test_express_priority import pilot
+
+    inv = inventory
+    inv.add(prep.PAGE + 1)
+    source, _, obj, item, task, settings, point = pilot(inv.session, monkeypatch)
+    saved = prep._save
+
+    def interrupt(session, current, context, progress, worker):
+        saved(session, current, context, progress, worker)
+        family = progress['families'].get('GLACIER', {})
+        if (family.get('phase') == 'MANIFEST_READY' and boundary != 'partial'
+                and family['issue_started'] == (boundary != 'manifest')
+                or boundary == 'partial' and family.get('applied_cursor', 0) > 0):
+            raise Crash()
+
+    monkeypatch.setattr(prep, '_save', interrupt)
+    with pytest.raises(Crash):
+        run(inv)
+    if boundary == 'legacy':
+        progress = receipt(inv)
+        del progress['families']['GLACIER']['issue_started']
+        inv.session.execute(update(store.preparations).values(progress_json=json.dumps(progress)))
+    w.fail_permanently(inv.session, inv.task, 'Simulated interruption')
+    with Session(inv.session.get_bind()) as independent:
+        assert admission.awaiting_capture(independent, {}) == (boundary != 'manifest')
+    if boundary == 'manifest':
+        assert not inv.requests
+        return
+    candidate = m.Wave(source_id=inv.source.id, name='next', restore_days=3, restore_tier='BULK')
+    def admit():
+        return admission.preflight(inv.session, candidate, 10**12, True, legacy_safe=True)
+
+    assert admit().reason == 'RESTORE_CAPTURE_PENDING'
+    # No new barrier for normal operations without runnable Express work.
+    source.continuous_transfer_drain_requested = True
+    inv.session.flush()
+    ordinary = admit()
+    assert ordinary.allow and ordinary.reason == 'NO_EXPRESS'
+    source.continuous_transfer_drain_requested = False
+    inv.session.commit()
+    assert not w.claim_continuous_transfer_batch(inv.session, source, settings, task)
+    assert obj.multipart_upload_id == 'checkpoint' and obj.transfer_progress_bytes == 1024
+    if boundary == 'partial':
+        assert set(inv.session.scalars(select(m.ObjectRecord.state).where(
+            m.ObjectRecord.wave_id == inv.wave.id))) == {'WAVE_ASSIGNED', 'RESTORE_REQUESTED'}
+    # Model an authorized recovery of this same task, not a second submission.
+    inv.task.state, inv.wave.status = 'RUNNING', 'READY_FOR_RESTORE'
+    inv.session.commit()
+    monkeypatch.setattr(prep, '_save', saved)
+    run(inv)
+    assert len(inv.jobs) == len(inv.uploads) == len(inv.requests) == 1
+    assert admission.awaiting_capture(inv.session, point['payload'])
+    point['payload']['observed_submissions'] = [inv.task.id]
+    assert w.claim_continuous_transfer_batch(inv.session, source, settings, task) == [item]
 
 
 def test_corrupt_frozen_request_cannot_make_a_new_paid_call(inventory, monkeypatch):

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +96,35 @@ def forecast(*rows):
              for delay, size in rows]
     return dict(basis='UNCAPPED_COLD_START_ESTIMATE', waves=waves,
                 total_remaining_bytes=sum(size for _, size in rows))
+
+
+def test_interrupted_receipts_require_bounded_and_consistent_evidence():
+    from app import restore_submission_state as store
+
+    def row(families, **overrides):
+        data = dict(wave_id=1, receipt_wave=1, protocol=store.VERSION,
+                    progress=json.dumps(dict(phase='SUBMIT', families=families)))
+        return SimpleNamespace(**{**data, **overrides})
+
+    uncertain = slack.interrupted_restore_uncertain
+    untouched = dict(phase='MANIFEST_READY', issue_started=False, applied_cursor=0)
+    safe = row({'GLACIER': untouched})
+    assert not uncertain([safe] * slack.MAX_INTERRUPTED)
+    assert uncertain([safe] * (slack.MAX_INTERRUPTED + 1))
+    assert not uncertain([row({'INTELLIGENT_TIERING': dict(phase='AWS_ACCEPTED')})])
+    assert not uncertain([row({'GLACIER': dict(phase='PREPARED', applied_cursor=0)})])
+    assert uncertain([row({'GLACIER': dict(untouched, accepted_at='unexpected')})])
+    assert uncertain([row({'GLACIER': dict(untouched, issue_started=0)})])
+    assert uncertain([row({'GLACIER': dict(untouched, applied_cursor=1)})])
+    assert uncertain([row({'GLACIER': dict(untouched, applied_cursor=False)})])
+    assert uncertain([row({})])
+    assert uncertain([row({}, progress='{"families":{}}')])
+    assert not uncertain([row({}, progress='{"phase":"DIRECT","families":{}}')])
+    assert uncertain([row({'GLACIER': dict(phase='APPLIED'), 'INTELLIGENT_TIERING': untouched})])
+    assert uncertain([row({}, receipt_wave=2)])
+    assert uncertain([row({}, protocol=store.VERSION+1)])
+    assert uncertain([row({}, progress='{')])
+    assert uncertain([row({}, progress=' ' * store.MAX_JSON + safe.progress)])
 
 
 def test_later_deadline_exposes_cumulative_shortfall():

@@ -146,7 +146,14 @@ def awaiting_capture(session, budget, *, issuing_task_id=None):
             & tasks.id.not_in(observed)))
     if issuing_task_id is not None:
         pending = pending.where(tasks.id != issuing_task_id)
-    return session.scalar(select(pending.exists()))
+    # Check both kinds of evidence at one database instant. A task may
+    # be cancelled mid-CreateJob, before Sei can persist the returned ID.
+    interrupted = restore_slack.interrupted_submissions().subquery()
+    live = select(pending.exists().label('blocked')).subquery()
+    rows = session.execute(select(live.c.blocked, interrupted).select_from(
+        live.outerjoin(interrupted, live.c.blocked.is_(False)))).all()
+    return rows[0].blocked or (rows[0].wave_id is not None
+                               and restore_slack.interrupted_restore_uncertain(rows))
 
 
 def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, issuing_task_id=None):

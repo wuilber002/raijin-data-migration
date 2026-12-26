@@ -387,6 +387,40 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     assert 'private_debug' not in json.dumps(report)
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_interrupted_submission_veto_survives_publication(request, backend, monkeypatch):
+    from app import restore_submission_state as store
+
+    engine, factory, _, source = request.getfixturevalue(backend)
+    now = rm.now() + timedelta(seconds=1)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+                   aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+        wave = main.Wave(source_id=source, name='interrupted', status='PAUSED',
+                         max_bytes=10**12, restore_days=3, restore_tier='BULK')
+        task = main.Task(wave=wave, kind='SUBMIT_BATCH_RESTORE', state='CANCELLED')
+        db.add(task)
+        db.flush()
+        family = dict(phase='MANIFEST_READY', applied_cursor=0, issue_started=True)
+        db.execute(store.preparations.insert().values(task_id=task.id, wave_id=wave.id,
+            protocol=store.VERSION, context_json='private', updated_at=now,
+            progress_json=json.dumps(dict(phase='SUBMIT', families={'GLACIER': family}))))
+    settle(engine)
+    report = shadow.collect(engine, 1, 5, explain=True, candidate_bytes=50_000_000_000)
+    assert report['states'] == {'NO_ESTIMATE': 1}
+    assert report['diagnostics']['pending_uncertainty_reasons'] == {'INTERRUPTED_SUBMISSION': 1}
+    assert report['diagnostics']['candidate_file']['stable_poll_results'] == {}
+    assert 'private' not in json.dumps(report)
+    with factory.begin() as db:
+        assert db.get(main.Task, task.id).state == 'CANCELLED'
+        db.get(main.Wave, wave.id).status = 'COMPLETED'
+        now += timedelta(seconds=1)
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+    settle(engine)
+    assert shadow.sample(engine)['state'] == 'RECOVERING'
+
+
 def test_occupancy_veto_reports_allowlisted_reason_without_changing_eligibility(fixture, monkeypatch):
     engine, factory, _, _ = fixture
     now = rm.now() + timedelta(seconds=1)

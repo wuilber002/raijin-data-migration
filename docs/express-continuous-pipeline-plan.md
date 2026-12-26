@@ -1465,6 +1465,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       All 36 focused cases passed on SQLite and PostgreSQL, including
       the publication of exactly one expiry window for the same bytes.
       No pilot activation or provider operations.
+- [x] EXPRESS-03.5b (isolated) — protect temporary restore capacity
+      across a failed, cancelled or paused submission. A durable send
+      intent may outlive the task even before the job ID is saved. Test
+      interruption before issuance, during CreateJob, and after applying
+      500 of 501 members, plus recovery of the same task and budget
+      capture. No-demand ordinary admission stays available. The isolated
+      PostgreSQL observer measured 58.00 ms P95 over 40 preparations with
+      100,000 historical cells. This is not production acceptance.
 - [x] EXPRESS-03.6 (local) — pressão futura considera apenas waves com
       vínculo congelado íntegro e rota regional compatível, como no claim.
       Uma rota invalidada deixa de penalizar novos restores pela fila P0

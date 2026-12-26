@@ -20,6 +20,7 @@ PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 PENDING_TIMED_TIERS = ('GLACIER', 'DEEP_ARCHIVE')
 MAX_GROUPS = 512
 MAX_ACTIVE = 128
+MAX_INTERRUPTED = 16
 
 
 @contextmanager
@@ -404,6 +405,68 @@ def requires_submission_capture(wave):
                wave.batch_job_id.is_not(None) & wave.status.in_(POST_POLL_RESTORES))
 
 
+def interrupted_submissions(view=None):
+    """Inspect only small Sei receipts, never manifests or object membership."""
+    from app import main, restore_submission_state as store
+
+    wave, receipt = main.Wave, store.preparations.c
+    if view is None:
+        task = main.Task.__table__.c
+        identity = task.id
+    else:
+        from app import console_read_facts
+        task = console_read_facts.facts.c
+        identity = task.entity_id
+    query = (select(task.wave_id, receipt.wave_id.label('receipt_wave'), receipt.protocol,
+                   func.substr(receipt.progress_json, 1, store.MAX_JSON + 1).label('progress'))
+            .select_from(identity.table).join(wave, wave.id == task.wave_id)
+            .join(store.preparations, receipt.task_id == identity)
+            .where(task.kind == 'SUBMIT_BATCH_RESTORE',
+                   task.state.in_(('CANCELLED', 'PAUSED', 'FAILED')),
+                   wave.status.not_in(('COMPLETED', 'VERIFIED', 'SUPERSEDED',
+                                       'RESTORE_REAPPROVAL_REQUIRED'))))
+    if view is not None:
+        query = query.where(task.tenant_id == view.tenant, task.entity_type == 'tasks')
+    return query.limit(MAX_INTERRUPTED + 1)
+
+
+def interrupted_restore_uncertain(rows):
+    """A local stop cannot withdraw an issued temporary restore from AWS."""
+    from app import restore_submission_state as store
+
+    for index, row in enumerate(rows):
+        if (index >= MAX_INTERRUPTED or row.wave_id != row.receipt_wave
+                or row.protocol != store.VERSION or not isinstance(row.progress, str)
+                or len(row.progress) > store.MAX_JSON):
+            return True
+        try:
+            progress = json.loads(row.progress)
+        except (ValueError, RecursionError):
+            return True
+        families = progress.get('families') if isinstance(progress, dict) else None
+        if (not isinstance(families, dict)
+                or not families.keys() <= {'GLACIER', 'INTELLIGENT_TIERING'}
+                or progress.get('phase') not in ('PREPARE', 'SUBMIT', 'DIRECT', 'COMPLETE')
+                or (progress['phase'] == 'SUBMIT' and not families)
+                or (progress['phase'] == 'DIRECT' and families)):
+            return True
+        if 'GLACIER' not in families:
+            continue
+        item = families['GLACIER']
+        if not isinstance(item, dict):
+            return True
+        if (progress.get('phase') not in ('PREPARE', 'SUBMIT') or 'accepted_at' in item
+                or type(item.get('applied_cursor')) is not int or item['applied_cursor'] != 0):
+            return True
+        if item.get('phase') == 'PREPARED' and 'issue_started' not in item:
+            continue
+        # Legacy receipts without the marker may already have issued CreateJob.
+        if (progress['phase'] != 'SUBMIT' or item.get('phase') != 'MANIFEST_READY'
+                or item.get('issue_started') is not False):
+            return True
+    return False
+
+
 def observed_submissions(view):
     """A completed submission is covered only after object capture catches up."""
     from app import main, console_read_facts as facts, console_capture_namespace as capture
@@ -464,6 +527,8 @@ def prepare(view, forecast, now, generation):
     samples = recent_samples(view.connection)
     busy, occupancy_reason = occupancy(view, forecast)
     pending, uncertainty = pending_windows(view, timestamp(now))
+    if pending is not None and interrupted_restore_uncertain(view.connection.execute(interrupted_submissions(view))):
+        pending, uncertainty = None, 'INTERRUPTED_SUBMISSION'
     limit = view.session.get(RuntimeSettings, 1).max_throughput_mbps
     result = observe(forecast, samples, now,
                    occupied_bytes=busy['additional_bytes'] if busy is not None else None,
