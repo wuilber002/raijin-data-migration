@@ -95,6 +95,7 @@ def test_window_inspection_distinguishes_traces_from_checkpoints_without_ids(lis
     listed_batch(listing, 'part-inspection', page('approved/private-key'))
     obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.is_not(None))).one()
     obj.multipart_upload_id = 'private-upload'
+    obj.multipart_part_size, obj.size_bytes = 4, 16
     item = main.TransferQueueItem(source_id=obj.source_id, wave_id=obj.wave_id, object_id=obj.id,
                                   size_bytes=obj.size_bytes, state='MULTIPART_RESUME')
     db.add(item)
@@ -120,12 +121,38 @@ def test_window_inspection_distinguishes_traces_from_checkpoints_without_ids(lis
     requests = windows.part_requests
     db.execute(requests.insert(), [dict(token=token, part_number=n, size_bytes=4,
         upload_id=obj.multipart_upload_id, client_request_id=f'private-request-{n}') for n in range(1, 5)])
+    checksum = 'A' * 43 + '='
     for n in (1, 3, 4):
         db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=n, size_bytes=4,
-            etag='private-etag', checksum_sha256='private-checksum'))
+            etag='private-etag', checksum_sha256=checksum))
     row = inspect('LOCAL_SHAPE_MATCH')
     assert row['sampled_requests'] == 4 and row['sampled_local_checkpoints'] == 3
     assert row['sampled_parts_without_checkpoint'] == [2]
+    part = db.get(main.MultipartCheckpointPart, (obj.id, 1))
+    for value in ('private-checksum', 'B' * 43 + '=', checksum + '\n'):
+        part.checksum_sha256 = value
+        inspect('LOCAL_CONFLICT')
+    part.checksum_sha256, part.etag = checksum, ' \t'
+    inspect('LOCAL_CONFLICT')
+    part.etag = 'private-etag'
+    obj.multipart_part_size = 5
+    inspect('LOCAL_CONFLICT')
+    obj.multipart_part_size = 4
+    obj.size_bytes = item.size_bytes = 15
+    inspect('LOCAL_CONFLICT')
+    last_part = db.get(main.MultipartCheckpointPart, (obj.id, 4))
+    last_part.size_bytes = 3
+    db.execute(requests.update().where(requests.c.part_number == 4).values(size_bytes=3))
+    db.execute(windows.reservation.update().values(reserved_bytes=15))
+    inspect('LOCAL_SHAPE_MATCH')
+    last_part.size_bytes = 4
+    db.execute(requests.update().where(requests.c.part_number == 4).values(size_bytes=4))
+    db.execute(windows.reservation.update().values(reserved_bytes=16))
+    obj.size_bytes = item.size_bytes = 16
+    db.execute(requests.update().where(requests.c.part_number == 2).values(client_request_id='\t'))
+    inspect('LOCAL_CONFLICT')
+    db.execute(requests.update().where(requests.c.part_number == 2).values(client_request_id='private-request-2'))
+    inspect('LOCAL_SHAPE_MATCH')
     db.execute(requests.update().where(requests.c.part_number == 2).values(client_request_id='private-request-1'))
     inspect('LOCAL_CONFLICT')
     db.execute(requests.update().where(requests.c.part_number == 2).values(client_request_id='private-request-2',
@@ -201,6 +228,30 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
         db.commit()
         result = read(default, item.id)
         assert result['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE' and 'private-' not in repr(result)
+        obj.multipart_part_size = DIRECT_SHA_LIMIT
+        obj.state = item.state = 'TRANSFERRED'
+        obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
+        obj.transferred_at = item.transferred_at = main.utcnow()
+        db.commit()
+        result = read(default, item.id)
+        assert result['multipart_evidence'] == 'LOCAL_DELIVERY_RECORDED'
+        assert not result['remote_settlement_verified'] and 'private-' not in repr(result)
+        obj.state = 'VERIFIED'
+        db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'LOCAL_DELIVERY_RECORDED'
+        checkpoint = main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=DIRECT_SHA_LIMIT,
+                                                  etag='private-etag', checksum_sha256='A' * 43 + '=')
+        db.add(checkpoint)
+        db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE'
+        db.delete(checkpoint)
+        item.state = 'READY'
+        db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE'
+        obj.state = 'RESTORED'
+        obj.transferred_at = item.transferred_at = None
+        obj.delivery_integrity_algorithm = obj.delivery_integrity_status = None
+        obj.multipart_part_size = None
         obj.multipart_parts_json = '{}'
         db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=DIRECT_SHA_LIMIT,
                                            etag='private-etag', checksum_sha256='private-checksum'))

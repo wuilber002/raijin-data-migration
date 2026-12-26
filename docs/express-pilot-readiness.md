@@ -413,7 +413,9 @@ has no verifier that can automatically clear an uncertain part reservation.
 - Run `scripts/inspect-express-window.sql` read-only first. With the trace
   schema installed, a reservation adds a redacted `part_trace_state` row.
   `LOCAL_SHAPE_MATCH` checks the number of requests, distinct IDs, upload,
-  aggregate size and local checkpoint consistency. It cannot detect a
+  aggregate size, queue/object alignment, part widths (including the
+  short tail) and local checkpoint consistency. A blank ETag or malformed
+  Base64 SHA-256 receipt is a local conflict. It cannot detect a
   substitution with identical shape. `sampled_parts_without_checkpoint`
   lists part numbers with no local receipt, not failed uploads. A local
   checkpoint is not bound to a specific SDK attempt. `NO_PART_BATCH`
@@ -883,6 +885,10 @@ The separate `multipart_evidence` field describes only the local record:
 
 - `NO_UPLOAD_IDENTITY` means neither an ID nor a marker is recorded and
   the local part checkpoint is empty. It does not prove absence at OCI.
+- `LOCAL_DELIVERY_RECORDED` means the queue and object both record the
+  completed multipart delivery and no working part rows remain. The part
+  width and audit JSON can outlive the upload. This is not an audit of
+  the JSON, a fresh OCI check or authority to release a reservation.
 - `ORPHANED_PART_EVIDENCE` means a part width, legacy part data or saved
   part rows remain without an upload ID or marker. Preserve them. Do not
   create a new upload or clear the evidence to unblock the queue.
