@@ -476,6 +476,89 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     assert newer.state == 'READY' and newer.attempts == 0
 
 
+def test_scoped_resume_screens_short_tail_and_commit_without_skipping_receipts(listing, monkeypatch):
+    import pytest
+    from sqlalchemy.orm import sessionmaker
+    from app import real_worker as worker
+    from app.express_window_reservation import WindowUnavailable, metadata
+    from test_express_priority import snapshot
+
+    db, source, _, _ = listing
+    part = worker.DIRECT_SHA_LIMIT
+    data = page('approved/tail')
+    data['Contents'][0]['Size'] = 2 * part + 1
+    listed_batch(listing, 'resume-tail', data)
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.is_not(None))).one()
+    wave = db.get(main.Wave, obj.wave_id)
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), source_id=source.id,
+                   project_id=source.migration_project_id, prefix='approved/', destination='target',
+                   route='', max_objects=1, max_bytes=obj.size_bytes)
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', ApprovedBatch(
+        **options, expected_fingerprint=inspect_scope(db, **options)['scope_fingerprint']))
+    metadata.create_all(db.connection())
+    settings = main.runtime_settings(db)
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=3))
+    obj.state, wave.status = 'RESTORED', 'TRANSFER_DRAINING'
+    obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'marker', part
+    main.enqueue_available_transfer_objects(db, wave)
+    db.commit()
+    item = db.scalar(select(main.TransferQueueItem).where(main.TransferQueueItem.object_id == obj.id))
+    item.state = 'MULTIPART_RESUME'
+    stamp = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    point = snapshot(stamp)
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: point)
+    budget = point['payload']
+    budget['conservative_mbps'] = 8
+
+    def choose(slack):
+        db.flush()
+        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = slack
+        return express_priority.candidate(db, {source.id}, stamp)
+
+    def receipt(number, size):
+        row = main.MultipartCheckpointPart(object_id=obj.id, part_number=number,
+            size_bytes=size, etag='etag', checksum_sha256=worker.sha256_b64(b'test'))
+        db.add(row)
+        return row
+
+    obj.transfer_progress_bytes = 2 * part
+    assert choose(7) is None  # Progress alone cannot discount a full part.
+    receipt(1, part)
+    second = receipt(3, part)
+    assert choose(7) is None
+    second.part_number, second.size_bytes = 2, part - 1
+    assert choose(7) is None
+    second.size_bytes, second.etag = part, ' '
+    assert choose(7) is None
+    second.etag, second.checksum_sha256 = 'etag', ''
+    assert choose(7) is None
+    second.checksum_sha256 = worker.sha256_b64(b'test')
+    assert choose(6) is None  # One second for the tail plus the five-second guard.
+    assert choose(7) is item
+    obj.transfer_progress_bytes = obj.size_bytes
+    assert choose(6) is None
+    receipt(3, 1)
+    assert choose(5) is None
+    assert choose(6) is item
+    assert worker.ensure_transfer_task(db, wave, settings)
+    db.commit()
+    task = worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+    assert task and worker.claim_continuous_transfer_batch(db, source, settings, task) == [item]
+    db.commit()
+    monkeypatch.setattr(worker, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    gate = worker.express_dispatch_options(db, item, source)['express_window']
+    db.commit()
+    # If reconciliation finds a missing full part, it still needs a real grant.
+    with pytest.raises(WindowUnavailable, match='NO_PART_FITS'):
+        with gate.admit((part,)):
+            pytest.fail('A commit-only screen must never authorize sending a part')
+    with gate.admit(()) as allowed:
+        assert allowed == 1
+
+
 def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypatch):
     from datetime import timedelta
     from sqlalchemy.orm import sessionmaker

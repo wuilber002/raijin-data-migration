@@ -92,6 +92,13 @@ with an incorrect fingerprint, and during restore pressure, fresh worker
 processes issue no simulated provider calls. Restoring the original scope
 and healthy budget permits only the last byte and one commit.
 
+The dispatcher can screen a short tail or a commit only if the local
+receipt prefix agrees with the frozen geometry and saved byte count.
+Otherwise it budgets a full part. This is a scheduling hint, not proof
+of delivery: the worker still reconciles the remote parts, reserves the
+actual bytes and checks the commit window separately. A narrower screen
+does not relax the pilot's whole-file observation requirement.
+
 The isolated process restart rehearsal also stops a Raiju between simulated
 OCI part acceptance and the local checkpoint. Lease expiry does not clear
 the reservation. With the old process fenced and independent settlement

@@ -225,7 +225,7 @@ def unqueued_restore_risk(session, settings, now):
 
 
 def _part_charge(obj, settings):
-    """Screen one full part. Only the worker can verify receipts and the short tail."""
+    """Start with one full part, using the frozen geometry on resume."""
     from app.raiju_multipart import DIRECT_SHA_LIMIT, effective_multipart_part_size
     if not obj.etag:
         return None
@@ -240,6 +240,41 @@ def _part_charge(obj, settings):
             return None
         size = effective_multipart_part_size(obj.size_bytes, mib * 1024**2)
     return min(obj.size_bytes, size)
+
+
+def _resume_charge(session, item, full):
+    """Narrow a scoped screen only for a complete local prefix, never grant I/O."""
+    from app import main
+    from app.raiju_multipart import MAX_MULTIPART_PARTS
+
+    obj = session.get(main.ObjectRecord, item.object_id)
+    if not obj or not obj.multipart_upload_id or not obj.multipart_upload_marker:
+        return full
+    size = item.size_bytes
+    width = obj.multipart_part_size
+    if not width or width < full or obj.size_bytes != size:
+        return full
+    count = (size + width - 1) // width
+    if not 1 <= count <= MAX_MULTIPART_PARTS:
+        return full
+    tail = size - (count - 1) * width
+    remaining = size - obj.transfer_progress_bytes
+    if remaining not in (0, tail) or remaining >= full:
+        return full
+
+    # The (object_id, part_number) primary key guarantees uniqueness.
+    # Check for gaps, malformed receipts and extras with one bounded read.
+    expected = count if remaining == 0 else count - 1
+    parts = main.MultipartCheckpointPart.__table__.c
+    rows = select(parts.part_number, parts.size_bytes, parts.etag, parts.checksum_sha256).where(
+        parts.object_id == item.object_id).limit(expected + 1).subquery().c
+    valid = (rows.part_number.between(1, expected)
+             & (rows.size_bytes == case((rows.part_number == count, tail), else_=width))
+             & (func.trim(rows.etag) != '')
+             & rows.checksum_sha256.regexp_match('^[A-Za-z0-9+/]{43}=$'))
+    total, matched = session.execute(select(
+        func.count(rows.part_number), func.count().filter(valid))).one()
+    return remaining if total == matched == expected else full
 
 
 def candidate(session, source_ids, now, *, claim=False, holds=None):
@@ -436,6 +471,10 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes):
         return 'UNKNOWN_SIZE'
     if part_bytes is not None and (type(part_bytes) is not int or not 0 < part_bytes <= candidate.size_bytes):
         return 'UNKNOWN_SIZE'
+    if part_bytes is not None:
+        # A commit-only screen still pays for competing leases and the
+        # checkpoint guard. Raiju reconciles OCI and reserves actual work.
+        part_bytes = _resume_charge(session, candidate, part_bytes)
 
     def fit(at):
         extra = unobserved_bytes(leases, accounted, at, candidate.id)

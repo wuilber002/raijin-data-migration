@@ -241,7 +241,7 @@ def _turn(schema, stage, modified, now, approval, sender):
 
 
 @pytest.fixture
-def restart_lane(listing, monkeypatch):
+def restart_lane(listing, monkeypatch, request):
     from app import express_window_reservation
 
     db, source, _, _ = listing
@@ -273,7 +273,7 @@ def restart_lane(listing, monkeypatch):
     db.add(protected)
     db.flush()
     db.add(main.ObjectRecord(source_id=source.id, wave_id=protected.id, object_key='archive/pending',
-        storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=10**12,
+        storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=getattr(request, 'param', 10**12),
         restore_requested_at=at-timedelta(days=3)+timedelta(hours=6)))
     db.add_all(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
         aggregate_mbps=900, active_workers=2) for age in (0,20,40))
@@ -312,9 +312,16 @@ def _process_turn(target, *args):
         child.close()
 
 
-def test_restart_raiju_with_pressure_then_resume_once(listing, restart_lane, monkeypatch):
+@pytest.mark.parametrize('restart_lane,pressure,recovery', [
+    (10**12, 10, 900),
+    (10**10, 1, 6),
+], indirect=['restart_lane'], ids=['full-window', 'tail-only'])
+def test_restart_raiju_with_pressure_then_resume_once(
+        listing, restart_lane, monkeypatch, pressure, recovery):
     db = listing[0]
     schema, modified, now, approval = restart_lane
+    protected_bytes = db.scalar(select(main.ObjectRecord.size_bytes).where(
+        main.ObjectRecord.object_key == 'archive/pending'))
     monkeypatch.setattr(main, 'utcnow', lambda: now)
     monkeypatch.setattr(rm, 'now', lambda: now)
 
@@ -329,7 +336,7 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, restart_lane, mon
                             ('wrong-scope', ([], 0, 0)),
                             ('pressure', ([], 0, 0)),
                             ('resume', ([5], 0, 1)), ('idle', ([], 0, 0))]:
-        for rate in ([900]*4 if stage == 'resume' else [10] if stage == 'pressure' else [900]):
+        for rate in ([recovery]*4 if stage == 'resume' else [pressure] if stage == 'pressure' else [900]):
             # PG capture triggers use clock_timestamp(). Keep the synthetic
             # clock within the 15s lag guard even on a fast test host.
             now += timedelta(seconds=1)
@@ -338,9 +345,14 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, restart_lane, mon
             settle(db.bind, max_turns=200)
         with db.bind.connect() as connection:
             point = rm.read_snapshot(connection, restore_slack.SCOPE, 0)['payload']
-            assert point['pending_restore_bytes'] == 10**12
+            assert point['pending_restore_bytes'] == protected_bytes
             assert point['reason'] == ('AT_RISK' if stage == 'pressure' else 'OBSERVED'), (stage, point)
             assert point['healthy_samples'] == (0 if stage == 'pressure' else 2)
+            if stage == 'resume' and recovery == 6:
+                from app.express_window_reservation import DISPATCH_CHECKPOINT_GUARD_SECONDS as guard
+                until = restore_slack.timestamp(point['valid_until'])
+                assert not restore_slack.checkpoint_fits(point, PART_BYTES, now, until, guard)
+                assert restore_slack.checkpoint_fits(point, 1, now, until, guard)
         # Carry the original approval across worker restarts; never recalculate
         # it from whatever the new worker happens to see.
         active_scope = None if stage == 'rollback' else approval

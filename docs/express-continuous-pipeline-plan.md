@@ -29,7 +29,8 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 - EXPRESS-02A: screen the first full part of an explicitly approved
   STANDARD upload instead of requiring space for the entire object.
-  Use the stored size on resume. Never infer receipts from progress.
+  Use the stored size on resume unless the complete local receipt
+  prefix supports a short tail or commit. Never infer receipts from progress.
   A positive screen does not grant I/O: the worker must still reserve
   each exact batch under the lane lock and recheck before issuance.
 - Tested with SQLite and isolated PostgreSQL: two equal-size files
@@ -1110,6 +1111,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   regression also covered replacement by the real consolidator, 40
   bounded checks without an additional statement, four concurrent
   starts, checkpoint resumption and a simulated worker crash. The pilot stays off.
+- [x] EXPRESS-02A.3d.20 (isolated) — screen the last part or commit of
+  an approved STANDARD upload against the remaining window. With only
+  one byte outstanding and seven seconds of slack, the old screen held
+  the file. SQLite and PostgreSQL now require matching local progress,
+  consecutive part numbers, exact sizes, ETags and SHA-256 receipt shape.
+  A commit still needs more than five seconds and a separate reservation.
+  A missing full part cannot use that commit window. A PostgreSQL restart
+  rehearsal with 10 GB of protected restores and a 6 Mbps recovery sample
+  preserved four 16 MiB parts, sent just the last byte and committed once
+  against simulated providers. No change to OCI verification, pilot
+  authorization or the full-file observation gate.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
