@@ -132,6 +132,55 @@ def snapshot(db, source=1):
         return rm.read_snapshot(connection, "source", source)
 
 
+def test_projection_health_checks_all_guards_in_one_read(engine):
+    rm.start_bootstrap(engine)
+    settle(engine)
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        tenant = current['tenant_id']
+        statements = []
+        def capture(_conn, _cursor, sql, *_args):
+            statements.append(sql)
+        event.listen(connection, 'before_cursor_execute', capture)
+        assert rm.projection_health(connection, current, None)['availability'] == 'AVAILABLE'
+        assert len(statements) == 1
+        connection.execute(rm.facts.checkpoint.delete().where(rm.facts.checkpoint.c.tenant_id == tenant))
+        connection.execute(rm.membership.checkpoint.update().where(
+            rm.membership.checkpoint.c.tenant_id == tenant).values(ready=False))
+        connection.execute(rm.transfer_evidence.bootstrap.delete())
+        statements.clear()
+        health = rm.projection_health(connection, current, rm.now() - timedelta(seconds=20))
+        assert len(statements) == 1
+        assert health['availability'] == 'STALE'
+        assert health['reason_codes'] == ['CHANGE_LAG', 'FACTS_UPGRADE_PENDING',
+                                          'MEMBERSHIP_UPGRADE_PENDING', 'TRANSFER_HISTORY_UPGRADE_PENDING']
+        with rm.generation_context.candidate():
+            assert rm.projection_health(connection, current, None)['reason_codes'] == [
+                'FACTS_UPGRADE_PENDING', 'MEMBERSHIP_UPGRADE_PENDING']
+        statements.clear()
+        incomplete = rm.projection_health(connection, dict(current, baseline_complete=False), None)
+        assert incomplete['availability'] == 'PREPARING' and not statements
+
+
+def test_projection_health_needs_both_history_owners_after_cutover(engine):
+    rm.start_bootstrap(engine)
+    settle(engine)
+    with engine.begin() as connection:
+        current = dict(rm.state(connection), capture_tenant_id='original')
+        table = rm.transfer_evidence.bootstrap
+        def pending():
+            return 'TRANSFER_HISTORY_UPGRADE_PENDING' in rm.projection_health(
+                connection, current, None)['reason_codes']
+        connection.execute(table.insert().values(capture_tenant_id='original',
+            input_tenant_id='original', cursor_source_id=0, done=True))
+        assert pending()
+        connection.execute(table.insert().values(capture_tenant_id='original',
+            input_tenant_id=current['tenant_id'], cursor_source_id=0, done=True))
+        assert not pending()
+        connection.execute(table.update().where(table.c.input_tenant_id == 'original').values(done=False))
+        assert pending()
+
+
 def test_producer_can_defer_only_return_diagnostics_after_publication(engine):
     rm.start_bootstrap(engine)
     settle(engine)

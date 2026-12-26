@@ -155,10 +155,14 @@ def advance_due(connection, tenant, at, limit):
     return rows
 
 
-def oldest_due(connection, tenant, at):
-    return timestamp(connection.execute(select(positions.c.retry_at).where(
+def oldest_due_query(tenant, at):
+    return (select(positions.c.retry_at).where(
         positions.c.tenant_id == tenant, positions.c.eligible.is_(False), positions.c.retry_at <= at)
-        .order_by(positions.c.retry_at, positions.c.entity_id).limit(1)).scalar_one_or_none())
+        .order_by(positions.c.retry_at, positions.c.entity_id).limit(1))
+
+
+def oldest_due(connection, tenant, at):
+    return timestamp(connection.scalar(oldest_due_query(tenant, at)))
 
 
 def candidate_statement(tenant, wave_id):

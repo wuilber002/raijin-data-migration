@@ -2817,21 +2817,28 @@ def projection_health(connection, current, oldest):
     health = _health(current, oldest)
     if not current["baseline_complete"]:
         return health
-    due = facts.oldest_due(connection, current["tenant_id"], now())
+    # One consistent statement for the sparse clocks and bootstrap guards.
+    # Keep the indexed LIMIT 1 / EXISTS probes independent of inventory size.
+    tenant, at = current['tenant_id'], now()
+    due, queue_due, facts_ready, membership_ready, history_ready = connection.execute(select(
+        facts.oldest_due_query(tenant, at).scalar_subquery(),
+        queue_index.oldest_due_query(tenant, at).scalar_subquery(),
+        facts.ready_expression(tenant), membership.ready_expression(tenant),
+        transfer_evidence.ready_expression(current))).one()
+    due, queue_due = facts.timestamp(due), facts.timestamp(queue_due)
     if due and _age(due) > 15:
         health["availability"] = "STALE"
         health["reason_codes"].append("TIMING_LAG")
-    queue_due = queue_index.oldest_due(connection, current["tenant_id"], now())
     if queue_due and _age(queue_due) > 15:
         health["availability"] = "STALE"
         health["reason_codes"].append("QUEUE_ELIGIBILITY_LAG")
-    if not facts.ready(connection, current["tenant_id"]):
+    if not facts_ready:
         health["availability"] = "STALE"
         health["reason_codes"].append("FACTS_UPGRADE_PENDING")
-    if not membership.ready(connection, current["tenant_id"]):
+    if not membership_ready:
         health["availability"] = "STALE"
         health["reason_codes"].append("MEMBERSHIP_UPGRADE_PENDING")
-    if not transfer_evidence.ready(connection, current):
+    if not history_ready:
         health['availability'] = 'STALE'
         health['reason_codes'].append('TRANSFER_HISTORY_UPGRADE_PENDING')
     return health

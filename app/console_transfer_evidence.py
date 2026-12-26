@@ -5,7 +5,7 @@ The admitted active consolidator folds maxima and removes receipts atomically
 with their inbox ack. Retained history is input evidence, not rebuildable cache.
 """
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData, String, Table, delete, select, update
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData, String, Table, delete, select, true, update
 
 from app import console_generation_context as context
 from app.console_read_facts import timestamp
@@ -89,16 +89,20 @@ def prepare(connection, current):
         models._upsert(connection, bootstrap, rows, ('capture_tenant_id', 'input_tenant_id'), ('cursor_source_id', 'done'))
 
 
-def ready(connection, current):
+def ready_expression(current):
     if context.slot() != 1:
-        return True  # A private generation must not fold shared evidence.
+        return true()  # A private generation must not fold shared evidence.
     from app import console_capture_namespace as capture
     canonical = current.get('capture_tenant_id') or current['tenant_id']
+    complete = true()
     for owner in capture.input_tenants(current):
-        if connection.scalar(select(bootstrap.c.done).where(bootstrap.c.capture_tenant_id == canonical,
-                bootstrap.c.input_tenant_id == owner)) is not True:
-            return False
-    return True
+        complete = complete & select(bootstrap.c.done).where(bootstrap.c.capture_tenant_id == canonical,
+            bootstrap.c.input_tenant_id == owner, bootstrap.c.done.is_(True)).exists()
+    return complete
+
+
+def ready(connection, current):
+    return context.slot() != 1 or connection.scalar(select(ready_expression(current)))
 
 
 def _maxima(connection, values):

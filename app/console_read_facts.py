@@ -283,10 +283,14 @@ def latest_timed_id(connection, tenant, kind, scope, identity, field, *, since=N
     return connection.execute(query.order_by(column.desc(), facts.c.entity_id.desc()).limit(1)).scalar_one_or_none()
 
 
-def oldest_due(connection, tenant, at):
-    return timestamp(connection.execute(select(facts.c.expires_at).where(facts.c.tenant_id == tenant,
+def oldest_due_query(tenant, at):
+    return (select(facts.c.expires_at).where(facts.c.tenant_id == tenant,
         facts.c.expiry_accounted.is_(False), facts.c.expires_at <= at)
-        .order_by(facts.c.expires_at).limit(1)).scalar_one_or_none())
+        .order_by(facts.c.expires_at).limit(1))
+
+
+def oldest_due(connection, tenant, at):
+    return timestamp(connection.scalar(oldest_due_query(tenant, at)))
 
 
 def prepare(connection, tenant, *, fresh=False):
@@ -363,11 +367,13 @@ def replay(connection, tenant, limit):
     return max(1, len(page))
 
 
+def ready_expression(tenant):
+    enrolled = select(checkpoint.c.entity_type).where(checkpoint.c.tenant_id == tenant)
+    return enrolled.exists() & ~enrolled.where(checkpoint.c.done.is_(False)).exists()
+
+
 def ready(connection, tenant):
-    if connection.execute(select(checkpoint.c.entity_type).where(checkpoint.c.tenant_id == tenant).limit(1)).first() is None:
-        return False
-    return connection.execute(select(checkpoint.c.entity_type).where(checkpoint.c.tenant_id == tenant,
-        checkpoint.c.done.is_(False)).limit(1)).first() is None
+    return connection.scalar(select(ready_expression(tenant)))
 
 
 def expire_due(connection, tenant, at, limit):
