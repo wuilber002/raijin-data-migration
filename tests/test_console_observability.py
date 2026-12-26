@@ -242,6 +242,9 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
         transaction.rollback()
     assert initial['pending_restore_bytes'] == 100
     assert facts.timestamp(initial['windows'][0]['expires_at']) == at+timedelta(hours=62)
+    from app.aws_restore_semantics import s3_restore_expiry
+    estimate = s3_restore_expiry(at-timedelta(hours=10)+timedelta(hours=48), 3)
+    assert facts.timestamp(initial['windows'][0]['estimated_pending_expiry_at']) == estimate
     with factory.begin() as session:
         session.get(main.ObjectRecord, identity).restore_requested_at = None
     missing = budget()
@@ -272,6 +275,7 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
     assert final['pending_restore_bytes'] == 0
     assert len(final['windows']) == 1 and final['windows'][0]['remaining_bytes'] == 100
     assert facts.timestamp(final['windows'][0]['expires_at']) == at+timedelta(hours=70)
+    assert 'estimated_pending_expiry_at' not in final['windows'][0]
 
 
 def test_full_dto_matches_legacy_failures_activity_forecast_and_deadlines(fixture, monkeypatch):

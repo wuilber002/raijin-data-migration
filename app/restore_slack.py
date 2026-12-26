@@ -9,6 +9,7 @@ from math import ceil, isfinite
 from sqlalchemy import JSON, cast, func, or_, select
 from sqlalchemy.exc import DBAPIError
 
+from app.aws_restore_semantics import s3_restore_expiry
 from app.console_read_facts import timestamp
 from app.express_sample_contract import (
     TTL, SAMPLES, MAX_SAMPLE_GAP, CRITICAL_WAVE_LIMIT, RATE_SAFETY_FACTOR, critical_wave_breakdown,
@@ -119,7 +120,7 @@ def occupancy(view, forecast):
     return busy, None
 
 
-def pending_windows(view, now):
+def pending_windows(view, now, *, estimates=None):
     """Bound work by state/class aggregates, with indexed probes per wave.
 
     A request timestamp plus retention is a conservative lower bound, not
@@ -190,18 +191,24 @@ def pending_windows(view, now):
         f.entity_type == 'restore_risk_objects', f.wave_id == wave.id,
         f.state.in_(PENDING), possibly_timed).correlate(wave).exists()
     windows = []
-    for identity, days, start, duplicate in view.connection.execute(
-            select(wave.id, wave.restore_days, first, overlap).where(wave.id.in_(volumes))):
+    for identity, days, start, duplicate, lead, tier_name in view.connection.execute(
+            select(wave.id, wave.restore_days, first, overlap, wave.predicted_restore_first_seconds,
+                   wave.restore_tier).where(wave.id.in_(volumes))):
         if duplicate:
             issues.add('OVERLAPPING_EXPIRY')
         elif not start:
             issues.add('MISSING_REQUEST_TIME')
         elif timestamp(start) > now:
             issues.add('FUTURE_REQUEST_TIME')
-        elif days is None or days <= 0:
+        elif days is None or not 1 <= days <= 30:
             issues.add('INVALID_RETENTION')
         else:
-            windows.append((timestamp(start) + timedelta(days=days), volumes[identity], identity))
+            guard = timestamp(start) + timedelta(days=days)
+            windows.append((guard, volumes[identity], identity))
+            if estimates is not None:
+                lead = max(0, lead or main.restore_forecast_seconds(tier_name)[0])
+                expected = s3_restore_expiry(timestamp(start) + timedelta(seconds=lead), days)
+                estimates[guard] = min(estimates.get(guard, expected), expected)
     if not issues and len(windows) != len(volumes):
         issues.add('MISSING_WAVE')
     return windows, min(issues, default=None)
@@ -552,7 +559,8 @@ def prepare(view, forecast, now, generation):
     from app.main import RuntimeSettings
     samples = recent_samples(view.connection)
     busy, occupancy_reason = occupancy(view, forecast)
-    pending, uncertainty = pending_windows(view, timestamp(now))
+    estimates = {}
+    pending, uncertainty = pending_windows(view, timestamp(now), estimates=estimates)
     if not uncertainty and interrupted_restore_uncertain(view.connection.execute(interrupted_submissions(view))):
         uncertainty = 'INTERRUPTED_SUBMISSION'
     limit = view.session.get(RuntimeSettings, 1).max_throughput_mbps
@@ -571,6 +579,10 @@ def prepare(view, forecast, now, generation):
             result['pending_uncertainty'] = uncertainty
     if result['reason'] == 'OCCUPANCY_UNCERTAIN':
         result['occupancy_uncertainty'] = occupancy_reason
+    # Informational only. Never use a predicted day to loosen a capacity veto.
+    for window in result['windows']:
+        if window['expires_at'] in estimates:
+            window['estimated_pending_expiry_at'] = estimates[window['expires_at']]
     if (breakdown := attribute_critical_window(result, forecast, pending)) is not None:
         result['critical_wave_breakdown'] = breakdown
     c = models.snapshots.c

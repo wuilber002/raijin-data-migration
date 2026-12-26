@@ -21,6 +21,15 @@ all requested objects are available. Intelligent-Tiering has no temporary
 copy lifetime; a missing Glacier deadline is unknown, not an estimate.
 Once all requested files have been delivered the monitor hides the clock.
 
+For Glacier Flexible Retrieval and Deep Archive, the forecast starts at
+predicted first availability, adds the requested days and advances to the
+following midnight UTC. This follows the [S3 restore rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/archived-objects.html).
+It never rounds a confirmed HeadObject timestamp or writes an estimate to
+an object. The scheduling guard still reserves one hour before the
+unrounded deadline. Express keeps its earlier request-based guard; its
+diagnostic `estimated_pending_expiry_at` is separate from the capacity
+window and disappears when observed expirations replace pending demand.
+
 ## Renovação dos seis painéis globais
 
 Em SHADOW, medir separadamente a espera do trabalho e a idade do conteúdo.

@@ -29,6 +29,7 @@ def critical_window(budget, stamp, basis, expiry, checked_at, *, shortfall=False
     if type(rate) not in (int, float) or not isfinite(rate) or rate <= 0:
         return None
     candidates = []
+    estimates = {}
     for window in windows:
         if not isinstance(window, dict):
             return None
@@ -45,6 +46,13 @@ def critical_window(budget, stamp, basis, expiry, checked_at, *, shortfall=False
                 or type(seconds) not in (int, float) or not isfinite(seconds)):
             return None
         candidates.append((seconds, deadline, remaining, pending, cumulative))
+        if pending and window.get('estimated_pending_expiry_at'):
+            try:
+                estimate = slack.timestamp(window['estimated_pending_expiry_at'])
+                if estimate > deadline and not any((estimate.hour, estimate.minute, estimate.second, estimate.microsecond)):
+                    estimates[deadline] = estimate.isoformat()
+            except (TypeError, ValueError, OverflowError, OSError):
+                pass  # An optional estimate cannot replace or invalidate a measured deadline.
     seconds, deadline, remaining, pending, cumulative = min(candidates)
     if (seconds > 0) != shortfall or seconds != budget.get('minimum_slack_seconds'):
         return None
@@ -53,6 +61,8 @@ def critical_window(budget, stamp, basis, expiry, checked_at, *, shortfall=False
                 window_expires_at=deadline.isoformat(), slack_seconds=seconds,
                 window_bytes=remaining, window_pending_restore_bytes=pending,
                 cumulative_bytes=cumulative, conservative_mbps=rate)
+    if deadline in estimates:
+        evidence['estimated_pending_expiry_at'] = estimates[deadline]
     uncertainty = budget.get('pending_uncertainty')
     if isinstance(uncertainty, str) and uncertainty in PENDING_UNCERTAINTY_REASONS:
         evidence['pending_uncertainty'] = uncertainty

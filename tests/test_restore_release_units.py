@@ -157,6 +157,21 @@ def test_no_express_demand_preserves_ordinary_release(domain, monkeypatch):
     assert release(domain) == 2 and count(domain) == 2
 
 
+def test_preflight_does_not_assign_a_temporary_expiry_to_intelligent_tiering(domain, monkeypatch):
+    monkeypatch.setattr(m, 'global_continuous_lane_forecast',
+                        lambda *a, **kw: dict(total_remaining_bytes=0, rate_mbps=300, basis='test'))
+    with Session(domain) as session:
+        wave = session.scalar(select(m.Wave).order_by(m.Wave.id))
+        for storage, state in [('INTELLIGENT_TIERING','WAVE_ASSIGNED'),('DEEP_ARCHIVE','PRESENT_IN_DESTINATION')]:
+            session.add(m.ObjectRecord(source_id=wave.source_id, wave_id=wave.id, object_key=storage,
+                                       size_bytes=10**12, storage_class=storage, state=state))
+        session.flush()
+        for temporary_only in (True, False):
+            plan = EXPIRY_PREFLIGHT(session, wave, restore_lead_seconds=3600, temporary_only=temporary_only)
+            assert not plan['requires_temporary_restore'] and plan['safe']
+            assert plan['expiry_at'] is None and plan['guard_at'] is None
+
+
 def test_scheduler_only_budgets_temporary_copy_classes_with_pilot(domain, monkeypatch):
     from app import express_admission, express_priority
 

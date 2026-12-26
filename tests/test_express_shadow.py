@@ -472,11 +472,12 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
         budget = json.loads(conn.execute(select(table.c.payload_json).where(scoped)).scalar_one())
         first = (now + timedelta(hours=1)).isoformat()
         second = (now + timedelta(hours=2)).isoformat()
+        estimate = (now + timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
         budget.update(reason='AT_RISK', conservative_mbps=810, minimum_slack_seconds=-70, windows=[
             dict(expires_at=first, slack_seconds=-50, remaining_bytes=100,
                  pending_restore_bytes=0, cumulative_bytes=100),
             dict(expires_at=second, slack_seconds=-70, remaining_bytes=300,
-                 pending_restore_bytes=20, cumulative_bytes=400),
+                 pending_restore_bytes=20, cumulative_bytes=400, estimated_pending_expiry_at=estimate),
         ], rate_inputs=dict(lane_samples_mbps=[900, 950, 910],
                             bandwidth_cap_mbps=None, active_forecast_mbps=None),
            private_debug='not exported', critical_wave_breakdown={
@@ -487,6 +488,7 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     at_risk = shadow.sample(engine, explain=True)
     assert at_risk['state'] == 'AT_RISK'
     assert at_risk['critical_window']['window_expires_at'] == second
+    assert at_risk['critical_window']['estimated_pending_expiry_at'] == estimate
     assert at_risk['critical_window']['window_bytes'] == 300
     assert at_risk['critical_window']['cumulative_bytes'] == 400
     assert at_risk['critical_window']['window_pending_restore_bytes'] == 20

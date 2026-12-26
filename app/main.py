@@ -4716,32 +4716,40 @@ def global_restore_expiry_preflight(session: Session, wave: Wave, *,
     The legacy forecast covers the whole candidate. Express uses only
     temporary-copy classes, or the exact frozen membership at issuance.
     """
-    reference = now or utcnow()
+    from app.aws_restore_semantics import s3_restore_expiry, utc_datetime
+    from app.restore_slack import PENDING_TIMED_TIERS
+
+    reference = utc_datetime(now or utcnow())
     forecast = global_continuous_lane_forecast(session, now=reference)
     requires_temporary_restore = True
     if candidate_bytes is None:
         demand = select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
             ObjectRecord.wave_id == wave.id,
-            ObjectRecord.state.not_in([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
+            ObjectRecord.state.not_in([ObjectState.TRANSFERRED, ObjectState.VERIFIED,
+                                       ObjectState.PRESENT_IN_DESTINATION]),
         )
+        timed = ObjectRecord.storage_class.in_(PENDING_TIMED_TIERS)
         if temporary_only:
-            from app.restore_slack import PENDING_TIMED_TIERS
-            total, count = session.execute(demand.add_columns(func.count(ObjectRecord.id))
-                .where(ObjectRecord.storage_class.in_(PENDING_TIMED_TIERS))).one()
-            candidate_bytes = int(total)
-            requires_temporary_restore = count > 0
-        else:
-            candidate_bytes = int(session.scalar(demand) or 0)
+            demand = demand.where(timed)
+        total, count = session.execute(demand.add_columns(func.count().filter(timed))).one()
+        candidate_bytes = int(total)
+        requires_temporary_restore = count > 0
     candidate_seconds = candidate_bytes * 8 / max(1.0, forecast["rate_mbps"] * 1_000_000)
-    retention_seconds = max(1, int(wave.restore_days or 1)) * 24 * 3600
-    expiry_at = reference + timedelta(seconds=max(0.0, restore_lead_seconds) + retention_seconds)
+    # The first predicted availability, not submission, starts the S3 clock.
+    # Never spend the extra hours from rounding before availability is proven.
+    expiry_at = guard_at = None
+    if requires_temporary_restore:
+        expected = reference + timedelta(seconds=max(0.0, restore_lead_seconds))
+        expiry_at = s3_restore_expiry(expected, wave.restore_days)
+        guard_at = expected + timedelta(days=wave.restore_days)
     projected_complete_at = reference + timedelta(
         seconds=(int(forecast["total_remaining_bytes"]) + candidate_bytes) * 8 /
         max(1.0, forecast["rate_mbps"] * 1_000_000)
     )
     reserve_seconds = 3600
     return {
-        "safe": projected_complete_at + timedelta(seconds=reserve_seconds) < expiry_at,
+        "safe": guard_at is None or projected_complete_at + timedelta(seconds=reserve_seconds) < guard_at,
+        "guard_at": guard_at,
         "requires_temporary_restore": requires_temporary_restore,
         "basis": forecast["basis"],
         "rate_mbps": forecast["rate_mbps"],
@@ -20925,13 +20933,14 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 continue
             preflight = global_restore_expiry_preflight(
                 session, wave, restore_lead_seconds=restore_lead_seconds,
-                now=scheduler_now, temporary_only=express_priority.PILOT_ENABLED,
+                now=now or queue_now, temporary_only=express_priority.PILOT_ENABLED,
             )
             requires_temporary_restore = preflight.get("requires_temporary_restore", True)
             if not preflight["safe"] and requires_temporary_restore:
                 preflight_reason = (
-                    f"global lane ETA {preflight['projected_complete_at'].isoformat()} would reach "
-                    f"the candidate expiry {preflight['expiry_at'].isoformat()} (aggregate "
+                    f"global lane ETA {preflight['projected_complete_at'].isoformat()} plus reserve would reach "
+                    f"the safety limit {preflight.get('guard_at', preflight['expiry_at']).isoformat()}; "
+                    f"estimated S3 expiry {preflight['expiry_at'].isoformat()} (aggregate "
                     f"{preflight['rate_mbps']:.2f} Mbps; {preflight['basis']})"
                 )
                 if dynamic_reforecast_event_due(

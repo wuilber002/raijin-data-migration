@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,3 +34,15 @@ def test_restore_expiry_interprets_legacy_naive_timestamp_as_utc():
 def test_restore_expiry_rejects_zero_retention():
     with pytest.raises(ValueError, match="at least one day"):
         s3_restore_expiry(datetime.now(timezone.utc), 0)
+
+
+def test_preflight_forecasts_from_availability_in_utc_but_keeps_its_safety_reserve(monkeypatch):
+    from app import main
+    monkeypatch.setattr(main, 'global_continuous_lane_forecast',
+                        lambda *args, **kw: dict(rate_mbps=8, total_remaining_bytes=0, basis='test'))
+    now = datetime(2026, 12, 31, 20, 30, tzinfo=timezone(timedelta(hours=-3)))
+    plan = main.global_restore_expiry_preflight(None, SimpleNamespace(restore_days=1),
+        now=now, restore_lead_seconds=3600, candidate_bytes=24*3600*1_000_000)
+    assert plan['expiry_at'] == datetime(2027, 1, 3, tzinfo=timezone.utc)
+    assert plan['guard_at'] == datetime(2027, 1, 2, 0, 30, tzinfo=timezone.utc)
+    assert not plan['safe']
