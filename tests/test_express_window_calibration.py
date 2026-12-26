@@ -110,6 +110,49 @@ def test_commit_timings_stay_separate_from_batch_and_never_authorize_pilot():
     assert not result['pilot_authorized'] and result['guard_seconds'] is None
 
 
+def test_commit_phases_exclude_local_checks_and_keep_legacy_and_missing_receipts_separate():
+    base = dict(outcome='recorded', elapsed_ms=600, before_call_ms=200, provider_ms=350, express=True)
+    lost = dict(outcome='unconfirmed', elapsed_ms=2500, before_call_ms=300, express=True)
+    rows = [base, dict(base, express=False, provider_ms=10), dict(base, outcome='unconfirmed'), lost,
+            dict(outcome='recorded', elapsed_ms=5000, provider_ms=4500), dict(lost, outcome='recorded'),
+            dict(base, before_call_ms=255), dict(base, express=1), dict(base, before_call_ms=False),
+            dict(base, provider_ms=None), dict(base, before_call_ms=250.01)]
+    result = report((calibration.MEMBER, '\n'.join(
+        'RAIJU_TRANSFER_TIMING ' + json.dumps(dict(protocol=1, source_id=31, multipart_commit=row,
+            suppressed_windows=3)) for row in rows)))
+    assert result['available'] and result['invalid_lines'] == 5
+    assert result['commit_outcomes']['recorded']['samples'] == 1
+    assert result['commit_outcomes']['recorded']['provider_response_ms']['max'] == 4500
+    groups = {(r['lane'], r['outcome'], r['response_observed']):r for r in result['commit_phases']}
+    assert len(groups) == 4
+    success = groups['express', 'recorded', True]
+    assert success['samples'] == 2 and success['suppressed_windows_reported'] == 6
+    assert success['after_response_ms'] == dict(p50=0, p95=50, max=50)
+    assert success['before_call_ms']['p50'] == 200 and success['provider_response_ms']['max'] == 350
+    assert groups['ordinary', 'recorded', True]['provider_response_ms']['max'] == 10
+    assert groups['express', 'unconfirmed', True]['after_response_ms']['max'] == 50
+    failure = groups['express', 'unconfirmed', False]
+    assert failure['until_call_failed_ms']['max'] == 2200
+    assert not {'provider_response_ms', 'after_response_ms'} & failure.keys()
+    assert not result['pilot_authorized'] and result['guard_seconds'] is None
+    assert 'source_id' not in str(result)
+
+
+def test_paired_commit_must_fit_the_observer_window():
+    start, end = '2026-12-25T03:00:00Z', '2026-12-25T03:10:00Z'
+    runtime = dict(boot_id='boot', build_revision='build')
+    data = '\n'.join(
+        '2026-12-25T03:00:01Z RAIJU_TRANSFER_TIMING ' +
+        json.dumps(dict(protocol=1, multipart_commit=dict(outcome='recorded', elapsed_ms=elapsed,
+            before_call_ms=100, provider_ms=800, express=False))) for elapsed in (1000, 1000.01))
+    result = report((calibration.MEMBER, data), ('runtime.json', json.dumps(runtime)),
+        ('application-log-collection.json', json.dumps(dict(
+            **{'from':start, 'until':end}, status='SUCCEEDED', full_export=True, truncated=False))),
+        observation=dict(runtime, mode='OBSERVE_ONLY', start=start, end=end))
+    assert result['commit_samples_crossing_start'] == 1 and result['available']
+    assert result['commit_phases'][0]['samples'] == 1 and not result['commit_outcomes']
+
+
 def test_reservation_timings_group_by_grant_width_with_separate_sampling_counts():
     rows = [(4, 40, 10, 3), (4, 70, 12, 0), (1, 35, 9, 2), (1, -1, 8, 99),
             (True, 20, 5, 99), (2, 20, 5, -1)]

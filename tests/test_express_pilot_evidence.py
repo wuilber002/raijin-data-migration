@@ -210,6 +210,9 @@ def test_preparation_switch_is_distinct_from_dispatch(tmp_path, start, end, expe
     ('worker_covers_window', None),
     ('worker_capture_early', None),
     ('worker_host_mismatch', None),
+    ('express_commit', None),
+    ('ordinary_unconfirmed', None),
+    ('legacy_unconfirmed', None),
     ('missing_telemetry', 'TELEMETRY_MISSING'),
 ])
 def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, reason):
@@ -242,10 +245,19 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
             rows = [(start - timedelta(seconds=1), 400)]
             if scenario != 'outside':
                 rows.append((start + timedelta(seconds=1), 24))
-            archive.writestr('telemetry/transfer.log', '\n'.join(
+            lines = [
                 f'{at.isoformat()} RAIJU_TRANSFER_TIMING ' + json.dumps(dict(protocol=1, source_id=17,
                     multipart_reservation=dict(parts=2, admission_ms=elapsed, settlement_ms=5)))
-                for at, elapsed in rows))
+                for at, elapsed in rows]
+            if scenario in ('express_commit', 'ordinary_unconfirmed', 'legacy_unconfirmed'):
+                point = dict(outcome='unconfirmed', elapsed_ms=500)
+                if scenario != 'legacy_unconfirmed':
+                    point.update(before_call_ms=50, express=scenario == 'express_commit')
+                if scenario == 'express_commit':
+                    point.update(outcome='recorded', provider_ms=400)
+                lines.append((start + timedelta(seconds=2)).isoformat() + ' RAIJU_TRANSFER_TIMING ' +
+                             json.dumps(dict(protocol=1, source_id=17, multipart_commit=point)))
+            archive.writestr('telemetry/transfer.log', '\n'.join(lines))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
     assert process.returncode == 0, process.stderr
@@ -268,6 +280,9 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
             if scenario == 'worker_covers_window' else 'WORKER_CONTINUITY_UNCONFIRMED')
         group, = timing['reservation_groups']
         assert group['samples'] == 1 and group['admission_ms']['max'] == 24
+        gaps = report['operational_checklist'].get('multipart_baseline', [])
+        assert ('MULTIPART_COMMIT_UNCONFIRMED' in gaps) == scenario.endswith('_unconfirmed')
+        assert ('EXPRESS_COMMIT_DURING_OBSERVATION' in gaps) == (scenario == 'express_commit')
 
 
 @pytest.mark.parametrize('count,partial,valid', [(121,121,True),(121,120,False),(122,121,False)])

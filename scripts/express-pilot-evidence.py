@@ -651,6 +651,12 @@ def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidat
         timing_gaps.append('WORKER_CONTINUITY_UNCONFIRMED')
     if multipart.get('invalid_lines'):
         timing_gaps.append('MULTIPART_BASELINE_INVALID_LINES')
+    phases = multipart.get('commit_phases', ())
+    if multipart.get('commit_outcomes', {}).get('unconfirmed') or any(
+            group['outcome'] == 'unconfirmed' for group in phases):
+        timing_gaps.append('MULTIPART_COMMIT_UNCONFIRMED')
+    if any(group['lane'] == 'express' for group in phases):
+        timing_gaps.append('EXPRESS_COMMIT_DURING_OBSERVATION')
     scope_reason = (candidate_scope or {}).get('reason', 'CANDIDATE_SCOPE_NOT_PROVIDED')
     pending = dict(
         evidence_pairing=list(runtime_gaps),

@@ -904,6 +904,22 @@ truncated log export, unmatched runtime, or interval without samples is
 reported separately from lane cadence. During observe-only operation,
 ordinary multipart samples are useful as baseline; no Express reservation
 or commit evidence should be inferred from them.
+
+For instrumented multipart commits, `commit_phases` separates ordinary
+and Express copies, recorded and unconfirmed receipts, and whether the
+SDK returned successfully. Times are in milliseconds. `before_call_ms`
+includes final admission and local checks; `provider_response_ms` measures
+the SDK call, not service-side processing. `after_response_ms` ends at
+local receipt confirmation or failure. When the call raises, the report
+shows `until_call_failed_ms` instead: the remote outcome is unknown.
+A veto before the call emits no commit sample. Legacy `commit_outcomes`
+cannot identify the lane and may include local checks in the call time.
+Paired reviews exclude samples whose elapsed time reaches before the
+observer start using the log timestamp as an approximate end, not a
+provider clock. Review `MULTIPART_COMMIT_UNCONFIRMED` and
+`EXPRESS_COMMIT_DURING_OBSERVATION` before interpreting a baseline.
+These samples do not establish delivery or authorize retries.
+
 The same report shows `shared_slot_admissions` for instrumented dispatcher
 windows contained in the observation. A start is counted only after the
 owner submits a copy in a surplus slot after offering capacity to the guest.

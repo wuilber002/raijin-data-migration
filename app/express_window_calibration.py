@@ -63,6 +63,25 @@ def distribution(values):
             'p95': values[ceil(.95 * len(values)) - 1], 'max': values[-1]}
 
 
+def commit_phases(groups):
+    """Keep unlike paths and missing SDK responses out of each other's percentiles."""
+    result = []
+    for (lane, outcome, responded), rows in sorted(groups.items()):
+        summary = dict(lane=lane, outcome=outcome, response_observed=responded,
+                       samples=len(rows), suppressed_windows_reported=sum(row[3] for row in rows),
+                       elapsed_ms=distribution([row[0] for row in rows]),
+                       before_call_ms=distribution([row[1] for row in rows]))
+        if responded:
+            summary['provider_response_ms'] = distribution([row[2] for row in rows])
+            summary['after_response_ms'] = distribution([
+                max(0, round(total - before - provider, 2)) for total, before, provider, _ in rows])
+        else:
+            summary['until_call_failed_ms'] = distribution([
+                round(total - before, 2) for total, before, _, _ in rows])
+        result.append(summary)
+    return result
+
+
 def mirror_key(prefix, payload):
     try:
         stamp = timestamp(prefix.split(None, 1)[0].decode('ascii'))
@@ -82,6 +101,8 @@ def summarize(archive, *, observation=None):
     incomplete = []
     commits = defaultdict(list)
     provider_commits = defaultdict(list)
+    phased_commits = defaultdict(list)
+    crossing_commits = 0
     reservations = defaultdict(list)
     reservation_suppressed = 0
     captured = skipped = suppressed = 0
@@ -151,13 +172,31 @@ def summarize(archive, *, observation=None):
                 if isinstance(row, dict) and 'multipart_commit' in row:
                     point = row['multipart_commit']
                     outcome, elapsed = point['outcome'], point['elapsed_ms']
-                    if (row.get('protocol') != 1 or outcome not in ('recorded', 'unconfirmed')
-                            or not valid_number(elapsed, 0, 86_400_000)):
+                    omitted = row.get('suppressed_windows', 0)
+                    if (type(row.get('protocol')) is not int or row['protocol'] != 1
+                            or outcome not in ('recorded', 'unconfirmed')
+                            or not valid_number(elapsed, 0, 86_400_000)
+                            or type(omitted) is not int or not 0 <= omitted <= 2**31):
                         raise ValueError('Invalid commit sample')
+                    provider = point.get('provider_ms')
+                    if 'provider_ms' in point and not valid_number(provider, 0, elapsed):
+                        raise ValueError('Invalid provider span')
+                    phased = 'express' in point or 'before_call_ms' in point
+                    if phased:
+                        before = point.get('before_call_ms')
+                        if (type(point.get('express')) is not bool or not valid_number(before, 0, elapsed)
+                                or (provider is None and outcome == 'recorded')
+                                or (provider is not None and round(provider + before - elapsed, 2) > .01)):
+                            raise ValueError('Invalid commit boundaries')
+                    if interval and (stamp - interval[0]).total_seconds() * 1000 < elapsed:
+                        crossing_commits += 1
+                        continue
+                    if phased:
+                        lane = 'express' if point['express'] else 'ordinary'
+                        phased_commits[lane, outcome, provider is not None].append(
+                            (elapsed, before, provider, omitted))
+                        continue
                     if 'provider_ms' in point:
-                        provider = point['provider_ms']
-                        if not valid_number(provider, 0, elapsed):
-                            raise ValueError('Invalid provider span')
                         provider_commits[outcome].append((provider, round(elapsed - provider, 2)))
                     commits[outcome].append(elapsed)
                     continue
@@ -192,7 +231,7 @@ def summarize(archive, *, observation=None):
             band = (size - 1).bit_length()
             groups[parts, band].append((duration, checkpoint, split))
     return {
-        'available': bool(captured or incomplete or commits or reservations),
+        'available': bool(captured or incomplete or commits or phased_commits or reservations),
         'successful_samples': captured, 'invalid_lines': skipped,
         'mirrored_journal_lines_skipped': mirrored,
         'shared_slot_admissions': {'sampled_windows': shared_windows, 'starts': shared_starts}
@@ -205,6 +244,9 @@ def summarize(archive, *, observation=None):
             for parts, values in sorted(reservations.items())
         ],
         'reservation_suppressed_windows_reported': reservation_suppressed,
+        'commit_phases': commit_phases(phased_commits),
+        'commit_samples_crossing_start': crossing_commits,
+        # Legacy provider_ms may include the local Express veto check.
         'commit_outcomes': {name: {'samples': len(values), 'elapsed_ms': distribution(values),
                             **({'provider_response_samples': len(provider_commits[name]),
                                 'provider_response_ms': distribution([p[0] for p in provider_commits[name]]),
