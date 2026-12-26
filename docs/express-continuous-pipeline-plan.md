@@ -10,6 +10,24 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Multipart commit timing boundaries
+
+- 734c5dc6: the worker separates local checks, SDK time and receipt
+  persistence. A veto without a commit attempt emits no sample.
+- 8e936a49: offline review isolates legacy observations, excludes commits
+  crossing the start of the paired interval and flags unconfirmed outcomes
+  and Express attempts during baseline observation.
+- Local checks: 71 parallel-worker and timing tests across SQLite and
+  PostgreSQL; 184 calibration, telemetry and evidence checks including
+  the additional sampling tests. The suites overlap. The synthetic
+  SQLite veto rerun passed all seven cases. Two independent-process
+  PostgreSQL cases passed with injected providers: lost commit response
+  followed by assisted recovery, and urgent restore before commit followed
+  by a commit-only restart without another part upload.
+- EXPRESS-02A.4b still needs controlled evidence under load. No change
+  to the guard or pilot. UI-ASYNC acceptance, the exact prefix and first
+  STANDARD object, capacity evidence and operator approval remain required.
+
 ### 2026-12-26 — Observation across grant changes
 
 - bd7f5408: a drained lane with a valid dispatch grant still refused
@@ -1470,6 +1488,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   assistida. O relatório separa observações com resposta de timeouts sem
   resposta e não atribui a estes uma duração no provedor. A coleta real
   sob carga continua pendente.
+- [x] EXPRESS-02A.4b.2 (isolated) — separate final admission, SDK call
+  and receipt timing. Keep ordinary and Express samples distinct and
+  flag ambiguous commits in the observer checklist. A synthetic 2 s
+  guard followed by a 3 s SDK call previously attributed 5 s to the
+  SDK. The worker now reports 2 s and 3 s separately and preserves the
+  unconfirmed result if staging fails after the SDK returns. No changes
+  to admission, retry, provider calls, or production authorization.
 - Evidência operacional complementar: bundle
   `raijin-diagnostic-20261224T210030Z-0ef815a5ce9e.zip`, revisão
   `72cdb3f6`, sem pareamento com uma janela de observador. O leitor
