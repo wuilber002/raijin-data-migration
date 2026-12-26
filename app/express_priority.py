@@ -189,11 +189,23 @@ def scoped_multipart(queue):
         obj.size_bytes == queue.size_bytes, _multipart_ready(obj)).exists()
 
 
+def active_owner(source, project):
+    """SQL gate for new Express work, never for refunding existing leases."""
+    return (source.archived_at.is_(None) & (source.status != 'PAUSED')
+            & project.archived_at.is_(None) & (project.status != 'PAUSED'))
+
+
 def _approved_waves(approved):
     from app.incremental_pipeline import batch_runs
+    from app.main import Source, MigrationProject
+    source = Source.__table__.alias('express_source')
+    project = MigrationProject.__table__.alias('express_project')
     return select(policies.c.wave_id).join(
         batch_runs, policies.c.pipeline_run_id == batch_runs.c.run_id
-    ).where(policies.c.priority == 0, policies.c.source_id == approved.source_id,
+    ).join(source, source.c.id == policies.c.source_id).join(
+        project, project.c.id == source.c.migration_project_id
+    ).where(active_owner(source.c, project.c), project.c.id == approved.project_id,
+            policies.c.priority == 0, policies.c.source_id == approved.source_id,
             batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
 
 
@@ -404,8 +416,8 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                w.source_id == s.id, w.pipeline_run_id == a.pipeline_run_id,
                w.creation_configuration_id == a.configuration_id,
                w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')),
-               s.archived_at.is_(None), s.continuous_transfer_drain_requested.is_(False),
-               p.status != 'PAUSED', p.continuous_transfer_drain_requested.is_(False),
+               active_owner(s, p), s.continuous_transfer_drain_requested.is_(False),
+               p.continuous_transfer_drain_requested.is_(False),
                p.id == q.project_id, main.source_region_aligned_condition(),
                q.state.in_(('READY', 'RETRY_WAIT', 'MULTIPART_RESUME')),
                q.restore_expires_at.is_(None), q.available_at <= now,

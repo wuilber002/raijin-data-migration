@@ -345,7 +345,51 @@ def test_pending_standard_task_does_not_bypass_rollback(scheduled_batch, prepare
     assert not db.scalar(select(main.TransferQueueItem.id))
 
 
-@pytest.mark.parametrize('boundary', ['before-work', 'after-page', 'before-enqueue'])
+@pytest.mark.parametrize('hold', ['paused_source', 'archived_project', 'paused_project'])
+def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, hold):
+    from app import restore_submission
+    db, settings, task = scheduled_batch
+    source = db.get(main.Source, prepared.source_id)
+    owner = source if hold == 'paused_source' else source.migration_project
+    field, value = ('archived_at', main.utcnow()) if hold == 'archived_project' else ('status', 'PAUSED')
+    previous = getattr(owner, field)
+
+    def set_hold(active):
+        setattr(owner, field, value if active else previous)
+        db.commit()
+
+    def claim():
+        return real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+
+    run = db.scalars(select(main.DynamicPipelineRun)).one()
+    set_hold(True)
+    assert not main.wave_configurations.admit_run(db, run)
+    assert claim() is None
+    set_hold(False)
+    assert main.wave_configurations.admit_run(db, run)
+    assert claim() == task
+    set_hold(True)
+    with pytest.raises(restore_submission.SubmissionHeld) as held:
+        restore_submission.submit(db, task, settings, real_worker)
+    restore_submission.release_submission_held(db, task, real_worker, held.value)
+    db.expire_all()
+    assert task.state == 'READY' and not task.attempts and not task.worker_id and not task.failure_count
+    assert not db.scalar(select(main.TransferQueueItem.id))
+    task.available_at = main.utcnow()
+    set_hold(False)
+    assert claim() == task
+    restore_submission.submit(db, task, settings, real_worker)
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    assert item.state == 'READY' and not db.scalar(select(main.RestoreAttempt.id))
+    dispatchable = select(main.TransferQueueItem.id).where(priority.dispatchable(main.TransferQueueItem))
+    assert db.scalar(dispatchable) == item.id
+    set_hold(True)
+    assert db.scalar(dispatchable) is None
+    set_hold(False)
+    assert db.scalar(dispatchable) == item.id
+
+
+@pytest.mark.parametrize('boundary', ['before-work', 'after-page', 'before-enqueue', 'pause-before-enqueue'])
 def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatch, boundary):
     from dataclasses import replace
     from app import restore_submission, restore_submission_state as store
@@ -356,18 +400,26 @@ def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatc
     def save_page(session, owner, context, progress, worker):
         save(session, owner, context, progress, worker)
         if ((boundary == 'after-page' and progress['phase'] == 'PREPARE')
-                or (boundary == 'before-enqueue' and progress['phase'] == 'DIRECT')) and progress['cursor']:
+                or (boundary.endswith('before-enqueue') and progress['phase'] == 'DIRECT')) and progress['cursor']:
             saved.append(db.scalar(select(store.preparations.c.progress_json)))
+            if boundary == 'pause-before-enqueue':
+                from sqlalchemy import update
+                with db.bind.begin() as other:
+                    other.execute(update(main.Source).where(main.Source.id == prepared.source_id).values(status='PAUSED'))
+                return
             monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
             monkeypatch.setattr(priority, 'APPROVED_BATCH', None)
     monkeypatch.setattr(restore_submission, '_save', save_page)
     if boundary == 'before-work':
         monkeypatch.setattr(priority, 'APPROVED_BATCH', replace(prepared, expected_fingerprint='0'*64))
+    original_status = db.get(main.Source, prepared.source_id).status
     with pytest.raises(restore_submission.SubmissionHeld) as held:
         restore_submission.submit(db, task, settings, real_worker)
     restore_submission.release_submission_held(db, task, real_worker, held.value)
     db.expire_all()
     assert task.state == 'READY' and not task.attempts and not task.worker_id and not task.failure_count
+    if boundary == 'pause-before-enqueue':
+        db.get(main.Source, prepared.source_id).status = original_status
     if boundary == 'before-work':
         assert not db.scalar(select(store.preparations.c.task_id))
     else:

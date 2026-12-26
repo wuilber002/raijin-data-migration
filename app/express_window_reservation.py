@@ -574,9 +574,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                         ~select(commit_intent.c.token).where(commit_intent.c.token == grant.token).exists())
                 fence = reserved.exists()
             row = session.execute(select(
-                q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
-                settings.continuous_transfer_drain_requested,
-                s.continuous_transfer_drain_requested, p.continuous_transfer_drain_requested,
+                q.lease_expires_at, w.status, priority.active_owner(s, p).label('active_owner'),
+                (settings.continuous_transfer_drain_requested | s.continuous_transfer_drain_requested
+                 | p.continuous_transfer_drain_requested).label('draining'),
                 Bundle('identity', *(getattr(obj, name) for name in (*object_fields, 'is_current_revision',
                     'storage_class', 'archive_status', 'restore_requested_at', 'restore_expires_at',
                     'multipart_upload_id', 'multipart_upload_marker', 'multipart_part_size'))),
@@ -584,7 +584,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 policy.priority, main.source_region_aligned_condition().label('route_ready'),
                 settings.max_throughput_mbps,
                 select(auth.context_key).where(
-                    auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists(),
+                    auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists().label('auth_blocked'),
                 settings.continuous_transfer_min_buffer_seconds,
                 priority.publication_query(*admitted_publication).exists().label('budget_current'),
                 Bundle('scope_item', q.wave_id, q.project_id, q.source_id),
@@ -626,24 +626,24 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 extra = competing_bytes(session, admitted_batches, clock())
         # A shortened lease invalidates the original time budget. A renewal
         # never extends the issue cutoff already armed for this batch.
-        if (not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock()
-                or (admitted_lease_until and restore_slack.timestamp(row[0]) < admitted_lease_until)):
+        if (not row or row.lease_expires_at is None or restore_slack.timestamp(row.lease_expires_at) <= clock()
+                or (admitted_lease_until and restore_slack.timestamp(row.lease_expires_at) < admitted_lease_until)):
             return 'LEASE_LOST'
-        if row[1] not in ('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING') or row[2] or row[3] or row[4] == 'PAUSED':
+        if row.status not in ('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING') or not row.active_owner:
             return 'DISPATCH_PAUSED'
-        if any(row[5:8]):
+        if row.draining:
             return 'DRAINING'
-        current, source, current_priority, aligned, limit, auth_blocked = row[8:14]
-        if (current_priority != 0 or pinned_object != object_identity(current)
-                or pinned_route != route_identity(source) or not current.is_current_revision
+        current = row.identity
+        if (row.priority != 0 or pinned_object != object_identity(current)
+                or pinned_route != route_identity(row.route) or not current.is_current_revision
                 or current.storage_class != 'STANDARD' or current.archive_status
                 or current.restore_requested_at is not None or current.restore_expires_at is not None):
             return 'SCOPE_CHANGED'
-        if not aligned or admitted_auth_key is None or auth_blocked:
+        if not row.route_ready or admitted_auth_key is None or row.auth_blocked:
             return 'ROUTE_UNAVAILABLE'
         if upload != (current.multipart_upload_id, current.multipart_upload_marker, current.multipart_part_size):
             return 'EXPRESS_UPLOAD_CHANGED'
-        if limit != admitted_limit:
+        if row.max_throughput_mbps != admitted_limit:
             return 'BANDWIDTH_LIMIT_CHANGED'
         if samples_changed:
             return 'NEW_INPUT'
@@ -706,7 +706,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         admitted_state = obj.state
         project = session.get(main.MigrationProject, item.project_id)
         settings = session.get(main.RuntimeSettings, 1)
-        if not settings or not project or project.archived_at or project.status == 'PAUSED':
+        if (not settings or not project or project.archived_at or project.status == 'PAUSED'
+                or source.status == 'PAUSED'):
             return hold('DISPATCH_PAUSED')
         if main.continuous_transfer_drain_requested(session, source.id):
             return hold('DRAINING')

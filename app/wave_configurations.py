@@ -128,6 +128,8 @@ def admit_run(session, run, *, allow_reference_inserts=False, preparation_job_id
     config = configuration_for_run(session, run)
     if config is not None and config.mode == m.incremental_pipeline.CHILD_MODE:
         from app import express_priority
+        if source.status == 'PAUSED' or not source.migration_project or source.migration_project.archived_at:
+            return False
         if not express_priority.PILOT_ENABLED:
             # Only the one-file reconciliation transaction may materialize.
             # Scheduler calls have no preparation ID, even on a staging build.

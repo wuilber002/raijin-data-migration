@@ -125,12 +125,17 @@ def _check(session, task, worker):
     from app import express_priority, main as m
     status = session.execute(select(m.Task.state, m.Task.worker_id, m.Wave.status,
         m.Source.archived_at, m.MigrationProject.status, m.Task.kind,
+        express_priority.active_owner(m.Source, m.MigrationProject).label('active_owner'),
         express_priority.requires_window(m.Task.wave_id).label('express')).select_from(m.Task)
         .join(m.Wave).join(m.Source).outerjoin(m.MigrationProject)
         .where(m.Task.id == task.id, m.Task.wave_id == task.wave_id)).first()
     if (not status or status[0] != 'RUNNING' or status[1] != worker.WORKER_ID
-            or status[2] in {'PAUSED', 'SUPERSEDED', 'COMPLETED', 'VERIFIED', 'RESTORE_REAPPROVAL_REQUIRED'}
-            or status[3] is not None or status[4] == 'PAUSED'):
+            or status[2] in {'PAUSED', 'SUPERSEDED', 'COMPLETED', 'VERIFIED', 'RESTORE_REAPPROVAL_REQUIRED'}):
+        raise SubmissionHeld('Restore preparation held by durable execution policy')
+    # Park a claimed Express task at its checkpoint, not RUNNING until lease expiry.
+    if status.express and status.kind == 'PREPARE_STANDARD' and not status.active_owner:
+        raise ExpressScopeHeld('PILOT_SCOPE_UNVERIFIED')
+    if status[3] is not None or status[4] == 'PAUSED':
         raise SubmissionHeld('Restore preparation held by durable execution policy')
     if worker.worker_shutdown_requested():
         raise worker.GracefulWorkerShutdown('Sei shutdown requested at restore preparation checkpoint')

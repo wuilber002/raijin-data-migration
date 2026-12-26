@@ -813,6 +813,28 @@ def test_submission_recheck_ignores_pristine_and_proven_held_tasks_but_not_possi
     assert admission.awaiting_capture(session, {}, issuing_task_id=current.id)
 
 
+@pytest.mark.parametrize('reason', ['paused_source', 'archived_project'])
+def test_inactive_express_owner_does_not_win_dispatch(session, monkeypatch, reason):
+    from app import real_worker
+    source, _, obj, item, task, settings, _ = pilot(session, monkeypatch)
+    assert priority.candidate(session, {source.id}, main.utcnow()) == item
+    owner, field, value = ((source, 'status', 'PAUSED') if reason == 'paused_source'
+                           else (source.migration_project, 'archived_at', main.utcnow()))
+    original = getattr(owner, field)
+    setattr(owner, field, value)
+    session.commit()
+    for claim in (False, True):
+        assert priority.candidate(session, {source.id}, main.utcnow(), claim=claim) is None
+    assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == []
+    session.rollback()
+    assert item.attempts == 0 and obj.transfer_progress_bytes == 1024
+    assert obj.multipart_upload_id == 'checkpoint' and not item.lease_token
+    setattr(owner, field, original)
+    session.commit()
+    assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    assert item.attempts == 1 and item.lease_token and obj.multipart_upload_id == 'checkpoint'
+
+
 def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session, monkeypatch):
     from app import express_admission
     source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
@@ -885,7 +907,7 @@ def test_idle_restore_admission_can_start_before_controller_exists(session):
     assert decision.allow and decision.reason == 'NO_EXPRESS'
 
 
-@pytest.mark.parametrize('hold', ['regional_route', 'aws_authentication',
+@pytest.mark.parametrize('hold', ['regional_route', 'aws_authentication', 'paused_source', 'archived_project',
                                  'origin_bucket', 'destination_bucket', 'destination_prefix', 'unconfirmed_create',
                                  'other_pilot_batch'])
 def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(session, monkeypatch, hold):
@@ -900,7 +922,11 @@ def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(se
         return express_admission.preflight(session, archive, 8_250_000_000_000, False)
 
     assert admit().reason == 'EXPRESS_PRESSURE'
-    if hold == 'regional_route':
+    if hold == 'paused_source':
+        source.status = 'PAUSED'
+    elif hold == 'archived_project':
+        source.migration_project.archived_at = main.utcnow()
+    elif hold == 'regional_route':
         source.aws_bucket_region = None
     elif hold == 'aws_authentication':
         from botocore.exceptions import ClientError

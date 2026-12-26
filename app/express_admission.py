@@ -164,8 +164,8 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     w, s, p = main.Wave, main.Source, main.MigrationProject
     # A hold prevents new P0 leases but never refunds an in-flight copy.
     runnable = ((w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')))
-                & s.archived_at.is_(None) & s.continuous_transfer_drain_requested.is_(False)
-                & (p.status != 'PAUSED') & p.continuous_transfer_drain_requested.is_(False))
+                & priority.active_owner(s, p) & s.continuous_transfer_drain_requested.is_(False)
+                & p.continuous_transfer_drain_requested.is_(False))
     # Resolve eligibility once per P0 wave, not once per file. The queue's
     # (wave_id, state, id) index also excludes completed historical entries.
     eligible = (select(policy.c.wave_id).select_from(policy)

@@ -404,12 +404,22 @@ still pass identity and scope checks. A cancelled or replaced claim
 cannot be requeued by the old worker. The isolation rule applies only
 to the approved first-file rehearsal, not to ordinary incremental batches.
 
+After materialization, a paused source or project, or an archived project,
+also prevents a new Express dispatch. A claimed STANDARD preparation
+that observes this hold can return to READY with `PILOT_SCOPE_UNVERIFIED`.
+Check the source, project and frozen approval before resuming. Keep the
+original task and multipart receipts. Do not manually release reservations:
+the hold is not evidence that an already issued write failed. Once eligible,
+the same item must still pass the current restore and capacity checks.
+
 Rehearse the handoff on disposable PostgreSQL with
 `python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and restart_raiju_with_pressure' -rs`.
 Require both passes. Starting with transfer disabled, each case prepares
 one file, applies a separate simulated approval and runs the scheduler.
 New Raiju processes must preserve the same item and approval through a
-stop, disabled build, mismatched approval, restore pressure and recovery.
+stop, disabled build, mismatched approval, a paused source or archived
+project, restore pressure and recovery. Require no provider calls while
+held and no retransmission of the four confirmed parts after release.
 The narrow recovery window fits the final byte but not a full part.
 Providers, clocks and rates are simulated; this is not an operational
 reversal or evidence of capacity on the host.

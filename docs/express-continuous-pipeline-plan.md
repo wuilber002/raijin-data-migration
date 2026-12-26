@@ -936,6 +936,22 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       no mesmo ciclo. Ao recuperar a folga, a fila reavalia o primeiro
       arquivo e retoma seu checkpoint anterior.
 
+- [x] EXPRESS-02.18 (isolated) — check the source and project before
+      scheduling, selecting STANDARD preparation, claiming a P0 item and
+      issuing a new multipart operation. A paused source or archived
+      project could still win the queue and defer an unrelated restore.
+      A project pause after claim could strand preparation in RUNNING.
+      Park owned preparation without spending a retry. A hold removes
+      only unclaimed demand, never a live lease or unresolved reservation.
+      SQLite and PostgreSQL tests exercise claim, checkpoint, resume and
+      admission; PostgreSQL also checks the final part and commit fences
+      with simulated providers. Both PostgreSQL restart cases in
+      test_express_raiju_restart passed: after four parts, a new process
+      with the original approval made no provider call under a source
+      pause or project archive. Removing the hold did not bypass restore
+      pressure. Only part 5 and one commit followed recovery, even when
+      just the last byte fit. No production approval or cloud operation.
+
 ### 2a. P0 — transferência multipart por janela de folga
 
 **Decisão:** para Express P0 em S3 STANDARD, admitir um lote pequeno de partes
