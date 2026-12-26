@@ -159,6 +159,12 @@ def test_later_deadline_exposes_cumulative_shortfall():
     assert [x['slack_seconds'] for x in result['windows']] == [2, -2]
     assert result['minimum_slack_seconds'] == -2
     assert result['free_mbps'] == 0 and result['reason'] == 'AT_RISK'
+    assert slack.risk_window_valid(result)
+    assert not slack.observed_window_valid(result)
+    assert not slack.risk_window_valid(dict(result, pending_uncertainty='MISSING_REQUEST_TIME'))
+    assert not slack.risk_window_valid(dict(result, windows=result['windows'][1:]))
+    assert not slack.risk_window_valid(dict(result, restored_bytes=result['restored_bytes'] + 1))
+    assert slack.simulate(result, 1, NOW) == 'AT_RISK'
 
 
 @pytest.mark.parametrize('samples, reason', [

@@ -92,15 +92,57 @@ def _pending(groups):
                 waiting_due_p95_s=waiting.get('p95_due_s'), waiting_due_max_s=waiting.get('max_due_s'))
 
 
+def _restore_evidence(report, identity, start, end):
+    """Compare sampled minima, not simulated per-file margins or expiry events."""
+    _require(report['mode'] == 'OBSERVE_ONLY' and
+             (report['build_revision'], report['boot_id']) == identity, 'different shadow reader')
+    timing = report['poll_read_timing']
+    interval = _count(timing['interval_s'])
+    polls = _count(report['polls'])
+    _require(2 <= interval <= 60 and 2 <= polls <= 720 and _count(timing['samples']) == polls)
+    first, last = stamp(report['start']), stamp(report['end'])
+    _require(start <= first < last < end and (first-start).total_seconds() <= interval
+             and (end-last).total_seconds() <= interval, 'shadow does not cover this window')
+    states = report['states']
+    _require(isinstance(states, dict) and sum(_count(count) for count in states.values()) == polls)
+    diagnostics = report['diagnostics']
+    observed = diagnostics['restore_slack']
+    measured, absent, missing, nonpositive = (_count(observed[key]) for key in (
+        'measured_polls', 'no_deadline_polls', 'unavailable_polls', 'nonpositive_polls'))
+    healthy = _count(states.get('STABLE', 0)) + _count(states.get('RECOVERING', 0))
+    risk = _count(states.get('AT_RISK', 0))
+    _require(measured + absent + missing == polls and absent <= healthy
+             and measured + absent <= healthy + risk and measured - nonpositive + absent <= healthy
+             and nonpositive <= measured)
+    value, at = observed['minimum_seconds'], observed['minimum_at']
+    if measured:
+        _require(type(value) in (int, float) and isfinite(value) and (value <= 0) == bool(nonpositive)
+                 and first <= stamp(at) <= last)
+    else:
+        _require(value is None and at is None)
+    gap = _number(diagnostics['max_poll_gap_seconds'])
+    span = (last - first).total_seconds()
+    _require(0 < gap <= span and span <= (polls-1)*gap + 1e-6, 'inconsistent poll coverage')
+    breaks = _count(diagnostics['interrupted_poll_gaps'])
+    overruns = _count(timing['overruns'])
+    _require(breaks < polls and overruns <= polls)
+    interrupted = (breaks > 0 or gap > 2*interval or abs(span - (polls-1)*interval) > 1 or overruns > 0)
+    return dict(interval_s=interval, measured_polls=measured, unavailable_polls=missing,
+                no_deadline_polls=absent, nonpositive_polls=nonpositive,
+                minimum_seconds=value, minimum_at=stamp(at).isoformat() if measured else None,
+                interrupted=interrupted)
+
+
 def scenario(reports):
-    deliveries, dispatches, backlog = reports
+    deliveries, dispatches, backlog = reports[:3]
+    _require(len(reports) in (3, 4))
     start, end = stamp(deliveries['start']), stamp(deliveries['end'])
     seconds = (end-start).total_seconds()
     _require(0 < seconds <= 3600, 'invalid window')
     revision, boot = deliveries['build_revision'], deliveries['boot_id']
     _require(re.fullmatch('[0-9a-f]{40}', revision)
              and re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot), 'missing reader identity')
-    for index, report in enumerate(reports):
+    for index, report in enumerate(reports[:3]):
         _require(report['measurement'] == TYPES[index] and report['pilot_authorized'] is False,
                  'wrong report type or authorization flag')
         _require(report['status'] in ('OBSERVED', 'EMPTY') and report['excluded'] == {},
@@ -132,9 +174,11 @@ def scenario(reports):
     summary = dict(start=start.isoformat(), end=end.isoformat(), backlog_at=captured.isoformat(), lanes=lanes,
                    backlog_offset_s=(captured-start).total_seconds(),
                    express_dispatched=bool(lanes.get('EXPRESS', {}).get('dispatches')),
-                   empty_reports=[TYPES[i] for i, r in enumerate(reports) if r['status'] == 'EMPTY'],
+                   empty_reports=[TYPES[i] for i, r in enumerate(reports[:3]) if r['status'] == 'EMPTY'],
                    waiting_without_first_dispatch=[lane for lane, row in lanes.items()
                        if row.get('waiting_files') and not row.get('first_dispatches')])
+    if len(reports) == 4:
+        summary['restore_slack'] = _restore_evidence(reports[3], (revision, boot), start, end)
     return (revision, boot), (start, end), summary
 
 
@@ -152,6 +196,7 @@ def compare(baseline, *, pressure=None, pilot=None):
     """Scenario labels are supplied by the operator, not inferred from traffic."""
     _require(pressure is not None or pilot is not None, 'supply a pilot or pressure scenario')
     windows, scenarios, changes, gaps = [], {}, {}, []
+    slack_changes = {}
     _require(baseline is not None, 'baseline: missing evidence')
     for label, reports in [('baseline', baseline), ('pilot', pilot), ('pressure', pressure)]:
         if reports is None:
@@ -160,9 +205,19 @@ def compare(baseline, *, pressure=None, pilot=None):
             identity, (start, end), summary = scenario(reports)
             if label == 'baseline':
                 reader, duration = identity, end-start
+                original = summary.get('restore_slack')
                 _require('EXPRESS' not in reports[0]['lanes'] and 'EXPRESS' not in reports[1]['lanes'],
                          'baseline includes Express work')
             else:
+                current = summary.get('restore_slack')
+                _require((current is None) == (original is None), 'supply shadow for every scenario or none')
+                if current:
+                    _require(current['interval_s'] == original['interval_s'], 'different shadow cadence')
+                    comparable = all(not r['interrupted'] and not r['unavailable_polls'] and r['measured_polls']
+                                     for r in (original, current))
+                    delta = current['minimum_seconds'] - original['minimum_seconds'] if comparable else None
+                    _require(delta is None or isfinite(delta))
+                    slack_changes[label] = delta
                 _require(identity == reader, 'different reader build or boot')
                 _require(end-start == duration and all(end <= a or start >= b for a, b in windows),
                          'overlapping or unequal windows')
@@ -172,6 +227,8 @@ def compare(baseline, *, pressure=None, pilot=None):
                 if label == 'pilot' and not summary['express_dispatched']:
                     gaps.append('pilot:NO_EXPRESS_DISPATCH')
             gaps.extend(f'{label}:EMPTY_{kind}' for kind in summary['empty_reports'])
+            if (reserve := summary.get('restore_slack')) and (reserve['interrupted'] or reserve['unavailable_polls']):
+                gaps.append(f'{label}:INCOMPLETE_RESTORE_SLACK')
             windows.append((start, end))
             scenarios[label] = summary
         except IncompatibleEvidence as error:
@@ -179,6 +236,7 @@ def compare(baseline, *, pressure=None, pilot=None):
         except (TypeError, AttributeError, KeyError, OverflowError, ValueError):
             raise ValueError(f'{label}: invalid, incomplete or incompatible evidence') from None
     return dict(status='INCOMPLETE' if gaps else 'COMPARED', pilot_authorized=False, gaps=gaps,
+                minimum_slack_change_seconds=slack_changes,
                 build_revision=reader[0], boot_id=reader[1], scenarios=scenarios, changes_from_baseline=changes)
 
 
@@ -192,12 +250,14 @@ def _load(path):
 def run(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('baseline', 'pilot', 'pressure'):
-        parser.add_argument('--'+name, nargs=3, required=name == 'baseline',
-                            metavar=('DELIVERIES', 'DISPATCHES', 'BACKLOG'))
+        parser.add_argument('--'+name, nargs='+', required=name == 'baseline', metavar='REPORT',
+                            help='Delivery, dispatch and backlog JSON files, optionally followed by shadow JSON.')
     args = parser.parse_args(argv)
     inputs = {}
     for label, paths in vars(args).items():
         if paths:
+            if len(paths) not in (3, 4):
+                parser.error('Expected three or four reports per scenario.')
             try:
                 inputs[label] = tuple(_load(path) for path in paths)
             except (OSError, ValueError, RecursionError):

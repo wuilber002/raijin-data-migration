@@ -578,6 +578,9 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
         event.remove(engine, 'before_cursor_execute', record)
     assert report['states'] == {'RECOVERING': 1}
     assert report['diagnostics']['worst_at_risk_window'] is None
+    assert report['diagnostics']['restore_slack'] == dict(
+        measured_polls=0, no_deadline_polls=1, unavailable_polls=0,
+        nonpositive_polls=0, minimum_seconds=None, minimum_at=None)
     assert report['diagnostics']['candidate_file']['stable_poll_results'] == {}
     assert 'sample_basis' not in json.dumps(report)
     absent = dict(state='ABSENT', revision=0)
@@ -724,6 +727,7 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     assert report['max_expired_by_seconds'] == 1
     assert report['expired_reasons'] == {'AT_RISK': 1}
     assert report['worst_at_risk_window']['slack_seconds'] == -70
+    assert report['restore_slack']['unavailable_polls'] == 4
     assert 'private_debug' not in json.dumps(report)
     assert '_budget_key' not in json.dumps(report)
     with factory.begin() as db:
@@ -767,6 +771,8 @@ def test_file_shortfall_uses_its_own_stable_observation(request, backend, monkey
     assert first['candidate_file_result'] == 'WOULD_FIT'
     assert last['candidate_file_margin_seconds'] == 0
     diagnostics = shadow.summarize([cold, first, last], explain=True, candidate_bytes=size)['diagnostics']
+    assert diagnostics['restore_slack'] == dict(measured_polls=3, no_deadline_polls=0,
+        unavailable_polls=0, nonpositive_polls=0, minimum_seconds=8, minimum_at=now.isoformat())
     assert diagnostics['worst_at_risk_window'] is None
     assert diagnostics['candidate_file']['shortfall_window']['checked_at'] == now.isoformat()
     window = diagnostics['reference_file']['shortfall_window']
@@ -775,8 +781,28 @@ def test_file_shortfall_uses_its_own_stable_observation(request, backend, monkey
     assert window['slack_seconds'] == 10
     assert 'private' not in json.dumps(diagnostics)
     assert 'shortfall_window' not in shadow.file_fit([first], 'candidate_file', size, 5)
+    now += timedelta(seconds=9)
+    aged = read()
+    assert aged['state'] == 'STABLE'
+    assert shadow.restore_slack_summary([aged])['minimum_seconds'] == -1
+    with factory.begin() as db:
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=80, active_workers=1))
+    settle(engine)
+    now += timedelta(seconds=3)
+    risk = read()
+    assert risk['state'] == 'AT_RISK'
+    assert risk['critical_window']['slack_seconds'] == -1
+    assert '_restore_slack' not in shadow.sample(engine)
+    with factory.begin() as db:
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=100, active_workers=1))
+    newer = read()
+    assert newer['state'] == 'AT_RISK' and '_restore_slack' not in newer
     now += timedelta(seconds=30)
-    assert 'shortfall_window' not in read()
+    expired = read()
+    assert 'shortfall_window' not in expired
+    assert shadow.restore_slack_summary([cold, aged, risk, newer, expired]) == dict(
+        measured_polls=3, no_deadline_polls=0, unavailable_polls=2, nonpositive_polls=2,
+        minimum_seconds=-4, minimum_at=risk['at'].isoformat())
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
@@ -836,6 +862,8 @@ def test_partial_restore_pressure_retains_known_risk_until_expiry(request, backe
     assert diagnostics['candidate_file']['stable_poll_results'] == {}
     worst = diagnostics['worst_at_risk_window']
     assert worst['pending_uncertainty'] == uncertainty
+    assert diagnostics['restore_slack']['unavailable_polls'] == 1
+    assert diagnostics['restore_slack']['minimum_seconds'] is None
     assert worst['slack_seconds'] == 0 and worst['cumulative_bytes'] == 90_000_000
     assert worst['wave_breakdown']['waves'] == [
         dict(wave_id=wave.id, pending_bytes=45_000_000, restored_bytes=45_000_000)]

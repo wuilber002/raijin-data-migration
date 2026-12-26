@@ -1540,7 +1540,9 @@ even if it names the correct revision.
    Use the [delivery window report](#delivery-window-report) for the
    completed cohort and the [dispatch window report](#dispatch-window-report)
    for intervals of work. Capture the [first-dispatch backlog](#first-dispatch-backlog)
-   separately while each scenario is running.
+   separately while each scenario is running. Compare the three files
+   [offline](#compare-lane-scenarios-offline), optionally including the
+   [sampled restore reserve](#sampled-restore-reserve).
    Check that the OCI receipts, object counts and durable checkpoints show
    no duplicate delivery, lost work or Express restore. If a part has an
    uncertain result, stop and retain the reservation. Automatic orphan
@@ -1685,3 +1687,45 @@ prove starvation. Check file mix, holds and snapshot offsets first.
 Exit 0 means compared, 1 means incomplete (empty report, no common
 delivery lane or pilot missing Express dispatch), and 2 rejects invalid
 inputs. No result grants pilot permission or replaces UI-ASYNC acceptance.
+
+### Sampled restore reserve
+
+During **each** comparison interval, run the global observer with
+`--explain`. This is a measurement, not a dispatch or authorization:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_shadow --count 121 --interval 5 --explain
+```
+
+Save each JSON output separately. Capture the global backlog in another
+terminal during that observation. Use the same polling cadence across
+scenarios. The first and last polls must both be within the corresponding
+delivery/dispatch interval [start, end), within one polling interval of
+their respective edges. For example, for 121 polls five seconds apart,
+use a 605-second window starting at the first poll rounded down to whole
+seconds, provided the last poll falls in its last five seconds. Check
+the actual timestamps and wait until the interval ends before reading
+completions and dispatches. Do not trim or relabel mismatched evidence.
+
+```sh
+python3 -m app.express_lane_comparison \
+  --baseline base-delivery.json base-dispatch.json base-backlog.json base-shadow.json \
+  --pressure pressure-delivery.json pressure-dispatch.json pressure-backlog.json pressure-shadow.json
+```
+
+- `diagnostics.restore_slack` measures the smallest reconciled reserve
+  across restore deadlines, minus time elapsed since publication, before
+  charging any simulated file. `minimum_at` is a poll time, not an expiry.
+  A positive publication can cross zero while still fresh. Nonpositive
+  polls are not distinct expirations or proof that Express caused harm.
+- The observer counts polls with no protected deadline separately from
+  unavailable estimates. A partial or superseded veto still warns, but
+  cannot quantify the full reserve. Repeated reads are not independent
+  physical measurements. A positive reserve alone does not permit a copy.
+- `minimum_slack_change_seconds` is global, not per lane. Negative values
+  indicate less sampled reserve than baseline. No measured deadline on
+  either side gives a null change; incomplete polling, overruns or
+  unavailable samples also flag the scenario as incomplete. Review the
+  individual minima even then. Supplying three files for every scenario
+  omits the comparison entirely; never infer zero change from omission.

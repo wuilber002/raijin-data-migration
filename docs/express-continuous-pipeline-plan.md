@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Compare the minimum sampled reserve before candidate work
+
+- EXPRESS-06.31 (isolated): the [sampled restore reserve](express-pilot-readiness.md#sampled-restore-reserve)
+  reuses the current observer reads. Reconcile positive windows and
+  deficits separately, subtract publication age and distinguish missing
+  input from no protected deadline. A partial veto still blocks work.
+  Offline comparison requires aligned captures in all scenarios and
+  withholds changes when the reserve cannot be compared.
+- 89 observer cases passed including SQLite and PostgreSQL 16; 75
+  reserve and comparison cases passed after extending the contract.
+  The aged test crossed zero before expiry. No extra query or change
+  to the dispatch policy, no cloud call and no pilot grant.
+- Still needed: observed restore outcomes, comparable real workloads,
+  UI-ASYNC acceptance, confirmed scope, rollback evidence and approval.
+
 ### 2026-12-26 — Compare delivery, dispatch and backlog evidence offline
 
 - EXPRESS-06.30 (isolated): [compare scenarios](express-pilot-readiness.md#compare-lane-scenarios-offline)

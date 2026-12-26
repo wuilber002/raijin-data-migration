@@ -28,6 +28,87 @@ def scenario(hour, *, size=600_000_000, busy=300, waiting=10):
     return deepcopy(deliveries), deepcopy(dispatches), deepcopy(backlog)
 
 
+def with_shadow(hour, minimum=30):
+    from app import express_shadow
+
+    reports = scenario(hour)
+    start = comparison.stamp(reports[0]['start'])
+    rows = []
+    for i in range(120):
+        at = start + timedelta(seconds=5*i)
+        rows.append(dict(at=at, point=at, state='STABLE' if minimum is None or minimum > 0 else 'AT_RISK',
+                         _restore_slack=minimum, reference_file_result='WOULD_FIT',
+                         reference_file_margin_seconds=None))
+    report = express_shadow.summarize(rows, explain=True)
+    report.update(build_revision=reports[0]['build_revision'], boot_id=reports[0]['boot_id'],
+                  poll_read_timing=dict(interval_s=5, samples=120, overruns=0))
+    return (*reports, report)
+
+
+def test_compare_actual_shadow_summaries_and_no_deadline():
+    baseline = with_shadow(1)
+    result = comparison.compare(baseline, pressure=with_shadow(2, -5))
+    assert result['status'] == 'COMPARED' and result['pilot_authorized'] is False
+    assert result['minimum_slack_change_seconds'] == {'pressure': -35}
+    assert result['scenarios']['pressure']['restore_slack']['nonpositive_polls'] == 120
+    assert comparison.compare(baseline, pressure=with_shadow(2, None))[
+        'minimum_slack_change_seconds'] == {'pressure': None}
+
+
+@pytest.mark.parametrize('issue', ['partial', 'interrupted', 'overrun'])
+def test_incomplete_shadow_never_yields_a_slack_delta(issue):
+    changed = with_shadow(2)
+    report = changed[3]
+    if issue == 'partial':
+        report['diagnostics']['restore_slack'].update(measured_polls=119, unavailable_polls=1)
+        report['states'] = dict(STABLE=119, EXPIRED=1)
+    elif issue == 'interrupted':
+        report['diagnostics']['interrupted_poll_gaps'] = 1
+    else:
+        report['poll_read_timing']['overruns'] = 1
+    result = comparison.compare(with_shadow(1), pressure=changed)
+    assert result['gaps'] == ['pressure:INCOMPLETE_RESTORE_SLACK']
+    assert result['minimum_slack_change_seconds'] == {'pressure': None}
+
+
+@pytest.mark.parametrize('path,invalid', [
+    ('mode', 'PILOT'), ('boot_id', 'other'), ('build_revision', 'f'*40),
+    ('start', '2026-12-25T02:00:06Z'), ('end', '2026-12-25T02:10:00Z'),
+    ('poll_read_timing.interval_s', 4), ('poll_read_timing.samples', 1),
+    ('poll_read_timing.overruns', 121), ('states', []),
+    ('states.STABLE', 119), ('diagnostics.max_poll_gap_seconds', 0),
+    ('diagnostics.restore_slack.measured_polls', True),
+    ('diagnostics.restore_slack.minimum_seconds', float('nan')),
+    ('diagnostics.restore_slack.minimum_at', '2026-12-25T01:01:00Z'),
+    ('diagnostics.restore_slack.nonpositive_polls', 1),
+])
+def test_bad_shadow_cannot_contribute_to_comparison(path, invalid):
+    changed = with_shadow(2)
+    group = changed[3]
+    *keys, field = path.split('.')
+    for key in keys:
+        group = group[key]
+    group[field] = invalid
+    with pytest.raises(ValueError):
+        comparison.compare(with_shadow(1), pressure=changed)
+
+
+def test_cli_accepts_four_files_per_scenario_without_disclosing_private_data(tmp_path, capsys):
+    args = []
+    for hour, flag in enumerate(('--baseline', '--pressure'), 1):
+        args.append(flag)
+        for index, report in enumerate(with_shadow(hour, 10-hour)):
+            path = tmp_path/f'{hour}-{index}.json'
+            path.write_text(json.dumps(dict(report, private='not-for-output')))
+            args.append(str(path))
+    assert comparison.run(args) == 0
+    out = capsys.readouterr().out
+    assert 'not-for-output' not in out
+    assert json.loads(out)['minimum_slack_change_seconds'] == {'pressure': -1}
+    assert comparison.run(args[:-1]) == 2
+    assert 'every scenario' in capsys.readouterr().err
+
+
 def test_compare_backlog_and_first_dispatch_not_receipt_wait():
     baseline = scenario(1)
     pressure = scenario(2, size=300_000_000, busy=600, waiting=15)

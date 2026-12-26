@@ -146,6 +146,11 @@ def sample(engine, *, explain=False, candidate_bytes=None):
             result['expired_by_seconds'] = (result['at'] - expiry).total_seconds()
         elif budget['reason'] == 'AT_RISK':
             result['critical_window'] = critical_window(budget, stamp, basis, expiry, result['at'])
+            # Keep the veto even if the estimate is no longer comparable.
+            if (matches_samples and basis and not slack.bandwidth_limit_changed(budget, bandwidth_limit)
+                    and slack.valid_observation_lifetime(budget, published_at=stamp)
+                    and slack.risk_window_valid(budget)):
+                result['_restore_slack'] = budget['minimum_slack_seconds']
     if result['at'] >= expiry:
         return dict(result, state='EXPIRED')
     if budget['reason'] != 'OBSERVED':
@@ -161,6 +166,8 @@ def sample(engine, *, explain=False, candidate_bytes=None):
             or type(budget.get('healthy_samples')) is not int or budget['healthy_samples'] not in (0, 1, 2)):
         return dict(result, state='INVALID_POINT')
     result['valid_until'] = expiry
+    if explain and basis and 'pending_uncertainty' not in budget:
+        result['_restore_slack'] = budget['minimum_slack_seconds']
     stable = budget['healthy_samples'] == 2
     if stable:
         # No candidate, lease, or live work is examined. This exercises only
@@ -299,6 +306,26 @@ def p95(values):
     return sorted(values)[ceil(.95 * len(values)) - 1] if values else None
 
 
+def restore_slack_summary(rows):
+    """Measure the reserve at poll time, before charging a hypothetical file."""
+    measured = []
+    no_deadline = 0
+    for row in rows:
+        if row['state'] not in ('STABLE', 'RECOVERING', 'AT_RISK') or '_restore_slack' not in row:
+            continue
+        if row['_restore_slack'] is None:
+            no_deadline += 1
+        else:
+            age = (row['at'] - row['point']).total_seconds()
+            measured.append((row['_restore_slack'] - age, row['at']))
+    worst = min(measured, default=None)
+    return dict(measured_polls=len(measured), no_deadline_polls=no_deadline,
+                unavailable_polls=len(rows)-len(measured)-no_deadline,
+                nonpositive_polls=sum(value <= 0 for value, _ in measured),
+                minimum_seconds=worst[0] if worst else None,
+                minimum_at=worst[1].isoformat() if worst else None)
+
+
 def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
     # The first point predates our observation window. Count subsequent
     # distinct physical timestamps only once, even after republication.
@@ -357,6 +384,7 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
             stable_run_polls += 1
             longest_stable_run = max(longest_stable_run, (row['at'] - stable_start).total_seconds())
         report['diagnostics'] = dict(
+            restore_slack=restore_slack_summary(rows),
             first_seen_timing=dict(
                 samples=len(delays), sample_to_computed_p95_s=p95(computation_delays),
                 sample_to_computed_max_s=max(computation_delays, default=None),

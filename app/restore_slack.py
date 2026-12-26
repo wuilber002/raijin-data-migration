@@ -399,6 +399,16 @@ def no_protected_volume(budget):
 
 def observed_window_valid(budget):
     """Reconcile every deadline, not just the row containing the minimum."""
+    return _windows_reconcile(budget, risk=False)
+
+
+def risk_window_valid(budget):
+    """A measured deficit is diagnostic only, never valid for admission."""
+    return (budget.get('reason') == 'AT_RISK' and 'pending_uncertainty' not in budget
+            and _windows_reconcile(budget, risk=True))
+
+
+def _windows_reconcile(budget, *, risk):
     windows = budget.get('windows')
     slack = budget.get('minimum_slack_seconds')
     if not observed_rate_valid(budget):
@@ -410,13 +420,14 @@ def observed_window_valid(budget):
             or busy['additional_bytes'] < 0):
         return False
     if not windows:
-        return (no_protected_volume(budget) and 'minimum_slack_seconds' in budget and slack is None
+        return (not risk and no_protected_volume(budget) and 'minimum_slack_seconds' in budget and slack is None
                 and budget.get('protected_mbps', 0) == 0)
     pending = budget.get('pending_restore_bytes')
     restored = budget.get('restored_bytes')
     if type(pending) is not int or pending < 0 or type(restored) is not int or restored < 0:
         return False
-    if type(slack) not in (int, float) or not slack > 0 or budget.get('margin_seconds') != MARGIN:
+    if (type(slack) not in (int, float) or not (slack <= 0 if risk else slack > 0)
+            or budget.get('margin_seconds') != MARGIN):
         return False
     previous = minimum = None
     cumulative = requested = 0
