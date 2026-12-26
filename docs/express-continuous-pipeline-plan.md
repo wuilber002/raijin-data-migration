@@ -10,6 +10,17 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Detect unresolved reservations in Express observations
+
+- EXPRESS-02A.3d.28 (isolated): add a redacted multipart reservation
+  flag to the existing control read. A bound capture must observe no
+  hold at either edge, even after lease expiry or grant revocation.
+  Offline review flags missing, held or changing evidence across both
+  edges and the bundle. Samples cannot prove uninterrupted absence.
+- 85 shadow and diagnostic tests and 175 offline evidence cases passed.
+  The prepared-scope PostgreSQL check retained four reads, without
+  inventory scans. No reservations were cleared and no pilot enabled.
+
 ### 2026-12-26 — Preserve Deep Audit evidence on assisted recovery
 
 - EXPRESS-02A.3d.27 (isolated): reproduced a false Deep Audit failure

@@ -257,6 +257,7 @@ def test_prepared_scope_cli_repeats_observation_without_listing(first_batch, pre
     assert review['candidate_scope']['prepared_scope_matches']
     assert 'persisted_preparation_grant' not in review['operational_checklist']
     assert 'persisted_dispatch_grant' not in review['operational_checklist']
+    assert 'multipart_reservation' not in review['operational_checklist']
     assert not review['pilot_authorized'] and 'SHORT_OBSERVER_SAMPLE' in review['observer']['gaps']
     assert candidate['prepared_scope_tag'] not in result.stdout
     assert not db.scalar(select(main.Task.id)) and not db.scalar(select(main.TransferQueueItem.id))

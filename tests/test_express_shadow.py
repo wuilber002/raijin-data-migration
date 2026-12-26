@@ -41,11 +41,14 @@ def test_candidate_report_requires_an_observer_build_before_polling(monkeypatch,
 
 def inactive_grants(revision=0):
     return dict(preparation=dict(revision=revision, state='REVOKED' if revision else 'ABSENT'),
-                dispatch=dict(revision=0, state='ABSENT'))
+                dispatch=dict(revision=0, state='ABSENT'), multipart_reserved=False)
 
 
 @pytest.mark.parametrize('first,last,polls', [
     (None, None, 0),
+    (dict(inactive_grants(), multipart_reserved=True), None, 0),
+    (dict(inactive_grants(), multipart_reserved=None), None, 0),
+    (inactive_grants(), dict(inactive_grants(), multipart_reserved=True), 1),
     (dict(inactive_grants(), dispatch=dict(state='UNREVOKED', revision=1)), None, 0),
     (dict(inactive_grants(), preparation=dict(state='UNREVOKED', revision=1)), None, 0),
     (inactive_grants(), None, 1),
@@ -478,11 +481,31 @@ def test_observe_persisted_grants_even_without_a_current_budget(request, backend
     assert report['states'] == {'NO_CURRENT_POINT': 1}
     for edge, state, revision in [('start', 'UNREVOKED', 1), ('end', 'REVOKED', 2)]:
         point = dict(state=state, revision=revision)
-        assert report['express_grants'][edge] == dict(preparation=point, dispatch=point)
+        assert report['express_grants'][edge] == dict(preparation=point, dispatch=point, multipart_reserved=False)
     for stamp in (now+timedelta(hours=2), now-timedelta(hours=4)):
         with factory.begin() as db:
             db.execute(dispatch_control.update().values(revoked_at=stamp))
         assert observe(engine)['dispatch'] == dict(state='UNCONFIRMED', revision=2)
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_expired_reservation_blocks_bound_observation_without_active_grants(request, backend, monkeypatch):
+    from app.express_window_reservation import reservation
+
+    engine, factory, _, _ = request.getfixturevalue(backend)
+    now = rm.now()
+    with factory.begin() as db:
+        db.execute(reservation.insert().values(id=1, token='private-token', item_id=721,
+            lease_token='private-lease', part_count=0, reserved_bytes=0, valid_until=now-timedelta(hours=1)))
+    with pytest.raises(shadow.express_grant_observation.GrantConflict):
+        shadow.collect(engine, 1, 5, bound=True)
+    monkeypatch.setattr(shadow, 'sample', lambda *a, **kw: dict(at=now, state='NO_CURRENT_POINT'))
+    report = shadow.collect(engine, 1, 5)
+    held = dict(inactive_grants(), multipart_reserved=True)
+    assert report['express_grants'] == dict(start=held, end=held)
+    with factory() as db:
+        assert shadow.express_grant_observation.bundle_snapshot(db) == held
+        assert db.scalar(select(reservation.c.token)) == 'private-token'
 
 
 def test_control_read_failure_is_not_proof_of_absence():
@@ -519,10 +542,11 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert report['diagnostics']['candidate_file']['stable_poll_results'] == {}
     assert 'sample_basis' not in json.dumps(report)
     absent = dict(state='ABSENT', revision=0)
-    controls = dict(preparation=absent, dispatch=absent)
+    controls = dict(preparation=absent, dispatch=absent, multipart_reserved=False)
     assert report['express_grants'] == dict(start=controls, end=controls)
     reads = [q for q in queries if q.startswith('select ')]
     assert len(reads) == 4
+    assert all('express_multipart_window_reservations' in q for q in (reads[0], reads[-1]))
     assert all('express_preparation_control' in q and 'express_dispatch_control' in q
                for q in (reads[0], reads[-1]))
     assert all(q.startswith(('select ', 'set ')) and 'from objects' not in q for q in queries)

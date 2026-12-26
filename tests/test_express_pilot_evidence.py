@@ -192,6 +192,42 @@ def test_observer_and_runtime_grants(tmp_path, kind, start, end, runtime, expect
     assert report['pilot_authorized'] is False
     assert report['bundle_express_grants'] == point(runtime)
     assert report['operational_checklist'].get(f'persisted_{kind}_grant') == expected
+    assert report['operational_checklist']['multipart_reservation'] == ['UNCONFIRMED']
+
+
+@pytest.mark.parametrize('first,last,runtime,expected', [
+    (False, False, False, None),
+    (True, True, True, ['RESERVED']),
+    (False, True, False, ['RESERVED', 'CHANGED']),
+    (False, False, True, ['RESERVED', 'CHANGED']),
+    (True, False, None, ['UNCONFIRMED', 'RESERVED', 'CHANGED']),
+    (False, None, False, ['UNCONFIRMED']),
+    (False, False, 'private-token', ['INVALID']),
+    (0, False, False, ['INVALID']),
+])
+def test_multipart_hold_requires_three_known_clear_readings(tmp_path, first, last, runtime, expected):
+    def snapshot(flag):
+        point = {key: dict(state='REVOKED', revision=2) for key in ('preparation', 'dispatch')}
+        if flag is not None:
+            point['multipart_reserved'] = flag
+        return point
+
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID,
+            express_grants=snapshot(runtime))))
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
+        build_revision='a'*40, boot_id=BOOT_ID, express_grants=dict(start=snapshot(first), end=snapshot(last)))))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if expected == ['INVALID']:
+        assert process.returncode == 2 and 'private-token' not in process.stdout + process.stderr
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert report['pilot_authorized'] is False
+    assert report['operational_checklist'].get('multipart_reservation') == expected
 
 
 @pytest.mark.parametrize('start,end,expected', [

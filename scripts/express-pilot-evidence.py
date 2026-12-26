@@ -60,9 +60,13 @@ def bundle_runtime(path):
 def grant_snapshot(value):
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != {'preparation', 'dispatch'}:
+    controls = {'preparation', 'dispatch'}
+    if not isinstance(value, dict) or set(value) not in (controls, controls | {'multipart_reserved'}):
         raise ValueError('Invalid grant snapshot')
-    for item in value.values():
+    if 'multipart_reserved' in value and type(value['multipart_reserved']) is not bool:
+        raise ValueError('Invalid multipart reservation flag')
+    for name in controls:
+        item = value[name]
         if not isinstance(item, dict) or set(item) != {'state', 'revision'}:
             raise ValueError('Invalid grant fields')
         state, change = item['state'], item['revision']
@@ -77,6 +81,16 @@ def grant_gaps(edges, bundle):
     # Revisions change on both issue and revoke. Equal terminal states
     # alone would miss a grant issued and revoked between two samples.
     gaps = {}
+    flags = [(point or {}).get('multipart_reserved') for point in (*edges.values(), bundle)]
+    reservation = []
+    if None in flags:
+        reservation.append('UNCONFIRMED')
+    if True in flags:
+        reservation.append('RESERVED')
+    if True in flags and False in flags:
+        reservation.append('CHANGED')
+    if reservation:
+        gaps['multipart_reservation'] = reservation
     for kind in ('preparation', 'dispatch'):
         points = [edge[kind] if edge is not None else None for edge in (*edges.values(), bundle)]
         reasons = []

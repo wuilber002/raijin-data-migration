@@ -1208,8 +1208,9 @@ command remains read-only regardless of either switch.
 Check persisted decisions separately. On schema 171 or later, run
 `python3 -m app.express_shadow --count 1` inside the app container
 for a quick local check without a candidate. Each `express_grants`
-edge and the bundle's `runtime.json` report only state and revision
-for preparation and dispatch. Require the same `ABSENT` (revision 0)
+edge and the bundle's `runtime.json` report preparation and dispatch
+state and revision plus a redacted `multipart_reserved` flag. Require
+the same `ABSENT` (revision 0)
 or `REVOKED` decision per control across all three observations.
 In `operational_checklist`, review `persisted_preparation_grant` and
 `persisted_dispatch_grant` independently:
@@ -1222,8 +1223,18 @@ In `operational_checklist`, review `persisted_preparation_grant` and
 - `UNCONFIRMED`: legacy, inaccessible or inconsistent evidence is not
   proof of absence. Check schema, lock contention and the deployment.
 
+Also require `multipart_reserved: false` at both edges and in the bundle.
+Review `operational_checklist.multipart_reservation`: `RESERVED` includes
+expired and zero-byte commit reservations, `CHANGED` means the readings
+disagree, and `UNCONFIRMED` includes older captures without the flag.
+Stop and inspect the lane read-only with `scripts/inspect-express-window.sql`.
+Never release a hold based on a timeout or on the absence of grants.
+This flag does not cover orphaned creation markers or prove continuous
+inactivity between readings.
+
 Bound observations (`--candidate-report` or `--prepared-scope`) stop
-before polling when either decision is unknown or unrevoked, and discard
+before polling when either decision is unknown or unrevoked or the lane
+reservation is present or unknown, and discard
 the result if the final read differs or fails. Unbound diagnostics remain
 available. These observations neither prove uninterrupted inactivity nor
 replace the worker, rollback, UI-ASYNC or explicit authorization gates.
