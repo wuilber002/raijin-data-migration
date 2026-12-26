@@ -376,8 +376,9 @@ def risk_pending(session, settings, now):
 
 
 def unqueued_restore_risk(session, settings, now):
-    """Fence near-expiry or unreconciled overdue restores outside the queue."""
-    from app import main
+    """Fence urgent or unknown temporary deadlines before queue insertion."""
+    from sqlalchemy import text
+    from app import express_restore_index as sparse, main
 
     obj, queue = main.ObjectRecord, main.TransferQueueItem
     # Match the furthest slack band that can become urgent with maximum
@@ -395,7 +396,16 @@ def unqueued_restore_risk(session, settings, now):
                    wave.restore_reapproval_required.is_(False) & (wave.status != 'RESTORE_REAPPROVAL_REQUIRED')),
                main.Source.archived_at.is_(None), ~attached)
         .limit(1))
-    return session.scalar(pending) is not None
+    # Probe the sparse membership separately: an OR over the inventory
+    # could defeat both the expiry range seek and the partial index.
+    # A queue deadline, if present, was already checked by risk_pending.
+    undated = (select(obj.id).where(text(sparse.PREDICATE), ~attached,
+        select(main.Source.id).where(main.Source.id == obj.source_id,
+                                     main.Source.archived_at.is_(None)).exists()).exists())
+    if session.get_bind().dialect.name == 'postgresql':
+        # Do not run the unindexed subplan while the index is unavailable.
+        undated = case((sparse.READY, undated), else_=true())
+    return session.scalar(select(pending.exists() | undated))
 
 
 def _part_charge(obj, settings):

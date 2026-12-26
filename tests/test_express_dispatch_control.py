@@ -80,6 +80,23 @@ def test_dispatch_panel_reports_conflicts_without_exposing_another_scope(pilot, 
     assert post('revoke', 1)['state'] == 'REVOKED'
 
 
+def test_missing_restore_index_blocks_grant_but_not_revocation(pilot):
+    from app import express_restore_index as sparse
+    db, batch, _, post = pilot
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL online index check')
+    assert post('authorize')['state'] == 'AUTHORIZED'
+    db.connection().exec_driver_sql(f'ALTER INDEX {sparse.NAME} RENAME TO parked_index')
+    assert priority.unqueued_restore_risk(db, main.runtime_settings(db), main.utcnow())
+    assert post('revoke', 1)['state'] == 'REVOKED'
+    db.connection().exec_driver_sql(f'CREATE INDEX {sparse.NAME} ON objects (wave_id, id, source_id)')
+    assert not db.scalar(select(sparse.READY))
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 2)
+    db.rollback()
+    assert control.status(db, batch.source_id)['state'] == 'REVOKED'
+
+
 def test_admin_fence_and_stale_decisions(pilot, monkeypatch):
     db, batch, principal, post = pilot
     def controls():

@@ -109,7 +109,18 @@ If both deadlines are missing on a queued or leased GLACIER or
 DEEP_ARCHIVE copy, Express waits for evidence. Check the restore poll
 and the current object revision. An unknown expiry is not proof of
 expiration. STANDARD and Intelligent-Tiering copies need no temporary
-expiry. This live guard covers queue entries, not an inventory scan.
+expiry. A current RESTORED Glacier or Deep Archive object on a non-archived
+source is also protected before queue insertion or after queue cancellation.
+The sparse check cannot substitute for a new poll.
+
+Before a dispatch build on an existing installation, check the sparse
+index with `python3 -m app.express_restore_index check` inside raijin-app.
+Fresh installations include it. MISSING or INCOMPATIBLE blocks dispatch,
+not revocation. For MISSING only, during a separately approved window with
+adequate disk and I/O capacity, run `python3 -m app.express_restore_index prepare --confirm`.
+This reads the inventory once to build a concurrent partial index; it is
+not part of automatic updates. Recheck for READY. Investigate interrupted
+or incompatible builds separately; never drop an index automatically.
 
 Rehearse locally with the isolated PostgreSQL fixture:
 
