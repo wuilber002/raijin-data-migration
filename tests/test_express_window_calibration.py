@@ -83,11 +83,42 @@ def test_express_guard_timing_does_not_mix_legacy_upload_spans():
             phase_total_ms=dict(checkpoint=8, client=10, express_guard=guard, upload=15)))))
     result = report((calibration.MEMBER, '\n'.join(data)))
     assert result['successful_samples'] == 2 and result['invalid_lines'] == 1
-    group, = result['groups']
+    cohorts = {group['lane']: group for group in result['groups']}
+    assert set(cohorts) == {'legacy', 'express'}
+    group = cohorts['express']
     assert group['express_timing_samples'] == 1
     assert group['express_phase_total_ms']['express_guard']['max'] == 120
     assert group['express_phase_total_ms']['client']['max'] == 10
     assert group['express_phase_total_ms']['upload']['max'] == 15
+
+
+def test_lane_and_window_boundaries_apply_to_parts_even_without_a_commit():
+    start, end = '2026-12-25T03:00:00Z', '2026-12-25T03:10:00Z'
+    runtime = dict(boot_id='boot', build_revision='build')
+    rows = [dict(multipart=dict(parallel_parts=2, bytes=128, window_ms=elapsed, express=express,
+                outcome=outcome, phase_total_ms=dict(checkpoint=8)))
+            for elapsed, express, outcome in [(1000, False, 'success'), (1000.01, False, 'success'),
+                (500, True, 'success'), (700, True, 'incomplete'), (1200, True, 'incomplete'),
+                (800, False, 'incomplete'), (900, 1, 'success')]]
+    rows.extend(dict(multipart_reservation=dict(parts=2, admission_ms=10, settlement_ms=50, **extra))
+                for extra in ({'elapsed_ms': 1000}, {'elapsed_ms': 1001}, {}, {'elapsed_ms': 20}))
+    lines = ['2026-12-25T03:00:01Z RAIJU_TRANSFER_TIMING ' +
+             json.dumps(dict(protocol=1, **row)) for row in rows]
+    result = report((calibration.MEMBER, '\n'.join(lines)), ('runtime.json', json.dumps(runtime)),
+        ('application-log-collection.json', json.dumps(dict(
+            **{'from':start, 'until':end}, status='SUCCEEDED', full_export=True, truncated=False))),
+        observation=dict(runtime, mode='OBSERVE_ONLY', start=start, end=end))
+    assert result['invalid_lines'] == 2
+    assert result['batch_samples_crossing_start'] == 2
+    assert result['reservation_samples_crossing_start'] == result['reservation_duration_unknown'] == 1
+    assert result['reservation_groups'][0]['samples'] == 1
+    assert result['reservation_groups'][0]['elapsed_ms']['max'] == 1000
+    assert {g['lane']: g['batch_wall_ms']['max'] for g in result['groups']} == {
+        'ordinary': 1000, 'express': 500}
+    assert result['incomplete_samples'] == 2
+    assert {g['lane']: g['batch_wall_ms']['max'] for g in result['incomplete_groups']} == {
+        'ordinary': 800, 'express': 700}
+    assert result['pilot_authorized'] is False
 
 
 def test_incomplete_batch_does_not_create_success_or_remote_proof():
@@ -153,6 +184,21 @@ def test_paired_commit_must_fit_the_observer_window():
     assert result['commit_phases'][0]['samples'] == 1 and not result['commit_outcomes']
 
 
+def test_ambiguous_express_commit_crossing_start_remains_an_alert_not_a_duration():
+    runtime = dict(boot_id='boot', build_revision='build')
+    start, end = '2026-12-25T03:00:00Z', '2026-12-25T03:10:00Z'
+    data = '2026-12-25T03:00:01Z RAIJU_TRANSFER_TIMING ' + json.dumps(dict(
+        protocol=1, multipart_commit=dict(outcome='unconfirmed', elapsed_ms=1100,
+                                          before_call_ms=10, express=True)))
+    result = report((calibration.MEMBER, data), ('runtime.json', json.dumps(runtime)),
+        ('application-log-collection.json', json.dumps(dict(
+            **{'from':start, 'until':end}, status='SUCCEEDED', full_export=True, truncated=False))),
+        observation=dict(runtime, mode='OBSERVE_ONLY', start=start, end=end))
+    assert not result['available'] and not result['commit_phases']
+    assert result['commit_samples_crossing_start'] == result['unconfirmed_commit_events'] == 1
+    assert result['express_timing_events'] == {'commit': 1}
+
+
 def test_reservation_timings_group_by_grant_width_with_separate_sampling_counts():
     rows = [(4, 40, 10, 3), (4, 70, 12, 0), (1, 35, 9, 2), (1, -1, 8, 99),
             (True, 20, 5, 99), (2, 20, 5, -1)]
@@ -202,7 +248,8 @@ def test_observer_window_matches_runtime_checks_coverage_and_parses_host_timesta
     members = (('runtime.json', json.dumps(runtime)), ('application-log-collection.json', json.dumps(collection)),
                (calibration.MEMBER, data))
     result = report(*members, observation=observation)
-    assert result['successful_samples'] == 2 and result['suppressed_windows_reported'] == 3
+    assert result['successful_samples'] == 1 and result['suppressed_windows_reported'] == 0
+    assert result['batch_samples_crossing_start'] == 1
     assert result['groups'][0]['batch_wall_ms']['max'] == 300
     assert result['observation_window']['runtime_matches']
     with pytest.raises(ValueError, match='do not match'):

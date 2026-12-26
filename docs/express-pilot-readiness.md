@@ -1142,6 +1142,24 @@ reported separately from lane cadence. During observe-only operation,
 ordinary multipart samples are useful as baseline; no Express reservation
 or commit evidence should be inferred from them.
 
+For part batches, compare `groups` by lane, parallelism and byte band.
+`ordinary` and `express` are sampled independently, including failures in
+`incomplete_groups`. Older rows with a recorded Express guard identify
+Express work. Other unlabelled rows remain `legacy`, not proof of ordinary
+traffic. `ORDINARY_BATCH_BASELINE_MISSING` means there was multipart data
+but no complete, identified ordinary batch to use as a baseline.
+
+Paired timings exclude batches and reservations that started before the
+observation, using the log timestamp as an approximate end. Reservation
+`elapsed_ms` spans admission through settlement, including the part batch.
+Do not add the batch duration again. Older reservations lacking this span
+are excluded from paired percentiles (`RESERVATION_DURATION_UNCONFIRMED`).
+Check `EXPRESS_BATCH_DURING_OBSERVATION` and
+`EXPRESS_RESERVATION_DURING_OBSERVATION` even without a commit. A record
+ending inside the interval still raises an alert if its timing was excluded.
+These sampled events can overlap; they do not count distinct files, prove
+that a provider finished a request or establish inactivity when absent.
+
 For instrumented multipart commits, `commit_phases` separates ordinary
 and Express copies, recorded and unconfirmed receipts, and whether the
 SDK returned successfully. Times are in milliseconds. `before_call_ms`

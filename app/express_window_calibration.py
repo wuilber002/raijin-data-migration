@@ -98,7 +98,12 @@ def summarize(archive, *, observation=None):
     if len(entries) != 1 or entries[0].file_size > MAX_MEMBER_BYTES:
         return {'available': False, 'reason': 'TELEMETRY_UNSAFE_OR_OVERSIZED', 'pilot_authorized': False}
     groups = defaultdict(list)
-    incomplete = []
+    incomplete = defaultdict(list)
+    crossing_batches = crossing_reservations = unknown_reservations = 0
+    # A completion inside the window can reveal activity even if the
+    # operation began too early to use its duration for calibration.
+    express_events = Counter()
+    unconfirmed_commits = 0
     commits = defaultdict(list)
     provider_commits = defaultdict(list)
     phased_commits = defaultdict(list)
@@ -162,11 +167,26 @@ def summarize(archive, *, observation=None):
                     parts = point['parts']
                     admission, settlement = point['admission_ms'], point['settlement_ms']
                     omitted = row.get('suppressed_windows', 0)
-                    if (row.get('protocol') != 1 or type(parts) is not int or not 1 <= parts <= 64
+                    if (type(row.get('protocol')) is not int or row['protocol'] != 1
+                            or type(parts) is not int or not 1 <= parts <= 64
                             or not all(valid_number(value, 0, 86_400_000) for value in (admission, settlement))
                             or type(omitted) is not int or not 0 <= omitted <= 2**31):
                         raise ValueError('Invalid reservation sample')
-                    reservations[parts].append((admission, settlement))
+                    # Admission and settlement omit the actual copy. Their
+                    # sum alone cannot prove containment in the observation.
+                    elapsed = point.get('elapsed_ms')
+                    if 'elapsed_ms' in point:
+                        if (not valid_number(elapsed, 0, 86_400_000)
+                                or round(admission + settlement - elapsed, 2) > .01):
+                            raise ValueError('Invalid reservation duration')
+                    express_events['reservation'] += 1
+                    if interval and elapsed is None:
+                        unknown_reservations += 1
+                        continue
+                    if interval and (stamp - interval[0]).total_seconds() * 1000 < elapsed:
+                        crossing_reservations += 1
+                        continue
+                    reservations[parts].append((admission, settlement, elapsed))
                     reservation_suppressed += omitted
                     continue
                 if isinstance(row, dict) and 'multipart_commit' in row:
@@ -188,6 +208,10 @@ def summarize(archive, *, observation=None):
                                 or (provider is None and outcome == 'recorded')
                                 or (provider is not None and round(provider + before - elapsed, 2) > .01)):
                             raise ValueError('Invalid commit boundaries')
+                        if point['express']:
+                            express_events['commit'] += 1
+                    if outcome == 'unconfirmed':
+                        unconfirmed_commits += 1
                     if interval and (stamp - interval[0]).total_seconds() * 1000 < elapsed:
                         crossing_commits += 1
                         continue
@@ -208,7 +232,9 @@ def summarize(archive, *, observation=None):
                 phases = point['phase_total_ms']
                 checkpoint = phases.get('checkpoint', 0 if outcome == 'incomplete' else None)
                 omitted = row.get('suppressed_windows', 0)
-                if (row.get('protocol') != 1 or type(parts) is not int or not 1 <= parts <= 64
+                if (type(row.get('protocol')) is not int or row['protocol'] != 1
+                        or type(parts) is not int or not 1 <= parts <= 64
+                        or ('express' in point and type(point['express']) is not bool)
                         or outcome not in ('success', 'incomplete')
                         or type(size) is not int or not (1 if outcome == 'success' else 0) <= size <= 2**50
                         or not valid_number(duration, .001, 86_400_000)
@@ -216,23 +242,34 @@ def summarize(archive, *, observation=None):
                         or type(omitted) is not int or not 0 <= omitted <= 2**31):
                     raise ValueError('Invalid sample')
                 split = None
+                lane = 'legacy' if 'express' not in point else 'express' if point['express'] else 'ordinary'
                 if 'express_guard' in phases:
+                    if lane == 'ordinary':
+                        raise ValueError('Ordinary batch with an Express guard')
+                    lane = 'express'
                     split = {key: phases.get(key) for key in ('client', 'express_guard', 'upload')}
                     if not all(valid_number(value, 0, duration * parts + .01) for value in split.values()):
                         raise ValueError('Invalid Express phase timing')
+                if lane == 'express':
+                    express_events['batch'] += 1
+                if interval and (stamp - interval[0]).total_seconds() * 1000 < duration:
+                    crossing_batches += 1
+                    continue
             except (AttributeError, KeyError, TypeError, ValueError, UnicodeError):
                 skipped += 1
                 continue
             suppressed += omitted
             if outcome == 'incomplete':
-                incomplete.append(duration)
+                incomplete[lane].append(duration)
                 continue
             captured += 1
             band = (size - 1).bit_length()
-            groups[parts, band].append((duration, checkpoint, split))
+            groups[lane, parts, band].append((duration, checkpoint, split))
     return {
         'available': bool(captured or incomplete or commits or phased_commits or reservations),
         'successful_samples': captured, 'invalid_lines': skipped,
+        'express_timing_events': dict(express_events),
+        'unconfirmed_commit_events': unconfirmed_commits,
         'mirrored_journal_lines_skipped': mirrored,
         'shared_slot_admissions': {'sampled_windows': shared_windows, 'starts': shared_starts}
             if shared_windows else None,
@@ -240,10 +277,14 @@ def summarize(archive, *, observation=None):
             if refill_check_windows else None,
         'reservation_groups': [
             {'parts': parts, 'samples': len(values), 'admission_ms': distribution([v[0] for v in values]),
-             'settlement_ms': distribution([v[1] for v in values])}
+             'settlement_ms': distribution([v[1] for v in values]),
+             **({'elapsed_ms': distribution([v[2] for v in values])}
+                if all(v[2] is not None for v in values) else {})}
             for parts, values in sorted(reservations.items())
         ],
         'reservation_suppressed_windows_reported': reservation_suppressed,
+        'reservation_samples_crossing_start': crossing_reservations,
+        'reservation_duration_unknown': unknown_reservations,
         'commit_phases': commit_phases(phased_commits),
         'commit_samples_crossing_start': crossing_commits,
         # Legacy provider_ms may include the local Express veto check.
@@ -253,18 +294,22 @@ def summarize(archive, *, observation=None):
                                 'after_response_ms': distribution([p[1] for p in provider_commits[name]])}
                                if provider_commits[name] else {})}
                             for name, values in sorted(commits.items())},
-        'incomplete_samples': len(incomplete),
-        'incomplete_batch_wall_ms': distribution(incomplete) if incomplete else None,
+        'batch_samples_crossing_start': crossing_batches,
+        'incomplete_samples': sum(map(len, incomplete.values())),
+        'incomplete_groups': [
+            {'lane': lane, 'samples': len(values), 'batch_wall_ms': distribution(values)}
+            for lane, values in sorted(incomplete.items())],
+        'incomplete_batch_wall_ms': distribution(next(iter(incomplete.values()))) if len(incomplete) == 1 else None,
         'suppressed_windows_reported': suppressed, 'pilot_authorized': False,
         'guard_seconds': None, 'coverage': 'SAMPLED_BATCHES',
         **({'observation_window': {'start': interval[0].isoformat(), 'end': interval[1].isoformat(),
             'runtime_matches': True}} if interval is not None else {}),
         'groups': [
-            {'parts': parts, 'byte_upper_bound': 1 << band, 'samples': len(rows),
+            {'lane': lane, 'parts': parts, 'byte_upper_bound': 1 << band, 'samples': len(rows),
              'batch_wall_ms': distribution([row[0] for row in rows]),
              'checkpoint_total_ms': distribution([row[1] for row in rows]),
              **express_phase_distributions([row[2] for row in rows if row[2] is not None])}
-            for (parts, band), rows in sorted(groups.items())
+            for (lane, parts, band), rows in sorted(groups.items())
         ],
     }
 

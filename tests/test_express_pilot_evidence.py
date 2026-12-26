@@ -270,6 +270,10 @@ def test_preparation_switch_is_distinct_from_dispatch(tmp_path, start, end, expe
     ('worker_capture_early', None),
     ('worker_host_mismatch', None),
     ('express_commit', None),
+    ('express_part', None),
+    ('ordinary_only', None),
+    ('legacy_reservation', 'NO_MULTIPART_SAMPLES_IN_OBSERVER_WINDOW'),
+    ('express_crossing', 'NO_MULTIPART_SAMPLES_IN_OBSERVER_WINDOW'),
     ('ordinary_unconfirmed', None),
     ('legacy_unconfirmed', None),
     ('missing_telemetry', 'TELEMETRY_MISSING'),
@@ -302,12 +306,19 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
                 containers=[dict(name='raijin-transfer-worker', state='running', started_at=started.isoformat())]))))
         if scenario != 'missing_telemetry':
             rows = [(start - timedelta(seconds=1), 400)]
-            if scenario != 'outside':
+            if scenario not in ('outside', 'ordinary_only', 'express_crossing'):
                 rows.append((start + timedelta(seconds=1), 24))
             lines = [
                 f'{at.isoformat()} RAIJU_TRANSFER_TIMING ' + json.dumps(dict(protocol=1, source_id=17,
-                    multipart_reservation=dict(parts=2, admission_ms=elapsed, settlement_ms=5)))
+                    multipart_reservation=dict(parts=2, admission_ms=elapsed, settlement_ms=5,
+                        **({} if scenario == 'legacy_reservation' else {'elapsed_ms': 800}))))
                 for at, elapsed in rows]
+            if scenario in ('ordinary_only', 'express_part', 'express_crossing'):
+                lines.append((start + timedelta(seconds=1)).isoformat() + ' RAIJU_TRANSFER_TIMING ' +
+                    json.dumps(dict(protocol=1, multipart=dict(parallel_parts=1, bytes=512,
+                        outcome='success' if scenario == 'ordinary_only' else 'incomplete',
+                        express=scenario != 'ordinary_only', phase_total_ms=dict(checkpoint=10),
+                        window_ms=1100 if scenario == 'express_crossing' else 100))))
             if scenario in ('express_commit', 'ordinary_unconfirmed', 'legacy_unconfirmed'):
                 point = dict(outcome='unconfirmed', elapsed_ms=500)
                 if scenario != 'legacy_unconfirmed':
@@ -330,6 +341,12 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
     else:
         assert report['lane_cadence']['available']
         assert report['lane_cadence']['samples'] == 30
+    gaps = report['operational_checklist'].get('multipart_baseline', [])
+    if scenario == 'express_crossing':
+        assert 'EXPRESS_BATCH_DURING_OBSERVATION' in gaps
+    if scenario == 'legacy_reservation':
+        assert 'EXPRESS_RESERVATION_DURING_OBSERVATION' in gaps
+        assert 'RESERVATION_DURATION_UNCONFIRMED' in gaps
     if reason:
         assert timing['reason'] == reason and not timing['available']
         assert not timing.get('reservation_groups')
@@ -337,9 +354,16 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
         assert timing['available'] and timing['observation_window']['runtime_matches']
         assert timing['worker_continuity'] == ('CONTAINER_LIFETIME_COVERS_WINDOW'
             if scenario == 'worker_covers_window' else 'WORKER_CONTINUITY_UNCONFIRMED')
-        group, = timing['reservation_groups']
-        assert group['samples'] == 1 and group['admission_ms']['max'] == 24
-        gaps = report['operational_checklist'].get('multipart_baseline', [])
+        if scenario == 'ordinary_only':
+            assert not timing['reservation_groups']
+            assert not any(gap.startswith('EXPRESS_') for gap in gaps)
+            assert 'ORDINARY_BATCH_BASELINE_MISSING' not in gaps
+        else:
+            group, = timing['reservation_groups']
+            assert group['samples'] == 1 and group['admission_ms']['max'] == 24
+            assert 'EXPRESS_RESERVATION_DURING_OBSERVATION' in gaps
+            assert 'ORDINARY_BATCH_BASELINE_MISSING' in gaps
+        assert ('EXPRESS_BATCH_DURING_OBSERVATION' in gaps) == (scenario == 'express_part')
         assert ('MULTIPART_COMMIT_UNCONFIRMED' in gaps) == scenario.endswith('_unconfirmed')
         assert ('EXPRESS_COMMIT_DURING_OBSERVATION' in gaps) == (scenario == 'express_commit')
 

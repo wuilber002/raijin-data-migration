@@ -10,6 +10,25 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Separate ordinary and Express multipart calibration
+
+- EXPRESS-02A.4b.3 (isolated): reproduced mixed batch percentiles, a
+  duration extending outside the observer interval and an empty baseline
+  checklist despite a settled Express reservation. Record the lane even
+  when no part completed. Sample lanes and outcomes independently. Measure
+  reservation admission through settlement. Pair only contained durations;
+  retain activity and ambiguous-commit warnings independently of timing.
+- PostgreSQL 16 with simulated providers: one pressure handoff, eight
+  interrupted batches and six ordinary-path cases passed. The pressure
+  case checkpointed four parts without a commit; missing responses and
+  checkpoint failures did not become successful batch measurements.
+- Offline, unpaired: the 20261225T211743Z and 20261226T122505Z bundles
+  contained 58 and 693 successful legacy batch samples respectively,
+  with zero invalid timing lines. No lane attribution can be inferred for
+  them. These are not unique file counts. Real controlled timing, UI-ASYNC
+  acceptance, approved scope, rehearsal and pilot approval remain open.
+  No change to dispatch, retry, deadlines or provider requests.
+
 ### 2026-12-26 — Keep Express observations safe across projection upgrades
 
 - EXPRESS-05.22 (isolated): reproduced an unknown validation scope for
