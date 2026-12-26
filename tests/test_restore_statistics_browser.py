@@ -99,6 +99,13 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     page.evaluate(show, report)
     assert not details.locator('.express-hold').count()
     assert 'Earlier hold' not in details.inner_text()
+    batch['decision']['reason'] = 'STANDARD_SOURCE_MISMATCH'
+    page.evaluate(show, report)
+    assert 'Verify the approved file' in details.inner_text() and 'No restore was requested' in details.inner_text()
+    page.evaluate("expressLocale='pt-BR'")
+    page.evaluate(show, report)
+    assert 'Confira o arquivo aprovado' in details.inner_text() and 'Nenhum restore foi solicitado' in details.inner_text()
+    page.evaluate("expressLocale='en-US'")
     batch['decision']['reason'] = 'BANDWIDTH_LIMIT_CHANGED'
     page.evaluate(show, report)
     assert 'new bandwidth limit' in details.inner_text()

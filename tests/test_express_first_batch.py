@@ -705,6 +705,27 @@ def test_rollback_does_not_demote_prepared_p0_to_ordinary(ready_batch, monkeypat
     assert item.state == 'READY' and not item.lease_token
 
 
+@pytest.mark.parametrize('missing', ['policy', 'batch'])
+def test_expired_queue_metadata_never_requests_express_restore(ready_batch, monkeypatch, missing):
+    from app import express_decisions
+    db, source, item = ready_batch
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    db.execute((priority.policies if missing == 'policy' else inc.batch_runs).delete())
+    now = main.utcnow()
+    item.restore_expires_at = now - timedelta(seconds=1)
+    db.commit()
+    main.refresh_transfer_queue_priorities(db, source.id, now=now)
+    db.commit()
+    db.expire_all()
+    wave = db.get(main.Wave, item.wave_id)
+    obj = db.get(main.ObjectRecord, item.object_id)
+    assert not wave.restore_reapproval_required and wave.status != 'RESTORE_REAPPROVAL_REQUIRED'
+    assert item.state == 'READY' and obj.state == 'RESTORED'
+    assert main.utc_timestamp(item.restore_expires_at) == now - timedelta(seconds=1)
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    assert express_decisions.latest(db, [wave.id])[wave.id]['reason'] == 'STANDARD_SOURCE_MISMATCH'
+
+
 def test_prepared_multipart_refuses_ungated_worker_call(ready_batch, monkeypatch):
     from unittest.mock import Mock
     from sqlalchemy.orm import sessionmaker
@@ -737,11 +758,13 @@ def test_first_page_rejects_filtered_or_ambiguous_results(change):
 
 
 @pytest.mark.parametrize('change', ['extra', 'truncated', 'archive', 'wrong_size', 'wrong_key', 'changed_date',
-                                    'malformed_etag', 'other_bucket', 'other_prefix', 'missing_scope'])
+                                    'malformed_etag', 'other_bucket', 'other_prefix', 'missing_scope', 'restore_status'])
 def test_reject_unapproved_listing(first_batch, change):
     db, scope, sample, submit, step, _ = first_batch
     entry = sample['Contents'][0]
-    if change == 'other_bucket':
+    if change == 'restore_status':
+        entry['RestoreStatus'] = {'IsRestoreInProgress': False, 'RestoreExpiryDate': main.utcnow()}
+    elif change == 'other_bucket':
         sample['Name'] = 'unexpected-bucket'
     elif change == 'other_prefix':
         sample['Prefix'] = 'unexpected-prefix/'

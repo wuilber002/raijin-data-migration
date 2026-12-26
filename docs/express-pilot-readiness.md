@@ -17,6 +17,18 @@ For an eligible failed copy, correct the cause and use **Retry failed copy
 (without a new restore)**. This does not approve dispatch or clear an
 uncertain provider outcome. A parked checkpoint is not a failed copy.
 
+**STANDARD_SOURCE_MISMATCH:** Check the original approved key, revision,
+size, modification time and storage class. An archive indicator or a
+restore in progress or completed is not proof of a STANDARD file. Do
+not issue a restore, clear a deadline or discard multipart receipts.
+A contradictory listing stops before preview. A conflicting S3 read
+stops the affected copy with its checkpoint intact. If the identity
+changed, stop and review the approval; do not retry a replacement as
+the original. Use copy-only retry only after confirming the same file
+and correcting the cause. An inconsistent queue expiry blocks admission
+even with the pilot disabled; reconcile its provenance separately.
+An uncertain OCI operation still requires the assisted recovery path.
+
 Do not delete a P0 wave or use import-pipeline recovery to recreate it.
 These actions return `EXPRESS_BATCH_OWNED` (HTTP 409) because the original
 batch owns the wave even while paused or disabled. Preserve the existing

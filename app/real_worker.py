@@ -3466,6 +3466,12 @@ class DirectCopyClients:
         self.local = threading.local()
 
 
+def _standard_source_read(response):
+    """An omitted class is acceptable only without archive or restore evidence."""
+    return (response.get("StorageClass", "STANDARD") == "STANDARD"
+            and "ArchiveStatus" not in response and "Restore" not in response)
+
+
 def _check_incremental_range(part, head, start, expected, total):
     """Bind the response to the requested position and the previously checked HEAD."""
     if (part.get("ContentRange") != f"bytes {start}-{start + expected - 1}/{total}"
@@ -3473,7 +3479,7 @@ def _check_incremental_range(part, head, start, expected, total):
             or part.get("ETag") != head["ETag"]
             or part.get("VersionId") != head.get("VersionId")
             or part.get("LastModified") != head.get("LastModified")
-            or part.get("StorageClass", "STANDARD") != "STANDARD"):
+            or not _standard_source_read(part)):
         raise IncrementalSourceMismatch("S3 range does not match the incremental object; review required")
 
 
@@ -3548,20 +3554,20 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
         response = s3.get_object(**read_args) if direct else s3.head_object(**read_args)
-        if incremental and (response.get('ETag') != read_args['IfMatch']
-                or (obj.version_id and response.get('VersionId') != obj.version_id)
-                or response.get('ContentLength') != obj.size_bytes
-                or response.get('StorageClass', 'STANDARD') != 'STANDARD'
-                or not isinstance(response.get('LastModified'), datetime)
-                or _utc_timestamp(response['LastModified']) != _utc_timestamp(obj.last_modified)):
+        wrong_class = (incremental or express_window is not None) and not _standard_source_read(response)
+        changed_revision = incremental and (
+            response.get('ETag') != read_args['IfMatch']
+            or (obj.version_id and response.get('VersionId') != obj.version_id)
+            or response.get('ContentLength') != obj.size_bytes
+            or not isinstance(response.get('LastModified'), datetime)
+            or _utc_timestamp(response['LastModified']) != _utc_timestamp(obj.last_modified))
+        if wrong_class or changed_revision:
             if direct and response.get('Body') is not None:
                 response['Body'].close()
             raise IncrementalSourceMismatch("S3 object changed since incremental discovery; review required")
         if not direct and (response.get("ContentLength", obj.size_bytes) != obj.size_bytes or
                            (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
             raise RuntimeError("S3 object changed since discovery; refusing multipart copy")
-        if express_window is not None and response.get('StorageClass', 'STANDARD') != 'STANDARD':
-            raise ValueError("Express multipart windows require a pinned STANDARD object")
         tags = s3.get_object_tagging(**args).get("TagSet", []) if preserve_s3_tags else []
         body = response["Body"] if direct else None
         # OCI metadata is preserved where supported. S3 object tags have no
@@ -6094,6 +6100,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         if item.restore_expires_at and _utc_timestamp(item.restore_expires_at) <= _utc_timestamp(checked_at):
             mark_restore_reapproval_required(session, item, 'Temporary restored copy expired before transfer',
                                              detected_at=checked_at)
+            if dispatch_options and item.state == TransferQueueState.LEASED:
+                release_express_window_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
             return False
         if region_held or not persisted_source_region_ready(session, source.id):
             if not borrowed:
@@ -6115,7 +6123,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         )
         session.add(segment)
         segments[item.id] = segment
-        reservations[item.id] = (item.lease_token, item.object_id, segment_started_at)
+        # The pilot can be switched off while the request is in flight.
+        reservations[item.id] = (item.lease_token, item.object_id, segment_started_at, 'express_window' in dispatch_options)
         mark_wave_worker(item.wave_id, 1)
         bandwidth_plan.register(item.object_id, item.priority_score)
         transfer_fn = transfer_object
@@ -6156,17 +6165,20 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             timing.started_in_shared_slot()
         return started
 
-    def _settle(item_id: int, error: Exception | None, token, object_id) -> None:
+    def _settle(item_id: int, error: Exception | None, token, object_id, express: bool) -> None:
         session.expire_all()
         unconfirmed = isinstance(error, ExpressReceiptUnconfirmed)
-        item = session.get(TransferQueueItem, item_id, with_for_update=unconfirmed)
-        if unconfirmed:
-            # The worker may have lost only the database acknowledgment.
-            # Serialize with recovery and never overwrite a replacement lease.
+        source_mismatch = isinstance(error, IncrementalSourceMismatch) or (
+            express and restored_object_is_unavailable(error))
+        fenced = unconfirmed or source_mismatch
+        item = session.get(TransferQueueItem, item_id, with_for_update=fenced)
+        if fenced:
+            # Neither a lost receipt nor a late S3 error belongs to a replacement lease.
             if (not item or not token or item.state != TransferQueueState.LEASED
                     or item.lease_token != token or item.object_id != object_id):
                 bandwidth_plan.unregister(object_id)
                 return
+        if unconfirmed:
             current = session.get(ObjectRecord, object_id, with_for_update=True)
             if error.matches(current):
                 error = None
@@ -6220,6 +6232,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         elif error and aws_auth_blocker.record_failure(session, source, error):
             release_transfer_at_checkpoint(item, obj)
             item.decision_reason = 'AWS authentication context blocked; operator validation required; no new restore'
+            if segment:
+                segment.exit_reason = item.decision_reason
+        elif source_mismatch:
+            from app import express_decisions
+            evidence = aws_transfer_error_evidence(error, source, obj) if isinstance(error, ClientError) else None
+            mark_transfer_item_failed(session, item, obj, "STANDARD_SOURCE_MISMATCH", evidence=evidence)
+            express_decisions.record(session, item.wave_id, item.id, item.decision_reason, utcnow())
             if segment:
                 segment.exit_reason = item.decision_reason
         elif error and restored_object_is_unavailable(error):
@@ -6285,7 +6304,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             error = None
         except Exception as caught:
             delivery, error = None, caught
-        token, object_id, started = reservations.pop(item_id)
+        token, object_id, started, express = reservations.pop(item_id)
         size = active_sizes.pop(item_id)
         object_rate.completed(size if isinstance(delivery, Delivery) and delivery.size == size else None)
         if (async_enabled and isinstance(delivery, Delivery) and token
@@ -6300,7 +6319,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # Serialize mixed outcomes for the same dispatch batch.
             finalizer.drain()
             session.flush()
-            timing.call('settle', _settle, item_id, error, token, object_id)
+            timing.call('settle', _settle, item_id, error, token, object_id, express)
         settled_ids.append(item_id)
 
     def commit_settlements():

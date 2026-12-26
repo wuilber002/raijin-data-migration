@@ -420,7 +420,7 @@ def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatc
 
 
 @pytest.mark.parametrize("drift", ["position", "missing-range", "size", "etag", "modified", "tier", "version",
-                                    "head-version"])
+                                    "head-version", "head-archive", "head-restore", "range-restore"])
 def test_incremental_rejects_mismatched_range_before_upload(session, monkeypatch, tiny_parts, drift):
     """A valid HEAD cannot attest the offset or source identity of each subsequent GET."""
     from datetime import timedelta
@@ -445,6 +445,10 @@ def test_incremental_rejects_mismatched_range_before_upload(session, monkeypatch
     dest.upload_part.return_value = SimpleNamespace(headers={"etag": "accepted"})
     stamp = obj.last_modified
     head = dict(ETag='"source"', LastModified=stamp, ContentLength=9, VersionId="original")
+    if drift == "head-archive":
+        head["ArchiveStatus"] = "DEEP_ARCHIVE_ACCESS"
+    elif drift == "head-restore":
+        head.update(StorageClass="STANDARD", Restore='ongoing-request="true"')
     s3.head_object.return_value = head
     streams = []
 
@@ -459,6 +463,7 @@ def test_incremental_rejects_mismatched_range_before_upload(session, monkeypatch
             "etag": {"ETag": '"other"'},
             "modified": {"LastModified": stamp + timedelta(seconds=1)},
             "tier": {"StorageClass": "DEEP_ARCHIVE"},
+            "range-restore": {"Restore": 'ongoing-request="false", expiry-date="Fri, 25 Dec 2026 00:00:00 GMT"'},
             "version": {"VersionId": "replacement"},
         }[drift]
 
@@ -467,8 +472,9 @@ def test_incremental_rejects_mismatched_range_before_upload(session, monkeypatch
         worker.transfer_object(s3, "ns", source.s3_bucket, source.destination_bucket,
                                obj.id, 0, False, 4, express_window=lambda sizes: 1 if sizes else 0)
     assert worker.classify_task_error(failure.value) == ("failed", "IncrementalSourceMismatch")
-    if drift == "head-version":
-        assert s3.head_object.call_args.kwargs["VersionId"] == "listed"
+    if drift.startswith("head-"):
+        if drift == "head-version":
+            assert s3.head_object.call_args.kwargs["VersionId"] == "listed"
         s3.get_object.assert_not_called()
         dest.create_multipart_upload.assert_not_called()
         return

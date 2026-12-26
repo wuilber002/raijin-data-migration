@@ -4108,10 +4108,12 @@ def mark_restore_reapproval_required(
     in the shared control-plane module prevents Raikou's priority refresh and
     Raiju's transfer-error path from producing contradictory durable states.
     """
-    obj = session.get(ObjectRecord, item.object_id)
-    wave = session.get(Wave, item.wave_id)
-    if not obj or not wave:
+    result = session.execute(select(ObjectRecord, Wave, express_priority.requires_window(item.wave_id))
+        .join(Wave, Wave.id == ObjectRecord.wave_id)
+        .where(ObjectRecord.id == item.object_id, Wave.id == item.wave_id)).first()
+    if not result:
         return False
+    obj, wave, standard_only = result
     if item.state == TransferQueueState.TRANSFERRED or obj.state in {
         ObjectState.TRANSFERRED,
         ObjectState.VERIFIED,
@@ -4119,6 +4121,11 @@ def mark_restore_reapproval_required(
         return False
 
     detected_at = detected_at or utcnow()
+    if standard_only:
+        # A contradictory queue deadline must block Express, not turn an
+        # approved STANDARD file into a request for a paid restore.
+        express_decisions.record(session, wave.id, item.id, "STANDARD_SOURCE_MISMATCH", detected_at)
+        return False
     reason = reason[:8000]
     was_required = (
         item.state == TransferQueueState.REAPPROVAL_REQUIRED

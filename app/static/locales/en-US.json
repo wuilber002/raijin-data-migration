@@ -994,6 +994,7 @@
   "expressQueue.reason.RESTORE_RISK": "Priority for at-risk restores",
   "expressQueue.reason.RESERVED": "Reservation confirmed",
   "expressQueue.reason.SCOPE_CHANGED": "Scope changed",
+  "expressQueue.reason.STANDARD_SOURCE_MISMATCH": "Copy stopped. Verify the approved file and its STANDARD storage class. No restore was requested.",
   "expressQueue.reason.PILOT_SCOPE_UNVERIFIED": "Pilot batch scope could not be verified",
   "expressQueue.reason.EXPRESS_CREATE_UNCONFIRMED": "Multipart upload creation is unconfirmed",
   "expressQueue.reason.AUTH_BLOCKED": "Authentication blocked",

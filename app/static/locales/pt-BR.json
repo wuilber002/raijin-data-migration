@@ -984,6 +984,7 @@
   "expressQueue.reason.RESTORE_RISK": "Prioridade para restore em risco",
   "expressQueue.reason.RESERVED": "Reserva confirmada",
   "expressQueue.reason.SCOPE_CHANGED": "Escopo alterado",
+  "expressQueue.reason.STANDARD_SOURCE_MISMATCH": "Cópia interrompida. Confira o arquivo aprovado e a classe de armazenamento STANDARD. Nenhum restore foi solicitado.",
   "expressQueue.reason.PILOT_SCOPE_UNVERIFIED": "Não foi possível confirmar o escopo do lote piloto",
   "expressQueue.reason.EXPRESS_CREATE_UNCONFIRMED": "Criação do upload multipart não confirmada",
   "expressQueue.reason.AUTH_BLOCKED": "Autenticação bloqueada",

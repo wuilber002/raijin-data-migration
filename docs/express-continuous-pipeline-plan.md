@@ -10,6 +10,26 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Keep Express source changes out of restore recovery
+
+- EXPRESS-04.14y (isolated): reproduced the legacy reapproval transition
+  for InvalidObjectState and RestoreNotAvailable after a P0 lease, even
+  after pilot shutdown. Reproduced a late failure overwriting a successor
+  lease and an inconsistent expired queue deadline requesting reapproval.
+  Check the original lease and record STANDARD_SOURCE_MISMATCH instead.
+  Keep existing checkpoints and AWS error codes. Unresolved OCI work
+  takes precedence. Do not turn an expired P0 queue entry into a restore
+  request or erase its deadline; ordinary restore reapproval is unchanged.
+- Reject contradictory restore metadata in STANDARD listings, HEAD, direct
+  GET and individual ranges. No new provider calls. The Queue uses its
+  existing projected decision and both language catalogs.
+- Validation with simulated providers: 75 SQLite/offline tests, 22
+  PostgreSQL 16 tests (including restore preemption) and one Chromium
+  language-switch test passed. The dispatcher tests compare the P0
+  failure with ordinary Deep Archive reapproval under the same error.
+- No live activation. UI-ASYNC, first-file scope and real file evidence,
+  controlled measurement, operational rehearsal and approval remain open.
+
 ### 2026-12-26 — Bind the first Express listing to the approved request
 
 - EXPRESS-04.14x (isolated): reproduced three incorrect previews on

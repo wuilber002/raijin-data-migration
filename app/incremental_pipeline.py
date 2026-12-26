@@ -343,6 +343,7 @@ def _page(page, job_id, prefix, cursor):
         key, size, storage = entry['Key'], entry['Size'], entry['StorageClass']
         etag = source_etag(entry['ETag'])
         if (not key.startswith(prefix) or len(key.encode()) > 1024 or not storage or not etag
+                or (storage == 'STANDARD' and 'RestoreStatus' in entry)
                 or type(size) is not int or size < 0 or not isinstance(entry['LastModified'], datetime)):
             raise ValueError('Invalid S3 observation')
         state = 'PENDING' if storage == 'STANDARD' else 'EXCLUDED_CLASS'

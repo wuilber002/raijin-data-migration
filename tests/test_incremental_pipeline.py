@@ -571,10 +571,12 @@ def test_incremental_delivery_restart_and_replacement(listing, clients, monkeypa
             return worker.transfer_object(s3, 'ns', source.s3_bucket, source.destination_bucket,
                                           oid, 0, True, direct_clients=pool)
         for change in [dict(ETag='"changed"'), dict(StorageClass='DEEP_ARCHIVE'),
+                       dict(Restore='ongoing-request="true"'),
                        dict(LastModified=m.utcnow()+timedelta(seconds=1)), dict(ContentLength=1)]:
             with pytest.raises(RuntimeError, match='review required'):
                 deliver(**change)
             assert s3.get_object.return_value['Body'].closed and not clients[0]
+        s3.get_object_tagging.assert_not_called()
         assert deliver().object_id == oid
         assert s3.get_object.call_args.kwargs['IfMatch'] == '"opaque"'
         assert 'IfMatch' not in s3.get_object_tagging.call_args.kwargs

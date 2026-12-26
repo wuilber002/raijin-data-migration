@@ -1362,9 +1362,12 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
         assert sorted(db.scalars(select(main.MultipartCheckpointPart.part_number))) == [1, 2]
 
 
-@pytest.mark.parametrize('outcome', ['veto', 'ambiguous', 'recorded', 'lease_changed'])
+@pytest.mark.parametrize('outcome', ['veto', 'ambiguous', 'recorded', 'lease_changed',
+                                     'InvalidObjectState', 'RestoreNotAvailable', 'source_mismatch',
+                                     'stale_source_error', 'deadline_before_submit', 'ordinary_archive'])
 def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypatch, outcome):
     ambiguous = outcome == 'ambiguous'
+    source_failure = outcome in ('InvalidObjectState', 'RestoreNotAvailable', 'source_mismatch', 'stale_source_error')
     sessions, _, item, _, _ = dispatch
     submitted = []
 
@@ -1386,13 +1389,30 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
                 future.set_exception(error)
             return future
 
-    def transfer(*args, express_window):
+    def transfer(*args, express_window=None):
         assert args[4] == item.object_id
+        if outcome == 'ordinary_archive':
+            assert express_window is None
+            submitted.append(item.id)
+            raise ClientError({'Error': {'Code': 'InvalidObjectState'}}, 'GetObject')
         with sessions() as db:
             current = db.get(main.TransferQueueItem, item.id)
             assert current.state == 'LEASED' and current.lease_token == express_window.lease_token
         express_window.check_unresolved()
         submitted.append(express_window.item_id)
+        if source_failure:
+            with sessions.begin() as db:
+                obj = db.get(main.ObjectRecord, item.object_id)
+                obj.multipart_upload_id, obj.multipart_upload_marker = 'keep-upload', 'c' * 32
+                db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1,
+                    size_bytes=4, etag='keep-part', checksum_sha256='A' * 43 + '='))
+                if outcome == 'stale_source_error':
+                    db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
+            monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+            if outcome == 'source_mismatch':
+                raise worker.IncrementalSourceMismatch('private data')
+            code = 'InvalidObjectState' if outcome == 'stale_source_error' else outcome
+            raise ClientError({'Error': {'Code': code}, 'ResponseMetadata': {'HTTPStatusCode': 403}}, 'GetObject')
         if outcome in ('recorded', 'lease_changed'):
             with sessions.begin() as db:
                 obj = db.get(main.ObjectRecord, item.object_id)
@@ -1425,6 +1445,15 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
                       host_capacity_factor=1, host_capacity_reason='test', marginal_gain_mbps=0, reason='test')
     monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
     monkeypatch.setattr(worker, 'transfer_object', transfer)
+    if outcome == 'deadline_before_submit':
+        options = worker.express_dispatch_options
+
+        def inject_deadline(db, current, source):
+            result = options(db, current, source)
+            current.restore_expires_at = main.utcnow() - timedelta(seconds=1)
+            return result
+
+        monkeypatch.setattr(worker, 'express_dispatch_options', inject_deadline)
     monkeypatch.setattr(worker, 'aws_clients', lambda *_: (None, None, None))
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
@@ -1443,10 +1472,48 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
         current.state, current.lease_token, current.lease_owner, current.lease_expires_at = 'READY', None, None, None
         current.attempts = 0
         db.get(main.ObjectRecord, item.object_id).state = 'RESTORED'
+        if outcome == 'ordinary_archive':
+            db.execute(priority.policies.delete())
+            original = db.get(main.ObjectRecord, item.object_id)
+            original.storage_class = 'DEEP_ARCHIVE'
+            original.restore_requested_at = main.utcnow() - timedelta(days=1)
         settings = db.get(main.RuntimeSettings, 1)
         db.commit()
         worker.transfer_continuous(db, task, settings)
         db.refresh(current)
+        if outcome == 'ordinary_archive':
+            assert submitted == [item.id]
+            assert current.state == 'REAPPROVAL_REQUIRED'
+            assert db.get(main.Wave, item.wave_id).restore_reapproval_required
+            return
+        if outcome == 'deadline_before_submit':
+            assert not submitted
+            assert current.state == 'READY' and current.lease_token is None and current.attempts == 0
+            assert not db.get(main.Wave, item.wave_id).restore_reapproval_required
+            return
+        if source_failure:
+            from app import express_decisions
+            assert submitted == [item.id]
+            wave = db.get(main.Wave, item.wave_id)
+            obj = db.get(main.ObjectRecord, item.object_id)
+            assert not wave.restore_reapproval_required and wave.status != 'RESTORE_REAPPROVAL_REQUIRED'
+            assert not db.scalar(select(main.RestoreAttempt.id))
+            assert obj.multipart_upload_id == 'keep-upload'
+            assert db.scalar(select(main.MultipartCheckpointPart.etag)) == 'keep-part'
+            if outcome == 'stale_source_error':
+                assert current.state == 'LEASED' and current.lease_token == 'replacement'
+                assert obj.state not in ('FAILED', 'RESTORE_REQUESTED')
+                return
+            assert current.state == obj.state == 'FAILED'
+            assert current.retry_at is None and current.lease_token is None
+            assert not db.scalar(select(main.Event.id).where(main.Event.kind.in_(
+                ['RESTORE_REAPPROVAL_REQUIRED', 'CONTINUOUS_TRANSFER_PERMISSION_REQUIRED'])))
+            assert express_decisions.latest(db, [wave.id])[wave.id]['reason'] == 'STANDARD_SOURCE_MISMATCH'
+            evidence = json.loads(current.priority_details_json)['last_transfer_error']
+            assert 'private data' not in evidence['message']
+            if outcome != 'source_mismatch':
+                assert evidence['aws']['error_code'] == outcome
+            return
         if outcome in ('recorded', 'lease_changed'):
             assert submitted == [item.id]
             if outcome == 'recorded':
