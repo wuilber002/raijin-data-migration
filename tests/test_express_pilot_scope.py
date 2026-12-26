@@ -22,6 +22,31 @@ def _freeze_listing(listing, monkeypatch):
     return approval
 
 
+def test_scope_reads_persisted_identity_without_refreshing_worker_objects(listing, monkeypatch):
+    from sqlalchemy import event
+
+    db, _, _, _ = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    member = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'approved/one')).one()
+    original = member.version_id
+    refreshed = []
+
+    def on_refresh(target, *_):
+        refreshed.append(target)
+
+    event.listen(main.ObjectRecord, 'refresh', on_refresh)
+    try:
+        update = main.ObjectRecord.__table__.update().where(main.ObjectRecord.id == member.id)
+        db.execute(update.values(version_id='drift'))
+        assert member.version_id == original
+        assert not approval.matches(db)
+        db.execute(update.values(version_id=original))
+        assert approval.matches(db)
+        assert not refreshed
+    finally:
+        event.remove(main.ObjectRecord, 'refresh', on_refresh)
+
+
 def test_transfer_approval_requires_intact_run_ownership(listing, monkeypatch):
     db, _, _, _ = listing
     approval = _freeze_listing(listing, monkeypatch)
@@ -355,7 +380,7 @@ def test_postgres_scope_read_cost_at_pilot_object_cap(listing, record_property):
 def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, record_property):
     """Time the real last check for four siblings; never issue an SDK call."""
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
+    from threading import Barrier, get_ident
     from time import perf_counter
 
     import pytest
@@ -410,14 +435,29 @@ def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, rec
     start = Barrier(width, timeout=15)
     timings = []
     identity_ms = []
+    risk_ms = []
+    membership_ms = []
+    membership_statements = []
+    coordinator = get_ident()
 
     def before(_conn, _cursor, sql, _params, context, _many):
         if 'FROM express_multipart_window_reservations' in sql and 'FROM transfer_queue_items' in sql:
             context.identity_started = perf_counter()
+        # Exclude the coordinator's separate check when reserving each grant.
+        if get_ident() != coordinator and 'ix_objects_express_slack' in sql and 'FROM transfer_queue_items' in sql:
+            context.risk_started = perf_counter()
+        if get_ident() != coordinator and 'FROM import_pipeline_items' in sql and 'objects.object_key' in sql:
+            context.membership_started = perf_counter()
+            if not membership_statements:
+                membership_statements.append((sql, _params))
 
     def after(_conn, _cursor, _sql, _params, context, _many):
         if hasattr(context, 'identity_started'):
             identity_ms.append((perf_counter() - context.identity_started) * 1000)
+        if hasattr(context, 'risk_started'):
+            risk_ms.append((perf_counter() - context.risk_started) * 1000)
+        if hasattr(context, 'membership_started'):
+            membership_ms.append((perf_counter() - context.membership_started) * 1000)
 
     def preflight(number):
         start.wait()
@@ -444,6 +484,30 @@ def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, rec
         event.remove(db.bind, 'before_cursor_execute', before)
         event.remove(db.bind, 'after_cursor_execute', after)
     assert len(identity_ms) == len(timings)
+    assert len(risk_ms) == len(timings)
+    assert len(membership_ms) == len(timings)
+    with db.bind.connect() as connection:
+        connection.exec_driver_sql('SET LOCAL join_collapse_limit = 1')
+        sql, params = membership_statements[0]
+        plan = connection.exec_driver_sql(
+            'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + sql, params).scalar()[0]['Plan']
+
+    def inventory_nodes(node):
+        if node.get('Relation Name') == 'objects':
+            yield node
+        for child in node.get('Plans', ()):
+            yield from inventory_nodes(child)
+
+    probes = list(inventory_nodes(plan))
+    assert len(probes) == 1 and probes[0]['Node Type'] in ('Index Scan', 'Index Only Scan'), probes
+    assert 'object_id' in probes[0]['Index Cond']
+    assert probes[0]['Actual Rows'] == 1 and probes[0]['Actual Loops'] == MAX_OBJECTS
+    membership_p95 = sorted(membership_ms)[(95 * len(membership_ms) + 99) // 100 - 1]
+    record_property('express_membership_concurrent_p95_ms', membership_p95)
+    print(f'EXPRESS_MEMBERSHIP p95_ms={membership_p95:.2f} max_ms={max(membership_ms):.2f}')
+    risk_p95 = sorted(risk_ms)[(95 * len(risk_ms) + 99) // 100 - 1]
+    record_property('express_risk_concurrent_p95_ms', risk_p95)
+    print(f'EXPRESS_RISK_CONCURRENT p95_ms={risk_p95:.2f} max_ms={max(risk_ms):.2f}')
     identity_p95 = sorted(identity_ms)[(95 * len(identity_ms) + 99) // 100 - 1]
     record_property('express_identity_p95_ms', identity_p95)
     print(f'EXPRESS_IDENTITY p95_ms={identity_p95:.2f} max_ms={max(identity_ms):.2f}')

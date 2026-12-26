@@ -8,7 +8,7 @@ from dataclasses import dataclass, asdict
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import Bundle
 
 from app.express_sample_contract import observation_tag
 from app.express_preparation import source_etag
@@ -243,18 +243,20 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         return result('RUN_MEMBERSHIP_UNVERIFIED')
     membership = main.ImportPipelineItem
     obj = main.ObjectRecord
-    rows = session.execute(select(membership.pipeline_run_id, membership.wave_id, main.ObjectRecord)
-        .join(main.ObjectRecord, main.ObjectRecord.id == membership.object_id, isouter=True)
-        .options(load_only(obj.id, obj.source_id, obj.object_key, obj.destination_object_key, obj.version_id,
-            obj.etag, obj.last_modified, obj.size_bytes, obj.wave_id, obj.is_current_revision, obj.storage_class,
-            obj.archive_status, obj.restore_attempt_id, obj.restore_requested_at, obj.restore_expires_at,
-            raiseload=True))
+    # Read the persisted values directly. A scope check must neither trust
+    # cached ORM instances nor repopulate the worker's checkpoint objects.
+    member = Bundle('member', obj.id, obj.source_id, obj.object_key, obj.destination_object_key,
+        obj.version_id, obj.etag, obj.last_modified, obj.size_bytes, obj.wave_id, obj.is_current_revision,
+        obj.storage_class, obj.archive_status, obj.restore_attempt_id, obj.restore_requested_at,
+        obj.restore_expires_at)
+    rows = session.execute(select(membership.pipeline_run_id, membership.wave_id, member)
+        .select_from(membership).outerjoin(obj, obj.id == membership.object_id)
         .where(membership.pipeline_run_id.in_(children))
-        .limit(max_objects + 1).execution_options(populate_existing=True)).all()
+        .limit(max_objects + 1)).all()
     if len(rows) > max_objects:
         return result('OBJECT_LIMIT_EXCEEDED')
     if (not rows or {row[0] for row in rows} != children.keys()
-            or any(row[2] is None for row in rows)
+            or any(row[2].id is None for row in rows)
             or len({row[2].id for row in rows}) != len(rows)):
         return result('OBJECT_MEMBERSHIP_UNVERIFIED')
     listing = select(inc.items.c.object_key, inc.items.c.etag, inc.items.c.last_modified,

@@ -10,6 +10,22 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Scoped worker reads
+
+- EXPRESS-04.14q (isolated): read the 15 persisted identity fields
+  without refreshing worker inventory instances. A database-only version
+  change vetoed issuance even with the old object in memory. PostgreSQL 16
+  used 100 indexed object probes for the 100-item batch. Kept four-way
+  preflights, a separate snapshot per part and the original timeouts;
+  the experimental two-reader throttle increased end-to-end latency.
+- Local measurements (40 checks per run, 8,000 queued restores, 100,000
+  samples): membership cursor P95 27.56 and 28.40 ms before, 23.08 ms
+  after. Complete preflight P95 394.73 and 451.11 ms before, 444.64 ms
+  after, 562.25 ms with another suite running. No general speedup or
+  production timeout resolution established. Eight PostgreSQL checks
+  passed in the combined safety run and 130 local tests passed with
+  73 skips in the non-PostgreSQL selection. No network transfer or activation.
+
 ### 2026-12-26 — Short-circuit restore risk
 
 - EXPRESS-03.35 (isolated): stop on the first veto without sorting the

@@ -280,7 +280,10 @@ The last read-only transaction uses transaction-local
 join. This does not change global planner settings or raise either timeout.
 Check `EXPRESS_IDENTITY` separately from `EXPRESS_SCOPED`: the former
 measures cursor time for the identity statement, while the latter covers
-the complete preflight. The long-history test checks indexed queue and
+the complete preflight. `EXPRESS_MEMBERSHIP` measures the bounded batch
+membership query; `EXPRESS_RISK_CONCURRENT` measures the live restore
+veto. These cursor timings exclude the coordinator's reservation checks.
+The long-history test checks indexed queue and
 object lookups while the reservation still exists. A query after release
 could skip both lookups and would not be representative.
 
