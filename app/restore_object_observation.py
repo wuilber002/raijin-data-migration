@@ -1,4 +1,6 @@
 """Bounded, worker-produced S3 observations separate from Batch receipts."""
+import re
+
 from sqlalchemy import BigInteger, Column, DateTime, Integer, MetaData, String, Table
 
 metadata = MetaData()
@@ -32,15 +34,33 @@ recovery = Table(
 )
 
 
+def tiering_state(response):
+    """Only an unambiguous Intelligent-Tiering HEAD can authorize recovery."""
+    if response.get('StorageClass') != 'INTELLIGENT_TIERING':
+        return 'UNVERIFIED'
+    restore = str(response.get('Restore') or '').strip().lower()
+    if re.fullmatch(r'ongoing-request\s*=\s*"true"', restore):
+        return 'IN_PROGRESS'
+    archive = response.get('ArchiveStatus')
+    if archive:
+        if not restore and archive in ('ARCHIVE_ACCESS', 'DEEP_ARCHIVE_ACCESS'):
+            return 'ARCHIVED'
+        return 'UNVERIFIED'
+    if not restore or re.fullmatch(r'ongoing-request\s*=\s*"false"', restore):
+        return 'AVAILABLE'
+    return 'UNVERIFIED'
+
+
 def classify(response, available):
-    restore = str(response.get('Restore') or '').lower()
     archive = str(response.get('ArchiveStatus') or '').strip().upper()
-    if 'ongoing-request="true"' in restore:
+    if response.get('StorageClass') == 'INTELLIGENT_TIERING':
+        state = tiering_state(response)
+        if state == 'AVAILABLE' and not available:
+            state = 'UNVERIFIED'
+    elif 'ongoing-request="true"' in str(response.get('Restore') or '').lower():
         state = 'IN_PROGRESS'
     elif available:
         state = 'AVAILABLE'
-    elif archive in {'ARCHIVE_ACCESS', 'DEEP_ARCHIVE_ACCESS'}:
-        state = 'ARCHIVED'
     else:
         state = 'UNVERIFIED'
     return state, archive if archive in {'ARCHIVE_ACCESS', 'DEEP_ARCHIVE_ACCESS'} else None

@@ -22739,7 +22739,14 @@ def wave_report(wave_id: int, session: Session = Depends(get_session), managed_r
     report = _read_wave_report(wave_id, session, managed_read)
     if isinstance(report, dict):
         from app.restore_object_observation import LIMIT, observations, recovery
+        pending_receipt = select(RestoreObjectResult.id).where(
+            RestoreObjectResult.object_id == observations.c.object_id,
+            RestoreObjectResult.attempt_id == observations.c.attempt_id,
+            RestoreObjectResult.task_status == 'PENDING').exists()
         rows = session.execute(select(observations, ObjectRecord.object_key,
+            and_(ObjectRecord.wave_id == wave_id, ObjectRecord.is_current_revision.is_(True),
+                 ObjectRecord.restore_attempt_id == observations.c.attempt_id,
+                 pending_receipt).label('current_pending_receipt'),
             and_(observations.c.state == 'ARCHIVED', ObjectRecord.restore_attempt_id == observations.c.attempt_id,
                 ObjectRecord.storage_class.in_(('INTELLIGENT_TIERING','INTELLIGENT_TIERING_ARCHIVE_ACCESS',
                                                  'INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS')),
@@ -22752,9 +22759,25 @@ def wave_report(wave_id: int, session: Session = Depends(get_session), managed_r
                 recovery.c.object_id == observations.c.object_id)).where(
             observations.c.wave_id == wave_id).order_by(
             observations.c.attempt_id.desc(), observations.c.object_id).limit(LIMIT + 1)).mappings().all()
+        attempts = report.get('restore_attempts') or []
+        latest = attempts[0].get('id') if attempts else None
         if rows:
-            report = {**report, "restore_observations": [dict(row) for row in rows[:LIMIT]],
+            items = [dict(row) for row in rows[:LIMIT]]
+            for item in items:
+                item['can_recover'] = bool(item['can_recover'] and item['current_pending_receipt']
+                                           and item['attempt_id'] == latest and not item['recovery_state'])
+            report = {**report, "restore_observations": items,
                       "restore_observations_truncated": len(rows) > LIMIT}
+        diagnosis = report.get('restore_diagnosis') or {}
+        if diagnosis.get('pending_evidence') and not diagnosis.get('unexpected_failed'):
+            # Never infer a specific file's availability from a successful wave poll.
+            current = [row for row in rows[:LIMIT] if row['attempt_id'] == latest
+                       and row['current_pending_receipt']]
+            state = 'UNVERIFIED'
+            if (len(rows) <= LIMIT and len(current) == diagnosis['pending_evidence']
+                    and len({row['state'] for row in current}) == 1):
+                state = current[0]['state']
+            report = {**report, 'restore_diagnosis': {**diagnosis, 'pending_availability': state}}
     if not isinstance(report, dict) or report.get("status") not in {
         "FAILED", "RESTORE_REQUEST_FAILED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED"
     }:

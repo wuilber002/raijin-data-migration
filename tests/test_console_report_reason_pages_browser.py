@@ -13,8 +13,7 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 def page():
     playwright=pytest.importorskip('playwright.sync_api')
     source=Path('app/static/index.html').read_text()
-    helpers='\n'.join(line for line in source.splitlines() if line.startswith(
-        ('function restoreDiagnosisMessage(', 'function renderRestoreDiagnosis(', 'function waveReportText(')))
+    helpers=source[source.index('function restoreDiagnosisMessage('):source.index('function waveReportTaskLabel(')]
     asset=Path('app/static/wave-report-reason-pages.js').read_text()
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True)
