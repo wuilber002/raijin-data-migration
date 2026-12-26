@@ -18,7 +18,9 @@
     const node = document.querySelector(selector);
     if (!node) return;
     const signature = JSON.stringify(key), previous = painted.get(selector);
-    if (previous?.node === node && previous.signature === signature) return;
+    // A locale change can replace the cards with a preparation message
+    // between the local translation and an identical operations response.
+    if (previous?.node === node && previous.signature === signature && previous.first === node.firstElementChild) return;
     const focusables = () => [...node.querySelectorAll('button,a,input,select,textarea,summary,[tabindex]')];
     const focused = node.contains(document.activeElement) ? document.activeElement : null;
     const focusIndex = focused ? focusables().indexOf(focused) : -1;
@@ -35,7 +37,7 @@
       (candidates.find(item => (focusId && item.id === focusId) || (focusAction && item.getAttribute('onclick') === focusAction)
         || (focusHelp && item.dataset.help === focusHelp)) || candidates[focusIndex])?.focus({preventScroll: true});
     }
-    painted.set(selector, {node, signature});
+    painted.set(selector, {node, signature, first: node.firstElementChild});
   };
   // Measure the localized number together with its units. Reset before measuring
   // so a wider viewport can restore the preferred size. Batch layout reads.

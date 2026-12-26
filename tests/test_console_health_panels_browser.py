@@ -203,7 +203,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/discovery-queue": [], "/api/deep-audits": {"audits": [], "queue_paused": False},
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
-                "/api/activity-refresh-settings": {"enabled": False, "interval_seconds": 30},
+                "/api/activity-refresh-settings": {"enabled": True, "seconds": 30},
                 "/api/transfer-file-history": {
                     "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
                     "points": [{"at": "2026-12-03T19:59:00Z", "files": 12}], "total_files": 12},
@@ -239,6 +239,8 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     health.evaluate("showView('queue',{load:false})")
     health.wait_for_function("document.querySelector('#activity [data-activity-metric=transfer-live] .transfer-history-trigger')")
     health.set_viewport_size({"width": 1458, "height": 900})
+    health.wait_for_function("""() => document.querySelector('#activity-auto-refresh').checked &&
+        document.querySelector('#activity-refresh-seconds').selectedOptions[0]?.textContent === '30s'""")
     assert health.locator('.activity-toolbar').evaluate("""toolbar=>{
       const center=el=>el.getBoundingClientRect().y+el.getBoundingClientRect().height/2;
       return [...toolbar.querySelectorAll('h2,.activity-auto-refresh-toggle,.field span,select,button.secondary')]
@@ -291,6 +293,15 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert files.evaluate('(el)=>document.activeElement===el')
     trigger.click()
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
+    health.keyboard.press('Escape')
+    for language, label in [('en', 'VM CPU'), ('pt', 'CPU da VM')]:
+        health.evaluate("""async language => {
+          await setLanguage(language);
+          await raijinRefreshOperationsPanel();
+        }""", language)
+        assert health.locator('#activity .activity-metric').count() == 6
+        assert health.locator('#activity .activity-title-label').first.inner_text() == label
+        assert health.locator('#activity .transfer-history-trigger').count() == 2
     assert len(catalog_requests) == 1
     assert not errors
     assert not unknown
