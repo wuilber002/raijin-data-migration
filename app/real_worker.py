@@ -2472,18 +2472,29 @@ def restored_pending_archives_from_head(s3, source: Source, archives: list[Objec
     concurrency = max(1, int(getattr(connection, "restore_poll_concurrency", RESTORE_POLL_HEAD_CONCURRENCY) or RESTORE_POLL_HEAD_CONCURRENCY))
     # Plain immutable values remain safe after a progress callback commits the
     # SQLAlchemy session and expires ORM instances.
-    targets = [(obj.id, obj.object_key, obj.version_id, str(getattr(obj, "storage_class", "") or "").upper()) for obj in archives]
+    from app.restore_object_observation import tiering_state
+    targets = [(obj.id, obj.object_key, obj.version_id, intelligent_tiering_archive_object(obj),
+                getattr(obj, 'etag', None), getattr(obj, 'size_bytes', None)) for obj in archives]
 
-    def check(target: tuple[int, str, str | None, str]) -> tuple[int, datetime | None] | None:
-        object_id, object_key, version_id, storage_class = target
+    def check(target) -> tuple[dict, bool, datetime | None]:
+        _, object_key, version_id, tiering, etag, size = target
         arguments = {"Bucket": bucket_name, "Key": object_key}
         if version_id:
             arguments["VersionId"] = version_id
+        elif observation_callback and etag:
+            arguments["IfMatch"] = '"' + etag.strip('"') + '"'
         response = s3.head_object(**arguments)
+        if observation_callback and not version_id and (
+                not etag or (response.get('ETag') or '').strip('"') != etag.strip('"')
+                or response.get('ContentLength') != size):
+            return {'ResponseMetadata': response.get('ResponseMetadata')}, False, None
         # An Intelligent-Tiering archive restore returns the object to
         # Frequent Access. It therefore has no temporary Restore expiry; its
         # ArchiveStatus simply disappears once it is readable.
-        if storage_class in {"INTELLIGENT_TIERING", "INTELLIGENT_TIERING_ARCHIVE_ACCESS", "INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS"}:
+        if tiering and observation_callback:
+            available = tiering_state(response) == 'AVAILABLE'
+            expiry = None
+        elif tiering:
             available = (response.get("StorageClass") in (None, "INTELLIGENT_TIERING")
                     and normalized_archive_status(response.get("ArchiveStatus")) is None
                     and 'ongoing-request="true"' not in str(response.get("Restore") or "").lower())
@@ -2756,9 +2767,10 @@ def restore_object_packets(session, wave_id, *, attempt_id=None, pending_only=Fa
     from types import SimpleNamespace
     cursor = 0
     ceiling = session.scalar(select(func.max(ObjectRecord.id)).where(ObjectRecord.wave_id == wave_id)) or 0
+    fields = (ObjectRecord.etag, ObjectRecord.size_bytes) if attempt_id is not None else ()
     while cursor < ceiling:
         query = select(ObjectRecord.id, ObjectRecord.object_key, ObjectRecord.version_id,
-            ObjectRecord.storage_class, ObjectRecord.archive_status, ObjectRecord.state).where(
+            ObjectRecord.storage_class, ObjectRecord.archive_status, ObjectRecord.state, *fields).where(
                 ObjectRecord.wave_id == wave_id, ObjectRecord.id > cursor, ObjectRecord.id <= ceiling)
         if attempt_id is not None:
             query = query.where(ObjectRecord.restore_attempt_id == attempt_id)
@@ -2857,9 +2869,8 @@ def recover_individual_restore(session, task, wave, attempt_id, s3, settings, ch
         except (ClientError, BotoCoreError):
             save('RECHECK_UNAVAILABLE')
             continue
-        if ('ongoing-request="true"' in str(response.get('Restore') or '').lower()
-                or response.get('StorageClass') != 'INTELLIGENT_TIERING'
-                or normalized_archive_status(response.get('ArchiveStatus')) not in {'ARCHIVE_ACCESS','DEEP_ARCHIVE_ACCESS'}):
+        from app.restore_object_observation import tiering_state
+        if tiering_state(response) != 'ARCHIVED':
             save('NO_LONGER_ARCHIVED')
             continue
         if not obj.version_id and ((response.get('ETag') or '').strip('"') != obj.etag.strip('"')

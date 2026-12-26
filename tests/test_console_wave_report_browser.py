@@ -66,8 +66,7 @@ def test_report_interpolates_counts_in_english(page):
 
 def test_partial_restore_report_keeps_batch_denominator_and_distinguishes_availability(page):
     html=Path('app/static/index.html').read_text()
-    page.add_script_tag(content='\n'.join(line for line in html.splitlines() if line.startswith((
-        'function restoreDiagnosisMessage(', 'function renderRestoreDiagnosis(', 'function waveReportText('))))
+    page.add_script_tag(content=html[html.index('function restoreDiagnosisMessage('):html.index('function waveReportTaskLabel(')])
     page.evaluate("""()=>{
       payload.objects=1052;
       payload.restore_attempts=[{id:42,status:'Complete',expected:693,succeeded:693,failed:0}];
@@ -86,8 +85,26 @@ def test_partial_restore_report_keeps_batch_denominator_and_distinguishes_availa
       renderRestoreDiagnosis(payload);
     }""")
     assert '692 / 693 accepted' in card.inner_text()
-    assert 'Availability was verified separately' in card.inner_text()
-    assert 'error' not in card.get_attribute('class').split()
+    assert 'Do not submit a new restore' in card.inner_text()
+    assert 'warning' in card.get_attribute('class').split()
+    for state, message in [('AVAILABLE','available at the last check'),('IN_PROGRESS','Wait for the next'),
+                           ('ARCHIVED','before approving an individual restore')]:
+        page.evaluate("""state=>{
+          $('.restore-diagnosis').remove();
+          payload.restore_diagnosis.pending_availability=state;
+          renderRestoreDiagnosis(payload);
+        }""",state)
+        assert message in card.inner_text()
+        assert 'warning' in card.get_attribute('class').split()
+    page.evaluate("raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Atenção' in card.inner_text() and 'arquivados' in card.inner_text()
+    page.evaluate("""()=>{
+      $('.restore-diagnosis').remove();
+      payload.restore_diagnosis.unexpected_failed=1;
+      payload.restore_diagnosis.recommended_action='Review AWS failure';
+      renderRestoreDiagnosis(payload);
+    }""")
+    assert 'error' in card.get_attribute('class').split()
 
 
 def test_restore_observation_and_single_file_approval(page):
