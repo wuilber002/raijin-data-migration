@@ -638,6 +638,35 @@ def test_first_batch_rolls_back_if_final_inspection_fails(first_batch, monkeypat
     assert not db.scalar(select(main.ObjectRecord.id).where(main.ObjectRecord.object_key == scope.key))
 
 
+def test_single_use_preview_excludes_history_without_reopening_discovery(first_batch, monkeypatch):
+    from dataclasses import replace
+    db, scope, _, submit, step, _ = first_batch
+
+    def parent():
+        result = main.list_wave_configurations(scope.source_id, None, 50, db, persisted_only=True)
+        assert scope.request_id not in str(result) and scope.key not in str(result)
+        return next(item for item in result['items'] if item['mode'] == inc.MODE)
+
+    assert parent()['preparation_mode'] == 'SINGLE_USE'
+    job = step()
+    preview = parent()
+    assert preview['status'] == 'PREVIEW' and preview['preparation_mode'] == 'SINGLE_USE'
+    monkeypatch.setattr(priority, 'PREPARATION_SCOPE', replace(scope, etag='different'))
+    assert parent()['preparation_mode'] == 'OUT_OF_SCOPE'
+    monkeypatch.setattr(priority, 'PREPARATION_SCOPE', scope)
+    main.choose_incremental_scope(scope.source_id, preview['id'],
+        inc.PreviewChoice(job_id=job.id, revision=preview['revision'], choice='NEW_ONLY'), db)
+    assert step().state == 'SUCCEEDED'
+    assert submit('same-approval') == dict(job_id=job.id, state='NO_NEW_FILES')
+    finished = parent()
+    assert finished['status'] == 'NO_NEW_FILES' and finished['preparation_mode'] == 'SINGLE_USE'
+    assert finished['incremental']['admitted_objects'] == 0
+    assert not db.scalar(select(main.Wave.id))
+    assert not db.scalar(select(main.DynamicPipelineRun.id))
+    monkeypatch.setattr(priority, 'PREPARATION_OPERATOR_APPROVED', False)
+    assert 'preparation_mode' not in parent()
+
+
 def test_first_batch_has_no_other_scope_or_parallel_approval(first_batch, monkeypatch):
     db, scope, _, submit, _, _ = first_batch
     for changes in (dict(pipeline_priority=1), dict(max_bytes=scope.size-1),

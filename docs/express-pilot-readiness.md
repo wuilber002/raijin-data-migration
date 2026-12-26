@@ -498,6 +498,11 @@ both kinds of approval disables both modes.
    and discovery flow. The worker requests at most two entries to detect
    overflow, never follows continuation tokens, and requires one exact
    match. Keep the normal historical preview and operator decision.
+   If the only approved file predates the configuration, **New files
+   only** excludes it. **Include listed history** allows preparation
+   of the reviewed file, not its transfer. Neither choice is automatic.
+   The modal does not offer another discovery after this single-use
+   listing. Refresh the list to follow the existing job.
    Repeated requests on the configuration return the original job,
    including after failure. A scope change requires a new review.
 3. Reconciliation checks the staged observation again. Materialization

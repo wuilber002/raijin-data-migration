@@ -513,6 +513,8 @@
   "updateCancel.installDuringMaintenance": "Instalar atualização durante a manutenção",
   "updateCancel.return": "Se a atualização for cancelada antes do reinício e sua sessão ainda for válida, você voltará à interface sem novo login.",
   "updateCancel.maintenance": "A manutenção continuará ativa até a liberação manual. Pausas e drenagens serão preservadas.",
+  "incrementalConfig.singleUsePreview": "Esta autorização cobre uma única listagem. “Somente novos” exclui o único arquivo. “Incluir histórico listado” permite prepará-lo, mas não autoriza a transferência.",
+  "incrementalConfig.singleUseDone": "Listagem já utilizada. Um novo discovery exige nova autorização.",
   "incrementalConfig.preparationHeld": "O Express aguarda a liberação da origem. O Raijin tentará novamente a partir do último checkpoint, de forma automática.",
   "incrementalConfig.listingConflict": "O S3 retornou metadados diferentes para o mesmo arquivo. O checkpoint anterior foi preservado. Confirme que o prefixo aprovado está estável e inicie um novo discovery.",
   "restoreMonitor.loaded": "{{count}} wave(s) no acompanhamento",

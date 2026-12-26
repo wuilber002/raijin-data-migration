@@ -1974,6 +1974,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Local tests cover ambiguous, missing, stale and occupied records,
       a same-size replacement, redaction and read-only PostgreSQL access.
       No VM inventory was inspected or live scope inferred.
+- [x] EXPRESS-04.14m (isolated) — distinguish the single-use first-file
+  preview from repeatable incremental discovery. Reuse the page query
+  to match the approval without exposing its fingerprint. Show both
+  choices and their consequences, hide replay actions, and keep an
+  unrelated approval read-only. Local PostgreSQL and Chromium tests
+  cover historical exclusion without a wave, approval changes, and
+  EN-US/PT-BR switching. No live listing or transfer authorization.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

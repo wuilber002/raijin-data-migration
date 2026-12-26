@@ -295,12 +295,19 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
     # or a completed predecessor is not evidence that processing has begun.
     queued = bool(continuous and run.status not in TERMINAL and not config.activated_at and not wave_count)
     data = dict(totals if totals is not None else data_totals.for_page(session, [config])[config.id])
+    incremental_fields = {}
     if config.mode == m.incremental_pipeline.MODE:
+        incremental_fields['incremental'] = incremental
+        scope = m.express_priority.preparation_scope()
+        if scope is not None:
+            matches = (scope.matches_configuration(source, parameters)
+                       and (not incremental or incremental.get('current_preparation')))
+            incremental_fields['preparation_mode'] = 'SINGLE_USE' if matches else 'OUT_OF_SCOPE'
         data = dict(scope='latest_listing',
                     objects=incremental['observed_objects'] if incremental else None,
                     size_bytes=incremental['observed_bytes'] if incremental else None)
     return {"id": config.id, "source_id": config.source_id, "mode": config.mode,
-            **({'incremental': incremental} if config.mode == m.incremental_pipeline.MODE else {}),
+            **incremental_fields,
             "pipeline_run_id": config.pipeline_run_id, "revision": config.revision,
             "created_at": config.created_at, "updated_at": config.updated_at,
             "activated_at": config.activated_at, "legacy": config.legacy,

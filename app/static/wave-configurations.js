@@ -389,10 +389,11 @@
     openModal(parametersModalId);
   }
   function incrementalActions(item) {
-    if(!incrementalEnabled||!canWrite())return escape(inc('readOnly',"Somente consulta"));
+    if(!incrementalEnabled||!canWrite()||item.preparation_mode==='OUT_OF_SCOPE')return escape(inc('readOnly',"Somente consulta"));
     if(['LISTING','LISTED'].includes(item.status))return escape(inc('working',"Em andamento"));
     const button=(action,label)=>`<button type="button" class="secondary" data-incremental="${item.id}" data-action="${action}">${label}</button>`;
     if(item.status==='PREVIEW')return button('NEW_ONLY',escape(inc('newOnly',"Somente novos")))+' '+button('INCLUDE_LISTED',escape(inc('include',"Incluir histórico listado")));
+    if(item.preparation_mode==='SINGLE_USE'&&item.incremental)return escape(t('incrementalConfig.singleUseDone'));
     return button('DISCOVER',escape(inc('discover',"Executar discovery incremental")));
   }
   async function incrementalAction(button){
@@ -439,7 +440,9 @@
       const result=info.state&&info.state!==item.status?`<br>${escape(inc('result',"Resultado da listagem: {{state}}",{state:ui(states[info.state]||info.state)}))}`:'';
       const runs=info.open_runs?`<br>${escape(inc('runs',"Execuções pendentes: {{open}} · Com bloqueio: {{blocked}}",{open:fmt(info.open_runs),blocked:fmt(info.blocked_runs)}))}`:'';
       const warning=info.listing_conflict?'incrementalConfig.listingConflict':info.preparation_held?'incrementalConfig.preparationHeld':null;
-      const notice=warning?`<br><small class="warning">${escape(t(warning))}</small>`:'';
+      const preview=item.preparation_mode==='SINGLE_USE'&&item.status==='PREVIEW';
+      const notice=preview?`<br><small class="warning">${escape(t('incrementalConfig.singleUsePreview'))}</small>`
+        :warning?`<br><small class="warning">${escape(t(warning))}</small>`:'';
       return prefix+observed+history+result+notice+`<br>${escape(inc('admitted',"Reservados: {{files}} · {{size}}",{files:fmt(info.admitted_objects),size:bytes(info.admitted_bytes)}))}<br>${escape(inc('excluded',"Fora do filtro: {{count}}",{count:fmt(info.excluded_count)}))}`+runs;
     }
     const data=item.data_totals;

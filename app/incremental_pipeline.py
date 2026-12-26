@@ -230,6 +230,10 @@ def summaries_for_page(session, configurations):
             batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
         ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
         ).where(summaries.c.configuration_id.in_(ids))
+    scope = express_priority.preparation_scope()
+    if scope is not None:
+        # Do not expose the candidate fingerprint or read staged keys.
+        query = query.add_columns((batches.c.request_id == scope.request_id).label('current_preparation'))
     return {row['configuration_id']: dict(row) for row in session.execute(query).mappings()}
 
 
@@ -241,7 +245,9 @@ def lifecycle(summary):
         return state
     if summary['blocked_runs']:
         return 'NEEDS_ATTENTION'
-    return 'IN_PROGRESS' if summary['open_runs'] else WAITING
+    if summary['open_runs']:
+        return 'IN_PROGRESS'
+    return state if summary.get('current_preparation') else WAITING
 
 
 def choose_scope(session, source_id, configuration_id, payload):

@@ -106,6 +106,46 @@ def test_incremental_warning_in_both_languages(page, state, flag, pt, en):
     assert en in listing.inner_text() and pt not in listing.inner_text()
     assert page.evaluate('[reads.length,writes.length]') == [2, 0]
 
+def test_single_use_preview_explains_choices_and_never_offers_a_replay(page):
+    configure(page)
+    catalogs = {loc: json.loads(Path(f'app/static/locales/{loc}.json').read_text())
+                for loc in ('pt-BR', 'en-US')}
+    page.evaluate(r"""async catalogs=>{
+      window.currentLocale='pt-BR';
+      window.t=(key,values={})=>(catalogs[currentLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      entry.preparation_mode='SINGLE_USE';
+      await loadWaveConfigurations();
+    }""", catalogs)
+    assert page.locator('[data-action="DISCOVER"]').is_enabled()
+    page.evaluate("""async ()=>{
+      entry.status='PREVIEW';
+      entry.incremental={job_id:45,state:'PREVIEW',historical_objects:1,historical_bytes:150,
+        observed_objects:1,observed_bytes:150,admitted_objects:0,admitted_bytes:0,excluded_count:0};
+      await loadWaveConfigurations();
+    }""")
+    listing = page.locator('#wave-configurations-list')
+    assert 'exclui o único arquivo' in listing.inner_text()
+    assert page.locator('[data-action="NEW_ONLY"]').is_enabled()
+    assert page.locator('[data-action="INCLUDE_LISTED"]').is_enabled()
+    page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'allows preparation, not transfer' in listing.inner_text()
+    assert page.evaluate('[reads.length,writes.length]') == [3, 0]
+    page.evaluate("entry.preparation_mode='OUT_OF_SCOPE';loadWaveConfigurations()")
+    assert not page.locator('[data-incremental]').count()
+    assert 'allows preparation' not in listing.inner_text()
+    for state in ('NO_NEW_FILES', 'FAILED', 'REVIEW', 'IN_PROGRESS'):
+        page.evaluate("""async state=>{
+          entry.preparation_mode='SINGLE_USE';
+          entry.incremental.state=entry.status=state;
+          await loadWaveConfigurations();
+        }""", state)
+        assert 'requires a new approval' in listing.inner_text()
+        assert not page.locator('[data-incremental]').count()
+    page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'exige nova autorização' in listing.inner_text()
+    assert page.evaluate('writes') == []
+
+
 def test_incremental_modal_retries_and_uses_preview_identity(page):
     configure(page)
     button = page.locator('[data-incremental="22"][data-action="DISCOVER"]')
