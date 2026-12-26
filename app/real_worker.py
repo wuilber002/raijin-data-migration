@@ -1328,7 +1328,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
                                          TransferQueueState.MULTIPART_RESUME]),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
             other.c.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']),
-            express_priority.dispatchable(TransferQueueItem, session),
+            express_priority.dispatchable(TransferQueueItem, session, now=now),
         ).correlate(Source).exists()
         query = query.where(or_(Task.kind != 'TRANSFER_CONTINUOUS', Task.state != TaskState.READY,
                                 express_priority.ordinary(Task.wave_id), ready))
@@ -1665,6 +1665,23 @@ def succeed(session, task: Task, next_kind: str | None = None) -> None:
     session.commit()
 
 
+def _wake_delayed_express_dispatcher(session, lane, source_id, now):
+    """Wake a waiting source, not the delayed file or a failed worker."""
+    if lane.state != TaskState.READY or _utc_timestamp(lane.available_at) <= now:
+        return
+    # A delayed P0 can be the source's only dispatcher even after rollback.
+    # Never bypass worker backoff or move a task owned by another worker.
+    task = session.scalar(select(Task).where(
+        Task.id == lane.id, Task.wave_id == lane.wave_id,
+        Task.kind == 'TRANSFER_CONTINUOUS', Task.state == TaskState.READY,
+        Task.available_at == lane.available_at, Task.worker_id.is_(None), Task.lease_expires_at.is_(None),
+        Task.error.is_(None), Task.attempts == 0, Task.failure_count == 0,
+        express_priority.requires_window(Task.wave_id),
+    ).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if task and _continuous_ready_item_count(session, source_id, now):
+        task.available_at = now
+
+
 def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     """Ensure the source-scoped continuous lane has one Raiju dispatcher.
 
@@ -1683,14 +1700,15 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     recover_expired_continuous_item_leases(session, source)
     if aws_auth_blocker.is_blocked(session, source):
         return False
-    live_lane = session.scalar(select(Task.id).join(Wave).join(Source).where(
+    live_lane = session.execute(select(Task.id, Task.wave_id, Task.state, Task.available_at).join(Wave).join(Source).where(
         Task.kind == "TRANSFER_CONTINUOUS",
         Task.state.in_([TaskState.READY, TaskState.RUNNING]),
         Wave.source_id == source.id,
         Wave.status != "PAUSED",
         Source.archived_at.is_(None),
-    ).limit(1))
+    ).limit(1)).first()
     if live_lane is not None:
+        _wake_delayed_express_dispatcher(session, live_lane, source.id, utcnow())
         return False
     setup_backoff = session.scalar(select(Task.id).join(Wave).where(
         Wave.source_id == source.id, Task.kind == "TRANSFER_CONTINUOUS",
@@ -1702,7 +1720,17 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     # the source clock, used by a source execution.
     refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source))
     now = utcnow()
-    item = session.scalar(select(TransferQueueItem).join(Wave).join(Source).where(
+    boundary = case((TransferQueueItem.retry_at.is_not(None), TransferQueueItem.retry_at), else_=now)
+    scoped = (express_priority.PILOT_ENABLED and express_priority.APPROVED_BATCH is not None
+              and source.id == express_priority.APPROVED_BATCH.source_id)
+    if scoped:
+        # Never park an entire source behind a future P0 when another
+        # eligible file can already use its dispatcher.
+        release = express_priority.release_time(TransferQueueItem)
+        boundary = case((express_priority.ordinary(TransferQueueItem.wave_id), boundary),
+                        (release > now, release), else_=now)
+    selected_row = session.execute(select(TransferQueueItem, boundary.label('dispatch_at')).join(
+        Wave, Wave.id == TransferQueueItem.wave_id).join(Source).where(
         TransferQueueItem.source_id == source.id,
         express_priority.dispatchable(TransferQueueItem, session),
         TransferQueueItem.state.in_([
@@ -1715,32 +1743,29 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
         # A delayed retry remains durable work.  Its dispatcher is queued for
         # the retry boundary instead of being lost after a previous batch
         # succeeds, while immediately eligible work still wins by priority.
-        case((TransferQueueItem.retry_at.is_not(None), TransferQueueItem.retry_at), else_=now),
+        boundary,
         TransferQueueItem.priority_score.desc(),
         TransferQueueItem.restore_expires_at.is_(None),
         TransferQueueItem.restore_expires_at,
         TransferQueueItem.available_at,
         TransferQueueItem.id,
-    ).limit(1))
-    if item is None:
+    ).limit(1)).first()
+    if selected_row is None:
         return False
+    item, dispatch_at = selected_row
     selected = session.get(Wave, item.wave_id)
-    retry_boundary = item.retry_at if item.state == TransferQueueState.RETRY_WAIT else None
-    if retry_boundary is not None and retry_boundary.tzinfo is None:
-        # SQLite fixtures may round-trip a naive timestamp; queue leases are
-        # always UTC wall time in production, so normalize at the boundary.
-        retry_boundary = retry_boundary.replace(tzinfo=timezone.utc)
+    scheduled_at = _utc_timestamp(dispatch_at) if scoped or item.state == TransferQueueState.RETRY_WAIT else now
     session.add(Task(
         wave_id=selected.id,
         kind="TRANSFER_CONTINUOUS",
-        available_at=max(now, retry_boundary) if retry_boundary else now,
+        available_at=max(now, scheduled_at),
     ))
     event(
         session,
         "CONTINUOUS_TRANSFER_DISPATCHER_QUEUED",
         f"Raikou queued the continuous transfer dispatcher from wave '{selected.name}'; "
         f"next item priority {item.priority_score}/100 ({item.priority_band})"
-        f"{' after its retry boundary' if retry_boundary and retry_boundary > now else ''}.",
+        f"{' after its retry boundary' if scheduled_at > now and item.retry_at else ''}.",
         source_id=source.id,
         wave_id=selected.id,
     )
@@ -4468,7 +4493,7 @@ def _continuous_ready_item_count(session, source_id: int, now: datetime) -> int:
     """Return dispatchable work up to the maximum number of usable slots."""
     candidates = (
         select(TransferQueueItem.id).join(Wave, Wave.id == TransferQueueItem.wave_id).where(
-            express_priority.dispatchable(TransferQueueItem, session),
+            express_priority.dispatchable(TransferQueueItem, session, now=now),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -4486,7 +4511,7 @@ def _continuous_global_ready_item_count(session, now: datetime) -> int:
     candidates = select(TransferQueueItem.id).join(
         Wave, Wave.id == TransferQueueItem.wave_id
     ).join(Source, Source.id == TransferQueueItem.source_id).where(
-        express_priority.dispatchable(TransferQueueItem, session),
+        express_priority.dispatchable(TransferQueueItem, session, now=now),
         Source.archived_at.is_(None),
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,

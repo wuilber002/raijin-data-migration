@@ -227,9 +227,17 @@ def scoped_multipart(queue):
     """Check the referenced object only. This does not verify scope or authorize I/O."""
     from app.main import ObjectRecord as obj
     from app.raiju_multipart import DIRECT_SHA_LIMIT
-    return (queue.size_bytes > DIRECT_SHA_LIMIT) & select(obj.id).where(
+    return queue.restore_expires_at.is_(None) & (queue.size_bytes > DIRECT_SHA_LIMIT) & select(obj.id).where(
         obj.id == queue.object_id, obj.source_id == queue.source_id, obj.wave_id == queue.wave_id,
-        obj.size_bytes == queue.size_bytes, obj.state == 'RESTORED', multipart_ready(obj)).exists()
+        obj.size_bytes == queue.size_bytes, obj.state == 'RESTORED', obj.is_current_revision.is_(True),
+        obj.storage_class == 'STANDARD', or_(obj.archive_status.is_(None), obj.archive_status == ''),
+        obj.restore_attempt_id.is_(None),
+        obj.restore_requested_at.is_(None), obj.restore_expires_at.is_(None), multipart_ready(obj)).exists()
+
+
+def release_time(queue):
+    """A future Express retry cannot precede the file's own release."""
+    return case((queue.retry_at > queue.available_at, queue.retry_at), else_=queue.available_at)
 
 
 def active_owner(source, project):
@@ -292,16 +300,18 @@ def standard_preparable(wave_id, session=None):
     return or_(ordinary(wave_id), wave_id.in_(_approved_waves(APPROVED_BATCH, preparation=True)))
 
 
-def dispatchable(queue, session=None):
-    """Filter potential work before paging. This never authorizes a claim."""
+def dispatchable(queue, session=None, *, now=None):
+    """Omit now only to schedule future work. This never authorizes a claim."""
     if not dispatch_permitted(session):
         return ordinary(queue.wave_id)
     approved = APPROVED_BATCH
     if approved is None:
         return True
-    return or_(ordinary(queue.wave_id),
-               (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
-               & queue.wave_id.in_(_approved_waves(approved)) & scoped_multipart(queue))
+    scoped = ((queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
+              & queue.wave_id.in_(_approved_waves(approved)) & scoped_multipart(queue))
+    if now is not None:
+        scoped &= queue.available_at <= now
+    return or_(ordinary(queue.wave_id), scoped)
 
 
 def publication_query(generation, version, computed_at):

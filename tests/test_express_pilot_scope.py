@@ -1132,6 +1132,92 @@ def test_expired_express_lease_preserves_recent_delivery_until_settlement(listin
     assert express_admission.preflight(db, main.Wave(restore_days=1), 8_279_900_000_000, False).reason == 'NO_EXPRESS'
 
 
+def test_scoped_dispatch_waits_for_both_clocks_and_keeps_future_demand(listing, monkeypatch):
+    from datetime import timedelta
+    from app import express_admission, real_worker as worker
+
+    db, source, stamp, items, _ = _parked_batch(listing, monkeypatch)
+    item = items[-1]
+    wave = db.get(main.Wave, item.wave_id)
+    item.available_at = stamp + timedelta(seconds=10)
+    item.retry_at = stamp + timedelta(seconds=5)
+    item.state = 'RETRY_WAIT'
+    db.commit()
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    assert worker.ensure_transfer_task(db, wave)
+    db.commit()
+    task = db.scalars(select(main.Task).where(main.Task.kind == 'TRANSFER_CONTINUOUS')).one()
+    assert main.utc_timestamp(task.available_at) == item.available_at
+    assert express_admission.preflight(db, main.Wave(restore_days=1), 8_279_900_000_000, False).reason == 'EXPRESS_PRESSURE'
+    stamp = item.retry_at
+    assert not worker._continuous_ready_item_count(db, source.id, stamp)
+    assert not worker._continuous_global_ready_item_count(db, stamp)
+    assert express_priority.candidate(db, {source.id}, stamp) is None
+    stamp = item.available_at
+    assert worker._continuous_global_ready_item_count(db, stamp) == 1
+    assert express_priority.candidate(db, {source.id}, stamp) is item
+    assert not item.lease_token and not item.attempts
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_ordinary_arrival_wakes_only_pristine_delayed_express_dispatcher(listing, monkeypatch, rollback):
+    from datetime import timedelta
+    from app import real_worker as worker
+    from test_restored_transfer_priority import queued
+
+    db, source, stamp, items, _ = _parked_batch(listing, monkeypatch)
+    item = items[-1]
+    wave = db.get(main.Wave, item.wave_id)
+    item.state = 'RETRY_WAIT'
+    item.retry_at = stamp + timedelta(hours=1)
+    db.commit()
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    assert worker.ensure_transfer_task(db, wave)
+    db.commit()
+    tasks = select(main.Task).where(main.Task.kind == 'TRANSFER_CONTINUOUS')
+    task = db.scalars(tasks).one()
+    assert main.utc_timestamp(task.available_at) == item.retry_at
+    if rollback:
+        monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+        monkeypatch.setattr(express_priority, 'APPROVED_BATCH', None)
+        monkeypatch.setattr(express_priority, 'dispatch_revision', lambda *a, **kw: None)
+    _, ordinary, _, peer = queued(db, 'arrived-after-retry', source=source)
+    for field, value in [('attempts', 1), ('error', 'backoff'), ('state', 'RUNNING'),
+                         ('worker_id', 'other'), ('failure_count', 1)]:
+        old = getattr(task, field)
+        setattr(task, field, value)
+        db.commit()
+        assert not worker.ensure_transfer_task(db, ordinary)
+        db.refresh(task)
+        assert main.utc_timestamp(task.available_at) == item.retry_at
+        setattr(task, field, old)
+    db.commit()
+    worker.ensure_transfer_task(db, ordinary)
+    db.commit()
+    db.refresh(task)
+    assert db.scalars(tasks).one() is task
+    assert main.utc_timestamp(task.available_at) == stamp
+    assert worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'})) == task
+    assert worker.claim_continuous_transfer_batch(db, source, main.runtime_settings(db), task) == [peer]
+    assert item.state == 'RETRY_WAIT' and item.retry_at == stamp + timedelta(hours=1)
+    assert not item.lease_token and not item.attempts
+
+
+def test_contradictory_express_queue_expiry_is_not_future_copy_demand(listing, monkeypatch):
+    from datetime import timedelta
+    from app import express_admission, real_worker as worker
+
+    db, source, stamp, items, _ = _parked_batch(listing, monkeypatch)
+    item = items[-1]
+    item.restore_expires_at = stamp + timedelta(days=3)
+    db.commit()
+    assert express_priority.candidate(db, {source.id}, stamp) is None
+    assert not worker._continuous_global_ready_item_count(db, stamp)
+    assert not worker.ensure_transfer_task(db, db.get(main.Wave, item.wave_id))
+    assert express_admission.preflight(db, main.Wave(restore_days=1), 8_279_900_000_000, False).reason == 'NO_EXPRESS'
+    assert not item.lease_token and not item.attempts and item.restore_expires_at is not None
+
+
 def test_stale_resume_after_delivery_does_not_defer_new_restores(listing, monkeypatch):
     from app import express_admission, real_worker as worker
 

@@ -122,13 +122,14 @@ def _scoped_future_bytes(queue):
 
 def _queued_demand(session, queue, queued, future_bytes, started, deadline):
     """Coalesce ready items; keep bounded release groups for future retries."""
+    from app.express_priority import release_time
     if deadline is not None:
         # The final clock check may move the candidate expiry forward. Read
         # through the budget lifetime, then use the actual expiry in evaluate.
         horizon = deadline + restore_slack.TTL
         queued = queued & (queue.available_at <= horizon) & or_(
             queue.retry_at.is_(None), queue.retry_at <= horizon)
-    eligible_at = case((queue.retry_at > queue.available_at, queue.retry_at), else_=queue.available_at)
+    eligible_at = release_time(queue)
     release = case((eligible_at > started, eligible_at)).label('release_at')
     volume = func.sum(future_bytes)
     groups = session.execute(select(release, volume).where(queued)

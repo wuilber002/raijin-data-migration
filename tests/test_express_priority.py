@@ -1921,6 +1921,13 @@ def _park_express(monkeypatch, session, mode, source, wave, item):
         obj = session.get(main.ObjectRecord, item.object_id)
         obj.multipart_part_size = DIRECT_SHA_LIMIT
         assert obj.multipart_upload_id and obj.multipart_upload_marker is None
+    elif mode in ('future', 'deadline'):
+        obj = session.get(main.ObjectRecord, item.object_id)
+        obj.multipart_part_size, obj.multipart_upload_marker = DIRECT_SHA_LIMIT, 'marker'
+        if mode == 'future':
+            item.available_at = main.utcnow() + timedelta(minutes=5)
+        else:
+            item.restore_expires_at = main.utcnow() + timedelta(days=3)
     elif mode == 'orphan-part':
         obj = session.get(main.ObjectRecord, item.object_id)
         obj.multipart_upload_id = obj.multipart_upload_marker = obj.multipart_part_size = None
@@ -1932,7 +1939,8 @@ def _park_express(monkeypatch, session, mode, source, wave, item):
     monkeypatch.setattr(priority, 'APPROVED_BATCH', approval)
 
 
-@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker', 'orphan-part'])
+@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker', 'orphan-part',
+                                  'future', 'deadline'])
 def test_parked_express_does_not_starve_ordinary_dispatchers(session, monkeypatch, mode):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)

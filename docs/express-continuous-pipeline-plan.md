@@ -10,6 +10,26 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Respect delayed P0 work without blocking ordinary copies
+
+- EXPRESS-06.2d (isolated): reproduced a 64-task page hiding an ordinary
+  dispatcher behind future P0 items or contradictory queue expiries.
+  Filter before paging and in both ready counts. Schedule scoped work
+  at the later of availability and retry; keep valid deferred demand in
+  admission. Do not count a STANDARD item with a queue expiry as a
+  future P0 copy. No change to live lease or reservation accounting.
+- On both databases a delayed dispatcher held ordinary work on its
+  source for an hour. Reuse an unclaimed P0 dispatcher during lane
+  reconciliation, including after rollback, without advancing the
+  file's retry. Leave attempts, backoff, errors and leased tasks alone.
+- SQLite and disposable PostgreSQL 16: 35 targeted tests passed,
+  including 100-file batches and operator pauses. Additional checks
+  covered setup failures, expired leases and process restart: four
+  simulated parts survived an urgent restore, followed by part five,
+  one commit and an idle turn. No live I/O, activation or UI acceptance.
+  First-file scope, operational measurements, rehearsal and approval
+  remain required.
+
 ### 2026-12-26 — Distinguish observed input visibility from measurement time
 
 - EXPRESS-01.3b (observation only): replaying lane cadence for the Dec 25
