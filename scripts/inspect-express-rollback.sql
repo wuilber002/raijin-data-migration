@@ -164,7 +164,18 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       10 AS evidence_format,
+       11 AS evidence_format,
+       -- These grants are global. Expiry, a changed boot or maintenance
+       -- alone is not explicit revocation. Never export a proposal.
+       p.proposal IS NULL AS preparation_off,
+       (d.id IS NULL OR (d.revoked_at IS NOT NULL
+                         AND d.revoked_at BETWEEN d.issued_at AND now())) AS dispatch_off,
+       encode(sha256(convert_to(jsonb_build_array(
+           p.revision, p.source_id, p.build, p.fingerprint, extract(epoch FROM p.expires_at),
+           d.revision, d.source_id, d.job_id, d.fingerprint, d.candidate, d.build, d.boot,
+           d.generation, extract(epoch FROM d.issued_at), extract(epoch FROM d.expires_at),
+           extract(epoch FROM d.revoked_at)
+       )::text, 'UTF8')), 'hex') AS authorization_fingerprint,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_scope_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -318,6 +329,8 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            FROM unconfirmed_creates
        ) END AS unconfirmed_creates
 FROM bounds x LEFT JOIN batch b ON true
+LEFT JOIN express_preparation_control p ON p.id = 1
+LEFT JOIN express_dispatch_control d ON d.id = 1
 LEFT JOIN maintenance_control m ON m.id = 1
 LEFT JOIN maintenance_runs r ON r.id = m.execution_id;
 COMMIT;

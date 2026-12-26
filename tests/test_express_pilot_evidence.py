@@ -447,7 +447,8 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     before, after = tmp_path/'before.csv', tmp_path/'after.csv'
     observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
     fingerprint = 'a'*64
-    row = dict(evidence_format=10, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+    row = dict(evidence_format=11, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+        preparation_off='t', dispatch_off='t', authorization_fingerprint=fingerprint,
         discovery_scope_fingerprint=fingerprint,
         import_membership=json.dumps(dict(items=0, fingerprint=fingerprint)),
         sei_preparation=json.dumps(dict(tasks=0, receipts=0, fingerprint=fingerprint)),
@@ -455,7 +456,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
         aws_restore_evidence='f', maintenance_execution_id='c'*32, maintenance_target_revision='a'*40,
         revision=1, current_configuration_revision=1, discovery_attempts=1, checkpoint_pages_completed=1,
         checkpoint_objects_observed=1, checkpoint_bytes_observed=50, waves=0, configuration_id=4, generation=2,
-        schema_revision=165, state='LISTING', discovery_state='READY', has_cursor='t',
+        schema_revision=171, state='LISTING', discovery_state='READY', has_cursor='t',
         cursor_fingerprint=fingerprint, configuration_scope_fingerprint=fingerprint,
         wave_membership_fingerprint=fingerprint, queue_membership_fingerprint=fingerprint,
         multipart_uploads_fingerprint=fingerprint, schema_lineage_fingerprint=fingerprint, queue='{}',
@@ -503,7 +504,8 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     for invalid in (dict(sei_preparation=json.dumps(dict(tasks=0, receipts=1, fingerprint=fingerprint))),
                     dict(import_membership=json.dumps(dict(items=10001, fingerprint=fingerprint))),
                     dict(sei_preparation=''), dict(import_membership=''),
-                    dict(discovery_scope_fingerprint=''), dict(evidence_format=9), dict(schema_revision=164)):
+                    dict(discovery_scope_fingerprint=''), dict(evidence_format=10), dict(schema_revision=170),
+                    dict(authorization_fingerprint=''), dict(preparation_off='f'), dict(dispatch_off='f')):
         write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
               maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t', **invalid)
         report = review((before, after), (before, after))
@@ -552,7 +554,8 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     assert 'rollback_database_evidence' not in report['operational_checklist']
     for changes, offset in (
         (dict(generation=3), 0),
-        (dict(schema_revision=166), 0),
+        (dict(schema_revision=172), 0),
+        (dict(authorization_fingerprint='b'*64), 0),
         (dict(schema_lineage_fingerprint='b'*64), 0),
         (dict(express_lane_fence=json.dumps(dict(reserved=True, in_batch=False, commit_intent=False,
                                                part_requests=0, fingerprint='b'*64))), 0),

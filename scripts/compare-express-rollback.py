@@ -11,9 +11,9 @@ COUNTS = ('discovery_attempts', 'checkpoint_pages_completed', 'checkpoint_object
 TEXT = ('state', 'discovery_state')
 FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint',
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
-                'schema_lineage_fingerprint', 'discovery_scope_fingerprint')
+                'schema_lineage_fingerprint', 'discovery_scope_fingerprint', 'authorization_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 10
+EVIDENCE_FORMAT = 11
 
 
 class CaptureFormatError(ValueError):
@@ -75,8 +75,10 @@ def inspect(row, *, after=False):
         raise ValueError('Configuration revision does not match the batch')
     state = {field: count(row[field]) for field in (
         *COUNTS, 'configuration_id', 'generation', 'revision', 'schema_revision')}
-    if state['schema_revision'] < 165:
-        raise ValueError('Rollback evidence requires schema 165 or later')
+    if state['schema_revision'] < 171:
+        raise ValueError('Rollback evidence requires schema 171 or later')
+    if row.get('preparation_off') != 't' or row.get('dispatch_off') != 't':
+        raise ValueError('Unrevoked or unknown Express authorization')
     for field in TEXT:
         if not row[field]:
             raise ValueError('Missing state')
@@ -184,6 +186,7 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
             identifier=execution[0], before=start, after=end, job=job,
             generation=original['generation'], schema=original['schema_revision'],
             lineage=original['schema_lineage_fingerprint'],
+            authorization=original['authorization_fingerprint'],
             global_fence={key: value for key, value in fence.items() if key != 'in_batch'},
             in_batch=fence['in_batch'])
     if require_checkpoint:

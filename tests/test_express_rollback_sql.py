@@ -32,7 +32,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '10', 'at': path},
+        load=lambda path: {'evidence_format': '11', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -60,10 +60,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n10\n')
+    before.write_text('evidence_format\n11\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -220,6 +220,8 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
 
 def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_receipt, tmp_path, monkeypatch):
     from app import maintenance, real_worker, restore_submission, restore_submission_state as store
+    from app.express_authorization import grants
+    from app.express_dispatch_control import dispatch_control
     db, source, _, _ = listing
     listed_batch(listing, 'prequeue-rehearsal', page('approved/private-before-queue'))
     job_id = db.scalar(select(incremental_pipeline.batches.c.job_id))
@@ -259,6 +261,15 @@ def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_
         db.commit()
         assert maintenance.status(db.bind, inspect_work=False)['quiescent']
     acknowledge('b'*40)
+    # An explicit revocation must survive the installation. The captures
+    # must not leak the revoked scope, even for a different job.
+    stamp = main.utcnow() - timedelta(hours=2)
+    db.execute(grants.insert().values(id=1, revision=2, source_id=source.id, build='b'*40,
+        proposal=None, fingerprint='a'*64, expires_at=stamp + timedelta(hours=1)))
+    db.execute(dispatch_control.insert().values(id=1, revision=2, source_id=source.id,
+        job_id=job_id+1, build='b'*40, boot='private-boot', generation=0, candidate='c'*64,
+        fingerprint='d'*64, issued_at=stamp, expires_at=stamp + timedelta(hours=1),
+        revoked_at=stamp + timedelta(minutes=30)))
     capture('before.csv')
     maintenance.mark(db.bind, 'UPDATING', execution_id=execution['execution_id'])
     maintenance.mark(db.bind, 'PAUSED_AFTER_UPDATE', execution_id=execution['execution_id'],
@@ -272,6 +283,17 @@ def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_
     assert initial['evidence_matches'] and not initial['resume_authorized']
     assert initial['baseline_coverage']['import_membership']
     assert initial['baseline_coverage']['sei_receipt']
+    db.execute(grants.update().values(proposal='private-proposal'))
+    with pytest.raises(ValueError, match='authorization'):
+        review()
+    db.execute(grants.update().values(proposal=None))
+    db.execute(dispatch_control.update().values(revoked_at=None))
+    with pytest.raises(ValueError, match='authorization'):
+        review()
+    db.execute(dispatch_control.update().values(revoked_at=stamp + timedelta(minutes=30), revision=4))
+    assert review()['changed_fields'] == ['authorization_fingerprint']
+    db.execute(dispatch_control.update().values(revision=2))
+    assert review()['evidence_matches']
     original = obj.version_id
     obj.version_id = 'private-replacement'
     assert review()['changed_fields'] == ['import_membership']
@@ -936,7 +958,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         db.commit()
         export('after.csv')
         downgraded = compare()
-        assert downgraded.returncode == 1 and '"schema_revision"' in downgraded.stdout
+        assert downgraded.returncode == 2 and not downgraded.stdout
         db.execute(text('UPDATE raijin_schema_revisions SET version = version + 1'))
         db.execute(maintenance.operations.insert().values(id='f'*32, component='raiju',
             process_id='e'*32, generation=generation, started_at=main.utcnow()))
