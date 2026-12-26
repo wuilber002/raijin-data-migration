@@ -10,6 +10,24 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Compare confirmed deliveries across lane classes
+
+- EXPRESS-06.27 (isolated): added a bounded, read-only PostgreSQL
+  [delivery window report](express-pilot-readiness.md#delivery-window-report)
+  for baseline, pilot and pressure comparisons. Count completed bytes
+  once per local receipt, flag multiple segment credits, and separate
+  preexisting objects, unsettled work and contradictory P0 membership.
+  Wait percentiles describe completed files, not the pending queue.
+- Three PostgreSQL 16 tests passed. The scale case separated 1,000
+  recent deliveries from 20,000 older ones. The process rehearsal with
+  simulated providers interrupted a five-part P0 file for an urgent
+  restore, resumed it and observed the full file once despite redispatch.
+  The simulated queue creation timestamp now uses the same clock as
+  dispatch, without accepting negative waits in the report.
+- No live comparison, cloud action or pilot activation. UI-ASYNC acceptance,
+  exact first file and prefix, route, rollback rehearsal and explicit
+  authorization remain separate requirements.
+
 ### 2026-12-26 — Keep a locked Express checkpoint out of ordinary scoring
 
 - EXPRESS-02.19 (isolated): reproduced a PostgreSQL lock timeout in the

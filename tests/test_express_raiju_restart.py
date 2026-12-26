@@ -141,7 +141,9 @@ def _release_urgent_restore(sessions, now):
     """Simulate a newly available restore from a different source."""
     with sessions() as db:
         _, wave, obj, item = queued(db, 'urgent-archive', restored=True)
-        obj.restored_at = item.available_at = now
+        # The SQLAlchemy default uses host time, which can be minutes
+        # ahead of the spawned workers' simulated dispatch clock.
+        obj.restored_at = item.available_at = item.created_at = now
         obj.restore_expires_at = item.restore_expires_at = now + timedelta(minutes=2)
         obj.planned_transfer_seconds = item.predicted_transfer_seconds = 10
         assert worker.ensure_transfer_task(db, wave)
@@ -736,6 +738,16 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
     assert not db.scalar(select(main.MultipartCheckpointPart.part_number))
     turn('idle', ([], 0, 0))
     assert cold.attempts == hot.attempts == 1
+    if arrival == 'arrival':
+        from app.express_delivery_evidence import measure
+
+        db.commit()
+        end = db.scalar(text('SELECT statement_timestamp()'))
+        report = measure(db.bind, end - timedelta(minutes=15), end)
+        assert report['status'] == 'OBSERVED', json.dumps(report)
+        assert report['lanes']['EXPRESS']['bytes'] == FILE_BYTES
+        assert report['lanes']['EXPRESS']['redispatched_files'] == 1
+        assert report['lanes']['RESTORED']['bytes'] == 1
 
 
 @pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])

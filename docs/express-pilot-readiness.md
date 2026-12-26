@@ -1519,8 +1519,48 @@ even if it names the correct revision.
    Only then follow [one-file dispatch authorization](#one-file-dispatch-authorization).
 5. **Review before expanding.** Compare ordinary throughput, restore
    deadline risk, waits, retries, occupancy and panel P95 against baseline.
+   Use the [delivery window report](#delivery-window-report) for the
+   completed cohort, alongside independent live queue measurements.
    Check that the OCI receipts, object counts and durable checkpoints show
    no duplicate delivery, lost work or Express restore. If a part has an
    uncertain result, stop and retain the reservation. Automatic orphan
    recovery remains unproven without independent worker fencing and remote
    settlement evidence for the exact requests.
+
+### Delivery window report
+
+For each separately approved comparison (baseline, pilot, pressure),
+select comparable finished intervals with similar worker capacity and file
+mix. Supply ISO timestamps with explicit offsets in `start` and `end`:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_delivery_evidence --start "$start" --end "$end"
+```
+
+This takes a read-only PostgreSQL snapshot. No cloud requests, pilot
+changes or background collection. The build and boot IDs identify the
+reader, not necessarily the workers at delivery time. The interval is
+`[start, end)`, at most one hour, based on local object completion time.
+The query is bounded to 10,000 receipts and 20,000 matching dispatch
+segments. Shorten the interval on a limit or timeout. For adjacent
+windows, sum bytes and divide by total elapsed time; do not average P95s.
+
+- `EXPRESS` requires both frozen priority records and a matching STANDARD
+  wave without restore markers. `RESTORED` includes restore history without
+  expiry. `ORDINARY` is the remaining identifiable non-archive traffic.
+  Preexisting objects, unresolved queue rows, incompatible priority records
+  and incomplete receipts are excluded with counts. This is a local
+  cross-check, not independent verification of remote contents.
+- `completed_mbps` counts each eligible file's full bytes once at completion,
+  even if it started earlier. Unfinished parts contribute nothing. This
+  is not link utilization. `small_files` uses the direct checksum limit.
+- Wait is queue creation to first recorded dispatch for **completed**
+  files only, including holds. It cannot rule out starvation of work still
+  queued. Redispatch includes checkpoint resumes, not just failures.
+  Multiple positive byte credits are an accounting warning, not proof of
+  a duplicate cloud upload.
+- Only `OBSERVED` exits 0. `PARTIAL` means exclusions, insufficient timing
+  evidence or inconsistent byte credits. Review those cases and repeat the
+  same window after local finalization. Empty or capped reports are not
+  evidence of zero throughput. No result grants admission or pilot approval.
