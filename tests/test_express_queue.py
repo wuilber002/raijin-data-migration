@@ -224,7 +224,7 @@ def test_incomplete_express_publication_hides_capacity(request, backend, monkeyp
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
-@pytest.mark.parametrize('phase', ['prepare', 'publish'])
+@pytest.mark.parametrize('phase', ['prepare', 'publish', 'cutover'])
 def test_failed_budget_within_ttl_requires_new_observations(request, backend, monkeypatch, phase):
     from app import express_shadow, restore_slack
 
@@ -249,6 +249,39 @@ def test_failed_budget_within_ttl_requires_new_observations(request, backend, mo
         identity = (saved['generation'], saved['version'], saved['computed_at'])
 
     stamp += timedelta(seconds=1)
+    if phase == 'cutover':
+        from app import console_generation_cutover as cutover, console_generation_validation as validation
+        from sqlalchemy import select, update
+        with engine.begin() as connection:
+            active = rm.state(connection)
+            for scope in (queue.SCOPE, restore_slack.SCOPE, restore_slack.FAILURE_SCOPE):
+                comparison = validation.fresh(connection, active, scope, 0, stamp)
+                assert comparison['budget']['healthy_samples'] == 0
+                assert comparison['budget']['reason'] == 'OBSERVED'
+                assert ('queue' in comparison) == (scope == queue.SCOPE)
+                with pytest.raises(ValueError, match='Unknown validation scope'):
+                    validation.fresh(connection, active, scope, 1, stamp)
+            with pytest.raises(ValueError, match='Unknown validation scope'):
+                validation.fresh(connection, active, 'express/unknown', 0, stamp)
+            assert connection.scalar(express_priority.publication_query(*identity)) is not None
+            connection.execute(update(rm.control).where(rm.control.c.id == 1).values(version=active['version']+1))
+            cutover._fence_express(connection, rm.state(connection), stamp)
+            jobs = rm.facts.panel_jobs.c
+            assert connection.scalar(select(jobs.requested_version).where(
+                jobs.tenant_id == active['tenant_id'], jobs.family == 'observability',
+                jobs.scope_id == 0)) == active['version'] + 1
+        assert express_shadow.sample(engine)['state'] == 'NO_CURRENT_POINT'
+        with factory() as db:
+            assert express_priority.published(db, claim=True) is None
+            assert db.scalar(express_priority.publication_query(*identity)) is None
+            assert rm.read_snapshot(db.connection(), restore_slack.SCOPE, 0)['payload'] == saved['payload']
+        stamp += timedelta(seconds=1)
+        assert measure() == 'RECOVERING'
+        stamp += timedelta(seconds=2)
+        assert measure(0) == 'RECOVERING'
+        stamp += timedelta(seconds=2)
+        assert measure(0) == 'STABLE'
+        return
     original = rm._store
     def fail_prepare(*args):
         raise ValueError('no estimate')

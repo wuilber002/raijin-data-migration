@@ -10,6 +10,25 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Keep Express observations safe across projection upgrades
+
+- EXPRESS-05.22 (isolated): reproduced an unknown validation scope for
+  private observations during a full generation rebuild. Compare only the
+  three known global Express keys using fresh derived inputs at a common
+  instant, without publishing a sample, advancing a streak or clearing a
+  veto. The switch fences the old estimate and requests an asynchronous
+  observability refresh. Two distinct healthy post-switch measurements
+  are required before the observer can return to STABLE.
+- SQLite: the common-time comparison, readiness and full atomic switch
+  passed. SQLite and PostgreSQL 16: the observation fence, remeasurement,
+  historical upgrade, generation cleanup and rejection of unreceipted
+  capacity tables passed. The historical fixtures now exclude later live
+  inputs and include the project catalog needed by idle repair. No change
+  to production migration rules, feature flags or cloud resources.
+- This does not constitute UI-ASYNC acceptance. The approved prefix,
+  first STANDARD file and route, operational rehearsal and explicit pilot
+  authorization remain outstanding.
+
 ### 2026-12-26 — Distinguish Express pauses from dispatch history
 
 - EXPRESS-05.21 (isolated): the global pilot Queue now separates paused

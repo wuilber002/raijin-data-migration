@@ -46,6 +46,31 @@ def test_all_published_scope_builders_match_at_one_reference_time(fixture):
             assert validation.canonical(scope, left) == validation.canonical(scope, right), (scope, identity, left, right)
 
 
+def test_cutover_fences_candidate_express_observations_without_republishing_them(fixture):
+    from app import console_generation_cutover as cutover, restore_slack
+    from test_console_generation_cutover import validated
+    db, _factory, _project, _source = fixture
+    job = validated(db)
+    points = select(rm.snapshots).where(rm.snapshots.c.scope_type == restore_slack.SCOPE,
+        rm.snapshots.c.scope_id == 0).order_by(rm.snapshots.c.tenant_id)
+    with db.connect() as connection:
+        before = connection.execute(points).all()
+        assert {row.tenant_id for row in before} == {job['active_tenant'], job['candidate_tenant']}
+        assert connection.scalar(select(validation.checks.c.status).where(
+            validation.checks.c.scope_type == restore_slack.SCOPE)) == 'MATCH'
+    result = cutover.promote(db, job['execution_id'], grace_seconds=60)
+    with db.connect() as connection:
+        assert connection.execute(points).all() == before
+        assert rm.state(connection)['tenant_id'] == job['candidate_tenant']
+        veto = rm.read_snapshot(connection, restore_slack.FAILURE_SCOPE, 0)
+        assert veto['version'] == result['version']
+        assert veto['payload']['reason'] == 'GENERATION_CHANGED'
+        assert connection.scalar(select(rm.snapshots.c.version).where(
+            rm.snapshots.c.scope_type == restore_slack.SCOPE,
+            rm.snapshots.c.tenant_id == job['candidate_tenant'],
+            restore_slack.not_superseded(rm.snapshots.c))) is None
+
+
 def test_fundamental_comparison_builder_never_observes_or_writes_inventory(fixture):
     db, _factory, _project, source = fixture
     statements = []

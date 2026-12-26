@@ -33,6 +33,20 @@ def _notify_resync(connection, active, version):
         {'channel': 'raijin_console_change', 'payload': payload})
 
 
+def _fence_express(connection, replacement, stamp):
+    """A promoted candidate cannot spend its pre-switch observation history."""
+    from app import console_read_models as rm, console_read_panels as panels, restore_slack
+    s = rm.snapshots.c
+    if connection.scalar(select(s.version).where(
+            s.tenant_id == replacement['tenant_id'], s.scope_id == 0,
+            s.scope_type.in_((restore_slack.SCOPE, restore_slack.FAILURE_SCOPE))).limit(1)) is None:
+        return
+    version = replacement['version']
+    rm._store(connection, replacement, restore_slack.FAILURE_SCOPE, 0, version,
+              dict(reason='GENERATION_CHANGED', barrier_version=version), computed_at=stamp)
+    panels.publish(connection, replacement, {('global', 0)}, version, families={'observability'})
+
+
 def _apply(connection, execution_id, grace_seconds):
     """Called only while holding the admitted writer transaction/advisory lock."""
     from app import console_read_models as rm, console_generation_rebuild as rebuild
@@ -98,6 +112,7 @@ def _apply(connection, execution_id, grace_seconds):
     connection.info.pop('console_generation_control', None)
     connection.info.pop('console_activation_scope', None)
     replacement = rm.state(connection)
+    _fence_express(connection, replacement, stamp)
     # Register the new physical source-history import without claiming it has
     # already been folded. Until its bounded pass completes, readers explicitly
     # report STALE; no historical maximum or successful-copy evidence is lost.

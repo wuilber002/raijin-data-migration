@@ -447,7 +447,9 @@ def advance(connection, job, limit):
                 values.update(active_hash=hashlib.sha256(rm.dumps(a).encode()).hexdigest(),
                     candidate_hash=hashlib.sha256(rm.dumps(b).encode()).hexdigest())
                 equal = matches(a, b)
-                if equal:
+                # A comparison is not an observed sample or a publication
+                # failure. Never re-date private points or overwrite a veto.
+                if equal and not _express_point(scope, identity):
                     if right is None:
                         from sqlalchemy import delete
                         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id == private['tenant_id'],
@@ -571,9 +573,27 @@ def canonical(scope, payload):
     return _canonical(value)
 
 
+def _express_point(scope, identity):
+    from app import express_queue, restore_slack
+    return identity == 0 and scope in (restore_slack.SCOPE, restore_slack.FAILURE_SCOPE, express_queue.SCOPE)
+
+
 def fresh(connection, current, scope, identity, stamp):
     """No inventory/backlog query; UI builders keep their existing write guard."""
     from app import console_read_models as rm, console_read_panels as panels
+    if _express_point(scope, identity):
+        from app import console_restore_risk, express_queue, restore_slack
+        # Success and failure keys describe the same observation. Compare
+        # its inputs at one instant, not either generation's recovery streak.
+        # Use the forecast directly: building observability also syncs clocks.
+        with panels.building(connection, current['tenant_id']) as view, panels.at_time(stamp):
+            forecast = console_restore_risk.forecast(view, stamp)
+            budget = restore_slack.prepare(view, forecast, stamp, current['generation'])
+            budget['healthy_samples'] = 0
+            result = {'budget': budget}
+            if scope == express_queue.SCOPE:
+                result['queue'] = express_queue.prepare(view, budget, stamp)
+            return jsonable_encoder(result)
     if scope.startswith('ui/'):
         family = scope[3:]
         if family not in panels.FAMILIES | panels.INTERNAL_FAMILIES:
