@@ -74,6 +74,31 @@ def test_unfinished_batch_is_not_a_candidate(listing):
     assert db.scalar(select(main.Wave.id)) is None
 
 
+def test_ordered_joins_are_local_to_the_preflight_transaction(listing):
+    import pytest
+    from sqlalchemy.orm import Session
+    from app.express_pilot_scope import bound_pilot_reads
+
+    db = listing[0]
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL planning settings')
+    with db.bind.connect() as conn, Session(bind=conn) as check:
+        original = check.scalar(text('SHOW join_collapse_limit'))
+        check.rollback()
+        with check.begin():
+            check.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+            check.execute(text('SET LOCAL join_collapse_limit = 6'))
+            check.execute(text("SET LOCAL statement_timeout = '150ms'"))
+            check.execute(text("SET LOCAL lock_timeout = '80ms'"))
+            bound_pilot_reads(check)
+            assert check.scalar(text('SHOW join_collapse_limit')) == '6'
+            bound_pilot_reads(check, ordered_joins=True)
+            assert check.scalar(text('SHOW join_collapse_limit')) == '1'
+            assert check.scalar(text('SHOW statement_timeout')) == '150ms'
+            assert check.scalar(text('SHOW lock_timeout')) == '80ms'
+        assert check.scalar(text('SHOW join_collapse_limit')) == original
+
+
 def test_postgres_scope_timeout_preserves_parent_transaction(listing, monkeypatch):
     import pytest
     from sqlalchemy.exc import OperationalError
@@ -171,6 +196,7 @@ def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, rec
     from time import perf_counter
 
     import pytest
+    from sqlalchemy import event
     from sqlalchemy.orm import sessionmaker
     from app import express_window_reservation as windows, real_worker as worker
     from app.express_pilot_scope import MAX_OBJECTS
@@ -220,6 +246,15 @@ def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, rec
     width = windows.MAX_BATCH_PARTS
     start = Barrier(width, timeout=15)
     timings = []
+    identity_ms = []
+
+    def before(_conn, _cursor, sql, _params, context, _many):
+        if 'FROM express_multipart_window_reservations' in sql and 'FROM transfer_queue_items' in sql:
+            context.identity_started = perf_counter()
+
+    def after(_conn, _cursor, _sql, _params, context, _many):
+        if hasattr(context, 'identity_started'):
+            identity_ms.append((perf_counter() - context.identity_started) * 1000)
 
     def preflight(number):
         start.wait()
@@ -227,18 +262,28 @@ def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, rec
         gate.before_part_call(issuance, upload, number, trace[number])
         return (perf_counter() - before) * 1000
 
-    with ThreadPoolExecutor(max_workers=width) as pool:
-        for turn in range(10):
-            numbers = range(1 + turn * width, 1 + (turn + 1) * width)
-            issuance, trace = windows.PartIssuance(), {}
-            with gate.admit((upload[2],) * width, part_numbers=numbers, request_ids=trace,
-                            upload_id=upload[0], issuance=issuance) as count:
-                assert count == width
-                # No payload or network: stand in for completed receipts only
-                # after every concurrent preflight has succeeded.
-                timings.extend(pool.map(preflight, numbers))
-                for number in numbers:
-                    issuance.checkpointed(number, trace[number])
+    event.listen(db.bind, 'before_cursor_execute', before)
+    event.listen(db.bind, 'after_cursor_execute', after)
+    try:
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            for turn in range(10):
+                numbers = range(1 + turn * width, 1 + (turn + 1) * width)
+                issuance, trace = windows.PartIssuance(), {}
+                with gate.admit((upload[2],) * width, part_numbers=numbers, request_ids=trace,
+                                upload_id=upload[0], issuance=issuance) as count:
+                    assert count == width
+                    # No payload or network: stand in for completed receipts only
+                    # after every concurrent preflight has succeeded.
+                    timings.extend(pool.map(preflight, numbers))
+                    for number in numbers:
+                        issuance.checkpointed(number, trace[number])
+    finally:
+        event.remove(db.bind, 'before_cursor_execute', before)
+        event.remove(db.bind, 'after_cursor_execute', after)
+    assert len(identity_ms) == len(timings)
+    identity_p95 = sorted(identity_ms)[(95 * len(identity_ms) + 99) // 100 - 1]
+    record_property('express_identity_p95_ms', identity_p95)
+    print(f'EXPRESS_IDENTITY p95_ms={identity_p95:.2f} max_ms={max(identity_ms):.2f}')
     with pytest.raises(windows.CommitNotStarted, match='PILOT_SCOPE_UNVERIFIED'):
         with gate.admit(()):
             assert gate.issue_hold(upload) is None
@@ -603,7 +648,8 @@ def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypa
     def inspect_mode(approval, db, item):
         if db.bind.dialect.name == 'postgresql':
             read_modes.append((db.scalar(text('SHOW transaction_isolation')),
-                               db.scalar(text('SHOW transaction_read_only'))))
+                               db.scalar(text('SHOW transaction_read_only')),
+                               db.scalar(text('SHOW join_collapse_limit'))))
         return real_match(approval, db, item)
 
     monkeypatch.setattr(ApprovedBatch, 'matches_item', inspect_mode)
@@ -614,7 +660,7 @@ def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypa
         with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload', issuance=issuance):
             assert gate.issue_hold(upload) is None
             if db.bind.dialect.name == 'postgresql':
-                assert read_modes[-1] == ('repeatable read', 'on')
+                assert read_modes[-1] == ('repeatable read', 'on', '1')
             sibling.version_id = 'replacement'
             db.commit()
             gate.before_part_call(issuance, upload, 1, trace[1])

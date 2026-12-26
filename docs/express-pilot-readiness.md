@@ -88,6 +88,15 @@ The timer excludes reservation, payload I/O, checkpoints and commit;
 the frozen clock deliberately isolates query cost from budget expiry.
 An independent version change in the batch must prevent commit.
 
+The last read-only transaction uses transaction-local
+`join_collapse_limit=1` to bound planning of the seven-table identity
+join. This does not change global planner settings or raise either timeout.
+Check `EXPRESS_IDENTITY` separately from `EXPRESS_SCOPED`: the former
+measures cursor time for the identity statement, while the latter covers
+the complete preflight. The long-history test checks indexed queue and
+object lookups while the reservation still exists. A query after release
+could skip both lookups and would not be representative.
+
 If the issue cutoff passes between two parts, the live coordinator closes
 the window to further starts. It may release the exact reservation only
 when every request that entered the SDK has a successful receipt saved

@@ -416,7 +416,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 # The pinned lease, batch identity and physical samples
                 # must all come from the same read snapshot.
                 session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
-                bound_pilot_reads(session)
+                # Start with the single leased queue row, then follow primary
+                # keys. Avoid planning permutations of seven joined tables
+                # for each parallel part. Local to this read-only transaction.
+                bound_pilot_reads(session, ordered_joins=True)
             # Both identities are constants. Keep this singleton lookup
             # independent of the object/route join order.
             reserved = select(reservation.c.id).where(

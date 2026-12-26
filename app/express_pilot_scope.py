@@ -16,7 +16,7 @@ SCOPE_STATEMENT_TIMEOUT_MS = 250
 SCOPE_LOCK_TIMEOUT_MS = 100
 
 
-def bound_pilot_reads(session):
+def bound_pilot_reads(session, *, ordered_joins=False):
     """Limit each PostgreSQL pilot query without relaxing tighter local limits."""
     if session.get_bind().dialect.name == 'postgresql':
         session.execute(text("""
@@ -25,7 +25,10 @@ def bound_pilot_reads(session):
             FROM pg_settings
             JOIN (VALUES ('statement_timeout', :statement), ('lock_timeout', :lock)) limits(name, cap)
                 USING (name)
-        """), {'statement': SCOPE_STATEMENT_TIMEOUT_MS, 'lock': SCOPE_LOCK_TIMEOUT_MS})
+            UNION ALL
+            SELECT set_config('join_collapse_limit', '1', true) WHERE :ordered_joins
+        """), {'statement': SCOPE_STATEMENT_TIMEOUT_MS, 'lock': SCOPE_LOCK_TIMEOUT_MS,
+               'ordered_joins': ordered_joins})
 
 
 @contextmanager

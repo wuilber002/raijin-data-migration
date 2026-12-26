@@ -1139,6 +1139,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   preserved four 16 MiB parts, sent just the last byte and committed once
   against simulated providers. No change to OCI verification, pilot
   authorization or the full-file observation gate.
+- [x] EXPRESS-02A.3d.21 (isolated) — reduce PostgreSQL identity planning
+  after a 250 ms statement timeout in the restart rehearsal. Keep the
+  explicit join tree only for the final read-only transaction. No extra
+  round trip or change to the timeouts, reservation, or approval check.
+  On the same disposable database the concurrent identity p95 was 65.03 ms
+  before and 24.71 / 40.03 ms after. Full preflight p95 varied from
+  215.71 to 320.97 ms after the change (270.78 ms before); this is not
+  evidence of a production SLA. Real-load calibration remains pending.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

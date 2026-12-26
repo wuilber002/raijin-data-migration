@@ -285,11 +285,14 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
 
     def record(_conn, _cursor, sql, *_args):
         statements.append(' '.join(sql.lower().split()))
+        if 'FROM express_multipart_window_reservations' in sql and not identity_query:
+            identity_query.append((sql, _args[0]))
         if 'FROM runtime_lane_measurements' in sql and not measured:
             measured.append((sql, _args[0]))
 
     timings = []
     statements = []
+    identity_query = []
     measured = []
     trace = {}
     with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload'):
@@ -306,6 +309,13 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
                 assert issuance.close()
         finally:
             event.remove(engine, 'before_cursor_execute', record)
+        # The singleton reservation must still exist or its predicate
+        # short-circuits the identity lookup before the queue is read.
+        with engine.connect() as connection:
+            identity_sql, identity_params = identity_query[0]
+            connection.exec_driver_sql('SET LOCAL join_collapse_limit = 1')
+            identity_plan = connection.exec_driver_sql(
+                'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + identity_sql, identity_params).scalar()[0]
     assert len(statements) == 40 * 8
     for start in range(0, len(statements), 8):
         mode, limits, identity, samples, capture, queued_risk, unqueued, peers = statements[start:start+8]
@@ -329,6 +339,10 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         for child in node.get('Plans', []):
             yield from nodes(child)
 
+    for relation in ('transfer_queue_items', 'objects'):
+        lookups = [node for node in nodes(identity_plan['Plan']) if node.get('Relation Name') == relation]
+        assert len(lookups) == 1 and lookups[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
+        assert lookups[0]['Actual Rows'] == 1
     reads = [node for node in nodes(plan) if node.get('Relation Name') == 'runtime_lane_measurements']
     assert plan['Node Type'] == 'Limit' and plan['Actual Rows'] == 3
     assert len(reads) == 1 and reads[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
@@ -336,6 +350,8 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
     assert plan['Shared Hit Blocks'] + plan['Shared Read Blocks'] < 30
     print(f'Express SDK boundary: 100000 samples, 8000 restored queue items, 40 checks, '
           f'p95={sorted(timings)[37]:.2f}ms max={max(timings):.2f}ms; '
+          f'identity_planning={identity_plan["Planning Time"]:.3f}ms '
+          f'identity_execution={identity_plan["Execution Time"]:.3f}ms '
           f'sample_scan_rows={reads[0]["Actual Rows"]} '
           f'sample_execution={plan["Actual Total Time"]:.3f}ms')
 
