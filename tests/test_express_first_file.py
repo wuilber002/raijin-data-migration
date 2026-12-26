@@ -237,6 +237,43 @@ def test_inventory_lookup_never_selects_or_approves_a_file(proposed):
     assert not db.scalar(select(main.DiscoveryJob.id)) and not db.scalar(select(main.Wave.id))
 
 
+def test_destination_ownership_before_first_file(proposed):
+    db, source, record = proposed
+    candidate = check.parse_candidate(json.dumps(record).encode())
+    locator = check.parse_candidate(json.dumps(inventory_locator(record)).encode(), inventory_only=True)
+    peer = main.Source(name='historical', s3_bucket='other', aws_region='us-east-1',
+                       destination_bucket=source.destination_bucket, archived_at=main.utcnow(),
+                       destination_identity_copy=True)
+    db.add(peer)
+    assert check.inspect_candidate(db, candidate)['reason'] == 'ROUTE_OR_SOURCE_UNAVAILABLE'
+    assert check.inspect_candidate(db, locator, inventory_only=True)['reason'] == 'ROUTE_OR_SOURCE_UNAVAILABLE'
+    peer.destination_identity_copy = False
+    assert check.inspect_candidate(db, candidate)['reason'] == 'NEW'
+    source.destination_identity_copy = True
+    assert check.inspect_candidate(db, candidate)['reason'] == 'ROUTE_OR_SOURCE_UNAVAILABLE'
+    peer.destination_bucket = 'another'
+    assert check.inspect_candidate(db, candidate)['reason'] == 'NEW'
+
+
+def test_destination_ownership_checks_literal_directories_and_bounds(proposed, monkeypatch):
+    from app import express_preparation
+    db, source, record = proposed
+    source.destination_prefix = record['destination_prefix'] = 'data_%'
+    candidate = check.parse_candidate(json.dumps(record).encode())
+    monkeypatch.setattr(express_preparation, 'MAX_ROUTE_PEERS', 1)
+    peer = main.Source(name='sibling', s3_bucket='other', aws_region='us-east-1',
+                       destination_bucket=source.destination_bucket, destination_prefix='data_%2')
+    db.add(peer)
+    assert check.inspect_candidate(db, candidate)['reason'] == 'NEW'
+    peer.destination_prefix = ' /data_%/nested/ '
+    assert check.inspect_candidate(db, candidate)['reason'] == 'ROUTE_OR_SOURCE_UNAVAILABLE'
+    peer.destination_prefix = 'data12'
+    assert check.inspect_candidate(db, candidate)['reason'] == 'NEW'
+    db.add(main.Source(name='overflow', s3_bucket='another', aws_region='us-east-1',
+                       destination_bucket=source.destination_bucket, destination_prefix='sibling'))
+    assert check.inspect_candidate(db, candidate)['reason'] == 'ROUTE_OR_SOURCE_UNAVAILABLE'
+
+
 def test_first_file_rechecks_local_route_and_blockers(proposed, monkeypatch):
     from app import maintenance
     db, source, record = proposed

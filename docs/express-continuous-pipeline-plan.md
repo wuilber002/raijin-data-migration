@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Destination ownership through issuance
+
+- EXPRESS-04.14r (isolated): reproduced an archived identity owner
+  passing first-file review and both an active conflict and an archived
+  identity owner passing after reservation. Check across projects at
+  route validation and frozen-batch verification, including the last
+  SDK guard. Fail closed beyond 256 relevant peer routes. No cloud
+  existence claim or change to dispatch authorization.
+- Combined exact wave membership with the bounded wave query. PostgreSQL
+  16 also chose a sequential scan of 8,113 objects during concurrent
+  checks; a lateral primary-key lookup restored 100 indexed probes for
+  100 members. Synthetic scope P95 81.30 ms (eight reads), complete
+  preflight P95 315.29 ms (40 checks, four concurrent).
+- Local regression: 137 passed, six skipped before the PostgreSQL join
+  change; seven focused SQLite checks passed again. PostgreSQL-enabled
+  selection: 19 passed, two SQLite variants skipped. No pilot activation.
+
 ### 2026-12-26 — Distinct sampled opportunities
 
 - EXPRESS-02A.1b (isolated): four false continuities reproduced across

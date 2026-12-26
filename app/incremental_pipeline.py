@@ -9,7 +9,8 @@ from sqlalchemy import (BigInteger, Column, DateTime, ForeignKey, Integer, MetaD
                         String, Table, Text, UniqueConstraint, func, select)
 
 from app import express_priority, pipeline_prefixes, wave_configurations
-from app.express_preparation import DestinationConflict, destination_conflict, source_etag
+from app.express_preparation import (DestinationConflict, destination_conflict,
+                                     destination_route_conflict, source_etag)
 
 MODE = 'incremental'
 WAITING = 'WAITING_FOR_FILES'
@@ -109,8 +110,7 @@ def validate_route(session, source, payload):
         raise HTTPException(409, 'A conexão AWS da origem está bloqueada.')
     if (not source.destination_bucket or source.destination_bucket != payload.destination_bucket
             or source.destination_prefix != payload.destination_prefix
-            or m.project_destination_route_conflicts(session, source.migration_project_id,
-                source.destination_bucket, source.destination_prefix, exclude_source_id=source.id)):
+            or destination_route_conflict(session, source)):
         raise HTTPException(409, 'Destino OCI alterado ou em conflito. Revise a rota.')
     try:
         prefix = pipeline_prefixes.parse(payload.prefix_uri, source.s3_bucket)

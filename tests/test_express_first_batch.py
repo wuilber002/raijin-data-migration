@@ -94,6 +94,21 @@ def prepared(first_batch):
     return ApprovedBatch(**options, expected_fingerprint=report['scope_fingerprint'])
 
 
+def test_destination_ownership_invalidates_frozen_scope(first_batch, prepared):
+    from dataclasses import asdict
+    db, scope, *_ = first_batch
+    assert prepared.matches(db)
+    peer = main.Source(name='new-owner', s3_bucket='other', aws_region='us-east-1',
+                       destination_bucket=scope.destination, destination_prefix='nested')
+    db.add(peer)
+    db.commit()
+    result = inspect_batch(db, **asdict(prepared))
+    assert result['reason'] == 'DESTINATION_CONFLICT' and not result['scope_matches']
+    assert peer.name not in str(result) and scope.key not in str(result)
+    assert not prepared.matches(db)
+    assert not db.scalar(select(main.TransferQueueItem.id))
+
+
 def test_destination_conflict_invalidates_frozen_scope(first_batch, prepared):
     from dataclasses import asdict
     db, scope, *_ = first_batch

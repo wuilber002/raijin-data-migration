@@ -524,8 +524,15 @@ or that OCI has not already received it outside Raijin.
   configurations (including a previously configured identical prefix),
   and sources with more than 100 incremental configurations. Preserve
   the existing jobs and receipts. Do not release a drain to force a pass.
-  DESTINATION_CONFLICT means a different S3 key in the same source
-  already maps to this OCI key locally. For example, a leading slash
+  Check the destination across projects. An active overlapping route
+  blocks preparation. Identity copies reserve the whole bucket even
+  when archived; an identity copy cannot share it with any other
+  source, including archived ones. More than 256 relevant peers also
+  blocks review rather than relying on incomplete results. These checks
+  return ROUTE_OR_SOURCE_UNAVAILABLE before preparation or
+  DESTINATION_CONFLICT when checking a frozen batch.
+  DESTINATION_CONFLICT can also mean a different S3 key in the same
+  source already maps to this OCI key locally. For example, a leading slash
   in an S3 key is stripped when assigning the destination. Historical
   mappings and legacy records with an empty destination also count.
   Stop and review the mapping and any existing delivery evidence. Do not

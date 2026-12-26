@@ -258,6 +258,17 @@ def test_first_authorization_rejects_prior_copy(pilot):
     assert not priority.dispatch_permitted(db)
 
 
+@pytest.mark.parametrize('archived_identity', [False, True])
+def test_destination_ownership_after_reservation_vetoes_issue(leased, archived_identity):
+    db, _, gate, _ = leased
+    with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        db.add(main.Source(name='other-owner', s3_bucket='other', aws_region='us-east-1',
+            destination_bucket='target', destination_identity_copy=archived_identity,
+            archived_at=main.utcnow() if archived_identity else None))
+        db.commit()
+        assert gate.issue_hold(('upload', 'marker', 16777216)) == 'PILOT_SCOPE_UNVERIFIED'
+
+
 def test_destination_conflict_after_reservation_vetoes_issue(leased):
     db, _, gate, _ = leased
     obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.is_not(None))).one()

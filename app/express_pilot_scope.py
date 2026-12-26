@@ -6,12 +6,12 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, true
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Bundle
 
 from app.express_sample_contract import observation_tag
-from app.express_preparation import source_etag
+from app.express_preparation import destination_conflict, destination_route_conflict, source_etag
 
 MAX_OBJECTS = 100
 SCOPE_FORMAT = 1
@@ -200,6 +200,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             or not main.source_key_in_scope(source, prefix)
             or not _matches_parameters(params, scope)):
         return result('CONFIGURATION_SCOPE_MISMATCH')
+    if destination_route_conflict(session, source):
+        return result('DESTINATION_CONFLICT')
     if (state != 'ADMITTED' or not job or job.state != 'SUCCEEDED'
             or job.source_id != source_id or job.mode != inc.JOB_MODE or job.checkpoint_prefix != prefix):
         return result('BATCH_NOT_FINALIZED')
@@ -245,12 +247,18 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     obj = main.ObjectRecord
     # Read the persisted values directly. A scope check must neither trust
     # cached ORM instances nor repopulate the worker's checkpoint objects.
-    member = Bundle('member', obj.id, obj.source_id, obj.object_key, obj.destination_object_key,
+    fields = (obj.id, obj.source_id, obj.object_key, obj.destination_object_key,
         obj.version_id, obj.etag, obj.last_modified, obj.size_bytes, obj.wave_id, obj.is_current_revision,
         obj.storage_class, obj.archive_status, obj.restore_attempt_id, obj.restore_requested_at,
         obj.restore_expires_at)
-    rows = session.execute(select(membership.pipeline_run_id, membership.wave_id, member)
-        .select_from(membership).outerjoin(obj, obj.id == membership.object_id)
+    target, condition = obj, obj.id == membership.object_id
+    if session.get_bind().dialect.name == 'postgresql':
+        # Avoid a full inventory hash join when statistics change during copying.
+        # Keep missing links visible and probe one primary key per bounded member.
+        target = select(*fields).where(condition).correlate(membership).limit(1).lateral()
+        condition, fields = true(), tuple(target.c)
+    rows = session.execute(select(membership.pipeline_run_id, membership.wave_id, Bundle('member', *fields))
+        .select_from(membership).outerjoin(target, condition)
         .where(membership.pipeline_run_id.in_(children))
         .limit(max_objects + 1)).all()
     if len(rows) > max_objects:
@@ -265,7 +273,6 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         listing = listing.where(inc.items.c.state.in_(('NEW', 'AVAILABLE')))
     else:
         # Singleton only. Recheck at materialization, dispatch and the SDK boundary.
-        from app.express_preparation import destination_conflict
         member = rows[0][2]
         listing = listing.add_columns(destination_conflict(source_id, member.object_key,
             member.destination_object_key).label('destination_conflict'))
@@ -300,14 +307,19 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     attempt = select(main.RestoreAttempt.id).where(main.RestoreAttempt.wave_id == wave_model.id).exists()
     restore_task = select(main.Task.id).where(main.Task.wave_id == wave_model.id,
         main.Task.kind.in_(('SUBMIT_BATCH_RESTORE', 'POLL_RESTORE'))).exists()
-    wave_rows = session.execute(select(wave_model, *policy.c, (attempt | restore_task).label('has_restore'))
+    # Check the exact set in one bounded, uncorrelated probe alongside the waves.
+    actual = select(main.ObjectRecord.id).where(
+        main.ObjectRecord.wave_id.in_(wave_ids)).limit(max_objects + 1).subquery()
+    expected_ids = [row[2].id for row in rows]
+    exact = select((func.count() == len(expected_ids)) &
+        (func.count().filter(actual.c.id.in_(expected_ids)) == len(expected_ids))).select_from(actual)
+    wave_rows = session.execute(select(wave_model, *policy.c, (attempt | restore_task).label('has_restore'),
+                                       exact.scalar_subquery().label('exact_objects'))
         .outerjoin(policy, policy.c.wave_id == wave_model.id)
         .where(wave_model.pipeline_run_id.in_(children)).limit(max_objects + 1)
         .execution_options(populate_existing=True)).all()
     waves = {row[0].id: row[0] for row in wave_rows}
-    actual_objects = set(session.scalars(select(main.ObjectRecord.id)
-        .where(main.ObjectRecord.wave_id.in_(wave_ids)).limit(max_objects + 1)))
-    if (set(waves) != wave_ids or actual_objects != {row[2].id for row in rows}
+    if (set(waves) != wave_ids or any(not row.exact_objects for row in wave_rows)
             or any(row[0].batch_job_id is not None or row.has_restore for row in wave_rows)
             or any(obj.restore_attempt_id is not None for _, _, obj in rows)):
         return result('WAVE_RESTORE_OR_MEMBERSHIP_UNVERIFIED')

@@ -10,7 +10,25 @@ from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
 class DestinationConflict(ValueError):
-    """Another S3 key already owns the proposed OCI key in local inventory."""
+    """Local metadata cannot establish exclusive use of the OCI destination."""
+
+
+MAX_ROUTE_PEERS = 256
+
+
+def destination_route_conflict(session, source):
+    """Check global active routes and durable identity-copy ownership once per batch."""
+    from app.main import Source, destination_prefixes_overlap
+
+    peers = select(Source.destination_prefix, Source.destination_identity_copy).where(
+        Source.id != source.id, Source.destination_bucket == source.destination_bucket)
+    if not source.destination_identity_copy:
+        peers = peers.where(Source.archived_at.is_(None) | Source.destination_identity_copy.is_(True))
+    # Use current column values, not cached peer entities. Never approve a truncated review.
+    routes = session.execute(peers.limit(MAX_ROUTE_PEERS + 1)).all()
+    return len(routes) > MAX_ROUTE_PEERS or any(
+        source.destination_identity_copy or identity or destination_prefixes_overlap(source.destination_prefix, prefix)
+        for prefix, identity in routes)
 
 
 def source_etag(value):
