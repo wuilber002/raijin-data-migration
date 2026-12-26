@@ -2038,20 +2038,21 @@ def test_restore_and_continuous_lane_panels_share_the_top_row_and_details_span_b
     assert '<h4 class="lane-raijus">' in page
     assert "${dispatchesOpen?' open':''}" in page
     assert '<div class="raiju-sources">' in page
-    assert "Reservado / aguardando Raiju" in page
-    assert "Capacidade alvo" in page
+    assert "laneCopy('waiting')" in page
+    assert "laneCopy('target')" in page
     assert "reference_mbps_basis" in page
     assert '--raikou-accent:#d97706' in page
     assert '--raiju-accent:#22d3ee' in page
     assert '<span class="queue-panel-tag">Raiju</span>' in page
-    assert '<h3>Detalhes da transferência contínua ' in page
+    assert """<h3>${laneCopy('details')} ${laneHelp('details')}</h3>""" in page
+    assert "laneCopy('detailsIntro')" not in page
     assert '.lane-backlog-copying{background:#d946ef}' in page
     assert '.lane-dispatches{border-top:0}' in page
     assert '.restore-operation .queue-table-wrap{width:100%;overflow-x:auto' in page
     assert '.queue-cell-line{display:block;white-space:nowrap}' in page
     assert '.lane-decision-lines{display:grid;gap:.12rem;margin:.3rem 0 0 1.65rem' in page
-    assert '<span class="lane-decision-title"><strong>Próxima decisão: despacho elegível.</strong></span>' in page
-    assert '${bytes(next.size_bytes||0)} · prioridade ${fmt(next.priority_score)}' in page
+    assert '<span class="lane-decision-title"><strong>${title}</strong></span>' in page
+    assert "decision(laneCopy('decisionReady'),laneCopy('itemPriority',{size:bytes(next.size_bytes||0),score:fmt(next.priority_score)" in page
 
 
 def test_raiju_lane_cards_and_tables_expose_contextual_help():
@@ -2066,7 +2067,7 @@ def test_raiju_lane_cards_and_tables_expose_contextual_help():
         for key in (*steps, *columns, "leased", "details", "eta"):
             assert catalog[f"transferLane.{key}"]
             assert catalog[f"transferLane.help.{key}"]
-        for key in ("raijuInfo", "idleInfo", "copiedBytes", "fileSize", "speed"):
+        for key in ("raijuInfo", "idleInfo", "copiedBytes", "fileSize", "speed", "decisionReady", "itemPriority"):
             assert catalog[f"transferLane.{key}"]
     for key in steps:
         assert f"<strong>${{laneCopy('{key}')}} ${{laneHelp('{key}')}}" in page
