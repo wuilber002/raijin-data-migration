@@ -1750,6 +1750,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Reject a changed request, extra page or staged row, or coordinated
       same-size ETag replacement. The evidence review flags older or
       unbound scope reports. No additional database query or cloud call.
+- [x] EXPRESS-04.14g (isolated) — correlate the proposed first file
+      with the shadow measurement and the later singleton inspection.
+      Three offline cases previously passed on size alone: a different
+      request, an unbound simulation and an older scope without a tag.
+      Read the successful local check on stdin with `--candidate-report`.
+      No additional polls, object reads, dispatch or approval. Retain
+      `--candidate-bytes` for unbound sizing only.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

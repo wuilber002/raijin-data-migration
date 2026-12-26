@@ -82,6 +82,9 @@ def prepared(first_batch):
         max_bytes=scope.size, expected_candidate=scope.request_id)
     report = inspect_batch(db, **options, require_all_multipart=True)
     assert report['scope_matches'] and report['first_file_checked'] and not report['pilot_authorized']
+    from app.express_sample_contract import observation_tag
+    assert report['observation_tag'] == observation_tag(scope.request_id, scope.size)
+    assert scope.request_id not in str(report)
     assert report['bytes'] == scope.size and report['objects'] == 1
     run = db.scalars(select(main.DynamicPipelineRun)).one()
     assert not main.wave_configurations.admit_run(db, run)

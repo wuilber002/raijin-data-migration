@@ -10,6 +10,8 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
+from app.express_sample_contract import observation_tag
+
 MAX_OBJECTS = 100
 SCOPE_FORMAT = 1
 SCOPE_STATEMENT_TIMEOUT_MS = 250
@@ -246,6 +248,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     return result('MATCH', objects=len(rows), bytes=volume, waves=len(policies),
                   scope_format=SCOPE_FORMAT, scope_fingerprint=fingerprint,
                   first_file_checked=expected_candidate is not None,
+                  **({'observation_tag': observation_tag(expected_candidate, volume)}
+                     if expected_candidate is not None else {}),
                   direct_copy_limit_bytes=DIRECT_SHA_LIMIT, below_multipart_objects=len(small),
                   below_multipart_bytes=sum(small), all_objects_multipart=not small)
 

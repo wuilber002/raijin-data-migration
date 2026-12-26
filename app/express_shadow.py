@@ -1,8 +1,11 @@
 """Read-only sampling of the persisted Express observer, not a dispatch probe."""
 import argparse
 from collections import Counter
+from datetime import datetime
 import json
 from math import ceil, isfinite
+import re
+import sys
 import time
 
 from sqlalchemy import func, select, text
@@ -14,7 +17,7 @@ from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
-    critical_wave_breakdown, limiting_rate_inputs, protected_load,
+    critical_wave_breakdown, limiting_rate_inputs, observation_tag, protected_load, unique_fields,
 )
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
@@ -359,19 +362,55 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
                     start=initial_switch, end=express_priority.PILOT_ENABLED is True))
 
 
+def checked_candidate(raw):
+    """Read only the redacted proposal; this does not revalidate eligibility."""
+    if len(raw) > 16384:
+        raise ValueError('Oversized first-file report')
+    data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
+    if (not isinstance(data, dict) or data.get('local_checks_passed') is not True
+            or data.get('reason') not in ('NEW', 'AVAILABLE')
+            or data.get('pilot_authorized') is not False or data.get('preparation_authorized') is not False
+            or any(type(data.get(k)) is not int or not 0 < data[k] < 2**63
+                   for k in ('project_id', 'source_id', 'size_bytes'))
+            or not raiju_multipart.DIRECT_SHA_LIMIT < data['size_bytes'] <= 10 * 1024**4
+            or not re.fullmatch('[0-9a-f]{40}', RAIJIN_BUILD_REVISION)
+            or data.get('build_revision') != RAIJIN_BUILD_REVISION
+            or not data.get('boot_id') or data['boot_id'] != boot_identity()
+            or not isinstance(data.get('captured_at'), str)):
+        raise ValueError('Invalid first-file report')
+    captured = datetime.fromisoformat(data['captured_at'].replace('Z', '+00:00'))
+    if captured.utcoffset() is None or captured > models.now():
+        raise ValueError('Invalid first-file time')
+    return data['size_bytes'], observation_tag(data.get('candidate_fingerprint'), data['size_bytes'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--count', type=int, choices=range(1, 721), metavar='1..720', default=1)
     parser.add_argument('--interval', type=int, choices=range(2, 61), metavar='2..60', default=5)
     parser.add_argument('--explain', action='store_true', help='Include aggregate risk-window and freshness diagnostics.')
-    parser.add_argument('--candidate-bytes', type=int, metavar='BYTES',
-                        help='Also simulate one candidate file of this size; requires --explain.')
+    candidate = parser.add_mutually_exclusive_group()
+    candidate.add_argument('--candidate-bytes', type=int, metavar='BYTES',
+                           help='Simulate a size only; requires --explain.')
+    candidate.add_argument('--candidate-report', action='store_true',
+                           help='Read a successful express_first_file JSON report on stdin; requires --explain.')
     args = parser.parse_args()
+    tag = None
+    if args.candidate_report:
+        if not args.explain:
+            parser.error('--candidate-report requires --explain')
+        try:
+            args.candidate_bytes, tag = checked_candidate(sys.stdin.buffer.read(16385))
+        except (ValueError, OverflowError, RecursionError, OSError):
+            parser.error('Expected a successful first-file report from this build and VM boot.')
     if args.candidate_bytes is not None and (not args.explain or not 0 < args.candidate_bytes < 2**63):
         parser.error('--candidate-bytes must be positive, fit in 64 bits, and be used with --explain')
     from app.main import engine
-    print(json.dumps(collect(engine, args.count, args.interval, explain=args.explain,
-                             candidate_bytes=args.candidate_bytes)))
+    report = collect(engine, args.count, args.interval, explain=args.explain,
+                     candidate_bytes=args.candidate_bytes)
+    if tag is not None:
+        report['diagnostics']['candidate_file']['observation_tag'] = tag
+    print(json.dumps(report))
 
 
 if __name__ == '__main__':

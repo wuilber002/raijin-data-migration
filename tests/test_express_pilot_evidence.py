@@ -374,8 +374,11 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
     ('no_capture_time', 'CANDIDATE_SCOPE_CAPTURE_TIME_UNCONFIRMED'),
     ('legacy', 'FIRST_FILE_BINDING_UNCONFIRMED'), ('generic', 'FIRST_FILE_BINDING_UNCONFIRMED'),
     ('malformed', 'FIRST_FILE_BINDING_UNCONFIRMED'),
+    ('different_file', 'FIRST_FILE_OBSERVATION_MISMATCH'),
+    ('size_only', 'FIRST_FILE_OBSERVATION_UNBOUND'),
+    ('old_binding', 'FIRST_FILE_OBSERVATION_UNBOUND'),
 ])
-def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, reason):
+def test_candidate_scope_pairing_checks_same_file_without_disclosing_it(tmp_path, scenario, reason):
     bundle, observer, scope = (tmp_path/name for name in ('bundle.zip', 'observer.json', 'scope.json'))
     with ZipFile(bundle, 'w') as archive:
         archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
@@ -383,6 +386,8 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
     candidate = dict(size_bytes=size, stable_poll_results={'WOULD_FIT': 121},
         longest_sampled_fit_run_seconds=600, max_distinct_measurements_in_fit_run=20,
         ending_fit={'fits': True, 'seconds': 600, 'distinct_measurements': 20})
+    if scenario != 'size_only':
+        candidate['observation_tag'] = 'c'*64
     observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
         end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'STABLE': 121},
         build_revision='a'*40, boot_id=BOOT_ID,
@@ -395,6 +400,7 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
         captured_at=None if scenario == 'no_capture_time' else (
             STAMP + timedelta(seconds=-1 if scenario == 'before_observer_end' else 1)).isoformat(),
         all_objects_multipart=scenario != 'small', prefix='do-not-output',
+        observation_tag=None if scenario == 'old_binding' else ('d' if scenario == 'different_file' else 'c')*64,
         **({} if scenario == 'legacy' else dict(first_file_checked=(
             'false' if scenario == 'malformed' else scenario != 'generic'))))))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
@@ -409,13 +415,14 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
     assert report['candidate_scope']['reason'] == reason
     assert report['candidate_scope']['size_matches'] is (
         scenario in ('match', 'small', 'before_observer_end', 'no_capture_time',
-                     'legacy', 'generic', 'malformed'))
+                     'legacy', 'generic', 'malformed', 'different_file', 'size_only', 'old_binding'))
     assert (reason in report['gaps']) is (scenario != 'match')
     check = report['operational_checklist']
     assert check.get('candidate_scope') == ([reason] if scenario != 'match' else None)
     assert 'OPERATIONAL_ROLLBACK_REHEARSAL' in check['required_manual_checks']
     assert 'evidence_pairing' not in check
     assert 'do-not-output' not in process.stdout and 'f'*64 not in process.stdout
+    assert 'c'*64 not in process.stdout and 'd'*64 not in process.stdout
 
 
 def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):

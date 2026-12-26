@@ -1,6 +1,8 @@
 """Shared physical measurement requirements for Express and offline review."""
 from datetime import timedelta
+import hashlib
 from math import ceil, isclose, isfinite
+import re
 
 TTL = timedelta(seconds=30)
 SAMPLES = 3
@@ -23,6 +25,22 @@ OCCUPANCY_UNCERTAINTY_REASONS = frozenset({
     'OBJECT_LEASE_MISMATCH', 'FORECAST_VOLUME_MISMATCH', 'ARCHIVE_EXPIRY_UNCONFIRMED',
     'MISSING_OBJECT_EVIDENCE',
 })
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('Repeated field')
+    return fields
+
+
+def observation_tag(candidate_fingerprint, size_bytes):
+    """Correlate a simulation with a local FirstBatch request, not an approval."""
+    if (not isinstance(candidate_fingerprint, str) or not re.fullmatch('[0-9a-f]{64}', candidate_fingerprint)
+            or type(size_bytes) is not int or not 0 < size_bytes < 2**63):
+        raise ValueError('Invalid candidate identity')
+    payload = f'raijin-express-observation-v1:{size_bytes}:{candidate_fingerprint}'
+    return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
 def limiting_rate_inputs(inputs, conservative_mbps):

@@ -11,17 +11,12 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.express_preparation import FirstBatch
+from app.express_sample_contract import unique_fields
 
 
 def parse_candidate(raw):
     """Read one private JSON record, not filenames or keys on the command line."""
-    def unique(pairs):
-        fields = dict(pairs)
-        if len(fields) != len(pairs):
-            raise ValueError('Repeated field')
-        return fields
-
-    data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+    data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
     numbers = {'project_id', 'source_id', 'size_bytes'}
     strings = {'bucket', 'prefix_uri', 'key', 'storage_class', 'etag', 'last_modified',
                'destination_bucket', 'destination_prefix'}

@@ -1,5 +1,8 @@
 from datetime import timedelta
+from io import BytesIO
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, select
@@ -9,6 +12,64 @@ from test_console_read_models import settle
 from test_console_read_models_integration import fixture
 from test_console_pipeline_statistics import pipeline_postgres
 from test_cost_pricing_reads_postgres import pricing_postgres
+
+
+def first_file_report(monkeypatch):
+    monkeypatch.setattr(shadow, 'RAIJIN_BUILD_REVISION', 'a' * 40)
+    monkeypatch.setattr(shadow, 'boot_identity', lambda: 'boot')
+    return dict(local_checks_passed=True, reason='NEW', pilot_authorized=False,
+                preparation_authorized=False, project_id=7, source_id=12,
+                candidate_fingerprint='b' * 64, size_bytes=42_000_000_000,
+                build_revision='a' * 40, boot_id='boot', captured_at=rm.now().isoformat())
+
+
+def test_first_file_cli_binds_only_checked_proposals(monkeypatch, capsys):
+    report = first_file_report(monkeypatch)
+    sizes = []
+
+    def read(engine, *, explain, candidate_bytes):
+        sizes.append(candidate_bytes)
+        return dict(at=rm.now(), state='NO_CURRENT_POINT')
+
+    monkeypatch.setattr(shadow, 'sample', read)
+    for fingerprint in ('b' * 64, 'c' * 64, None):
+        report['candidate_fingerprint'] = fingerprint
+        args = ['--candidate-report'] if fingerprint else ['--candidate-bytes', str(report['size_bytes'])]
+        monkeypatch.setattr(sys, 'argv', ['shadow', '--explain', *args])
+        monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(json.dumps(report).encode())))
+        shadow.main()
+        out = capsys.readouterr().out
+        candidate = json.loads(out)['diagnostics']['candidate_file']
+        assert candidate['size_bytes'] == report['size_bytes']
+        if fingerprint:
+            assert fingerprint not in out
+            assert candidate['observation_tag'] == shadow.observation_tag(fingerprint, report['size_bytes'])
+        else:
+            assert 'observation_tag' not in candidate
+    assert sizes == [report['size_bytes']] * 3
+    assert shadow.observation_tag('b'*64, sizes[0]) != shadow.observation_tag('c'*64, sizes[0])
+
+
+@pytest.mark.parametrize('change', [
+    dict(local_checks_passed=False), dict(reason='SOURCE_MISMATCH'), dict(candidate_fingerprint='private'),
+    dict(boot_id='other'), dict(build_revision='c'*40), dict(captured_at='2999-01-01T00:00:00Z'),
+    dict(size_bytes=True), dict(size_bytes=1), dict(pilot_authorized=True), 'duplicate', 'oversized',
+])
+def test_first_file_cli_rejects_invalid_input_before_polling(monkeypatch, capsys, change):
+    report = first_file_report(monkeypatch)
+    raw = json.dumps(dict(report, **change) if isinstance(change, dict) else report).encode()
+    if change == 'duplicate':
+        raw = b'{"reason":"private",' + raw[1:]
+    if change == 'oversized':
+        raw += b' ' * 16384
+    monkeypatch.setattr(sys, 'argv', ['shadow', '--explain', '--candidate-report'])
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(raw)))
+    monkeypatch.setattr(shadow, 'collect', lambda *a, **kw: pytest.fail('unexpected poll'))
+    with pytest.raises(SystemExit) as exc:
+        shadow.main()
+    out = capsys.readouterr()
+    assert exc.value.code == 2 and not out.out
+    assert 'private' not in out.err and report['candidate_fingerprint'] not in out.err
 
 
 def test_critical_window_reports_only_reconciled_aggregate_costs():

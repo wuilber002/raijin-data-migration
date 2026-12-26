@@ -122,10 +122,14 @@ def test_first_file_rechecks_local_route_and_blockers(proposed, monkeypatch):
 
 
 def test_preflight_cli_is_read_only_and_redacted(proposed, monkeypatch, capsys):
+    from app import express_shadow, runtime_context
     db, source, record = proposed
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('PostgreSQL read-only transaction contract')
     monkeypatch.setattr(main, 'SessionLocal', sessionmaker(bind=db.bind))
+    for module in (express_shadow, runtime_context):
+        monkeypatch.setattr(module, 'RAIJIN_BUILD_REVISION', 'a'*40)
+        monkeypatch.setattr(module, 'boot_identity', lambda: 'test-boot')
     statements = []
 
     def capture(conn, cursor, query, *_):
@@ -149,6 +153,8 @@ def test_preflight_cli_is_read_only_and_redacted(proposed, monkeypatch, capsys):
         code, report = cli(payload)
         assert code == 0 and report['reason'] == 'NEW' and report['captured_at']
         assert not report['pilot_authorized'] and not report['preparation_authorized']
+        size, tag = express_shadow.checked_candidate(json.dumps(report).encode())
+        assert size == record['size_bytes'] and tag != report['candidate_fingerprint']
         assert len([q for q in statements if ' from objects ' in q]) == 1
         assert any('object_key =' in q and 'limit' in q for q in statements)
         code, changed = cli(payload, '--expected-fingerprint', 'a'*64)

@@ -297,7 +297,7 @@ with timezone. Do not substitute a reference size or guess the ETag.
 
 ```sh
 sudo podman exec -i -e PYTHONPATH=/app raijin-app \
-  python3 -m app.express_first_file < candidate.json
+  python3 -m app.express_first_file < candidate.json > first-file-check.json
 ```
 
 This is a read-only PostgreSQL snapshot, not discovery. It uses the
@@ -486,9 +486,21 @@ threshold without identifying the individual keys. With
 fingerprint is printed.
 This does not replace the other gates or authorize preparing a live batch.
 
-For a proposed first file, run the usual shadow collection with
-`--explain --candidate-bytes BYTES`, replacing `BYTES` with that file's
-exact size in decimal bytes. This adds a separate `candidate_file`
+For the first file, keep the successful local check private and use
+its output, **not** the original candidate JSON. Use a fresh output
+path for each run and check the exit status before proceeding.
+
+```sh
+sudo podman exec -i -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_shadow --count 121 --interval 5 --explain \
+  --candidate-report < first-file-check.json > express-shadow.json
+```
+
+The report must come from the same build and VM boot. The collector
+uses the exact byte count and derives a correlation tag from that size
+and the proposed request. It does not repeat the preflight. For general
+simulations only, use `--candidate-bytes BYTES` instead of
+`--candidate-report`. Either mode adds a separate `candidate_file`
 summary and preserves the standard 50 GB comparison. It reads neither
 the object nor its name and does not prove scope, live lease eligibility,
 part or commit timing, or production readiness. A positive sampled margin
@@ -500,8 +512,11 @@ report compares the observed byte count with the one inspected object and
 flags mismatches, multi-object batches and missing candidates. A generic
 or older inspection results in `FIRST_FILE_BINDING_UNCONFIRMED`; repeat
 the read-only inspection with the original candidate fingerprint.
-The observer itself measures bytes only, not identity. Equal
-sizes do not establish object identity, scope approval or readiness.
+The review also compares the proposal tags. Missing tags (including
+size-only simulations) yield `FIRST_FILE_OBSERVATION_UNBOUND`. Different
+tags yield `FIRST_FILE_OBSERVATION_MISMATCH`, even for equal sizes.
+Do not edit or transplant tags. They correlate local inputs, not proof
+of a remote object's identity, a signature or an authorization.
 The scope report must identify the same VM boot and build revision as the
 observer and bundle. Rerun inspections made by earlier versions that do
 not emit these fields. Inspect the finalized batch again after the
@@ -710,8 +725,8 @@ even if it names the correct revision.
 
 1. **Observe with the pilot disabled.** After the restore backlog changes,
    record the installed revision and run the shadow collector for ten
-   minutes at five-second intervals. Use `--explain --candidate-bytes BYTES`
-   for the exact size of the proposed first file. Generate the diagnostic
+   minutes at five-second intervals. Use `--explain --candidate-report`
+   with the successful first-file check on stdin. Generate the diagnostic
    bundle immediately afterward on the same boot and revision. Run
    `scripts/express-pilot-evidence.py` with `--express-only` while UI-ASYNC
    acceptance is deferred. Verify the candidate has a measured fit across
