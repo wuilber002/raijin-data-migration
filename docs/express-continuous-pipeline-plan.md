@@ -790,6 +790,14 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       even though claim refused it. SQLite and PostgreSQL now select
       ordinary work, preserve the active dispatcher's slots, and allow
       Express to compete again when the exact scope matches.
+- [x] EXPRESS-02.6b (isolated) — recheck the first multipart charge
+      against the current clock after advisory fingerprint inspection
+      and the claim's live restore-risk check. Reject changed physical
+      measurements even when their timestamps are unchanged. In SQLite
+      and PostgreSQL, the exclusive six-second boundary vetoed both
+      candidates without leasing or consuming retries. A valid new window
+      preserved the existing upload and leased only the eligible file.
+      Independent part and commit checks remain mandatory.
 - [x] EXPRESS-02.7 (local) — após encontrar a primeira rota alterada,
       a próxima sondagem já filtra todas as waves com o mesmo tipo de
       incompatibilidade entre origem/destino congelados e atuais. Um

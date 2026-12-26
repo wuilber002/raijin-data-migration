@@ -429,6 +429,12 @@ def sample_basis(samples):
     return [[row.id, timestamp(row.observed_at).isoformat(), row.aggregate_mbps] for row in samples]
 
 
+def matches_recent_samples(connection, basis):
+    """Compare all physical inputs, including corrections with unchanged timestamps."""
+    samples = recent_samples(connection)
+    return len(samples) == SAMPLES and sample_basis(samples) == basis
+
+
 def prepare(view, forecast, now, generation):
     from app import console_read_models as models
     from app.main import RuntimeSettings

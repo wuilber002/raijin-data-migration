@@ -409,6 +409,64 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     db.commit()
     task = worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
     assert task and task.wave_id == wave.id
+    # A dispatcher must not yield its turn if the scope inspection
+    # consumes the remaining checkpoint margin. The claim has the
+    # same deadline even when its live restore-risk check is slow.
+    from app import express_decisions
+    budget['valid_until'] = stamp + timedelta(seconds=12)
+    original = stamp
+    initial_states = older.state, newer.state
+    inspections = []
+    with monkeypatch.context() as slow:
+        verify = ApprovedBatch.matches_item
+
+        def delayed_scope(*args):
+            nonlocal stamp
+            inspections.append(args[-1].id)
+            result = verify(*args)
+            stamp = original + timedelta(seconds=6)
+            return result
+
+        slow.setattr(ApprovedBatch, 'matches_item', delayed_scope)
+        assert choose(100) is None
+        assert inspections == [older.id]
+    stamp = original
+    with monkeypatch.context() as slow:
+        risk = express_priority.risk_pending
+
+        def delayed_risk(*args):
+            nonlocal stamp
+            result = risk(*args)
+            stamp = original + timedelta(seconds=6)
+            return result
+
+        slow.setattr(express_priority, 'risk_pending', delayed_risk)
+        assert not worker.claim_continuous_transfer_batch(db, source, settings, task)
+        decision = express_decisions.latest(db.connection(), [wave.id])[wave.id]
+        assert decision['reason'] == 'INSUFFICIENT_SLACK'
+        assert (older.state, newer.state) == initial_states and older.attempts == newer.attempts == 0
+        assert not older.lease_token and not newer.lease_token
+    point.update(snapshot(stamp))
+    budget = point['payload']
+    with monkeypatch.context() as changed:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
+            aggregate_mbps=900, active_workers=2) for age in (0, 10, 20))
+        db.flush()
+        budget['sample_basis'] = restore_slack.sample_basis(restore_slack.recent_samples(db.connection()))
+
+        def correct_rate(*args):
+            result = risk(*args)
+            db.get(main.RuntimeLaneMeasurement, budget['sample_basis'][1][0]).aggregate_mbps = 10
+            db.flush()
+            return result
+
+        changed.setattr(express_priority, 'risk_pending', correct_rate)
+        assert not worker.claim_continuous_transfer_batch(db, source, settings, task)
+        assert express_decisions.latest(db.connection(), [wave.id])[wave.id]['reason'] == 'NEW_INPUT'
+        assert (older.state, newer.state) == initial_states and older.attempts == newer.attempts == 0
+        assert not older.lease_token and not newer.lease_token
+    db.get(main.RuntimeLaneMeasurement, budget['sample_basis'][1][0]).aggregate_mbps = 900
+    db.flush()
     assert worker.claim_continuous_transfer_batch(db, source, settings, task) == [older]
     db.commit()
     assert older.state == 'LEASED' and first.multipart_upload_id == 'checkpoint'

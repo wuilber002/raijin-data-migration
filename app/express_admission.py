@@ -250,10 +250,9 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
                            .where(main.RuntimeSettings.id == 1))
     if restore_slack.bandwidth_limit_changed(budget, limit):
         return Decision('BANDWIDTH_LIMIT_CHANGED')
-    if budget.get('sample_basis') is not None:
-        samples = restore_slack.recent_samples(session.connection())
-        if len(samples) != restore_slack.SAMPLES or restore_slack.sample_basis(samples) != budget['sample_basis']:
-            return Decision('UNKNOWN_BUDGET')
+    if budget.get('sample_basis') is not None and not restore_slack.matches_recent_samples(
+            session.connection(), budget['sample_basis']):
+        return Decision('UNKNOWN_BUDGET')
     now = main.utcnow()
     if now < started:
         return Decision('STALE_BUDGET')

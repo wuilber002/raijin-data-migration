@@ -163,10 +163,9 @@ def published(session, *, claim):
     payload = point.get('payload') or {}
     if not isinstance(payload, dict):
         return None
-    if payload.get('reason') == 'OBSERVED':
-        samples = restore_slack.recent_samples(connection)
-        if len(samples) != restore_slack.SAMPLES or restore_slack.sample_basis(samples) != payload.get('sample_basis'):
-            return None
+    if payload.get('reason') == 'OBSERVED' and not restore_slack.matches_recent_samples(
+            connection, payload.get('sample_basis')):
+        return None
     if claim:
         check = publication_query(point['generation'], point['version'], point['computed_at'])
         if session.scalar(check.with_for_update(read=True, skip_locked=True)) is None:
@@ -342,11 +341,6 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 continue
             if reason != 'WOULD_FIT':
                 return hold(reason)
-            # Do not drain a healthy dispatcher for a batch that cannot be
-            # claimed. Inspect at most one fitting batch per advisory probe;
-            # the actual claim must still revalidate it independently.
-            if not claim and approved is not None and not approved.matches_item(session, item):
-                return hold('PILOT_SCOPE_UNVERIFIED')
             if claim:
                 item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
             return item
@@ -414,12 +408,6 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes):
             return 'WINDOW_ALREADY_RESERVED'
         if awaiting_capture(session, budget):
             return 'RESTORE_CAPTURE_PENDING'
-        # Read the column, not an ORM settings object cached by a long-lived
-        # dispatcher. At claim time the lane barrier is already held.
-        limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
-                               .where(main.RuntimeSettings.id == 1))
-        if restore_slack.bandwidth_limit_changed(budget, limit):
-            return 'BANDWIDTH_LIMIT_CHANGED'
         # A claim must check live risk after acquiring the lane barrier,
         # not based on what was visible before taking the lock.
         if claim:
@@ -446,20 +434,43 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes):
         return 'NO_WORKER'
     if type(candidate.size_bytes) is not int or candidate.size_bytes < 0:
         return 'UNKNOWN_SIZE'
-    extra = unobserved_bytes(leases, accounted, now, candidate.id)
-    if extra is None:
-        return 'OCCUPANCY_UNCERTAIN'
-    if part_bytes is None:
-        return restore_slack.simulate(budget, candidate.size_bytes + extra, now)
-    from app.express_window_reservation import DISPATCH_CHECKPOINT_GUARD_SECONDS
-    if type(part_bytes) is not int or not 0 < part_bytes <= candidate.size_bytes:
+    if part_bytes is not None and (type(part_bytes) is not int or not 0 < part_bytes <= candidate.size_bytes):
         return 'UNKNOWN_SIZE'
-    charged = part_bytes + extra
-    result = restore_slack.simulate(budget, charged, now)
-    if result == 'WOULD_FIT' and not restore_slack.checkpoint_fits(
-            budget, charged, now, until, DISPATCH_CHECKPOINT_GUARD_SECONDS):
-        return 'INSUFFICIENT_SLACK'
-    return result
+
+    def fit(at):
+        extra = unobserved_bytes(leases, accounted, at, candidate.id)
+        if extra is None:
+            return 'OCCUPANCY_UNCERTAIN'
+        if part_bytes is None:
+            return restore_slack.simulate(budget, candidate.size_bytes + extra, at)
+        from app.express_window_reservation import DISPATCH_CHECKPOINT_GUARD_SECONDS
+        charged = part_bytes + extra
+        result = restore_slack.simulate(budget, charged, at)
+        if result == 'WOULD_FIT' and not restore_slack.checkpoint_fits(
+                budget, charged, at, until, DISPATCH_CHECKPOINT_GUARD_SECONDS):
+            return 'INSUFFICIENT_SLACK'
+        return result
+
+    if not PILOT_ENABLED:
+        return fit(now)
+    if not claim and part_bytes is not None:
+        # Inspect only a fitting batch before asking a healthy dispatcher
+        # to yield. Inspection can itself consume the checkpoint margin.
+        initial = fit(max(timestamp(now), main.utcnow()))
+        if initial != 'WOULD_FIT':
+            return initial
+        if not APPROVED_BATCH.matches_item(session, candidate):
+            return 'PILOT_SCOPE_UNVERIFIED'
+    # Read the current cap and physical measurements after the potentially
+    # expensive live risk / scope checks. Never extend the caller's budget.
+    limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
+                           .where(main.RuntimeSettings.id == 1))
+    if restore_slack.bandwidth_limit_changed(budget, limit):
+        return 'BANDWIDTH_LIMIT_CHANGED'
+    if budget.get('sample_basis') is not None and not restore_slack.matches_recent_samples(
+            session.connection(), budget['sample_basis']):
+        return 'NEW_INPUT'
+    return fit(max(timestamp(now), main.utcnow()))
 
 
 def unobserved_bytes(leases, accounted, now, candidate_id=None):
