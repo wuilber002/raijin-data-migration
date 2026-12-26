@@ -57,6 +57,19 @@ def enabled(operator, monkeypatch):
     return operator
 
 
+def test_destination_conflict_after_review_prevents_authorization(enabled):
+    db, source, post, body, _ = enabled
+    key = json.loads(body['proposal'])['key']
+    db.add(main.ObjectRecord(source_id=source.id, object_key='/' + key, destination_object_key=key,
+        size_bytes=123, storage_class='STANDARD'))
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_REVIEW_FAILED'):
+        post('authorize', **body)
+    db.rollback()
+    assert control.status(db, source.id)['state'] == 'OFF'
+    assert post('review', proposal=body['proposal'])['reason'] == 'DESTINATION_CONFLICT'
+
+
 def test_recheck_and_revoke(enabled, monkeypatch):
     db, source, post, body, _ = enabled
     for patch in [dict(confirm=1), dict(fingerprint=''), dict(build='b' * 40),

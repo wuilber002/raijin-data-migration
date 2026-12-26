@@ -62,6 +62,7 @@
   "expressPrep.OTHER_SOURCE": "Another source has an outstanding authorization.",
   "expressPrep.passed": "Local check passed · Project #{{project}} · Source #{{source}} · {{size}}. S3 has not been queried.",
   "expressPrep.failed": "Check blocked ({{reason}}). Review the scope and file metadata.",
+  "expressPrep.destinationConflict": "P0 blocked: another S3 key in this source maps to the same OCI object. Review the destination mapping before proceeding.",
   "expressPrep.invalid": "Could not check the proposal. Verify the JSON file and refresh the list.",
   "expressPrep.unknown": "Change not confirmed. Refresh the list before trying again.",
   "expressPrep.confirmAuthorize": "Authorize one manual listing for source #{{source}} for one hour? This does not start discovery or transfer.",

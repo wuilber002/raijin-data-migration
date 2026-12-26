@@ -85,6 +85,7 @@ def test_language_switch_preserves_loaded_configuration_without_reads(page):
 
 
 @pytest.mark.parametrize('state,flag,pt,en', [
+    ('FAILED', 'destination_conflict', 'mesmo objeto no OCI', 'same OCI object'),
     ('FAILED', 'listing_conflict', 'O checkpoint anterior foi preservado', 'The previous checkpoint was kept'),
     ('LISTED', 'preparation_held', 'O Express aguarda a liberação da origem', 'Raijin will retry automatically'),
 ])

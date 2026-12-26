@@ -258,6 +258,17 @@ def test_first_authorization_rejects_prior_copy(pilot):
     assert not priority.dispatch_permitted(db)
 
 
+def test_destination_conflict_after_reservation_vetoes_issue(leased):
+    db, _, gate, _ = leased
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.is_not(None))).one()
+    with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        db.add(main.ObjectRecord(source_id=obj.source_id, object_key='/' + obj.object_key,
+            destination_object_key=obj.destination_object_key, size_bytes=123, storage_class='STANDARD'))
+        db.commit()
+        assert gate.issue_hold(('upload', 'marker', 16777216)) == 'PILOT_SCOPE_UNVERIFIED'
+    assert obj.multipart_upload_id == 'upload'
+
+
 def test_expiry_during_issue_checks_blocks_write(leased, monkeypatch):
     db, _, gate, _ = leased
     expires = main.utc_timestamp(db.scalar(select(control.dispatch_control.c.expires_at)))

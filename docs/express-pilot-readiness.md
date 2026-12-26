@@ -489,6 +489,16 @@ or that OCI has not already received it outside Raijin.
   configurations (including a previously configured identical prefix),
   and sources with more than 100 incremental configurations. Preserve
   the existing jobs and receipts. Do not release a drain to force a pass.
+  DESTINATION_CONFLICT means a different S3 key in the same source
+  already maps to this OCI key locally. For example, a leading slash
+  in an S3 key is stripped when assigning the destination. Historical
+  mappings and legacy records with an empty destination also count.
+  Stop and review the mapping and any existing delivery evidence. Do not
+  delete records, change keys or resubmit to force approval. A conflict
+  discovered by the preparation worker stops the job with
+  EXPRESS_DESTINATION_CONFLICT. A later conflict invalidates the frozen
+  scope; inspect it again if dispatch reports PILOT_SCOPE_UNVERIFIED.
+  This is not a remote existence check and cannot detect unlisted keys.
   A REVIEW_STATE result or a PRIOR_COPY_EVIDENCE hold after preparation
   can indicate residual restore, progress, multipart or destination
   integrity records. Preserve them for reconciliation with the original

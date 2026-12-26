@@ -7,7 +7,7 @@ import pytest
 from test_incremental_pipeline_browser import configure, page
 
 
-@pytest.mark.parametrize('resume', [None, 45])
+@pytest.mark.parametrize('resume', [None, 45, 'conflict'])
 def test_preparation_panel(page, resume):
     configure(page, 'ADMIN')
     page.evaluate('value=>window.resume=value', resume)
@@ -20,6 +20,8 @@ def test_preparation_panel(page, resume):
       window.fetch=async(path,options={})=>{
         if(options.method==='POST'){
           writes.push({path,body:JSON.parse(options.body),csrf:options.headers.get('x-raijin-csrf-token')});
+          if(path.endsWith('/review') && resume==='conflict')return new Response(JSON.stringify({
+            local_checks_passed:false,reason:'DESTINATION_CONFLICT'}));
           if(path.endsWith('/review'))return new Response(JSON.stringify({local_checks_passed:true,
             project_id:2,source_id:34,size_bytes:150,candidate_fingerprint:'f'.repeat(64),resume_job:resume}));
           grant.state=path.endsWith('/authorize')?'AUTHORIZED':'OFF';grant.revision++;
@@ -44,6 +46,14 @@ def test_preparation_panel(page, resume):
     assert authorize.is_disabled()
     panel.locator('input').set_input_files(dict(name='proposal.json', mimeType='application/json', buffer=b'{}'))
     panel.locator('[data-prep-copy="review"]').click()
+    if resume == 'conflict':
+        warning = panel.locator('#express-prep-result.warning')
+        warning.wait_for()
+        assert 'same OCI object' in warning.inner_text() and authorize.is_disabled()
+        page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'mesmo objeto no OCI' in warning.inner_text() and authorize.is_disabled()
+        assert len(page.evaluate('writes')) == 1
+        return
     page.wait_for_function("document.querySelector('[data-prep-copy=authorize]').disabled===false")
     assert ('Local check passed' if not resume else 'discovery #45') in panel.inner_text()
     page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")

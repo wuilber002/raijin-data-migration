@@ -62,6 +62,53 @@ def test_first_file_scope_and_source_checks(proposed, monkeypatch):
     assert inspect() == 'NOT_OBSERVER_BUILD'
 
 
+def test_destination_conflict_blocks_new_and_inventory_review(proposed):
+    db, source, record = proposed
+    source.destination_prefix = record['destination_prefix'] = 'routed'
+    candidate = check.parse_candidate(json.dumps(record).encode())
+    locator = check.parse_candidate(json.dumps(inventory_locator(record)).encode(), inventory_only=True)
+    target = main.resolve_destination_object_key(source, candidate.key)
+    alias = main.ObjectRecord(source_id=source.id, object_key='/' + candidate.key,
+        destination_object_key=main.resolve_destination_object_key(source, '/' + candidate.key),
+        size_bytes=123, storage_class='STANDARD', is_current_revision=False)
+    assert alias.destination_object_key == target
+    db.add(alias)
+    result = check.inspect_candidate(db, candidate)
+    assert result['reason'] == 'DESTINATION_CONFLICT'
+    assert not result['local_checks_passed'] and 'candidate_fingerprint' not in result
+    assert 'private' not in str(result)
+    db.add(main.ObjectRecord(source_id=source.id, object_key=candidate.key, destination_object_key=target,
+        size_bytes=candidate.size_bytes, etag=candidate.etag, last_modified=candidate.last_modified,
+        storage_class='STANDARD'))
+    alias.object_key = 'old-key'
+    assert check.inspect_candidate(db, candidate)['reason'] == 'DESTINATION_CONFLICT'
+    lookup = check.inspect_candidate(db, locator, inventory_only=True)
+    assert lookup['reason'] == 'DESTINATION_CONFLICT' and 'inventory_fingerprint' not in lookup
+    alias.object_key, alias.destination_object_key = target, ''
+    assert check.inspect_candidate(db, candidate)['reason'] == 'DESTINATION_CONFLICT'
+    alias.destination_object_key = target + '-different'
+    assert check.inspect_candidate(db, candidate)['reason'] == 'AVAILABLE'
+    assert check.inspect_candidate(db, locator, inventory_only=True)['reason'] == 'INVENTORY_MATCH'
+
+
+def test_postgres_destination_conflict_uses_both_exact_indexes(proposed):
+    from app.express_preparation import destination_conflict
+    db, source, record = proposed
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL planner evidence')
+    db.execute(main.ObjectRecord.__table__.insert(), [
+        dict(source_id=source.id, object_key=f'file/{i}', destination_object_key=f'routed/file/{i}',
+             size_bytes=10, storage_class='STANDARD') for i in range(4000)])
+    conn = db.connection()
+    conn.exec_driver_sql('ANALYZE objects')
+    probe = select(destination_conflict(source.id, record['key'], 'routed/' + record['key']))
+    sql = str(probe.compile(dialect=conn.dialect, compile_kwargs={'literal_binds': True}))
+    plan = conn.exec_driver_sql('EXPLAIN (ANALYZE, FORMAT JSON) ' + sql).scalar_one()
+    assert 'ix_objects_source_destination_key_id' in str(plan)
+    assert 'ix_objects_source_key_id' in str(plan)
+    assert 'Seq Scan' not in str(plan)
+
+
 def test_prior_work_and_identity(proposed):
     db, source, record = proposed
     candidate = check.parse_candidate(json.dumps(record).encode())

@@ -10,6 +10,18 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — First-file destination ownership
+
+- EXPRESS-04.14n (isolated): reproduced four false passes when two S3
+  keys resolved to one local OCI destination: a NEW result, an attempted
+  listing, a successful admission after preview and a missing veto after
+  part reservation. The first-file checks now block these cases. Tests
+  use simulated clients; no production inventory, listing or transfer.
+- PostgreSQL 16 exercised the exact source/destination and legacy key
+  indexes with 4,000 additional synthetic records and no sequential scan.
+  The preflight and frozen-batch checks reuse existing reads. This does
+  not prove that the remote object is absent or reserve the destination.
+
 ### 2026-12-26 — Restore slack before queue insertion
 
 - EXPRESS-03.33 (isolated): reproduced admission before refill at exactly
@@ -2187,6 +2199,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   unrelated approval read-only. Local PostgreSQL and Chromium tests
   cover historical exclusion without a wave, approval changes, and
   EN-US/PT-BR switching. No live listing or transfer authorization.
+- [x] EXPRESS-04.14n (isolated) — check the first file against other
+      known S3 keys mapped to the same destination in the same source.
+      Check again before listing, when reserving the file, on frozen
+      scope review and at the SDK boundary. Keep the pending upload
+      intact. Verify redaction and EN-US/PT-BR warnings.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

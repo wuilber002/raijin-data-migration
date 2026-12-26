@@ -94,6 +94,20 @@ def prepared(first_batch):
     return ApprovedBatch(**options, expected_fingerprint=report['scope_fingerprint'])
 
 
+def test_destination_conflict_invalidates_frozen_scope(first_batch, prepared):
+    from dataclasses import asdict
+    db, scope, *_ = first_batch
+    assert prepared.matches(db)
+    db.add(main.ObjectRecord(source_id=scope.source_id, object_key='/' + scope.key,
+        destination_object_key=scope.key, size_bytes=42, storage_class='STANDARD'))
+    db.commit()
+    result = inspect_batch(db, **asdict(prepared))
+    assert result['reason'] == 'DESTINATION_CONFLICT' and not result['scope_matches']
+    assert scope.key not in str(result) and 'observation_tag' not in result
+    assert not prepared.matches(db)
+    assert not db.scalar(select(main.TransferQueueItem.id))
+
+
 def test_observe_prepared_file_after_restart(first_batch, prepared, monkeypatch):
     from dataclasses import asdict
     from app import maintenance
@@ -616,6 +630,25 @@ def test_first_batch_does_not_adopt_unowned_transfer_evidence(first_batch, evide
         assert (obj.multipart_updated_at, obj.destination_checksum) == residual
         assert before == (obj.multipart_upload_marker, obj.multipart_upload_id, obj.multipart_parts_json,
                           obj.transfer_progress_bytes, db.scalar(select(main.MultipartCheckpointPart.etag)))
+
+
+@pytest.mark.parametrize('after_preview', [False, True])
+def test_destination_conflict_stops_first_file_without_listing_or_admission(first_batch, monkeypatch, after_preview):
+    db, scope, _, _, step, accept = first_batch
+    if after_preview:
+        assert step().state == 'PAUSED'
+        accept()
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('Unexpected listing'))
+    db.add(main.ObjectRecord(source_id=scope.source_id, object_key='/' + scope.key,
+        destination_object_key=scope.key, size_bytes=123, storage_class='STANDARD'))
+    db.commit()
+    job = step()
+    assert job.state == 'FAILED' and job.error == 'EXPRESS_DESTINATION_CONFLICT'
+    assert job.checkpoint_pages_completed == int(after_preview)
+    assert not db.scalar(select(main.Wave.id))
+    assert not db.scalar(select(main.ObjectRecord.id).where(main.ObjectRecord.object_key == scope.key))
+    parent = main.list_wave_configurations(scope.source_id, None, 50, db, persisted_only=True)['items'][0]
+    assert parent['incremental']['destination_conflict'] is True
 
 
 def test_recheck_identity_after_preview(first_batch):

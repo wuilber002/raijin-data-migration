@@ -9,6 +9,7 @@ from sqlalchemy import (BigInteger, Column, DateTime, ForeignKey, Integer, MetaD
                         String, Table, Text, UniqueConstraint, func, select)
 
 from app import express_priority, pipeline_prefixes, wave_configurations
+from app.express_preparation import DestinationConflict, destination_conflict
 
 MODE = 'incremental'
 WAITING = 'WAITING_FOR_FILES'
@@ -17,6 +18,7 @@ CHILD_MODE = 'incremental-batch'
 RECONCILE_LIMIT = 500
 LISTING_CONFLICT = 'INCREMENTAL_LISTING_CONFLICT'
 PREPARATION_HELD = 'EXPRESS_PREPARATION_HELD'
+DESTINATION_CONFLICT = 'EXPRESS_DESTINATION_CONFLICT'
 
 
 class ListingConflict(ValueError):
@@ -231,6 +233,7 @@ def summaries_for_page(session, configurations):
         job.checkpoint_objects_observed.label('observed_objects'),
         job.checkpoint_bytes_observed.label('observed_bytes'),
         (job.error == LISTING_CONFLICT).label('listing_conflict'),
+        (job.error == DESTINATION_CONFLICT).label('destination_conflict'),
         (job.error == PREPARATION_HELD).label('preparation_held')).select_from(summaries).join(
             batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
         ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
@@ -521,12 +524,15 @@ def _start(session, source, batch, selected, prefix):
         f'Discovery #{batch.job_id}: {len(selected)} objetos no pipeline #{pipeline.id}.', source_id=source.id)
 
 
-def _hold_first_file(session, source, identity):
+def _hold_first_file(session, source, identity, scope):
     """Keep the approved listing or preview intact if source availability changed."""
     from app import main as m, real_worker as worker
     from app.express_preparation import source_hold
 
     if not source_hold(session, source, own_job_id=identity[0]):
+        destination = m.resolve_destination_object_key(source, scope.key)
+        if session.scalar(select(destination_conflict(source.id, scope.key, destination))):
+            raise DestinationConflict()
         return False
     job = _owned(session, identity, lock=True)
     job.state, job.worker_id, job.lease_expires_at = 'READY', None, None
@@ -556,7 +562,7 @@ def _reconcile(session, source_id, identity):
             raise ValueError('First-batch scope changed')
         rows = session.execute(select(items).where(items.c.job_id == job.id).limit(2).with_for_update()).all()
         scope.verify_observation([row._mapping for row in rows])
-        if _hold_first_file(session, source, identity):
+        if _hold_first_file(session, source, identity, scope):
             return
         job.error = None
     else:
@@ -637,7 +643,7 @@ def run(session, source, settings, job):
         prefix = approved(session, source, batch.configuration_id, batch.revision)
         if job.checkpoint_prefix != prefix or source.id != source_id:
             raise ValueError('Incremental scope mismatch')
-        if scope is not None and _hold_first_file(session, source, identity):
+        if scope is not None and _hold_first_file(session, source, identity, scope):
             return
         request = dict(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=2 if scope else worker.DISCOVERY_MAX_KEYS)
         if batch.cursor:
@@ -702,7 +708,8 @@ def run(session, source, settings, job):
             worker.hold_discovery_for_aws_auth(session, source, job, is_tiering_enrichment=False)
             return
         job.state, job.completed_at, job.lease_expires_at = 'FAILED', m.utcnow(), None
-        job.error = (LISTING_CONFLICT if isinstance(exc, ListingConflict) else
+        job.error = (DESTINATION_CONFLICT if isinstance(exc, DestinationConflict) else
+                     LISTING_CONFLICT if isinstance(exc, ListingConflict) else
                      f'Discovery incremental interrompido ({type(exc).__name__}). Revise o escopo e repita.')
         session.execute(batches.update().where(batches.c.job_id == job.id).values(state='FAILED'))
         m.record_event(session, 'INCREMENTAL_LIST_FAILED', job.error, source_id=source_id)

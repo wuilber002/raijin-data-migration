@@ -62,6 +62,7 @@
   "expressPrep.OTHER_SOURCE": "Outra origem tem uma autorização pendente.",
   "expressPrep.passed": "Verificação local aprovada · Projeto #{{project}} · Origem #{{source}} · {{size}}. O S3 não foi consultado.",
   "expressPrep.failed": "Verificação bloqueada ({{reason}}). Revise o escopo e os metadados do arquivo.",
+  "expressPrep.destinationConflict": "P0 bloqueado: outra chave S3 desta origem aponta para o mesmo objeto no OCI. Revise o mapeamento de destino antes de prosseguir.",
   "expressPrep.invalid": "Não foi possível verificar a proposta. Confira o arquivo JSON e atualize a lista.",
   "expressPrep.unknown": "Alteração não confirmada. Atualize a lista antes de tentar novamente.",
   "expressPrep.confirmAuthorize": "Autorizar uma listagem manual na origem #{{source}} por uma hora? Isso não inicia discovery nem transferência.",

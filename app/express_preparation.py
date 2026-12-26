@@ -9,6 +9,24 @@ from sqlalchemy import select
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
+class DestinationConflict(ValueError):
+    """Another S3 key already owns the proposed OCI key in local inventory."""
+
+
+def destination_conflict(source_id, key, destination):
+    """Check immutable routes, including historical records, with exact index probes."""
+    from app.main import ObjectRecord
+    other = ObjectRecord.__table__.alias('other_object').c
+    different = (other.source_id == source_id) & (other.object_key != key)
+    routed = select(other.id).where(different, other.destination_object_key == destination).exists()
+    if key == destination:
+        return routed
+    # object_destination_key falls back to the original key on legacy rows.
+    legacy = select(other.id).where(different, other.object_key == destination,
+        (other.destination_object_key == '') | other.destination_object_key.is_(None)).exists()
+    return routed | legacy
+
+
 def source_hold(session, source, *, own_job_id=None, prepared_wave=None):
     """The singleton rehearsal requires an otherwise idle, undrained source."""
     from app import main, wave_configurations
@@ -109,5 +127,7 @@ class FirstBatch:
             source_id=self.source_id, prefix=self.prefix, destination=self.destination,
             route=self.route, max_objects=1, max_bytes=self.size, require_all_multipart=True,
             expected_candidate=self.request_id)
+        if result.get('reason') == 'DESTINATION_CONFLICT':
+            raise DestinationConflict()
         if not result['scope_matches'] or result['bytes'] != self.size:
             raise ValueError('First-batch materialization mismatch')

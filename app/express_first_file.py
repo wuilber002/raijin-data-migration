@@ -7,11 +7,11 @@ import sys
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import defer
 
-from app.express_preparation import FirstBatch, source_hold
+from app.express_preparation import FirstBatch, destination_conflict, source_hold
 from app.express_sample_contract import unique_fields
 
 
@@ -88,14 +88,25 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
     if not candidate.key.startswith(prefix) or candidate.key == prefix:
         return report('OUTSIDE_FIRST_FILE_SCOPE')
 
+    try:
+        destination = main.resolve_destination_object_key(source, candidate.key)
+    except ValueError:
+        return report('OUTSIDE_FIRST_FILE_SCOPE')
+
     def exact_matches():
+        # Keep the conflict result even when the proposed S3 key is new.
         obj = main.ObjectRecord
-        return session.scalars(select(obj).options(
-            defer(obj.metadata_json, raiseload=True), defer(obj.tags_json, raiseload=True)
-        ).where(obj.source_id == source.id, obj.object_key == candidate.key).limit(2)).all()
+        conflict = destination_conflict(source.id, candidate.key, destination)
+        rows = session.execute(select(obj, conflict).select_from(select(literal(1)).subquery())
+            .outerjoin(obj, (obj.source_id == source.id) & (obj.object_key == candidate.key))
+            .options(defer(obj.metadata_json, raiseload=True), defer(obj.tags_json, raiseload=True))
+            .limit(2)).all()
+        return [record for record, _ in rows if record is not None], rows[0][1]
 
     if inventory_only:
-        matches = exact_matches()
+        matches, conflict = exact_matches()
+        if conflict:
+            return report('DESTINATION_CONFLICT')
         if not matches:
             return report('NOT_IN_INVENTORY')
         if len(matches) > 1:
@@ -108,7 +119,6 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
             etag=record.etag.strip('"'), last_modified=main.utc_timestamp(record.last_modified).astimezone(timezone.utc))
     try:
         scope = first_batch(source, candidate, prefix)
-        main.resolve_destination_object_key(source, scope.key)
     except ValueError:
         return report('OUTSIDE_FIRST_FILE_SCOPE')
     if expected is not None and expected != scope.request_id:
@@ -128,7 +138,9 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
         if prefix.startswith(prior) or prior.startswith(prefix):
             return report('EXISTING_INCREMENTAL_SCOPE')
     if not inventory_only:
-        matches = exact_matches()
+        matches, conflict = exact_matches()
+        if conflict:
+            return report('DESTINATION_CONFLICT')
         if len(matches) > 1:
             return report('REVIEW_REVISION')
     reserved, parts = inc._prior_work(session, [record.id for record in matches])

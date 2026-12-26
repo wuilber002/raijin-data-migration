@@ -222,7 +222,15 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         inc.items.c.size_bytes, inc.items.c.storage_class, inc.items.c.state).where(inc.items.c.job_id == job_id)
     if expected_candidate is None:
         listing = listing.where(inc.items.c.state.in_(('NEW', 'AVAILABLE')))
+    else:
+        # Singleton only. Recheck at materialization, dispatch and the SDK boundary.
+        from app.express_preparation import destination_conflict
+        member = rows[0][2]
+        listing = listing.add_columns(destination_conflict(source_id, member.object_key,
+            member.destination_object_key).label('destination_conflict'))
     staged = session.execute(listing.limit(max_objects + 1)).all()
+    if expected_candidate is not None and staged and staged[0].destination_conflict:
+        return result('DESTINATION_CONFLICT')
     if len(staged) > max_objects:
         return result('OBJECT_LIMIT_EXCEEDED')
     listed = {row.object_key: row for row in staged}

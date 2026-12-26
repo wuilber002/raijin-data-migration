@@ -161,7 +161,7 @@
     result.textContent=prepError?prepText(prepError):!review?'':review.resume_job
       ?prepText('resume',{job:review.resume_job}):review.local_checks_passed
       ?prepText('passed',{source:review.source_id,project:review.project_id,size:bytes(review.size_bytes)})
-      :prepText('failed',{reason:review.reason});
+      :review.reason==='DESTINATION_CONFLICT'?prepText('destinationConflict'):prepText('failed',{reason:review.reason});
   }
   proposal.onchange=()=>{review=null;prepError=null;renderPreparation();};
   prep.addEventListener('click',async event=>{
@@ -586,7 +586,8 @@
       const history=item.status==='PREVIEW'?`<br>${escape(inc('historical',"STANDARD anteriores ao cadastro: {{files}} arquivos · {{size}}. Escolha o escopo inicial.",{files:fmt(info.historical_objects),size:bytes(info.historical_bytes)}))}`:'';
       const result=info.state&&info.state!==item.status?`<br>${escape(inc('result',"Resultado da listagem: {{state}}",{state:ui(states[info.state]||info.state)}))}`:'';
       const runs=info.open_runs?`<br>${escape(inc('runs',"Execuções pendentes: {{open}} · Com bloqueio: {{blocked}}",{open:fmt(info.open_runs),blocked:fmt(info.blocked_runs)}))}`:'';
-      const warning=info.listing_conflict?'incrementalConfig.listingConflict':info.preparation_held?'incrementalConfig.preparationHeld':null;
+      const warning=info.destination_conflict?'expressPrep.destinationConflict':
+        info.listing_conflict?'incrementalConfig.listingConflict':info.preparation_held?'incrementalConfig.preparationHeld':null;
       const preview=item.preparation_mode==='SINGLE_USE'&&item.status==='PREVIEW';
       const notice=preview?`<br><small class="warning">${escape(t('incrementalConfig.singleUsePreview'))}</small>`
         :warning?`<br><small class="warning">${escape(t(warning))}</small>`:'';
