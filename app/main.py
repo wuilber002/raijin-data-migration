@@ -1385,6 +1385,8 @@ class RuntimeLaneControlState(Base):
     __tablename__ = "runtime_lane_control_states"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    # Display capacity before limiting the controller to the current backlog.
+    host_worker_cap: Mapped[int | None] = mapped_column(Integer, nullable=True)
     approved_workers: Mapped[int] = mapped_column(Integer, default=0)
     target_workers: Mapped[int] = mapped_column(Integer, default=0)
     active_workers: Mapped[int] = mapped_column(Integer, default=0)
@@ -10696,7 +10698,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     runtime_control = session.get(RuntimeLaneControlState, 1)
     # The effective VM ceiling is independent of this cycle's target.
     # Keep in-flight copies visible while a lower ceiling takes effect.
-    ceiling = runtime_control.effective_worker_cap if runtime_control else None
+    ceiling = (runtime_control.host_worker_cap or runtime_control.effective_worker_cap) if runtime_control else None
     lane_totals["worker_capacity"] = max(
         ceiling if ceiling and ceiling > 0 else RAIJU_MIN_WORKERS, lane_totals["active_items"])
     lane_totals["idle_workers"] = lane_totals["worker_capacity"] - lane_totals["active_items"]

@@ -336,7 +336,7 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
         page.add_script_tag(content=shell[start:shell.index('</script>', start)])
     page.evaluate("""()=>{
       window.data={waves:[],continuous_lane:{active_items:8,worker_capacity:11,idle_workers:3,
-        runtime_control:{target_workers:8,effective_worker_cap:11},
+        runtime_control:{target_workers:8,effective_worker_cap:8},
         copying_sources:[{project_name:'Study',source_name:'Lab <A>',files:6},
                          {project_name:'Other',source_name:'Lab <A>',files:2}],
         workers:Array.from({length:8},(_,i)=>({slot:i+1,state:'TRANSFERRING',source_name:'Lab <A>',
@@ -349,11 +349,19 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     cards = panel.locator('.raiju-card')
     summary = panel.locator('summary')
     assert '8 em cópia agora · 3 livres' in summary.inner_text()
+    assert 'teto seguro 11' in page.locator('.lane-flow-step.copying').inner_text()
     assert panel.locator('li').first.is_hidden() and cards.first.is_visible()
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
     assert cards.last.inner_text() == 'Raiju 11'
+    assert cards.last.evaluate(r"""card => {
+        const color = getComputedStyle(card).backgroundColor.match(/\d+/g);
+        return new Set(color).size === 1;
+    }""")
     assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRÍTICA','37,19 GB','40,62 GB','286,33 Mbps']
     assert cards.first.bounding_box()['y'] == cards.last.bounding_box()['y']
+    assert cards.first.locator('.raiju-stat').evaluate_all("""rows => rows.every(
+        row => row.clientHeight <= Math.ceil(parseFloat(getComputedStyle(row).lineHeight)) + 1
+    )""")
     icon = cards.first.locator('.help')
     icon.hover()
     popup = page.locator('#raijin-context-tooltip')
@@ -369,6 +377,7 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     page.evaluate("window.raijinLocale=()=> 'en-US';renderTransferQueue(data)")
     assert panel.count() == 1 and panel.locator('li').first.is_visible()
     assert '8 copying now · 3 free' in summary.inner_text()
+    assert 'safe limit 11' in page.locator('.lane-flow-step.copying').inner_text()
     role.focus()
     assert 'Raiju copies files to the destination.' in popup.inner_text()
     icon.focus()

@@ -4154,6 +4154,7 @@ def _continuous_raiju_worker_count(session, source: Source, available_objects: i
     result = {"target": chosen, "observed_lane_mbps": 0.0,
               "observed_per_raiju_mbps": 0.0,
               "host_capacity_factor": capacity_factor, "host_capacity_reason": capacity_reason,
+              "host_worker_cap": capacity.effective_cap,
               "effective_worker_cap": min(available_objects, capacity.effective_cap),
               "marginal_gain_mbps": 0.0, "reason": autoscale_reason}
     return result if details else chosen
@@ -4181,6 +4182,24 @@ def _continuous_critical_work_exists(session, source_id: int, critical_priority:
         ]),
         TransferQueueItem.priority_score >= int(critical_priority),
     )) or 0)
+
+
+def publish_raiju_capacity(session, settings) -> None:
+    """Publish even on an empty lane, without fabricating a controller decision."""
+    cap = _raiju_host_capacity(int(settings.multipart_part_size_mib) * 1024 * 1024).effective_cap
+    lane = RuntimeLaneControlState.__table__
+    if session.scalar(select(lane.c.host_worker_cap).where(lane.c.id == 1)) == cap:
+        return
+    # A second worker can be starting at the same time. Do not replace the
+    # controller's limits or advance its decision timestamp on a capacity change.
+    if session.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    session.execute(insert(lane).values(id=1, host_worker_cap=cap).on_conflict_do_update(
+        index_elements=[lane.c.id], set_={"host_worker_cap": cap},
+        where=lane.c.host_worker_cap.is_distinct_from(cap)))
+    session.commit()
 
 
 def _runtime_lane_control_state(session) -> RuntimeLaneControlState:
@@ -5669,6 +5688,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         session, source, live_leases + len(initial) + global_ready_after_initial_claim,
         int(settings.max_throughput_mbps), settings=settings, details=True,
     )
+    if "host_worker_cap" in allocation:
+        autoscale_state.host_worker_cap = allocation["host_worker_cap"]
     normal_concurrency = LaneConcurrencyController(
         allocation["target"], min(RAIJU_MIN_WORKERS, live_leases + global_ready_after_initial_claim),
         float(settings.max_throughput_mbps),
@@ -5812,6 +5833,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         # Refresh capacity on every admission decision; unlike the former
         # implementation, the guard is an actual ceiling here.
         capacity = _raiju_host_capacity(int(settings.multipart_part_size_mib) * 1024 * 1024)
+        autoscale_state.host_worker_cap = capacity.effective_cap
         effective_cap = min(available_objects, capacity.effective_cap)
         operational_ceiling, ceiling_samples = _continuous_operational_ceiling_mbps(
             session, float(settings.max_throughput_mbps), now=sample_now

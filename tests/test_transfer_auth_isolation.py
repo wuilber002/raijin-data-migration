@@ -12,6 +12,24 @@ from app import main, real_worker as worker
 from test_restored_transfer_priority import queued, session
 
 
+def test_idle_raiju_publishes_capacity_without_changing_dispatch_limits(session, monkeypatch):
+    from types import SimpleNamespace
+    settings = main.runtime_settings(session)
+    caps = iter([11, 11, 6])
+    monkeypatch.setattr(worker, "_raiju_host_capacity", lambda _: SimpleNamespace(effective_cap=next(caps)))
+    worker.publish_raiju_capacity(session, settings)
+    state = session.get(main.RuntimeLaneControlState, 1)
+    assert state.host_worker_cap == 11
+    state.effective_worker_cap, state.target_workers = 2, 1
+    session.commit()
+    stamp = state.updated_at
+    worker.publish_raiju_capacity(session, settings)
+    worker.publish_raiju_capacity(session, settings)
+    session.refresh(state)
+    assert (state.host_worker_cap, state.effective_worker_cap, state.target_workers) == (6, 2, 1)
+    assert worker._utc_timestamp(state.updated_at) == worker._utc_timestamp(stamp)
+
+
 def test_transfer_entrypoint_returns_handoff_only_after_maintenance_ack(monkeypatch):
     from types import SimpleNamespace
     from contextlib import nullcontext
@@ -29,6 +47,7 @@ def test_transfer_entrypoint_returns_handoff_only_after_maintenance_ack(monkeypa
     monkeypatch.setattr(execution.maintenance, "finish",
                         lambda engine, token, *a, **kw: events.append(token))
     monkeypatch.setattr(execution, "runtime_settings", lambda _: SimpleNamespace(task_lease_seconds=300))
+    monkeypatch.setattr(execution, "publish_raiju_capacity", lambda *_: None)
     monkeypatch.setattr(execution, "recover_legacy_namespace_blocked_transfers", lambda _: None)
     tasks = iter([SimpleNamespace(kind="TRANSFER_CONTINUOUS"), None])
     monkeypatch.setattr(execution, "claim_task", lambda *a: next(tasks))

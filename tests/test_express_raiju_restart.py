@@ -547,7 +547,7 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
             lane, report = payload['continuous_lane'], payload['express']
             assert report['leased_objects'] == report['objects'] == 1 and report['confirmed_objects'] == 0, report
             assert lane['copying_sources'] == [summary]
-            assert (lane['active_items'], lane['idle_workers'], lane['worker_capacity']) == (1, 1, 2)
+            assert (lane['active_items'], lane['idle_workers'], lane['worker_capacity']) == (1, 7, 8)
             card, = lane['workers']
             assert (card['source_name'], card['wave_id'], card['wave_name']) == (source.name, wave.id, wave.name)
             assert card['total_bytes'] == FILE_BYTES and card['priority_band'] == item.priority_band

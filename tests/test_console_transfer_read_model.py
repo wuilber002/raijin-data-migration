@@ -119,7 +119,7 @@ def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixt
     wave_id = seed(factory, project, source, fixed)
     with factory.begin() as db:
         control = db.get(main.RuntimeLaneControlState, 1)
-        control.effective_worker_cap, control.target_workers = 11, 3
+        control.host_worker_cap, control.effective_worker_cap, control.target_workers = 11, 4, 3
         project_name = db.get(main.MigrationProject, project).name
         source_name = db.get(main.Source, source).name
     scope = project if scoped else None

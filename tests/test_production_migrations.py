@@ -125,6 +125,23 @@ def test_production_baseline_is_explicit_and_idempotent():
     assert migrate(engine, metadata) == PRODUCTION_SCHEMA_VERSION
 
 
+def test_raiju_capacity_upgrade_preserves_controller_limits(timeline_database):
+    engine = timeline_database
+    lane = Base.metadata.tables["runtime_lane_control_states"]
+    with engine.begin() as c:
+        c.execute(lane.insert().values(id=1, effective_worker_cap=3, target_workers=2))
+        c.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 168"))
+        c.execute(text("ALTER TABLE runtime_lane_control_states DROP COLUMN host_worker_cap"))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.begin() as c:
+        limits = select(lane.c.host_worker_cap, lane.c.effective_worker_cap, lane.c.target_workers)
+        assert c.execute(limits).one() == (None, 3, 2)
+        c.execute(lane.update().values(host_worker_cap=11))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert c.execute(limits).one() == (11, 3, 2)
+
+
 def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_database):
     engine = timeline_database
     settings = Base.metadata.tables['runtime_settings']

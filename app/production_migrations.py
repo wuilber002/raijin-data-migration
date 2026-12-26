@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 167
+PRODUCTION_SCHEMA_VERSION = 168
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -178,6 +178,7 @@ MIGRATION_DESCRIPTIONS = {
     165: "Persist tracing evidence for reserved Express multipart part requests",
     166: "Persist independent S3 restore observations for incomplete Batch receipts",
     167: "Persist bounded Batch recheck points and single-object restore approvals",
+    168: "Keep Raiju host capacity independent of current queue demand",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2533,6 +2534,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (167, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(167, description)})
             revision = 167
+        if revision < 168:
+            reader = inspect(connection)
+            table = "runtime_lane_control_states"
+            if reader.has_table(table) and not any(c["name"] == "host_worker_cap" for c in reader.get_columns(table)):
+                connection.execute(text("ALTER TABLE runtime_lane_control_states ADD COLUMN host_worker_cap INTEGER"))
+            description = MIGRATION_DESCRIPTIONS[168]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (168, :description, :checksum)"
+            ), {"description": description, "checksum": migration_checksum(168, description)})
+            revision = 168
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

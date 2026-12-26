@@ -10,7 +10,7 @@ from app.real_worker import (
     GracefulWorkerShutdown, MigrationProject, SessionLocal,
     Source, Task, TaskState, TRANSFER_TASK_KINDS, Wave,
     classify_task_error, claim_task, cloud_backend, fail_permanently, or_,
-    event, read_oci_runtime_config,
+    event, publish_raiju_capacity, read_oci_runtime_config,
     reconcile_completed_continuous_item_leases, release_task_for_graceful_shutdown,
     retry, runtime_context, runtime_settings, select, transfer_continuous, utcnow,
 )
@@ -70,6 +70,7 @@ def run_once(role: str = ROLE) -> bool | None:
         raise RuntimeError(f"Transfer execution does not support role {role!r}")
     with SessionLocal() as session:
         settings = runtime_settings(session)
+        publish_raiju_capacity(session, settings)
         recover_legacy_namespace_blocked_transfers(session)
         reconciled = sum(
             reconcile_completed_continuous_item_leases(session, source)
