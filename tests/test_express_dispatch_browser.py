@@ -47,6 +47,7 @@ def test_dispatch_panel(page):
         assert page.evaluate('writes.length') == 0
     page.evaluate("grant.restore_index='READY'")
     for state, en, pt in [
+        ('CONTROL_UNAVAILABLE', 'Transfer checks are unavailable', 'Verificações da transferência indisponíveis'),
         ('PREPARATION_PENDING', 'Revoke the previous preparation', 'Revogue a autorização de preparação'),
         ('MULTIPART_PENDING', 'multipart reservation', 'reserva multipart'),
         ('CHECKPOINT_HELD', 'could not verify the multipart checkpoint', 'não conseguiu validar o checkpoint multipart'),
@@ -74,6 +75,13 @@ def test_dispatch_panel(page):
     panel.get_by_text('Autorizada até', exact=False).wait_for()
     page.evaluate("grant.restore_index='MISSING';loadWaveConfigurations()")
     assert 'P0 bloqueado' in panel.inner_text() and 'Autorizada até' in panel.inner_text()
+    page.evaluate("grant.state='REVOKE_ONLY';delete grant.restore_index;loadWaveConfigurations()")
+    assert 'Só é possível revogar' in panel.locator('#express-dispatch-state.warning').inner_text()
+    assert not panel.locator('#express-dispatch-index').is_visible()
+    assert not authorize.is_visible() and panel.locator('button:visible').count() == 1
+    page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'You can only revoke' in panel.inner_text()
+    page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
     panel.locator('[data-dispatch-copy="revoke"]').click()
     panel.get_by_text('Autorização revogada.', exact=False).wait_for()
     assert not authorize.is_visible()

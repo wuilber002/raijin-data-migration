@@ -611,6 +611,17 @@ transfer can still finish its own work. Revocation remains available and
 does not clear a reservation. Inspect the lane as described below before
 requesting another grant. Refresh after reconciliation.
 
+If a preparation or dispatch panel times out reading dependent metadata,
+Raijin retries **only the decision read**, under the same PostgreSQL
+limits (100 ms lock, 250 ms statement, or less if already restricted).
+`REVOKE_ONLY` allows an admin to revoke the matching decision, not
+to issue a grant. `CONTROL_UNAVAILABLE` offers neither action. Neither
+message proves the worker stopped or that the checkpoint is settled.
+Refresh after the contention clears and verify the decision again.
+If the decision row itself cannot be read, the page read fails; do not
+use retained data to authorize or revoke. These display-only checks do
+not change worker eligibility, maintenance admission or the audit trail.
+
 The isolated operational rehearsal replaces the frozen preparation
 artifact with a separately reviewed preparation-only build. It cannot be
 enabled by API or environment. It is not eligible for observer evidence.

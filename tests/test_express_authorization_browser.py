@@ -42,15 +42,17 @@ def test_preparation_panel(page, resume):
     assert not authorize.is_visible() and not panel.locator('button:visible').count()
     page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'Revogue a autorização de transferência anterior' in panel.inner_text()
-    for state, revocable in [('MULTIPART_PENDING', False), ('MULTIPART_HELD', True)]:
+    for state, revocable in [('MULTIPART_PENDING', False), ('MULTIPART_HELD', True), ('CONTROL_UNAVAILABLE', False)]:
         page.evaluate("state=>{currentLocale='pt-BR';grant.state=state;return loadWaveConfigurations()}", state)
         warning = panel.locator('#express-prep-state.warning')
-        assert 'reserva multipart' in warning.inner_text()
+        assert ('Verificações da preparação indisponíveis' if state=='CONTROL_UNAVAILABLE'
+                else 'reserva multipart') in warning.inner_text()
         assert not panel.locator('input:visible').count()
         assert panel.locator('button:visible').count() == int(revocable)
         assert panel.locator('[data-prep-copy="revoke"]').is_visible() == revocable
         page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
-        assert 'multipart reservation' in warning.inner_text()
+        assert ('Preparation checks are unavailable' if state=='CONTROL_UNAVAILABLE'
+                else 'multipart reservation') in warning.inner_text()
         assert not authorize.is_visible() and not page.evaluate('writes.length')
     page.evaluate("currentLocale='en-US';grant.state='OFF';loadWaveConfigurations()")
     assert authorize.is_disabled()
@@ -77,6 +79,12 @@ def test_preparation_panel(page, resume):
     page.evaluate("window.ask=async()=>true")
     authorize.click()
     panel.get_by_text('Preparação autorizada até', exact=False).wait_for()
+    page.evaluate("grant.state='REVOKE_ONLY';loadWaveConfigurations()")
+    assert 'Só é possível revogar' in panel.locator('#express-prep-state.warning').inner_text()
+    assert not authorize.is_visible() and panel.locator('button:visible').count() == 1
+    page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'You can only revoke' in panel.inner_text()
+    page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
     panel.locator('[data-prep-copy="revoke"]').click()
     panel.get_by_text('Nenhuma preparação autorizada.').wait_for()
     posts = page.evaluate('writes')

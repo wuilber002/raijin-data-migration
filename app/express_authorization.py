@@ -6,10 +6,11 @@ import re
 from fastapi import HTTPException
 from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData,
                         String, Table, Text, case, func, literal, select)
+from sqlalchemy.exc import OperationalError
 
 from app import express_priority, pipeline_prefixes
 from app.express_first_file import first_batch, inspect_candidate, parse_candidate
-from app.express_pilot_scope import bound_pilot_reads
+from app.express_pilot_scope import bound_pilot_reads, scoped_read
 from app.express_window_reservation import multipart_reserved
 
 TTL = timedelta(hours=1)
@@ -106,14 +107,42 @@ def status(session, source_id):
                     build=main.RAIJIN_BUILD_REVISION)
 
 
+def panel_read(session, full_read, decision_only):
+    """Display only: a busy dependency must not hide a revocable decision."""
+    if session.get_bind().dialect.name != 'postgresql':
+        return full_read()
+    try:
+        with scoped_read(session):
+            return full_read()
+    except OperationalError as exc:
+        if getattr(exc.orig, 'sqlstate', None) not in ('55P03', '57014'):
+            raise
+    # A second timeout on the decision itself must fail the read. Never
+    # substitute a cached revision, assume OFF, or relax the caller's limits.
+    with scoped_read(session):
+        return decision_only()
+
+
 def configuration_snapshot(session, source):
     """Display only. Mutations and workers must independently lock and recheck."""
     if not express_priority.operational_build():
         return express_priority.preparation_scope(session), status(session, source.id)
-    row = _panel_row(session, source.id, include_scope=True)
-    panel = _panel_status(row, source.id)
-    scope = _scope_from_grant(source, row) if panel['state'] == 'AUTHORIZED' else None
-    return scope, panel
+    from app import main
+
+    def full_read():
+        row = _panel_row(session, source.id, include_scope=True)
+        panel = _panel_status(row, source.id)
+        scope = _scope_from_grant(source, row) if panel['state'] == 'AUTHORIZED' else None
+        return scope, panel
+
+    def decision_only():
+        p = grants.c
+        revision = session.scalar(select(p.revision).where(
+            p.id == 1, p.source_id == source.id, p.proposal.is_not(None), p.proposal != ''))
+        return None, dict(state='REVOKE_ONLY' if revision else 'CONTROL_UNAVAILABLE',
+                          enabled=True, revision=revision, build=main.RAIJIN_BUILD_REVISION, expires_at=None)
+
+    return panel_read(session, full_read, decision_only)
 
 
 def _checkpoint(session, scope):

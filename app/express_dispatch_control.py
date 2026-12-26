@@ -110,6 +110,27 @@ def _checkpoint_state(batch):
         ).where(obj.id == only_id, obj.source_id == batch.source_id).scalar_subquery()
 
 
+def configuration_snapshot(session, source_id):
+    """Allow only revocation of this artifact's exact decision on read timeout."""
+    from app import main
+    from app.express_authorization import panel_read
+    batch = artifact()
+    if not batch or batch.source_id != source_id:
+        return None
+
+    def decision_only():
+        d = dispatch_control.c
+        row = session.execute(select(d.revision, d.job_id, d.source_id, d.fingerprint, d.candidate)
+                              .where(d.id == 1, d.revoked_at.is_(None))).first()
+        revision = row.revision if row and _matches(row, batch) else None
+        return dict(state='REVOKE_ONLY' if revision else 'CONTROL_UNAVAILABLE',
+                    revision=revision, build=main.RAIJIN_BUILD_REVISION, expires_at=None,
+                    job_id=batch.job_id, project_id=batch.project_id, source_id=source_id,
+                    size_bytes=batch.max_bytes)
+
+    return panel_read(session, lambda: status(session, source_id), decision_only)
+
+
 def status(session, source_id):
     """Admin-only, constant-size metadata. Never return approval fingerprints or keys."""
     from app import main

@@ -379,17 +379,53 @@ def test_postgres_competing_grants_before_first_row(pilot):
     assert post('authorize')['state'] == 'AUTHORIZED'
 
 
-def test_revoke_dispatch_does_not_wait_for_checkpoint_metadata(pilot):
+def test_revoke_dispatch_does_not_wait_for_checkpoint_metadata(pilot, monkeypatch):
+    db, batch, principal, post = pilot
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL table locks')
+    post('authorize')
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
+
+    def page():
+        db.connection().exec_driver_sql("SET LOCAL lock_timeout = '350ms'")
+        result = main.list_wave_configurations(batch.source_id, None, 50, db, persisted_only=True,
+                                                defer_editability=True, request=request)
+        assert batch.expected_candidate not in str(result) and batch.expected_fingerprint not in str(result)
+        assert db.connection().exec_driver_sql("SHOW lock_timeout").scalar() == '350ms'
+        return result['express_dispatch']
+
+    with db.bind.connect() as blocker:
+        blocker.exec_driver_sql('LOCK multipart_checkpoint_parts IN ACCESS EXCLUSIVE MODE')
+        with monkeypatch.context() as drift:
+            drift.setattr(priority, 'APPROVED_BATCH', replace(batch, expected_candidate='b'*64))
+            assert page()['state'] == 'CONTROL_UNAVAILABLE'
+        panel = page()
+        assert panel['state'] == 'REVOKE_ONLY'
+        receipt = post('revoke', panel['revision'])
+        assert receipt['state'] == 'REVOKED' and receipt['revision'] == 2
+        assert blocker.scalar(select(control.dispatch_control.c.revoked_at)) is not None
+        assert page()['state'] == 'CONTROL_UNAVAILABLE'
+        with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_CHANGED'):
+            post('revoke', panel['revision'])
+        db.rollback()
+    assert control.status(db, batch.source_id)['state'] == 'REVOKED'
+
+
+def test_unreadable_decision_never_invents_a_grant_or_revision(pilot):
+    from sqlalchemy.exc import OperationalError
     db, batch, _, post = pilot
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('PostgreSQL table locks')
     post('authorize')
     with db.bind.connect() as blocker:
-        blocker.exec_driver_sql('LOCK multipart_checkpoint_parts IN ACCESS EXCLUSIVE MODE')
-        receipt = post('revoke', 1)
-        assert receipt['state'] == 'REVOKED' and receipt['revision'] == 2
-        assert blocker.scalar(select(control.dispatch_control.c.revoked_at)) is not None
-    assert control.status(db, batch.source_id)['state'] == 'REVOKED'
+        blocker.exec_driver_sql('LOCK express_dispatch_control IN ACCESS EXCLUSIVE MODE')
+        db.connection().exec_driver_sql("SET LOCAL lock_timeout = '30ms'")
+        with pytest.raises(OperationalError) as error:
+            control.configuration_snapshot(db, batch.source_id)
+        assert error.value.orig.sqlstate == '55P03'
+        assert db.connection().exec_driver_sql("SHOW lock_timeout").scalar() == '30ms'
+    panel = control.configuration_snapshot(db, batch.source_id)
+    assert panel['state'] == 'AUTHORIZED' and panel['revision'] == 1
 
 
 def test_postgres_dispatch_lock_serializes_revocation(pilot):

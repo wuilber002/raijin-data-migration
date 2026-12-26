@@ -237,15 +237,33 @@ def test_postgres_competing_authorization_preserves_revocation(enabled):
 
 
 def test_revoke_preparation_does_not_wait_for_reservation_metadata(enabled):
-    db, source, post, body, _ = enabled
+    db, source, post, body, principal = enabled
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('PostgreSQL table locks')
     post('authorize', **body)
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
+
+    def page():
+        db.connection().exec_driver_sql("SET LOCAL lock_timeout = '350ms'")
+        result = main.list_wave_configurations(source.id, None, 50, db, persisted_only=True,
+                                                defer_editability=True, request=request)
+        assert not result['incremental_enabled']
+        assert body['fingerprint'] not in str(result) and 'private-etag' not in str(result)
+        assert db.connection().exec_driver_sql("SHOW lock_timeout").scalar() == '350ms'
+        return result['express_control']
+
     with db.bind.connect() as blocker:
         blocker.exec_driver_sql('LOCK express_multipart_window_reservations IN ACCESS EXCLUSIVE MODE')
-        receipt = post('revoke', revision=1, build=body['build'], confirm=True)
+        assert control.configuration_snapshot(db, SimpleNamespace(id=source.id+1))[1]['state'] == 'CONTROL_UNAVAILABLE'
+        panel = page()
+        assert panel['state'] == 'REVOKE_ONLY'
+        receipt = post('revoke', revision=panel['revision'], build=panel['build'], confirm=True)
         assert receipt['state'] == 'OFF' and receipt['revision'] == 2
         assert blocker.scalar(select(control.grants.c.proposal)) is None
+        assert page()['state'] == 'CONTROL_UNAVAILABLE'
+        with pytest.raises(HTTPException, match='EXPRESS_STALE'):
+            post('revoke', revision=panel['revision'], build=panel['build'], confirm=True)
+        db.rollback()
     assert control.status(db, source.id)['state'] == 'OFF'
 
 

@@ -35,7 +35,7 @@ def bound_pilot_reads(session, *, ordered_joins=False):
 
 
 @contextmanager
-def _scoped_read(session):
+def scoped_read(session):
     # Roll back even on success to restore the caller's timeout settings
     # and release locks acquired only for this read.
     savepoint = session.begin_nested()
@@ -68,7 +68,7 @@ class ApprovedBatch:
         # A failed scope read must never leak partial claim work or poison
         # the enclosing scheduler transaction on a database error.
         try:
-            with _scoped_read(session):
+            with scoped_read(session):
                 if first_dispatch:
                     return self._matches(session, require_unstarted=True, require_all_multipart=True,
                                          dispatch_artifact=self, required_run_id=required_run_id,

@@ -19577,7 +19577,7 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     principal = getattr(request.state, "console_principal", None) if request else None
     return {"source_id": source_id, "incremental_enabled": express_priority.discovery_in_scope(source, preparation),
             **({"express_control": preparation_status,
-                "express_dispatch": express_dispatch_control.status(session, source_id)}
+                "express_dispatch": express_dispatch_control.configuration_snapshot(session, source_id)}
                if principal and principal["role"] == ConsoleRole.ADMIN else {}),
             "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
                 preparation_scope=preparation,

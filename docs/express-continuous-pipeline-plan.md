@@ -10,6 +10,24 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Keep the revocation panel usable during contention
+
+- EXPRESS-05 / EXPRESS-06 (isolated): both configuration reads failed
+  under PostgreSQL locks on reservations or multipart receipts, even
+  though the revocation POST was independent. Bound the control read
+  and retry only the exact decision after a lock or statement timeout.
+  No incremental scope or new grant is offered from this partial read.
+  Another source or batch never gets the revoke action. A locked
+  decision itself fails closed. Stale revocation attempts were rejected.
+- Two PostgreSQL reproductions failed before and passed after the fix.
+  Targeted runs: 20 passing and 4 skips across both databases, then
+  5 PostgreSQL checks passed (2 SQLite variants skipped), including
+  a stricter 30 ms lock timeout and recovery of the outer transaction.
+  SQLite scope/control regression: 57 passing, 5 skips. Chromium: 14
+  passing including English/Portuguese switch and confirmation. Runs
+  overlap. No production access or cloud calls. This does not replace
+  the operational rollback rehearsal or authorize the pilot.
+
 ### 2026-12-26 — Block unsafe reauthorization without obstructing revocation
 
 - EXPRESS-02A.3d.30 (isolated): reproduced acceptance of a second grant
