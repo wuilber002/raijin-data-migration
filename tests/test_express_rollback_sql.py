@@ -1,18 +1,26 @@
 """Read-only operational evidence for a specific incremental batch."""
 from contextlib import closing
 import csv
+import io
+import os
 from datetime import timedelta
 import json
 from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
 import runpy
 import subprocess
 import sys
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
 
 from app import express_decisions, express_priority, express_window_reservation as windows, incremental_pipeline, main
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
+from test_express_raiju_restart import PART_BYTES, _process_turn, _turn, restart_lane
+from test_restored_transfer_priority import queued
 
 
 def test_rollback_comparison_reports_parked_checkpoint_coverage():
@@ -60,7 +68,10 @@ def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_versio
 
 @pytest.fixture
 def schema_receipt(listing):
-    db = listing[0]
+    install_schema_receipt(listing[0])
+
+
+def install_schema_receipt(db):
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Operator query uses psql and PostgreSQL')
     from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migration_checksum
@@ -317,6 +328,141 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert limited['queue'] is limited['waves'] is limited['aws_restore_evidence'] is None
 
 
+def export_rollback(cursor, script, job_id, path):
+    query = script.split('WITH batch', 1)[1].rsplit('COMMIT;', 1)[0]
+    query = ('WITH batch' + query).strip().removesuffix(';')
+    with path.open('wb') as handle:
+        with cursor.copy('COPY (' + query.replace(":'job_id'", str(int(job_id)))
+                         + ') TO STDOUT WITH (FORMAT CSV, HEADER)') as copied:
+            for chunk in copied:
+                handle.write(chunk)
+
+
+def _maintenance_turn(schema, revision, approval, ordinary_key, sender):
+    """Start a fresh interpreter for each simulated worker revision and release."""
+    from app import (audit_execution, console_read_worker, discovery_execution, maintenance,
+                     real_worker as worker, restore_execution, transfer_execution)
+
+    url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
+    assert url.host in ('localhost', '127.0.0.1') and url.database == 'maintenance_test'
+    assert schema.startswith('restore_priority_test_') and schema.replace('_', '').isalnum()
+    engine = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
+    os.environ['RAIJIN_BUILD_REVISION'] = revision
+    assert not express_priority.PILOT_ENABLED
+    if approval is not None:
+        express_priority.APPROVED_BATCH = approval
+        express_priority.PILOT_ENABLED = True
+    executors = (worker, restore_execution, discovery_execution, audit_execution, transfer_execution)
+    for executor in executors:
+        executor.SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    s3, dest = Mock(), Mock()
+    worker.aws_clients = lambda *_: (s3, None, None)
+    worker.read_oci_runtime_config = lambda: {}
+    worker.oci.auth.signers.InstancePrincipalsSecurityTokenSigner = object
+    worker.resolve_object_storage_namespace = lambda *_: ('test', None)
+    worker.object_storage_client = lambda *_, **kw: dest
+    if ordinary_key is None:
+        assert maintenance.is_active(engine)
+        worker.run_once('raikou-shin')
+        for executor in executors[1:]:
+            executor.run_once()
+        stop = Event()
+        console_read_worker.start(engine, mode='producer', blocking=True, stop=stop,
+                                  boundary=lambda _: stop.set())
+        assert not s3.mock_calls and not dest.mock_calls
+    else:
+        assert not maintenance.is_active(engine) and not express_priority.PILOT_ENABLED
+        s3.get_object.return_value = dict(Body=io.BytesIO(b'x'), ContentLength=1)
+        s3.get_object_tagging.return_value = {'TagSet': []}
+        dest.base_client.endpoint = 'https://oci.test'
+        for _ in range(2):
+            discovery_execution.run_once()
+            transfer_execution.run_once()
+        s3.list_objects_v2.assert_not_called()
+        s3.get_object.assert_called_once()
+        assert s3.get_object.call_args.kwargs['Key'] == ordinary_key
+        dest.put_object.assert_called_once()
+        dest.create_multipart_upload.assert_not_called()
+        dest.upload_part.assert_not_called()
+        dest.commit_multipart_upload.assert_not_called()
+    engine.dispose()
+    sender.send(maintenance.PROCESS_ID)
+    sender.close()
+
+
+def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkeypatch, tmp_path):
+    from app import aws_permission_jobs, console_read_models, maintenance
+    from test_console_read_models import settle
+
+    db, _, submit, step = listing
+    schema, modified, now, approval = restart_lane
+    # The bootstrap point by itself is RECOVERING, never authority to copy.
+    now += timedelta(seconds=1)
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(console_read_models, 'now', lambda: now)
+    db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+    db.commit()
+    settle(db.bind, max_turns=200)
+    install_schema_receipt(db)
+    assert _process_turn(_turn, schema, 'stop', modified, now, approval) == ([1, 2, 3, 4], 1, 0)
+    db.expire_all()
+    parked = db.scalars(select(main.TransferQueueItem)).one()
+    assert parked.state == 'MULTIPART_RESUME' and parked.lease_token is None
+    listing_id = submit('staged-at-rollback')['job_id']
+    job = step(lambda **_: page('approved/staged', token='private-marker'))
+    assert job.id == listing_id and job.state == 'READY'
+    job.available_at = now - timedelta(minutes=1)
+    aws_permission_jobs.install(db.connection())
+    db.commit()
+    _, wave, ordinary, item = queued(db, 'ordinary-after-rollback')
+    db.add(main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='READY'))
+    db.commit()
+
+    script = Path('scripts/inspect-express-rollback.sql').read_text()
+    target = 'a'*40
+    run = maintenance.enter(db.bind, actor='test', reason='Express rollback rehearsal', revision=target)
+    jobs = (listing_id, approval.job_id)
+    def snapshot(phase, revision, scope):
+        process = _process_turn(_maintenance_turn, schema, revision, scope, None)
+        status = maintenance.status(db.bind, inspect_work=False)
+        assert status['state'] == phase and status['quiescent']
+        assert {p['component'] for p in status['workers'] if p['process_id'] == process
+                and p['state'] == 'HELD' and p['revision'] == revision} == set(maintenance.COMPONENTS)
+        with closing(db.bind.raw_connection()) as raw, raw.driver_connection.cursor() as cursor:
+            for identifier in jobs:
+                cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                export_rollback(cursor, script, identifier, tmp_path / f'{identifier}-{phase}.csv')
+                raw.driver_connection.commit()
+        return process
+
+    previous = snapshot('QUIESCENT', 'b'*40, approval)
+    maintenance.mark(db.bind, 'UPDATING', execution_id=run['execution_id'])
+    maintenance.mark(db.bind, 'PAUSED_AFTER_UPDATE', execution_id=run['execution_id'],
+                     update_result=dict(maintenance_id=run['execution_id'], state='SUCCEEDED', current_revision=target))
+    current = snapshot('PAUSED_AFTER_UPDATE', target, None)
+    assert previous != current
+    monkeypatch.syspath_prepend('scripts')
+    review = runpy.run_path('scripts/express-pilot-evidence.py')['rollback_evidence']
+    pairs = [(tmp_path / f'{identifier}-QUIESCENT.csv', tmp_path / f'{identifier}-PAUSED_AFTER_UPDATE.csv')
+             for identifier in jobs]
+    report, pairing = review(*pairs, reviewed_revision=target)
+    assert pairing == 'SAME_MAINTENANCE_EXECUTION', report
+    assert all(result['state'] == 'PRESERVED' for result in report.values())
+    assert not maintenance.resume(db.bind, execution_id=run['execution_id'])['active']
+    released = _process_turn(_maintenance_turn, schema, target, None, ordinary.object_key)
+    assert released not in (previous, current)
+    db.expire_all()
+    assert item.state == 'TRANSFERRED' and ordinary.delivery_integrity_status == 'OCI_ACCEPTED'
+    assert job.state == 'READY' and job.attempts == 1
+    assert db.scalar(select(incremental_pipeline.batches.c.cursor).where(
+        incremental_pipeline.batches.c.job_id == listing_id)) == 'private-marker'
+    assert parked.state == 'MULTIPART_RESUME' and parked.lease_token is None
+    obj = db.get(main.ObjectRecord, parked.object_id)
+    assert obj.multipart_upload_id == 'restart' and obj.transfer_progress_bytes == 4 * PART_BYTES
+    assert set(db.scalars(select(main.MultipartCheckpointPart.part_number))) == {1, 2, 3, 4}
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
 def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, schema_receipt, tmp_path):
     db, source, submit, step = listing
     if db.bind.dialect.name != 'postgresql':
@@ -395,13 +541,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         db.commit()
 
         def export(filename):
-            with (tmp_path / filename).open('w', newline='') as handle:
-                command = script.split('WITH batch', 1)[1].rsplit('COMMIT;', 1)[0]
-                query = ('WITH batch' + command).strip().removesuffix(';')
-                with cursor.copy('COPY (' + query.replace(":'job_id'", str(job.id))
-                                 + ') TO STDOUT WITH (FORMAT CSV, HEADER)') as copied:
-                    for chunk in copied:
-                        handle.write(bytes(chunk).decode())
+            export_rollback(cursor, script, job.id, tmp_path / filename)
             raw.driver_connection.commit()
 
         def compare(*args):

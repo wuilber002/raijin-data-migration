@@ -1908,6 +1908,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       distintos, mesma geração, mesmo schema e histórico de migrações,
       reserva global consistente e ambas as capturas iniciais anteriores
       às duas finais. Uma reserva não pode pertencer aos dois lotes.
+- [x] EXPRESS-06.14 (isolated) — `test_two_batch_rollback_across_worker_restarts`
+      ran the six worker admission paths in a fresh process for each
+      simulated revision against PostgreSQL 16. The same maintenance
+      execution preserved a listing cursor and a separate scoped upload
+      parked after four 16 MiB parts. Both format-6 CSV pairs passed
+      the operational comparator. After release, two Kō/Raiju turns
+      copied the ordinary file once with no Express listing, restore,
+      part or commit. Twelve checks passed across the rollback and Raiju
+      restart tests, including three PostgreSQL-only checks skipped on
+      SQLite. Storage, schema receipt and revision changes were simulated;
+      this did not install an artifact or exercise a production service.
 - Triagem de reversão: os pares ausentes aparecem no checklist. Se os
   dois pares comprovarem preservação e coincidirem com a revisão em
   análise, o relatório distingue uma só atualização de dois ensaios

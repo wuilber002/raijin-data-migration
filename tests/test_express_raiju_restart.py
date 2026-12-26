@@ -240,7 +240,8 @@ def _turn(schema, stage, modified, now, approval, sender):
     engine.dispose()
 
 
-def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
+@pytest.fixture
+def restart_lane(listing, monkeypatch):
     from app import express_window_reservation
 
     db, source, _, _ = listing
@@ -277,16 +278,45 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
     db.add_all(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
         aggregate_mbps=900, active_workers=2) for age in (0,20,40))
     db.commit()
-    monkeypatch.setattr(main, 'utcnow', lambda: now)
-    monkeypatch.setattr(rm, 'now', lambda: now)
-    now = at
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    monkeypatch.setattr(rm, 'now', lambda: at)
     with db.bind.begin() as connection:
         # Reproduce the tables installed by production migrations 160/161/165.
         express_window_reservation.metadata.create_all(connection)
         rm.install(connection)
     rm.start_bootstrap(db.bind)
     settle(db.bind, max_turns=200)
+    return schema, entry['LastModified'], at, approval
+
+
+def _process_turn(target, *args):
     ctx = get_context('spawn')
+    receiver, sender = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=target, args=(*args, sender))
+    child.start()
+    sender.close()
+    try:
+        assert receiver.poll(50), f'No evidence returned by {target.__name__}'
+        result = receiver.recv()
+        child.join(5)
+        assert child.exitcode == 0, (target.__name__, child.exitcode)
+        return result
+    finally:
+        receiver.close()
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+            if child.is_alive():
+                child.kill()
+                child.join(5)
+        child.close()
+
+
+def test_restart_raiju_with_pressure_then_resume_once(listing, restart_lane, monkeypatch):
+    db = listing[0]
+    schema, modified, now, approval = restart_lane
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(rm, 'now', lambda: now)
 
     def preserved_state():
         from app import express_decisions
@@ -311,29 +341,12 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
             assert point['pending_restore_bytes'] == 10**12
             assert point['reason'] == ('AT_RISK' if stage == 'pressure' else 'OBSERVED'), (stage, point)
             assert point['healthy_samples'] == (0 if stage == 'pressure' else 2)
-        receiver, sender = ctx.Pipe(duplex=False)
         # Carry the original approval across worker restarts; never recalculate
         # it from whatever the new worker happens to see.
         active_scope = None if stage == 'rollback' else approval
         if stage == 'wrong-scope':
             active_scope = replace(approval, expected_fingerprint='0' * 64)
-        child = ctx.Process(target=_turn, args=(schema, stage, entry['LastModified'], now, active_scope, sender))
-        child.start()
-        sender.close()
-        try:
-            assert receiver.poll(50), f'Raiju process did not return evidence for stage {stage}'
-            result = receiver.recv()
-            child.join(5)
-            assert child.exitcode == 0, (stage, child.exitcode)
-        finally:
-            receiver.close()
-            if child.is_alive():
-                child.terminate()
-                child.join(5)
-                if child.is_alive():
-                    child.kill()
-                    child.join(5)
-            child.close()
+        result = _process_turn(_turn, schema, stage, modified, now, active_scope)
         db.expire_all()
         item = db.scalars(select(main.TransferQueueItem)).one()
         obj = db.get(main.ObjectRecord, item.object_id)
