@@ -27,7 +27,7 @@ def read(session, health):
         budget.tenant_id == s.tenant_id, budget.scope_type == restore_slack.SCOPE,
         budget.scope_id == 0, budget.contract_version == s.contract_version,
         budget.generation == s.generation, budget.version == s.version,
-        budget.computed_at == s.computed_at).exists()
+        budget.computed_at == s.computed_at, restore_slack.not_superseded(budget)).exists()
     limit = 512 * 1024
     point = session.execute(select(s.computed_at, func.substr(s.payload_json, 1, limit + 1),
                                    s.generation, s.version, matches_budget,

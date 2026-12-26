@@ -1336,9 +1336,11 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 payload = build_payload(view.session, family, identity)
                 budget = None
                 express = None
+                budget_expected = False
                 if family == 'observability':
                     from app import restore_slack, express_priority
                     if restore_slack.SCOPE in view.cache:
+                        budget_expected = True
                         with restore_slack.isolated(connection, 'prepare'):
                             budget = restore_slack.prepare(view, view.cache[restore_slack.SCOPE], stamp,
                                                            control['generation'])
@@ -1357,10 +1359,17 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 if payload is not None:
                     models._store(connection, control, "ui/" + family, identity, version,
                                   jsonable_encoder(payload), computed_at=stamp)
+                    budget_saved = False
                     if budget is not None:
                         with restore_slack.isolated(connection, 'publish'):
                             models._store(connection, control, restore_slack.SCOPE, 0, version,
                                           jsonable_encoder(budget), computed_at=stamp)
+                            budget_saved = True
+                    if budget_expected and not budget_saved:
+                        # Version the veto separately: retain the last estimate for
+                        # diagnostics, but do not spend it or extend its streak.
+                        models._store(connection, control, restore_slack.FAILURE_SCOPE, 0, version,
+                                      dict(failed_version=version), computed_at=stamp)
                     if express is not None:
                         with restore_slack.isolated(connection, 'queue-publish'):
                             models._store(connection, control, express_queue.SCOPE, 0, version,

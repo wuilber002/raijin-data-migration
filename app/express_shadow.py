@@ -86,7 +86,8 @@ def sample(engine, *, explain=False, candidate_bytes=None):
             .where(c.id == 1, c.capture_enabled.is_(True), c.baseline_complete.is_(True),
                    c.state.not_in(('SUSPENDED', 'BUILDING')), c.consecutive_failures == 0,
                    s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
-                   s.version.between(0, c.version), s.scope_type == slack.SCOPE, s.scope_id == 0)).first()
+                   s.version.between(0, c.version), s.scope_type == slack.SCOPE, s.scope_id == 0,
+                   slack.not_superseded(s))).first()
         samples = slack.recent_samples(conn)
     result = dict(at=models.now(), latest=slack.timestamp(samples[0].observed_at) if samples else None)
     if not point:

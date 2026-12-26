@@ -15,6 +15,7 @@ from app.express_sample_contract import (
 )
 
 SCOPE = 'express/restore-slack'
+FAILURE_SCOPE = 'express/restore-slack-failure'
 MARGIN = 3600  # same warning horizon as console_observability
 PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 PENDING_TIMED_TIERS = ('GLACIER', 'DEEP_ARCHIVE')
@@ -35,6 +36,16 @@ def isolated(connection, phase):
             raise
         logging.getLogger(__name__).warning('Express observation failed: %s (%s)',
                                             phase, type(exc).__name__)
+
+
+def not_superseded(point):
+    """A failed observation invalidates earlier grants without erasing evidence."""
+    from app import console_read_models as models
+    failure = models.snapshots.alias('budget_failure').c
+    return ~select(failure.version).where(
+        failure.tenant_id == point.tenant_id, failure.generation == point.generation,
+        failure.scope_type == FAILURE_SCOPE, failure.scope_id == 0,
+        failure.version >= point.version).exists()
 
 
 def occupancy(view, forecast):
@@ -560,7 +571,7 @@ def prepare(view, forecast, now, generation):
     c = models.snapshots.c
     raw = view.connection.scalar(select(func.substr(c.payload_json, 1, 262145)).where(
         c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,
-        c.generation == generation, c.contract_version == models.CONTRACT_VERSION))
+        c.generation == generation, c.contract_version == models.CONTRACT_VERSION, not_superseded(c)))
     previous = json.loads(raw) if raw and len(raw) <= 262144 else None
     return stabilize(dict(result, bandwidth_limit_mbps=limit, sample_basis=sample_basis(samples)
                           if result['reason'] in ('OBSERVED', 'AT_RISK') else None,

@@ -383,6 +383,21 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       isolado: transição pendente/restaurado e multipart passaram. P95 de 36,69 ms
       em 40 preparações locais com 16 waves e 800 GB sintéticos, sem incluir
       publicação, consolidação geral ou requisições HTTP. Não é P95 de produção.
+- [x] EXPRESS-01.3i (isolated) — both calculation and publication errors
+      left a one-second-old healthy budget eligible in the claim reader,
+      even after a new restore arrived. This did not demonstrate an actual
+      unsafe transfer. Record one private failure marker per tenant in the
+      same consolidator transaction. Disqualify older points in that
+      generation for observation, Queue, claims and pre-issue checks. A
+      later successful version restarts the healthy streak. No marker
+      write on successful publication or a Queue-only failure. SQLite and
+      PostgreSQL covered both failures and recovery. The simulated part
+      stopped before issue and its unused reservation was released.
+      PostgreSQL pre-issue P95 142.65 ms over 40 checks with 8,000
+      restored items and 100,000 measurements, still eight statements
+      per check. No production measurements or provider actions.
+      Reproduce with test_express_queue.py and test_express_dispatch_window.py
+      using `-k 'failed_budget or budget-failure or sdk_boundary_reads'`.
 - [ ] EXPRESS-01.3b — medir cadência real, custos com histórico extenso e
       calibrar a política com evidências operacionais antes do piloto.
       PostgreSQL 16 local: 46,27 ms P95 em 40 preparações com mais 100 mil

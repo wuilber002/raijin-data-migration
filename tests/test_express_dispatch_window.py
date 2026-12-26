@@ -186,7 +186,7 @@ def dispatch(session, monkeypatch):
     return sessions, source, item, gate, point
 
 
-@pytest.mark.parametrize('change', ['risk', 'suspended', 'rebuild', 'failure', 'missing'])
+@pytest.mark.parametrize('change', ['risk', 'suspended', 'rebuild', 'failure', 'missing', 'budget-failure'])
 def test_part_requires_the_original_healthy_publication(dispatch, change):
     sessions, _, item, gate, point = dispatch
     upload = ('upload', 'a' * 32, 4)
@@ -210,6 +210,11 @@ def test_part_requires_the_original_healthy_publication(dispatch, change):
                     publish_test_budget(db, dict(point, computed_at=at, payload=budget))
                 elif change == 'missing':
                     db.execute(models.snapshots.delete().where(models.snapshots.c.scope_type == restore_slack.SCOPE))
+                elif change == 'budget-failure':
+                    version = point['version'] + 1
+                    c = db.connection()
+                    models._store(c, models.state(c), restore_slack.FAILURE_SCOPE, 0, version,
+                                  dict(failed_version=version))
                 else:
                     changes = {'suspended': dict(state='SUSPENDED'), 'rebuild': dict(generation='other'),
                                'failure': dict(consecutive_failures=1)}

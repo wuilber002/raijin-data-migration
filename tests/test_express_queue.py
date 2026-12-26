@@ -195,6 +195,73 @@ def test_incomplete_express_publication_hides_capacity(request, backend, monkeyp
     assert read()['budget_reason'] == 'STALE_BUDGET'
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+@pytest.mark.parametrize('phase', ['prepare', 'publish'])
+def test_failed_budget_within_ttl_requires_new_observations(request, backend, monkeypatch, phase):
+    from app import express_shadow, restore_slack
+
+    engine, factory, _, source = request.getfixturevalue(backend)
+    stamp = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: stamp)
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+
+    def measure(*ages):
+        with factory.begin() as db:
+            db.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
+                       aggregate_mbps=900, active_workers=2) for age in ages)
+        settle(engine)
+        return express_shadow.sample(engine)['state']
+
+    assert measure(40, 20, 0) == 'RECOVERING'
+    stamp += timedelta(seconds=2)
+    assert measure(0) == 'STABLE'
+    with factory() as db:
+        saved = express_priority.published(db, claim=True)
+        assert saved and saved['payload']['healthy_samples'] == 2
+        identity = (saved['generation'], saved['version'], saved['computed_at'])
+
+    stamp += timedelta(seconds=1)
+    original = rm._store
+    def fail_prepare(*args):
+        raise ValueError('no estimate')
+
+    def fail_publish(connection, control, scope, *args, **kwargs):
+        original(connection, control, scope, *args, **kwargs)
+        if scope == restore_slack.SCOPE:
+            raise ValueError('write failed')
+
+    with monkeypatch.context() as patch:
+        if phase == 'prepare':
+            patch.setattr(restore_slack, 'prepare', fail_prepare)
+        else:
+            patch.setattr(rm, '_store', fail_publish)
+        with factory.begin() as db:
+            active = wave(db, source)
+            urgent = main.ObjectRecord(source_id=source, wave_id=active.id, object_key='urgent',
+                storage_class='GLACIER', state='RESTORED', size_bytes=10**9,
+                restore_expires_at=stamp + timedelta(minutes=10))
+            db.add(urgent)
+            db.flush()
+            oid = urgent.id
+        settle(engine)
+    with factory() as db:
+        assert rm.read_snapshot(db.connection(), restore_slack.SCOPE, 0)['payload'] == saved['payload']
+        assert express_priority.published(db, claim=True) is None
+        assert express_priority.published(db, claim=False) is None
+        assert db.scalar(express_priority.publication_query(*identity)) is None
+        report = queue.read(db, dict(generation=saved['generation'], availability='AVAILABLE'))
+        assert report['state'] == 'STALE'
+        assert report['observed_rates'] is report['minimum_slack_seconds'] is None
+        assert report['budget_reason'] == ('AT_RISK' if phase == 'publish' else 'STALE_BUDGET')
+    assert express_shadow.sample(engine)['state'] == 'NO_CURRENT_POINT'
+    with factory.begin() as db:
+        db.get(main.ObjectRecord, oid).restore_expires_at = stamp + timedelta(hours=10)
+    stamp += timedelta(seconds=2)
+    assert measure(0) == 'RECOVERING'
+    stamp += timedelta(seconds=2)
+    assert measure(0) == 'STABLE'
+
+
 def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch):
     from fastapi.encoders import jsonable_encoder
     from app import restore_slack

@@ -241,7 +241,7 @@ def publication_query(generation, version, computed_at):
         c.version >= s.version,
         s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
         s.scope_type == restore_slack.SCOPE, s.scope_id == 0,
-        s.version == version, s.computed_at == computed_at)
+        s.version == version, s.computed_at == computed_at, restore_slack.not_superseded(s))
 
 
 def published(session, *, claim):
@@ -262,10 +262,11 @@ def published(session, *, claim):
     if payload.get('reason') == 'OBSERVED' and not restore_slack.matches_recent_samples(
             connection, payload.get('sample_basis')):
         return None
+    check = publication_query(point['generation'], point['version'], point['computed_at'])
     if claim:
-        check = publication_query(point['generation'], point['version'], point['computed_at'])
-        if session.scalar(check.with_for_update(read=True, skip_locked=True)) is None:
-            return None
+        check = check.with_for_update(read=True, skip_locked=True)
+    if session.scalar(check) is None:
+        return None
     return point
 
 

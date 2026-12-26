@@ -138,6 +138,18 @@ the local marker, no UploadPart after the source read, and no commit
 after saving intent. Only clear evidence for a call proven not to have
 started. Keep the upload and its two confirmed parts in the commit case.
 
+A failed budget calculation or publication can leave a recent snapshot
+in storage. A later failure marker in the same generation disqualifies
+that point even if its physical samples are unchanged. Expect
+`NO_CURRENT_POINT` in the observer, no new grant and a hold before the
+next provider write when the failure is visible to its final check.
+The first healthy publication after the failure starts a new streak.
+Repeated reads do not count as distinct measurements. Do not edit the
+marker, remove checkpoints or restart transfers. Check the consolidator
+for `Express observation failed: prepare` or `publish` and confirm a
+newer healthy publication followed by a distinct fresh measurement.
+Neither a recovery nor a stable point authorizes pilot activation.
+
 An interrupted Sei task can still have issued a temporary restore.
 The observer normally reports `NO_ESTIMATE` / `INTERRUPTED_SUBMISSION` for a
 possible send, partial application, unreadable receipt or more than 16
