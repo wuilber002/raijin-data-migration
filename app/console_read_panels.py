@@ -1120,7 +1120,7 @@ def enqueue_missing_monitor_expiry(connection, control, version):
             payload = json.loads(row.body)
         except (ValueError, RecursionError):
             continue
-        if isinstance(payload, dict) and 'expiry_clock' not in payload:
+        if isinstance(payload, dict) and ('expiry_clock' not in payload or 'expiry_window' not in payload):
             target = row.scope_id
             break
     with _repair_lock:

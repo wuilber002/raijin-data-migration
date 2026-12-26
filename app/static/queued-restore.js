@@ -116,8 +116,15 @@
       metric('waitingTime',restoreTask && current.task_state==='READY' && restore.waiting_seconds>0
         ? duration(restore.waiting_seconds) : ''),
     ].join('');
+    const pending = selected?.expiry_window;
+    const first = selected?.expiry_clock?.expires_at;
+    const untimed = pending?.pending_files > 0 && pending.untimed_files === pending.pending_files;
     const details = [
-      field('pendingExpiry',when(selected?.expiry_clock?.expires_at)),
+      field('pendingFiles',pending?.pending_files > 0
+        ? fmt(pending.pending_files) + ' · ' + bytes(pending.pending_bytes) : ''),
+      field('pendingExpiry',first ? when(first) : pending?.pending_files > 0
+        ? window.t(untimed ? 'restoreMonitor.expiryUntimed' : 'restoreMonitor.expiryUnknown') : ''),
+      field('lastPendingExpiry',pending?.last_expires_at !== first ? when(pending?.last_expires_at) : ''),
       field('batchJob',restore.batch_job_id),
       field('awsStatus',restore.batch_status),
       field('lastPoll',when(restore.last_poll_at)),

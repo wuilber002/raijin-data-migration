@@ -4889,13 +4889,18 @@ async function saveAwsConnectionRegion(event){
     const restoreExpiryIcon=wave=>{
       const clock=wave.expiry_clock;
       if(clock?.has_restore!==true)return '';
+      const pending=wave.expiry_window;
+      if(pending?.pending_files===0)return '';
       const expires=Date.parse(clock.expires_at),now=Date.now();
-      return `<span class="wave-expiry-icon" data-expiry-wave="${escape(wave.wave_id)}" data-restore-expires="${escape(clock.expires_at||'')}" data-expiry-level="${expiryLevel(expires-now)}" tabindex="0" role="img" aria-label="${escape(monitorCopy('expiryTitle'))}" data-live-popup data-popup-text="${escape(expiryCopy(expires,now))}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="14" r="7"/><path d="M12 7V3m-3 0h6m4 3 2 2m-9 2v4l2 2"/></svg></span>`;
+      const message=!Number.isFinite(expires)&&pending?.pending_files>0&&pending.untimed_files===pending.pending_files
+        ? monitorCopy('expiryUntimed') : expiryCopy(expires,now);
+      return `<span class="wave-expiry-icon" data-expiry-wave="${escape(wave.wave_id)}" data-restore-expires="${escape(clock.expires_at||'')}" data-expiry-level="${expiryLevel(expires-now)}" tabindex="0" role="img" aria-label="${escape(monitorCopy('expiryTitle'))}" data-live-popup data-popup-text="${escape(message)}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="14" r="7"/><path d="M12 7V3m-3 0h6m4 3 2 2m-9 2v4l2 2"/></svg></span>`;
     };
     const expiryCountdown=expiry=>{if(!expiry)return '—';const seconds=Math.max(0,Math.ceil((new Date(expiry).getTime()-Date.now())/1000));return duration(seconds)};
     const restoreCountdown=expiry=>expiry?`<b class="queue-restore-countdown" data-expiry-at="${escape(expiry)}" title="Expira em ${when(expiry)}">${expiryCountdown(expiry)}</b>`:'—';
     const refreshExpiryIcon=(icon,now,open=false)=>{
       const expires=Date.parse(icon.dataset.restoreExpires),level=expiryLevel(expires-now);
+      if(!Number.isFinite(expires))return;
       const changed=icon.dataset.expiryLevel!==level;
       if(changed)icon.dataset.expiryLevel=level;
       if(changed||open||icon.getAttribute('aria-describedby')?.split(' ').includes('raijin-context-tooltip')){

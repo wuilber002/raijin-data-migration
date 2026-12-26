@@ -60,7 +60,7 @@ def test_monitor_expiry_uses_only_undelivered_restore_requests(fixture):
     deadline=now+timedelta(hours=6)
     with factory() as session:
         ids=[]
-        for name in ('mixed','standard','unknown'):
+        for name in ('mixed','standard','unknown','intelligent','delivered'):
             wave=main.Wave(source_id=source,name=name,status='TRANSFER_DRAINING',
                 max_bytes=100,restore_days=3,restore_tier='BULK')
             session.add(wave)
@@ -73,10 +73,12 @@ def test_monitor_expiry_uses_only_undelivered_restore_requests(fixture):
             (0,'TRANSFERRING',now,now+timedelta(hours=10)),
             (1,'RESTORED',None,None),
             (2,'RESTORE_REQUESTED',now,None),
+            (3,'RESTORED',now,None),
+            (4,'VERIFIED',now,deadline),
         ):
             session.add(main.ObjectRecord(source_id=source,wave_id=ids[index],
                 object_key=f'expiry-{index}-{state}',size_bytes=1,
-                storage_class='GLACIER' if request else 'STANDARD',
+                storage_class='INTELLIGENT_TIERING' if index==3 else 'GLACIER' if request else 'STANDARD',
                 state=state,restore_requested_at=request,restore_expires_at=expires))
         session.commit()
     settle(engine)
@@ -84,12 +86,21 @@ def test_monitor_expiry_uses_only_undelivered_restore_requests(fixture):
         rows={row['wave_id']:row['expiry_clock'] for row in result['items']}
         return [rows[identity] for identity in ids]
     expected=[monitor.expiry_clock(True,deadline),monitor.expiry_clock(False,None),
-              monitor.expiry_clock(True,None)]
+              monitor.expiry_clock(True,None),monitor.expiry_clock(True,None),monitor.expiry_clock(True,None)]
+    def windows(result):
+        rows={row['wave_id']:row['expiry_window'] for row in result['items']}
+        return [rows[identity] for identity in ids]
     with factory() as session:
-        assert clocks(main.restore_monitor(session=session,project_id=project))==expected
+        legacy=main.restore_monitor(session=session,project_id=project)
+        assert clocks(legacy)==expected
+        assert windows(legacy)[0]==dict(pending_files=2,pending_bytes=2,untimed_files=0,
+                                      last_expires_at=(now+timedelta(hours=10)).isoformat())
+        assert [(row['pending_files'],row['untimed_files']) for row in windows(legacy)[2:]]==[(1,0),(1,1),(0,0)]
     promote(engine,project)
     with factory() as session:
-        assert clocks(monitor.read(session,project_id=project))==expected
+        current=monitor.read(session,project_id=project)
+        assert clocks(current)==expected
+        assert windows(current)==windows(legacy)
         obj=session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key=='expiry-0-RESTORED'))
         obj.state='TRANSFERRED'
         session.commit()

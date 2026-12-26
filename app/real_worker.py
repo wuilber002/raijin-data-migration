@@ -2431,18 +2431,22 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
 
 def restored_from_head_response(response: dict) -> bool:
     """Whether S3's HeadObject Restore header says an archive is available."""
-    restore = str(response.get("Restore") or "").lower()
-    return 'ongoing-request="false"' in restore and "expiry-date=" in restore
+    return restore_expiry_from_head_response(response) is not None
 
 
 def restore_expiry_from_head_response(response: dict):
     """Parse S3's documented `x-amz-restore` expiry date without another call."""
     restore = str(response.get("Restore") or "")
-    match = re.search(r'expiry-date="([^"]+)"', restore, re.IGNORECASE)
-    if not match:
+    flags = re.findall(r'(?:^|,)\s*ongoing-request\s*=\s*"([^"]*)"', restore.lower())
+    dates = re.findall(r'(?:^|,)\s*expiry-date\s*=\s*"([^"]+)"', restore, re.IGNORECASE)
+    if flags != ['false'] or len(dates) != 1:
         return None
-    value = parsedate_to_datetime(match.group(1))
-    return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        value = parsedate_to_datetime(dates[0])
+        return value.astimezone(timezone.utc) if value.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        # Missing evidence for this object must not discard the rest of the poll.
+        return None
 
 
 def should_poll_restore_with_head(wave_archive_objects: int, source_objects: int) -> bool:
@@ -2485,7 +2489,7 @@ def restored_pending_archives_from_head(s3, source: Source, archives: list[Objec
                     and 'ongoing-request="true"' not in str(response.get("Restore") or "").lower())
             expiry = None
         else:
-            expiry = restore_expiry_from_head_response(response) if restored_from_head_response(response) else None
+            expiry = restore_expiry_from_head_response(response)
             available = expiry is not None and expiry > utcnow()
         return response, available, expiry
 

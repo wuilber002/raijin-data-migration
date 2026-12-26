@@ -232,7 +232,7 @@ def _fail():
 
 
 def _validate(value, identity, source):
-    if (type(value) is not dict or set(value)-{'storage_classes','tier_totals','expiry_clock'} != {'protocol','wave_id','source_id','status',*FIELDS}
+    if (type(value) is not dict or set(value)-{'storage_classes','tier_totals','expiry_clock','expiry_window'} != {'protocol','wave_id','source_id','status',*FIELDS}
             or type(value.get('storage_classes', [])) is not list
             or any(type(name) is not str or not 1 <= len(name) <= 64 for name in value.get('storage_classes', []))
             or type(value['protocol']) is not int or value['protocol'] != PROTOCOL
@@ -251,6 +251,20 @@ def _validate(value, identity, source):
                 or (clock['expires_at'] is not None and (
                     not clock['has_restore'] or type(clock['expires_at']) is not str
                     or facts.timestamp(clock['expires_at']) is None))):
+            _fail()
+    if 'expiry_window' in value:
+        window = value['expiry_window']
+        if (type(window) is not dict or window.keys() != expiry_window({}).keys()
+                or any(type(window[key]) is not int or not 0 <= window[key] <= value['total_files']
+                       for key in ('pending_files', 'untimed_files'))
+                or window['untimed_files'] > window['pending_files']
+                or type(window['pending_bytes']) is not int
+                or not 0 <= window['pending_bytes'] <= value['total_bytes']):
+            _fail()
+        first = value.get('expiry_clock', {}).get('expires_at')
+        last = window['last_expires_at']
+        if (first is None) != (last is None) or (last is not None and (
+                type(last) is not str or facts.timestamp(last) < facts.timestamp(first))):
             _fail()
     if 'tier_totals' in value:
         tiers = value['tier_totals']
@@ -277,6 +291,12 @@ def expiry_clock(has_restore, expires):
         facts.timestamp(expires).isoformat() if expires is not None else None))
 
 
+def expiry_window(total):
+    last = facts.timestamp(total.get('last_pending_expiry'))
+    return dict(pending_files=total.get('pending_files', 0), pending_bytes=total.get('pending_bytes', 0),
+                untimed_files=total.get('untimed_files', 0), last_expires_at=last.isoformat() if last else None)
+
+
 def build(view, identity):
     """One admitted Root unit, fixed all: dimensions and bounded ledger PK."""
     from app import console_read_models as rm, console_source_report_pages as pages
@@ -294,22 +314,24 @@ def build(view, identity):
         if type(source) is not int or source<1:
             _fail()
         tiers={}
+        pending={}
         total=pages._totals(view,identity,metrics=tuple(set(pages.METRICS)|set(FIELDS.values())),
-                            storage_classes=tiers)
+                            storage_classes=tiers, restore_pending=pending)
         objects = facts.facts
         scoped = (objects.c.tenant_id == view.tenant, objects.c.entity_type == 'objects',
                   objects.c.wave_id == identity)
         # Use the indexed fact edges in the background, never on an HTTP read.
-        requested = view.connection.scalar(select(objects.c.requested_at).where(
-            *scoped, objects.c.requested_at.is_not(None)).order_by(objects.c.requested_at).limit(1))
         expires = None
-        if requested is not None and total['transferred_objects'] < total['objects']:
-            expires = view.connection.scalar(select(objects.c.expires_at).where(
-                *scoped, objects.c.expires_at.is_not(None), objects.c.state.notin_(DELIVERED))
-                .order_by(objects.c.expires_at).limit(1))
+        if pending.get('pending_files'):
+            edge = select(objects.c.expires_at).where(
+                *scoped, objects.c.expires_at.is_not(None), objects.c.state.notin_(DELIVERED)).limit(1)
+            expires, pending['last_pending_expiry'] = view.connection.execute(select(
+                edge.order_by(objects.c.expires_at).scalar_subquery(),
+                edge.order_by(objects.c.expires_at.desc()).scalar_subquery())).one()
         value=dict(protocol=PROTOCOL,wave_id=identity,source_id=source,status=packet['t'],
             storage_classes=sorted(tiers),tier_totals=tiers,
-            expiry_clock=expiry_clock(requested is not None, expires),
+            expiry_clock=expiry_clock(total['restore_requested_objects'], expires),
+            expiry_window=expiry_window(pending),
             **{name:total[key] for name,key in FIELDS.items()})
         _validate(value,identity,source)
         pages._check(view)
@@ -367,6 +389,7 @@ def read(session, *, project_id=None, page=1, limit=5):
                 source_name=row['source_name'],status=row['status'],operational_state=row['status'],
                 planned_restore_at=row['planned_restore_at'],restore=dict(requested_at=row['restore_observed_at']),
                 expiry_clock=value.get('expiry_clock', expiry_clock(row['restore_observed_at'] is not None, None)),
+                expiry_window=value.get('expiry_window'),
                 operational_state_since=row['transfer_observed_started_at'] if row['status'] in ('TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING','RESTORED') else None,
                 can_dismiss=row['status']=='COMPLETED',**{key:value[key] for key in FIELDS}))
         latest=rm.state(connection)
@@ -534,6 +557,9 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
                     reference['expiry_clock']=expiry_clock(expected.get('has_restore_request'),
                                                              expected.get('pending_restore_expires_at'))
                     matches=matches and value['expiry_clock']==reference['expiry_clock']
+                if 'expiry_window' in value:
+                    reference['expiry_window']=expiry_window(expected)
+                    matches=matches and value['expiry_window']==reference['expiry_window']
                 matches=matches and value['status']==row['status'] and all(value[key]==reference[key] for key in FIELDS)
                 used+=len(points[row['id']]['body'].encode('utf-8'))+len(json.dumps(reference).encode('utf-8'))
                 if used>max_bytes:

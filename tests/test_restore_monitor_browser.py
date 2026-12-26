@@ -311,6 +311,28 @@ def install_popup(page):
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(')))
 
 
+def test_expiry_clock_distinguishes_untimed_pending_and_delivered(browser):
+    page=setup(browser)
+    install_popup(page)
+    page.evaluate("""()=>{
+      for(const [i,count,untimed] of [[0,1,1],[1,1,0],[2,0,0]]){
+        items[i].expiry_clock={has_restore:true,expires_at:null};
+        items[i].expiry_window={pending_files:count,untimed_files:untimed};
+      }
+      window.raijinRefreshRestoreMonitor();
+    }""")
+    icons=page.locator('.wave-expiry-icon')
+    assert icons.count()==2
+    icons.first.focus()
+    popup=page.locator('.raijin-tooltip:visible')
+    assert 'sem expiração temporária' in popup.inner_text()
+    page.evaluate("monitorLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'no temporary expiration' in popup.inner_text()
+    icons.last.focus()
+    assert 'not confirmed' in popup.inner_text()
+    page.close()
+
+
 def test_restore_expiry_clock_thresholds_and_live_popup(browser):
     page=setup(browser,clock_time='2026-12-25T12:00:00Z')
     install_popup(page)

@@ -4013,6 +4013,16 @@ def test_postgres_recovery_tool_requires_an_explicit_backup_and_confirmation():
     assert "pg_restore" in script
 
 
+def test_restore_expiry_uses_only_confirmed_head_evidence_without_rounding():
+    expiry = 'expiry-date="Tue, 29 Dec 2026 02:35:00 +0300"'
+    for header in (expiry, 'ongoing-request="true", '+expiry,
+                   'ongoing-request="false", expiry-date="bad date"',
+                   'ongoing-request="false", '+expiry+', '+expiry):
+        assert restore_expiry_from_head_response({'Restore':header}) is None
+    result = restore_expiry_from_head_response({'Restore':'ongoing-request="false", '+expiry})
+    assert result.isoformat() == '2026-12-28T23:35:00+00:00'
+
+
 def test_restore_poll_is_targeted_to_pending_wave_objects():
     assert should_poll_restore_with_head(10, 1_000)
     assert should_poll_restore_with_head(10_000, 1_000_000)

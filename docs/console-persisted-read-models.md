@@ -14,6 +14,13 @@ The legacy reader computes the same field within its existing five-wave
 totals query. The browser derives only the remaining time and warning color
 from the published deadline; opening the tooltip does not call the API.
 
+The wave ID opens the existing report. It separates the remaining delivery
+window from historical wave dates, including previously delivered files.
+The completion time is the last Raijin availability observation only once
+all requested objects are available. Intelligent-Tiering has no temporary
+copy lifetime; a missing Glacier deadline is unknown, not an estimate.
+Once all requested files have been delivered the monitor hides the clock.
+
 ## Renovação dos seis painéis globais
 
 Em SHADOW, medir separadamente a espera do trabalho e a idade do conteúdo.
