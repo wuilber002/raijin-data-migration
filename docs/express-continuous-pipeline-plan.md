@@ -2012,6 +2012,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       de pasta, destacar classes incompatíveis e preservar reservas existentes.
       Estados ADMITTED e NO_NEW_FILES não comprovam entrega. REVIEW significa
       que há exceções, mesmo que outros itens tenham sido admitidos.
+- [x] EXPRESS-04.3a (isolated): after INCLUDE_LISTED, a historical key with
+      a different ETag, size or modification time from the approved preview
+      requires REVIEW_REVISION. Previously the mismatch was silently excluded
+      and the batch could report NO_NEW_FILES. Compare identities in the same
+      bounded join (up to 500 keys), without another query per file. NEW_ONLY,
+      unlisted historical files and former folder markers remain excluded.
+      The SQLite/PostgreSQL regression in test_incremental_pipeline.py checks
+      both choices across three reconciliation blocks, preserves the original
+      inventory and reservations, and verifies that no restore is requested.
 - [x] EXPRESS-04.4a (local): cada bloco com itens elegíveis vincula uma execução
       de importação ao lote e à configuração original, respeitando o horizonte
       compartilhado. Inventário, reservas e criação inicial das waves do bloco

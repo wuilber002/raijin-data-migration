@@ -420,20 +420,30 @@ def _reserve(session, source, batch, rows):
     if not summary.choice:
         raise ValueError('Missing initial scope')
     historical = {row.object_key for row in rows if m.utc_timestamp(row.last_modified) <= m.utc_timestamp(config.created_at)}
+    review_keys = set()
     if historical and summary.choice == 'INCLUDE_LISTED':
+        # A listed key with a different revision requires review. It is
+        # neither an approved historical file nor an unseen, excluded key.
         original = items.alias('original')
-        historical.difference_update(session.scalars(select(items.c.object_key).join(original,
-            (original.c.object_key == items.c.object_key) & (original.c.size_bytes == items.c.size_bytes)
-            & (original.c.etag == items.c.etag) & (original.c.last_modified == items.c.last_modified)
-            & (original.c.storage_class == 'STANDARD')).where(original.c.job_id == summary.preview_job_id,
-                items.c.job_id == batch.job_id, items.c.object_key.in_(historical))))
+        same_revision = ((original.c.size_bytes == items.c.size_bytes)
+                         & (original.c.etag == items.c.etag)
+                         & (original.c.last_modified == items.c.last_modified))
+        compared = select(items.c.object_key, same_revision).join(
+            original, original.c.object_key == items.c.object_key).where(
+                original.c.job_id == summary.preview_job_id, original.c.storage_class == 'STANDARD',
+                original.c.state != 'FOLDER_MARKER', original.c.last_modified <= config.created_at,
+                items.c.job_id == batch.job_id, items.c.object_key.in_(historical))
+        for key, matches in session.execute(compared):
+            historical.discard(key)
+            if not matches:
+                review_keys.add(key)
     keys = [row.object_key for row in rows]
     model = m.ObjectRecord
-    known, ambiguous = {}, set()
+    known = {}
     for obj in session.scalars(select(model).where(model.source_id == source.id,
             model.object_key.in_(keys)).order_by(model.id).with_for_update()):
         if obj.object_key in known:
-            ambiguous.add(obj.object_key)
+            review_keys.add(obj.object_key)
         known[obj.object_key] = obj
     ids = [obj.id for obj in known.values()]
     reserved, checkpointed = _prior_work(session, ids)
@@ -443,7 +453,7 @@ def _reserve(session, source, batch, rows):
             states.setdefault('HISTORICAL_EXCLUDED', []).append(row.object_key)
             continue
         obj = known.get(row.object_key)
-        state = ('REVIEW_REVISION' if row.object_key in ambiguous else
+        state = ('REVIEW_REVISION' if row.object_key in review_keys else
                  _classify(m, source, row, obj, reserved, checkpointed))
         if state == 'NEW':
             obj = model(source_id=source.id, object_key=row.object_key,

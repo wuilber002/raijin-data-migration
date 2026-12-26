@@ -138,6 +138,55 @@ def test_initial_preview_only_authorizes_listed_history(listing, choice):
     assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == expected
 
 
+@pytest.mark.parametrize('choice', ['INCLUDE_LISTED', 'NEW_ONLY'])
+def test_historical_replacement_needs_review_only_for_included_keys(listing, choice, monkeypatch):
+    db, source, submit, step = listing
+    result = submit('historical-001')
+    data = page('approved/hash', 'approved/size', 'approved/date', 'approved/unchanged', 'approved/folder/')
+    data['Contents'][4]['Size'] = 0
+    old = m.utcnow() - timedelta(days=2)
+    for entry in data['Contents']:
+        entry['LastModified'] = old
+    job = step(lambda **kw: data)
+    assert job.state == 'PAUSED'
+    parent = db.scalar(select(pipeline.batches.c.configuration_id))
+    m.choose_incremental_scope(source.id, parent, pipeline.PreviewChoice(
+        job_id=result['job_id'], revision=1, choice=choice), db)
+    assert step(None).state == 'SUCCEEDED'
+    obj = m.ObjectRecord
+    inventory_query = select(obj.id, obj.wave_id, obj.etag, obj.size_bytes, obj.last_modified).where(
+        obj.object_key.startswith('approved/')).order_by(obj.id)
+    original = db.execute(inventory_query).all()
+    included = choice == 'INCLUDE_LISTED'
+    assert len(original) == (4 if included else 0)
+    data['Contents'][0]['ETag'] = '"replacement"'
+    data['Contents'][1]['Size'] += 1
+    data['Contents'][2]['LastModified'] += timedelta(hours=1)
+    data['Contents'][4]['Size'] = 1  # A folder marker was never approved as a file.
+    data['Contents'].append(dict(data['Contents'][0], Key='approved/unlisted'))
+    data['KeyCount'] += 1
+    job_id = submit('historical-002')['job_id']
+    job = step(lambda **kw: data)
+    assert job.state == 'READY'
+    job.available_at = m.utcnow()
+    db.commit()
+    # The final block contains no changed revisions. Earlier review decisions must survive.
+    monkeypatch.setattr(pipeline, 'RECONCILE_LIMIT', 2)
+    for expected in ('READY', 'READY', 'SUCCEEDED'):
+        assert step(None).state == expected
+    states = dict(db.execute(select(pipeline.items.c.object_key, pipeline.items.c.state)
+                             .where(pipeline.items.c.job_id == job_id)).all())
+    changed = 'REVIEW_REVISION' if included else 'HISTORICAL_EXCLUDED'
+    assert states == {'approved/hash': changed, 'approved/size': changed, 'approved/date': changed,
+                      'approved/folder/': 'HISTORICAL_EXCLUDED',
+                      'approved/unchanged': 'RESERVED' if included else 'HISTORICAL_EXCLUDED',
+                      'approved/unlisted': 'HISTORICAL_EXCLUDED'}
+    assert submit('historical-002')['state'] == ('REVIEW' if included else 'NO_NEW_FILES')
+    assert db.execute(inventory_query).all() == original
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == len(original)
+    assert not db.scalar(select(m.RestoreAttempt.id))
+
+
 def test_incremental_not_full_inventory_evidence():
     from app import console_read_models as models
     row = dict(source_id=1, mode=pipeline.JOB_MODE, state='SUCCEEDED', completed_at=m.utcnow())
