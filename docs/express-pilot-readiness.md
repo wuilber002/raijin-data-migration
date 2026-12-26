@@ -47,6 +47,17 @@ upload and commit once. No live calls, worker shutdown signal or manual
 release is used to trigger this handoff. Never treat a commit that may
 have reached OCI as an unissued intent.
 
+For a lost commit response, run
+`python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and lost_commit' -rs`.
+The simulated provider builds the receipt from the five uploaded parts and
+creation metadata, then raises a timeout. Require a parked item without a
+retry, durable evidence unchanged after another Raiju process and a stale
+maintenance heartbeat rejected before HEAD. A read-only verification must
+leave the evidence intact. Require one assisted delivery, a rejected replay,
+one wave completion across two controller passes, and no additional remote
+work after release. This covers a committed object, not an ambiguous part;
+the synthetic heartbeat and provider are not evidence for live approval.
+
 Immediately before each Express UploadPart or CommitMultipartUpload,
 check restore pressure against the submissions accounted for by the
 grant. A new submission, urgent restore or inconclusive SQL check

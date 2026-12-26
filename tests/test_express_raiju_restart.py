@@ -1,4 +1,6 @@
 """Real Raiju entrypoint and multipart coordinator across isolated processes."""
+import base64
+import hashlib
 import io
 import os
 from dataclasses import replace
@@ -191,6 +193,8 @@ def _turn(schema, stage, modified, now, approval, sender):
         return dict(Body=io.BytesIO(bytes([lo // PART_BYTES + 1]) * (hi - lo + 1)))
     s3.get_object.side_effect = read
     dest.create_multipart_upload.return_value.data.upload_id = 'restart'
+    part_digests = {}
+    receipt = {}
     dest.list_multipart_upload_parts.return_value = SimpleNamespace(headers={}, data=[
         dict(partNumber=i, size=PART_BYTES if i <= 4 else 1, etag=str(i))
         for i in range(1, 6 if stage == 'commit-only' else 5)])
@@ -212,6 +216,8 @@ def _turn(schema, stage, modified, now, approval, sender):
         assert uid == 'restart' and 1 <= number <= 5
         assert len(payload) == (PART_BYTES if number <= 4 else 1)
         assert payload.count(bytes([number])) == len(payload)
+        if stage == 'lost-commit':
+            part_digests[number] = hashlib.sha256(payload).digest()
         if in_flight and number <= 4:
             in_flight.wait()
             if number == 1:
@@ -228,6 +234,14 @@ def _turn(schema, stage, modified, now, approval, sender):
                 'https://oci.test', ns, bucket, key)
             assert intent['upload_id'] == upload_id == 'restart'
             assert intent['size_bytes'] == FILE_BYTES
+        if stage == 'lost-commit':
+            # Model the provider receipt from accepted bytes and creation
+            # metadata, not the checksum or marker stored by the client.
+            digest = hashlib.sha256(b''.join(part_digests[p.part_num] for p in details.parts_to_commit))
+            receipt.update(dest.create_multipart_upload.call_args.args[2].metadata)
+            receipt.update({'ETag': 'accepted', 'Content-Length': str(FILE_BYTES),
+                            'opc-multipart-sha256': base64.b64encode(digest.digest()).decode() + '-5'})
+            raise TimeoutError('commit response lost')
 
     dest.commit_multipart_upload.side_effect = commit
     failures = []
@@ -273,12 +287,12 @@ def _turn(schema, stage, modified, now, approval, sender):
     else:
         assert not archive.mock_calls
         dest.put_object.assert_not_called()
-    if stage in ('rollback', 'wrong-scope', 'pressure', 'idle'):
+    if stage in ('rollback', 'wrong-scope', 'pressure', 'idle', 'fenced'):
         assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
     first = (4, 4 * PART_BYTES)
     expected = {'stop': [first], 'arrival': [first], 'resume': [(1, 1)],
-                'before-commit': [first, (1, 1)]}
+                'before-commit': [first, (1, 1)], 'lost-commit': [first, (1, 1)]}
     with executor.SessionLocal() as db:
         item = db.scalars(select(main.TransferQueueItem).where(
             main.TransferQueueItem.size_bytes == FILE_BYTES)).one()
@@ -292,16 +306,22 @@ def _turn(schema, stage, modified, now, approval, sender):
                    item.available_at, item.retry_at, now,
                    list(db.execute(select(main.Task.state, main.Task.available_at, main.Task.error))))
     assert [(row['parallel_parts'], row['bytes']) for row in windows] == expected.get(stage, []), context
-    assert not retained, context
+    assert retained == ([(0, 0)] if stage in ('lost-commit', 'fenced') else []), context
     commits = [row['multipart_commit'] for row in telemetry if 'multipart_commit' in row]
-    assert [row['outcome'] for row in commits] == (
-        ['recorded'] if stage in ('resume', 'commit-only') else []), context
-    if commits:
+    if stage == 'lost-commit':
+        assert failures == [('TimeoutError', 'commit response lost')], context
+        assert [row['outcome'] for row in commits] == ['unconfirmed'], context
+        assert 'provider_ms' not in commits[0]
+    elif stage in ('resume', 'commit-only'):
+        assert [row['outcome'] for row in commits] == ['recorded'], context
         assert 0 <= commits[0]['provider_ms'] <= commits[0]['elapsed_ms']
+    else:
+        assert not commits, context
     if stage in expected:
         assert any('claim' in row.get('phases', {}) for row in telemetry)
-    sender.send((sorted(call.args[4] for call in dest.upload_part.call_args_list),
-                 dest.create_multipart_upload.call_count, dest.commit_multipart_upload.call_count))
+    calls = (sorted(call.args[4] for call in dest.upload_part.call_args_list),
+             dest.create_multipart_upload.call_count, dest.commit_multipart_upload.call_count)
+    sender.send((calls, receipt) if stage == 'lost-commit' else calls)
     sender.close()
     engine.dispose()
 
@@ -380,6 +400,98 @@ def _process_turn(target, *args, on_upload=None):
                 child.kill()
                 child.join(5)
         child.close()
+
+
+def test_lost_commit_fences_restart_until_assisted_delivery(listing, restart_lane, monkeypatch):
+    from app import express_commit_recovery as recovery, express_decisions, maintenance
+    from app.express_window_reservation import commit_intent, reservation
+
+    db = listing[0]
+    schema, modified, now, approval = restart_lane
+    engine = db.bind
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    # A second independent sample is required after bootstrap before
+    # the scheduler can admit a normal scoped Express dispatch.
+    now += timedelta(seconds=1)
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+    db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+    db.commit()
+    settle(engine, max_turns=200)
+    calls, receipt = _process_turn(_turn, schema, 'lost-commit', modified, now, approval)
+    assert calls == ([1, 2, 3, 4, 5], 1, 1)
+    db.expire_all()
+    item = db.scalars(select(main.TransferQueueItem).where(
+        main.TransferQueueItem.source_id == approval.source_id)).one()
+    obj = db.get(main.ObjectRecord, item.object_id)
+    assert express_decisions.latest(db.connection(), [item.wave_id])[item.wave_id]['reason'] == (
+        'EXPRESS_OUTCOME_UNCONFIRMED')
+
+    def evidence():
+        db.expire_all()
+        assert item.state == 'MULTIPART_RESUME' and not item.lease_token
+        assert item.attempts == 0 and not item.retry_at and not item.transferred_at
+        assert obj.multipart_upload_id == 'restart' and not obj.transferred_at
+        parts = db.execute(select(main.MultipartCheckpointPart.__table__).order_by(
+            main.MultipartCheckpointPart.part_number)).all()
+        assert [part.part_number for part in parts] == [1, 2, 3, 4, 5]
+        grant = db.execute(select(reservation)).one()
+        intent = db.execute(select(commit_intent)).one()
+        assert grant.token == intent.token and intent.object_id == obj.id
+        return grant, intent, parts
+
+    saved = evidence()
+    db.commit()
+    settle(engine, max_turns=200)
+    assert _process_turn(_turn, schema, 'fenced', modified, now, approval) == ([], 0, 0)
+    assert evidence() == saved
+    db.commit()
+    # Keep maintenance heartbeats and recovery on the same simulated
+    # timeline regardless of test order or host startup latency.
+    monkeypatch.setattr(maintenance, 'now', lambda: now)
+    monkeypatch.setattr(recovery, 'utcnow', lambda: now)
+    run = maintenance.enter(engine, actor='test', reason='Test restart recovery')['execution_id']
+    for component in maintenance.COMPONENTS:
+        assert maintenance.admit(engine, component, worker=True) is None
+    assert maintenance.status(engine, inspect_work=False)['quiescent']
+    dest = Mock()
+    dest.base_client.endpoint = 'https://oci.test'
+    dest.head_object.return_value = SimpleNamespace(status=200, headers=receipt)
+
+    def recover(apply):
+        return recovery.reconcile(sessions, item.id, run, client_factory=lambda: dest,
+                                  apply=apply, worker_fenced=apply)
+
+    with monkeypatch.context() as stale:
+        stale.setattr(recovery, 'utcnow', lambda: now + timedelta(seconds=31))
+        with pytest.raises(recovery.RecoveryBlocked, match='WORKER_FENCE_UNVERIFIED'):
+            recover(True)
+        dest.head_object.assert_not_called()
+    assert recover(False) == 'OCI_COMMIT_VERIFIED'
+    assert evidence() == saved
+    db.commit()
+    assert recover(True) == 'DELIVERY_RECONCILED'
+    with pytest.raises(recovery.RecoveryBlocked, match='NO_EXACT_COMMIT_RESERVATION'):
+        recover(True)
+    assert [call[0] for call in dest.mock_calls] == ['head_object', 'head_object']
+    assert not maintenance.resume(engine, execution_id=run)['active']
+    # The normal controller, not a manual status rewrite, closes the
+    # wave after recovery. A later pass must not repeat the transition.
+    with sessions() as controller:
+        worker.reconcile_controller_sources(controller)
+        worker.reconcile_controller_sources(controller)
+    settle(engine, max_turns=200)
+    assert _process_turn(_turn, schema, 'idle', modified, now, approval) == ([], 0, 0)
+    db.expire_all()
+    assert item.state == obj.state == 'TRANSFERRED' and obj.delivery_integrity_status == 'OCI_ACCEPTED'
+    assert db.get(main.Wave, item.wave_id).status == 'COMPLETED'
+    assert len(db.scalars(select(main.Event.id).where(
+        main.Event.wave_id == item.wave_id, main.Event.kind == 'CONTINUOUS_WAVE_COMPLETED')).all()) == 1
+    assert not obj.multipart_upload_id and not db.scalar(select(main.MultipartCheckpointPart.part_number))
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    assert not db.scalar(select(commit_intent.c.token))
+    assert len(db.scalars(select(main.Event.id).where(
+        main.Event.kind == 'EXPRESS_MULTIPART_COMMIT_RECONCILED')).all()) == 1
 
 
 @pytest.mark.parametrize('arrival', ['arrival', 'before-commit', 'queue-readers'])

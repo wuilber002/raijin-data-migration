@@ -1303,6 +1303,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   replacement. All four cases now preserve the hold and both checkpoints
   with no commit call. A clean pre-call veto can still release its own
   unchanged intent. Changes after that snapshot require receipt checks.
+- [x] EXPRESS-02A.4k (isolated) — PostgreSQL 16 and separate Raiju
+  processes: one simulated upload, five parts and one commit with a lost
+  response. Restart preserved the parked item and all five checkpoints.
+  The maintenance barrier rejected a 31-second-old heartbeat before HEAD.
+  Independent verification and assisted application recorded one receipt,
+  rejected replay, and two controller passes produced one wave completion.
+  No further provider calls on the idle turn. See
+  `test_lost_commit_fences_restart_until_assisted_delivery`; this does not
+  certify an unsettled remote request or production recovery times.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de
