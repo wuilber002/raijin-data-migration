@@ -10,6 +10,20 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Reconcile positive Express rates with their measurements
+
+- EXPRESS-01.3k (isolated): a stored rate raised from 810 to 900 Mbps
+  with unchanged 900 Mbps measurements could rearm a parked file and
+  appear stable in shadow mode on SQLite and PostgreSQL.
+- Reject rates above the measured or configured ceiling. When present,
+  reconcile the three samples, cap and active forecast with the stored
+  rate. This uses existing evidence, without extra reads. Hide invalid
+  capacity in Queue without hiding batches or clearing risk warnings.
+- Verified selection, shadow, restore admission, part and commit checks
+  with isolated fixtures, including PostgreSQL reservation replay.
+  No production or cloud changes. UI-ASYNC acceptance, approved prefix
+  and file, live evidence, reversal rehearsal and pilot approval remain open.
+
 ### 2026-12-26 — Wake a waiting dispatcher for an eligible P0 file
 
 - EXPRESS-06.2e (isolated): reproduced the inverse one-hour delay on

@@ -156,6 +156,7 @@ def sample(engine, *, explain=False, candidate_bytes=None):
     if not matches_samples:
         return dict(result, state='NEW_INPUT')
     if (not slack.valid_observation_lifetime(budget, published_at=stamp)
+            or not slack.observed_window_valid(budget)
             or type(budget.get('healthy_samples')) is not int or budget['healthy_samples'] not in (0, 1, 2)):
         return dict(result, state='INVALID_POINT')
     result['valid_until'] = expiry

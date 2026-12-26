@@ -1239,7 +1239,10 @@ copies. Missing inputs on older captures are unknown, not zero.
 When present, `critical_window.rate_inputs` identifies the three physical
 rates, configured bandwidth cap and active aggregate forecast used for that
 point. The budget still uses 90% of the lowest applicable rate. The field is
-diagnostic only and is not available on older snapshots.
+diagnostic only and is not available on older snapshots. The internal
+budget must reconcile to its stored inputs; older points cannot exceed
+the measured and configured ceilings. If those checks fail, wait for
+two healthy fresh observations. Do not edit or renew a stored point.
 
 ## Stop and reverse
 

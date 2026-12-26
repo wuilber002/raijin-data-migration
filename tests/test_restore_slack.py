@@ -251,7 +251,8 @@ def test_corrected_overlap_requires_new_confirmation(advance):
     first = NOW - timedelta(seconds=20)
     def evidence(at, basis, previous=None):
         return slack.stabilize(dict(reason='OBSERVED', schema=3, mode='OBSERVE', observed_at=at,
-                                    conservative_mbps=810, minimum_slack_seconds=None, windows=[],
+                                    conservative_mbps=min(row[2] for row in basis) * slack.RATE_SAFETY_FACTOR,
+                                    minimum_slack_seconds=None, windows=[],
                                     valid_until=at+slack.TTL, sample_at=at, sample_basis=basis), previous)
 
     old = [[3, first.isoformat(), 900], [2, 'older', 900], [1, 'oldest', 900]]
@@ -268,6 +269,24 @@ def test_corrected_overlap_requires_new_confirmation(advance):
     assert evidence(at, corrected, held)['healthy_samples'] == 1
     following = at + timedelta(seconds=5)
     assert evidence(following, [[6, following.isoformat(), 900], *corrected[:2]], held)['healthy_samples'] == 2
+
+
+def test_rate_must_reconcile_with_samples_cap_and_active_forecast():
+    samples = [sample(i * 10, 900 + i) for i in range(3)]
+    data = dict(forecast(), basis='ACTIVE_AGGREGATE_SNAPSHOT', rate_mbps=500)
+    observed = slack.observe(data, samples, NOW, limit_mbps=800)
+    basis = [[i, row.observed_at.isoformat(), row.aggregate_mbps] for i, row in enumerate(samples, 1)]
+    budget = dict(observed, sample_basis=basis, bandwidth_limit_mbps=800, healthy_samples=2)
+    assert budget['conservative_mbps'] == 450
+    assert slack.simulate(budget, 1, NOW) == 'WOULD_FIT'
+    for change in (dict(conservative_mbps=451), dict(bandwidth_limit_mbps=801),
+                   dict(sample_basis=basis[::-1]), dict(sample_basis=[basis[0]]),
+                   dict(rate_inputs=None), dict(rate_inputs=dict(budget['rate_inputs'], active_forecast_mbps=499))):
+        assert slack.simulate(dict(budget, **change), 1, NOW) == 'UNKNOWN_BUDGET'
+    budget.pop('rate_inputs')
+    assert slack.simulate(budget, 1, NOW) == 'WOULD_FIT'
+    for cap, rate in ((800, 721), (0, 811), (10**400, 450), (0, 10**400)):
+        assert slack.simulate(dict(budget, bandwidth_limit_mbps=cap, conservative_mbps=rate), 1, NOW) == 'UNKNOWN_BUDGET'
 
 
 def test_rate_drop_cap_and_validity():

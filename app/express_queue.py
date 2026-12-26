@@ -79,9 +79,15 @@ def read(session, health):
         # A previously stored projection may outlive its physical input.
         return dict(payload, minimum_slack_seconds=None, budget_reason='UNKNOWN_BUDGET',
                     observed_rates=None)
-    if rate is None:
-        rate = (payload.get('observed_rates') or {}).get('conservative')
+    rates = payload.get('observed_rates')
+    if rate is None and isinstance(rates, dict):
+        rate = rates.get('conservative')
     basis_limit['conservative_mbps'] = rate
+    if reason in ('OBSERVED', 'RECOVERING'):
+        if (not restore_slack.observed_rate_valid(dict(basis_limit, sample_basis=basis))
+                or (rates is not None and (not isinstance(rates, dict) or rates.get('conservative') != rate))):
+            return dict(payload, minimum_slack_seconds=None, budget_reason='UNKNOWN_BUDGET',
+                        observed_rates=None)
     if (reason in ('OBSERVED', 'RECOVERING', 'AT_RISK')
             and restore_slack.bandwidth_limit_changed(basis_limit, bandwidth_limit)):
         if reason != 'AT_RISK':

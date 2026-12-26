@@ -48,6 +48,14 @@ def test_missing_evidence_is_never_permission():
     assert not check(observation(), express=-1).allow
 
 
+def test_inflated_rate_cannot_fund_new_restore_even_at_continuity_deadline():
+    budget = observation()
+    assert check(budget, express=0, due=True).allow
+    budget['conservative_mbps'] = 800
+    decision = check(budget, express=0, due=True)
+    assert not decision.allow and decision.reason == 'UNKNOWN_BUDGET'
+
+
 def test_deferred_pressure_is_cumulative_from_each_release():
     early, late = AT + timedelta(days=1), AT + timedelta(days=2)
     budget = observation([(late, 6*TB)])

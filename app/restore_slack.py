@@ -13,6 +13,7 @@ from app.aws_restore_semantics import s3_restore_expiry
 from app.console_read_facts import timestamp
 from app.express_sample_contract import (
     TTL, SAMPLES, MAX_SAMPLE_GAP, CRITICAL_WAVE_LIMIT, RATE_SAFETY_FACTOR, critical_wave_breakdown,
+    limiting_rate_inputs,
 )
 
 SCOPE = 'express/restore-slack'
@@ -360,12 +361,37 @@ def stabilize(result, previous, *, failed_at=None, previous_published_at=None):
     return dict(result, healthy_samples=streak)
 
 
+def observed_rate_valid(budget):
+    """Do not spend a faster rate than the physical samples and cap support."""
+    rate = budget.get('conservative_mbps')
+    if type(rate) not in (int, float) or not 0 < rate <= 1_000_000:
+        return False
+    basis = budget.get('sample_basis')
+    limit = budget.get('bandwidth_limit_mbps')
+    if limit is not None and (type(limit) is not int or not 0 <= limit < 2**31 or
+                              (limit and rate > limit * RATE_SAFETY_FACTOR)):
+        return False
+    if basis is not None:
+        if (not isinstance(basis, list) or len(basis) != SAMPLES
+                or any(not isinstance(row, list) or len(row) != 3
+                       or type(row[2]) not in (int, float) or not 0 < row[2] <= 1_000_000
+                       or rate > row[2] * RATE_SAFETY_FACTOR for row in basis)):
+            return False
+    # Older points lack the optional active forecast. Never infer a higher
+    # rate from their samples; only enforce the upper bounds available.
+    if 'rate_inputs' not in budget:
+        return True
+    inputs = limiting_rate_inputs(budget['rate_inputs'], rate)
+    return (inputs is not None
+            and (basis is None or inputs['lane_samples_mbps'] == [row[2] for row in basis])
+            and ('bandwidth_limit_mbps' not in budget or inputs['bandwidth_cap_mbps'] == (limit or None)))
+
+
 def observed_window_valid(budget):
     """Check the minimum and its windows before using observed capacity."""
-    rate = budget.get('conservative_mbps')
     windows = budget.get('windows')
     slack = budget.get('minimum_slack_seconds')
-    if type(rate) not in (int, float) or not isfinite(rate) or rate <= 0:
+    if not observed_rate_valid(budget):
         return False
     if not isinstance(windows, list) or len(windows) > 2 * MAX_GROUPS:
         return False

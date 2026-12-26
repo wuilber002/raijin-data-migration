@@ -472,6 +472,19 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         assert current['observed_rates']['free'] == free and current['minimum_slack_seconds'] == slack_seconds
         assert not current.get('risk_recalculation_pending')
         assert 'budget_sample_basis' not in current
+        if not risk:
+            # Recheck older Queue points already persisted before the worker update.
+            for internal, displayed in ((900, 900), (810, 900), (None, None)):
+                inconsistent = dict(payload, budget_conservative_mbps=internal,
+                                    observed_rates=dict(payload['observed_rates'], conservative=displayed)
+                                    if displayed else 'unreadable')
+                rm._store(c, control, queue.SCOPE, 0, control['version'],
+                          jsonable_encoder(inconsistent), computed_at=stamp)
+                held = queue.read(db, health)
+                assert held['budget_reason'] == 'UNKNOWN_BUDGET'
+                assert held['minimum_slack_seconds'] is held['observed_rates'] is None
+                assert held['pipelines'] == current['pipelines']
+            rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(payload), computed_at=stamp)
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
         db.flush()
         capped = queue.read(db, health)

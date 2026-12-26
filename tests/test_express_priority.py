@@ -267,12 +267,14 @@ def test_republished_corrected_measurements_stay_in_recovery():
     budget = point['payload']
     budget['sample_at'] = at
     budget['sample_basis'] = [[3, at.isoformat(), 900], [2, 'prior', 900], [1, 'older', 900]]
-    changed = dict(budget, sample_basis=[[3, at.isoformat(), 900], [2, 'prior', 800], [1, 'older', 900]])
+    changed = dict(budget, conservative_mbps=720,
+                   sample_basis=[[3, at.isoformat(), 900], [2, 'prior', 800], [1, 'older', 900]])
     republished = restore_slack.stabilize(changed, budget)
     assert restore_slack.simulate(republished, 50_000_000_000, at) == 'RECOVERING'
 
 
-def test_unpaired_history_cannot_rearm_a_parked_lease(session, monkeypatch):
+@pytest.mark.parametrize('mismatch', ['publication', 'rate'])
+def test_unpaired_history_cannot_rearm_a_parked_lease(session, monkeypatch, mismatch):
     from sqlalchemy.orm import sessionmaker
     from app import console_read_models as rm, express_shadow, real_worker as worker, restore_slack
     from test_console_read_models import settle
@@ -293,12 +295,28 @@ def test_unpaired_history_cannot_rearm_a_parked_lease(session, monkeypatch):
     rm.start_bootstrap(engine)
     settle(engine, max_turns=200)
     assert express_shadow.sample(engine)['state'] == 'RECOVERING'
-    # Simulate an old snapshot whose outer timestamp contradicts the payload.
+    # A fresh timestamp and unchanged physical samples alone cannot prove the rate.
+    if mismatch == 'rate':
+        now += timedelta(seconds=10)
+        with factory.begin() as writer:
+            writer.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+        settle(engine, max_turns=200)
+        assert express_shadow.sample(engine)['state'] == 'STABLE'
     snapshots = rm.snapshots
     with engine.begin() as conn:
-        result = conn.execute(snapshots.update().where(snapshots.c.scope_type == restore_slack.SCOPE,
-            snapshots.c.scope_id == 0).values(computed_at=now - timedelta(seconds=1)))
-        assert result.rowcount == 1
+        target = (snapshots.c.scope_type == restore_slack.SCOPE) & (snapshots.c.scope_id == 0)
+        if mismatch == 'rate':
+            budget = json.loads(conn.scalar(select(snapshots.c.payload_json).where(target)))
+            assert budget['conservative_mbps'] <= 810 and budget['healthy_samples'] == 2
+            budget['conservative_mbps'] = 900
+            control = rm.state(conn)
+            rm._store(conn, control, restore_slack.SCOPE, 0, control['version'], budget, computed_at=now)
+        else:
+            result = conn.execute(snapshots.update().where(target).values(computed_at=now - timedelta(seconds=1)))
+            assert result.rowcount == 1
+    with factory.begin() as dispatcher:
+        assert not worker.claim_continuous_transfer_batch(dispatcher, dispatcher.get(main.Source, source_id),
+            main.runtime_settings(dispatcher), dispatcher.get(main.Task, task_id))
     assert express_shadow.sample(engine)['state'] == 'INVALID_POINT'
 
     for step in (1, 2):

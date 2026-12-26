@@ -124,6 +124,12 @@ def test_republication_cannot_extend_part_or_commit_capacity(session):
         assert reserve(sizes).reason == 'UNKNOWN_BUDGET'
         assert session.scalar(select(windows.reservation.c.token)) is None
     point['valid_until'] = old + timedelta(seconds=30)
+    original_rate = point['conservative_mbps']
+    point['conservative_mbps'] = 10
+    for sizes in [(1_000_000,), ()]:
+        assert reserve(sizes).reason == 'UNKNOWN_BUDGET'
+        assert session.scalar(select(windows.reservation.c.token)) is None
+    point['conservative_mbps'] = original_rate
     point.update(reason='WOULD_FIT', healthy_samples=0)
     assert reserve(()).reason == 'UNKNOWN_BUDGET'
     point.update(reason='OBSERVED', healthy_samples=2)
