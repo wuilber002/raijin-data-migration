@@ -387,6 +387,11 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         armed = read(job_id)['express_lane_fence']
         assert armed['commit_intent'] and armed['part_requests'] == 0 and armed != fenced
         assert 'approved/one' not in repr(armed) and 'private-checksum' not in repr(armed)
+        db.execute(windows.commit_intent.update().values(dispatch_fingerprint='e' * 64))
+        db.commit()
+        with_identity = read(job_id)['express_lane_fence']
+        assert with_identity['fingerprint'] != armed['fingerprint']
+        assert 'e' * 64 not in repr(with_identity)
         assert read(job_id)['multipart_parts'] == row['multipart_parts']
         item.transferred_at = main.utcnow()
         db.commit()

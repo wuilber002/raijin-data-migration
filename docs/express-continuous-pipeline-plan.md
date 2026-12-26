@@ -1407,6 +1407,19 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   preserved the grant, intent, upload and two checkpoints without a receipt.
   A source pause alone preserved the successful delivery. One commit per
   case; see `test_commit_response_only_confirms_the_dispatched_file`.
+- [x] EXPRESS-02A.4m (isolated) — Preserve dispatch identity across
+  restarts. A simulated recovery previously accepted a different S3 key
+  with the same destination, size, version and ETag. Schema 169 stores
+  a fingerprint in new intents. SQLite and PostgreSQL tests reject key,
+  modification time, bucket, prefix, wave, project or part-size changes
+  before or during HEAD. Upgrade from 168 preserves an outstanding intent
+  without fabricating the missing fingerprint; both recovery modes refuse
+  it. Rollback capture detects a changed fingerprint without exposing it.
+  In the PostgreSQL restart rehearsal a changed timestamp blocked both
+  modes before HEAD, retaining five checkpoints. With the original identity,
+  one simulated commit yielded one receipt and one wave completion; replay
+  was refused. The updated smoke script ran with a mock client only.
+  No pilot, remote evidence collection or UI-ASYNC acceptance.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de

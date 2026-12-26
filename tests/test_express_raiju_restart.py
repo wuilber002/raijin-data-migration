@@ -487,6 +487,18 @@ def test_lost_commit_fences_restart_until_assisted_delivery(listing, restart_lan
         with pytest.raises(recovery.RecoveryBlocked, match='WORKER_FENCE_UNVERIFIED'):
             recover(True)
         dest.head_object.assert_not_called()
+    # The restarted process has no in-memory dispatch snapshot. Changing
+    # just the S3 revision time must veto both modes before an OCI read.
+    original_modified = obj.last_modified
+    obj.last_modified += timedelta(seconds=1)
+    db.commit()
+    for apply in (False, True):
+        with pytest.raises(recovery.RecoveryBlocked, match='LOCAL_IDENTITY_CHANGED'):
+            recover(apply)
+    dest.head_object.assert_not_called()
+    assert evidence() == saved
+    obj.last_modified = original_modified
+    db.commit()
     assert recover(False) == 'OCI_COMMIT_VERIFIED'
     assert evidence() == saved
     db.commit()

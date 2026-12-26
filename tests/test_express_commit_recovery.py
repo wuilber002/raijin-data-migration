@@ -1,6 +1,6 @@
 import base64
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,6 +13,19 @@ from app import express_commit_recovery as recovery, express_window_reservation 
 from test_restored_transfer_priority import main, queued, session
 
 
+@pytest.mark.parametrize('modified', ['2026-12-24T10:00:00', '2026-12-24T07:00:00-03:00'])
+def test_schema_169_dispatch_fingerprint_contract(modified):
+    item = SimpleNamespace(id=1, project_id=2, source_id=3, wave_id=4, dispatch_batch_id=5)
+    obj = SimpleNamespace(id=6, object_key='approved/a', destination_object_key='target/a',
+                          version_id=None, etag='e', size_bytes=9,
+                          last_modified=datetime.fromisoformat(modified), multipart_part_size=4)
+    source = SimpleNamespace(s3_bucket='source', s3_prefix='approved/', destination_bucket='target',
+                             destination_prefix='target/', aws_region='us-east-1', aws_connection_id=7,
+                             aws_connection_region_id=8, aws_endpoint_snapshot_json='{}')
+    assert windows.dispatch_fingerprint(item, obj, source) == (
+        '4149d61aebfff6dc1dc401ee6f98c19a8badb39ba29d657a9e0ed9bc4766c518')
+
+
 @pytest.fixture
 def candidate(session):
     source, _, obj, item = queued(session, "assisted-recovery")
@@ -22,6 +35,7 @@ def candidate(session):
     marker = 'b' * 32
     token = 'c' * 32
     obj.etag, obj.version_id = 'source-etag', 'source-version'
+    obj.destination_object_key, obj.last_modified = 'fixed-target', stamp
     obj.multipart_upload_id, obj.multipart_upload_marker = 'exact-upload', marker
     obj.size_bytes = item.size_bytes = 3
     obj.multipart_part_size = 2
@@ -44,7 +58,8 @@ def candidate(session):
     session.execute(windows.commit_intent.insert().values(token=token, object_id=obj.id,
         upload_id='exact-upload', upload_marker=marker, endpoint='https://oci.test', namespace='namespace',
         bucket=source.destination_bucket, object_key=main.object_destination_key(obj), size_bytes=obj.size_bytes,
-        source_etag=obj.etag, source_version=obj.version_id, checksum=checksum))
+        source_etag=obj.etag, source_version=obj.version_id, checksum=checksum,
+        dispatch_fingerprint=windows.dispatch_fingerprint(item, obj, source)))
     session.commit()
     client = Mock()
     client.base_client.endpoint = 'https://oci.test'
@@ -92,6 +107,67 @@ def test_verified_commit_only_settles_on_apply(candidate, suffix):
     with pytest.raises(recovery.RecoveryBlocked, match='NO_EXACT_COMMIT_RESERVATION'):
         recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
     assert [call[0] for call in client.mock_calls] == ['head_object', 'head_object']
+
+
+@pytest.mark.parametrize('apply', [False, True])
+def test_pre_upgrade_intent_cannot_inherit_current_identity(candidate, apply):
+    dbs, item_id, object_id, run, client = candidate
+    with dbs.begin() as db:
+        db.execute(windows.commit_intent.update().values(dispatch_fingerprint=None))
+    with pytest.raises(recovery.RecoveryBlocked, match='NO_DISPATCH_IDENTITY'):
+        recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=apply, worker_fenced=apply)
+    client.head_object.assert_not_called()
+    with dbs() as db:
+        assert db.get(main.ObjectRecord, object_id).multipart_upload_id == 'exact-upload'
+        assert db.scalar(select(windows.reservation.c.token)) == db.execute(select(windows.commit_intent.c.token)).scalar_one()
+
+
+@pytest.mark.parametrize('change', ['source_key', 'modified', 'source_bucket', 'destination_prefix',
+                                     'wave', 'project', 'part_size'])
+@pytest.mark.parametrize('when', ['before-head', 'during-head'])
+def test_recovery_requires_the_dispatched_identity_even_with_matching_oci_evidence(candidate, change, when):
+    dbs, item_id, object_id, run, client = candidate
+
+    def replace_identity(*args, **kwargs):
+        with dbs.begin() as db:
+            item = db.get(main.TransferQueueItem, item_id)
+            obj = db.get(main.ObjectRecord, object_id)
+            source = db.get(main.Source, item.source_id)
+            if change == 'source_key':
+                obj.object_key = 'another-file'
+            elif change == 'modified':
+                obj.last_modified += timedelta(seconds=1)
+            elif change == 'source_bucket':
+                source.s3_bucket = 'another-bucket'
+            elif change == 'destination_prefix':
+                source.destination_prefix = 'another-prefix/'
+            elif change == 'wave':
+                wave = main.Wave(source=source, name='another-wave', max_bytes=3, restore_days=4,
+                                 restore_tier='BULK', status='TRANSFER_DRAINING')
+                db.add(wave)
+                db.flush()
+                item.wave_id = obj.wave_id = wave.id
+            elif change == 'project':
+                project = main.MigrationProject(name='another-project')
+                db.add(project)
+                db.flush()
+                source.migration_project_id = item.project_id = project.id
+            else:
+                obj.multipart_part_size += 1
+        return client.head_object.return_value
+
+    if when == 'before-head':
+        replace_identity()
+    else:
+        client.head_object.side_effect = replace_identity
+    with pytest.raises(recovery.RecoveryBlocked, match='LOCAL_IDENTITY_CHANGED'):
+        recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
+    assert client.head_object.call_count == int(when == 'during-head')
+    with dbs() as db:
+        assert db.get(main.TransferQueueItem, item_id).state == 'MULTIPART_RESUME'
+        assert not db.get(main.ObjectRecord, object_id).transferred_at
+        assert db.scalar(select(windows.reservation.c.token)) == db.execute(select(windows.commit_intent.c.token)).scalar_one()
+        assert sorted(db.scalars(select(main.MultipartCheckpointPart.part_number))) == [1, 2]
 
 
 @pytest.mark.parametrize('conflict', ['reserved-bytes', 'part-request'])

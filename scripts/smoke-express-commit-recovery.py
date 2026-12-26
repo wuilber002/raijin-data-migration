@@ -106,13 +106,16 @@ def exercise(client):
         # Seed the same durable evidence as an interrupted worker, before the
         # remote commit. The local integration suite covers its creation.
         with sessions.begin() as db:
-            db.get(main.ObjectRecord, object_id).multipart_upload_id = upload_id
+            obj = db.get(main.ObjectRecord, object_id)
+            obj.multipart_upload_id = upload_id
+            item = db.get(main.TransferQueueItem, item_id)
+            source = db.get(main.Source, item.source_id)
             db.execute(windows.reservation.insert().values(id=1, token=run, item_id=item_id,
                 lease_token=run, part_count=0, reserved_bytes=0, valid_until=main.utcnow() - timedelta(seconds=1)))
             db.execute(windows.commit_intent.insert().values(token=run, object_id=object_id,
                 upload_id=upload_id, upload_marker=run, endpoint=client.base_client.endpoint,
                 namespace=namespace, bucket=BUCKET, object_key=key, size_bytes=size, source_etag=etag,
-                checksum=checksum))
+                checksum=checksum, dispatch_fingerprint=windows.dispatch_fingerprint(item, obj, source)))
         log(stage="commit_once", key=key)
         commit_attempted = True
         client.commit_multipart_upload(namespace, BUCKET, key, upload_id,

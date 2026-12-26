@@ -140,10 +140,18 @@ After OCI returns success, the live worker checks the pinned project,
 source, wave, dispatch batch, route and object revision in the transaction
 that records delivery. A pause alone does not invalidate the receipt.
 On `COMMIT_IDENTITY_CHANGED`, do not retry the commit or clear the
-reservation. Preserve the intent and checkpoints for review. The live
-worker's in-memory snapshot is not available after restart: assisted
-recovery can only verify persisted evidence. Do not apply recovery if
-the original source identity or route is disputed.
+reservation. Preserve the intent and checkpoints for review.
+
+Schema 169 adds a nullable dispatch fingerprint to Express commit intents.
+New workers persist it before the provider call. It covers the original
+item, project, source, wave, dispatch batch, object revision, route and part
+size. It is a local consistency check, not an OCI receipt or authorization.
+Assisted verification and application compare it before HEAD and again
+afterwards. A mismatch (`LOCAL_IDENTITY_CHANGED`) or a pre-upgrade intent
+without this evidence (`NO_DISPATCH_IDENTITY`) leaves the upload fenced.
+Do not populate historical fingerprints from current inventory or retry
+the commit. Escalate for independent review. Use a schema-compatible
+disabled build for reversal and take fresh rollback captures after upgrade.
 
 The same snapshot checks the durable reservation token and bytes, plus
 a bounded read of the other leased queue items. Charge the entire batch

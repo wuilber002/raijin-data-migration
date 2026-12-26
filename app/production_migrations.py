@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 168
+PRODUCTION_SCHEMA_VERSION = 169
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -179,6 +179,7 @@ MIGRATION_DESCRIPTIONS = {
     166: "Persist independent S3 restore observations for incomplete Batch receipts",
     167: "Persist bounded Batch recheck points and single-object restore approvals",
     168: "Keep Raiju host capacity independent of current queue demand",
+    169: "Bind Express commit recovery to the dispatched source revision and route",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2544,6 +2545,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (168, :description, :checksum)"
             ), {"description": description, "checksum": migration_checksum(168, description)})
             revision = 168
+        if revision < 169:
+            from app.express_window_reservation import commit_intent
+            # Never reconstruct historical evidence from mutable inventory.
+            if "dispatch_fingerprint" not in {
+                    col["name"] for col in inspect(connection).get_columns(commit_intent.name)}:
+                connection.execute(text(
+                    "ALTER TABLE express_multipart_commit_intents ADD COLUMN dispatch_fingerprint VARCHAR(64)"
+                ))
+            description = MIGRATION_DESCRIPTIONS[169]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (169, :description, :checksum)"
+            ), {"description": description, "checksum": migration_checksum(169, description)})
+            revision = 169
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

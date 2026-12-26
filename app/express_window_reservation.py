@@ -4,6 +4,8 @@ Callers must commit before starting any
 parts and settle only after all in-flight operations and checkpoints stop.
 An expired observation is not proof that an outstanding upload has stopped.
 """
+import hashlib
+import json
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -40,7 +42,8 @@ commit_intent = Table('express_multipart_commit_intents', metadata,
     Column('size_bytes', BigInteger, nullable=False),
     Column('source_etag', String(255), nullable=False),
     Column('source_version', String(1024)),
-    Column('checksum', String(44), nullable=False))
+    Column('checksum', String(44), nullable=False),
+    Column('dispatch_fingerprint', String(64)))
 part_requests = Table('express_multipart_part_requests', metadata,
     Column('token', String(32), primary_key=True),
     Column('part_number', Integer, primary_key=True),
@@ -48,6 +51,26 @@ part_requests = Table('express_multipart_part_requests', metadata,
     Column('upload_id', String(255), nullable=False),
     Column('size_bytes', BigInteger, nullable=False),
     CheckConstraint('part_number BETWEEN 1 AND 10000 AND size_bytes > 0'))
+
+
+ROUTE_FIELDS = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
+                'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
+
+
+def dispatch_fingerprint(item, obj, source):
+    """Bind a commit to its original identity without duplicating keys or route details.
+
+    This format must remain readable after an upgrade. Lease, pause and
+    progress fields legitimately change when a stopped copy is parked.
+    """
+    modified = restore_slack.timestamp(obj.last_modified)
+    identity = [
+        'express-dispatch-v1', item.id, item.project_id, item.source_id, item.wave_id, item.dispatch_batch_id,
+        obj.id, obj.object_key, obj.destination_object_key, obj.version_id, obj.etag, obj.size_bytes,
+        modified.isoformat() if modified else None, obj.multipart_part_size,
+        [getattr(source, field) for field in ROUTE_FIELDS],
+    ]
+    return hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
 
 
 class PartRequest(NamedTuple):
@@ -412,14 +435,17 @@ class DurableWindow:
                 raise RuntimeError('Express multipart reservation lost before settlement')
 
     def prepare_commit(self, session, *, obj, endpoint, namespace, bucket, key, checksum):
-        from app.main import TransferQueueItem
+        from app.main import Source, TransferQueueItem
         if not obj.multipart_upload_marker:
             if self.barrier:
                 raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
             return  # Legacy uploads have no independent upload identity.
-        queue = TransferQueueItem.__table__
-        grant = session.execute(select(reservation.c.token, reservation.c.valid_until, queue.c.lease_expires_at)
+        queue, source = TransferQueueItem.__table__, Source.__table__
+        grant = session.execute(select(reservation.c.token, reservation.c.valid_until, queue.c.lease_expires_at,
+                queue.c.id, queue.c.project_id, queue.c.source_id, queue.c.wave_id, queue.c.dispatch_batch_id,
+                *(source.c[name] for name in ROUTE_FIELDS))
             .join(queue, queue.c.id == reservation.c.item_id)
+            .join(source, source.c.id == queue.c.source_id)
             .where(reservation.c.id == 1, reservation.c.item_id == self.item_id,
                    reservation.c.lease_token == self.lease_token, commit_only(),
                    queue.c.object_id == obj.id, queue.c.lease_token == self.lease_token,
@@ -434,7 +460,8 @@ class DurableWindow:
         intent = dict(token=grant.token, object_id=obj.id,
             upload_id=obj.multipart_upload_id, upload_marker=obj.multipart_upload_marker,
             endpoint=endpoint, namespace=namespace, bucket=bucket, object_key=key,
-            size_bytes=obj.size_bytes, source_etag=obj.etag, source_version=obj.version_id, checksum=checksum)
+            size_bytes=obj.size_bytes, source_etag=obj.etag, source_version=obj.version_id, checksum=checksum,
+            dispatch_fingerprint=dispatch_fingerprint(grant, obj, grant))
         session.execute(insert(commit_intent).values(**intent))
         session.commit()
         self._intent = intent
@@ -505,14 +532,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     admitted_extra = None
     admitted_publication = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
-    route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
-                    'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
 
     def object_identity(obj):
         return tuple(getattr(obj, name) for name in object_fields)
 
     def route_identity(source):
-        return tuple(getattr(source, name) for name in route_fields)
+        return tuple(getattr(source, name) for name in ROUTE_FIELDS)
 
     def delivery_guard(statement, intent):
         # A pause or a new budget cannot undo a successful remote commit.
@@ -534,7 +559,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                    o.source_id == source_id, o.wave_id == wave_id, o.state == admitted_state,
                    o.is_current_revision.is_(True), o.transferred_at.is_(None),
                    *(o[name] == value for name, value in identity.items()),
-                   *(source.c[name] == value for name, value in zip(route_fields, pinned_route))))
+                   *(source.c[name] == value for name, value in zip(ROUTE_FIELDS, pinned_route))))
 
     def barrier(session):
         if not priority.PILOT_ENABLED or pause_requested():
@@ -606,15 +631,15 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 Bundle('identity', *(getattr(obj, name) for name in (*object_fields, 'is_current_revision',
                     'storage_class', 'archive_status', 'restore_requested_at', 'restore_expires_at',
                     'multipart_upload_id', 'multipart_upload_marker', 'multipart_part_size'))),
-                Bundle('route', *(getattr(s, name) for name in route_fields)),
+                Bundle('route', *(getattr(s, name) for name in ROUTE_FIELDS)),
                 policy.priority, main.source_region_aligned_condition().label('route_ready'),
                 settings.max_throughput_mbps,
                 select(auth.context_key).where(
                     auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists().label('auth_blocked'),
                 settings.continuous_transfer_min_buffer_seconds,
                 priority.publication_query(*admitted_publication).exists().label('budget_current'),
-                Bundle('scope_item', q.wave_id, q.project_id, q.source_id),
-                Bundle('dispatch', q.dispatch_batch_id, q.size_bytes, q.restore_expires_at, obj.state),
+                Bundle('scope_item', q.id, q.wave_id, q.project_id, q.source_id, q.dispatch_batch_id),
+                Bundle('dispatch', q.size_bytes, q.restore_expires_at, obj.state),
                 select(maintenance.control.c.active).where(
                     maintenance.control.c.id == 1).scalar_subquery().label('maintenance_active'),
             ).select_from(q).join(w, w.id == q.wave_id)
@@ -633,13 +658,16 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             # The lease token alone does not prove that the item still
             # represents the same in-flight, restore-free copy.
             if row and ((row.scope_item.project_id, row.scope_item.source_id, row.scope_item.wave_id) != pinned_scope
-                        or row.dispatch.dispatch_batch_id != pinned_batch
+                        or row.scope_item.dispatch_batch_id != pinned_batch
                         or row.dispatch.size_bytes != row.identity.size_bytes
                         or row.dispatch.restore_expires_at is not None
                         or row.dispatch.state != admitted_state):
                 return 'SCOPE_CHANGED'
             if row and approved is not None and not approved.matches_item(session, row.scope_item):
                 return 'PILOT_SCOPE_UNVERIFIED'
+            if row and intent is not None and intent['dispatch_fingerprint'] != dispatch_fingerprint(
+                    row.scope_item, row.identity, row.route):
+                return 'COMMIT_IDENTITY_CHANGED'
             samples_changed = False
             if row and admitted_sample_basis is not None:
                 samples = restore_slack.recent_samples(session.connection())

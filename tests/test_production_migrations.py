@@ -125,6 +125,29 @@ def test_production_baseline_is_explicit_and_idempotent():
     assert migrate(engine, metadata) == PRODUCTION_SCHEMA_VERSION
 
 
+def test_express_identity_upgrade_keeps_old_intents_unverified(timeline_database):
+    from app.express_window_reservation import commit_intent, reservation
+
+    engine = timeline_database
+    token = 'a' * 32
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 169"))
+        c.execute(text("ALTER TABLE express_multipart_commit_intents DROP COLUMN dispatch_fingerprint"))
+        c.execute(reservation.insert().values(id=1, token=token, item_id=7, lease_token='held',
+                  part_count=0, reserved_bytes=0, valid_until=datetime.now(timezone.utc)))
+        c.execute(commit_intent.insert().values(token=token, object_id=9, upload_id='held',
+                  upload_marker='b' * 32, endpoint='test', namespace='test', bucket='target',
+                  object_key='original', size_bytes=10, source_etag='e', checksum='a' * 44))
+        old = c.execute(text("SELECT * FROM express_multipart_commit_intents")).mappings().one()
+        grant = c.execute(select(reservation)).one()
+    assert current_revision(engine) == 168
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as c:
+            assert c.execute(select(reservation)).one() == grant
+            assert c.execute(select(commit_intent)).mappings().one() == dict(old, dispatch_fingerprint=None)
+
+
 def test_raiju_capacity_upgrade_preserves_controller_limits(timeline_database):
     engine = timeline_database
     lane = Base.metadata.tables["runtime_lane_control_states"]

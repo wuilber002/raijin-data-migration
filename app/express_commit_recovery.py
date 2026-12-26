@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 
 from app import express_window_reservation as windows, maintenance
 from app.main import (MultipartCheckpointPart, ObjectRecord, ObjectState, Source, TransferQueueItem,
-                      TransferQueueState, object_destination_key, record_event, utcnow)
+                      TransferQueueState, Wave, object_destination_key, record_event, utcnow)
 from app.restore_slack import timestamp
 
 
@@ -81,19 +81,23 @@ def _read(db, item_id, *, lock):
         windows.commit_intent.c.token == grant['token']))).mappings().one_or_none()
     if not intent:
         raise RecoveryBlocked('NO_DURABLE_COMMIT_EVIDENCE')
+    if not intent['dispatch_fingerprint']:
+        raise RecoveryBlocked('NO_DISPATCH_IDENTITY')
     item = db.scalar(query(select(TransferQueueItem).where(TransferQueueItem.id == item_id)))
     if not item or item.state not in (TransferQueueState.MULTIPART_RESUME, TransferQueueState.RETRY_WAIT) or (
             item.lease_token or item.lease_owner or item.lease_expires_at or item.transferred_at):
         raise RecoveryBlocked('QUEUE_ITEM_NOT_PARKED')
     obj = db.scalar(query(select(ObjectRecord).where(ObjectRecord.id == item.object_id)))
-    source = db.scalar(query(select(Source).where(Source.id == item.source_id)))
+    source = db.scalar(query(select(Source).join(Wave, Wave.source_id == Source.id).where(
+        Source.id == item.source_id, Wave.id == item.wave_id, Source.migration_project_id == item.project_id)))
     if (not obj or not source or source.archived_at or obj.source_id != source.id or item.wave_id != obj.wave_id
             or item.size_bytes != obj.size_bytes or not obj.is_current_revision or obj.transferred_at
             or obj.state not in (ObjectState.RESTORED, ObjectState.TRANSFERRING) or obj.storage_class != 'STANDARD'
             or obj.id != intent['object_id'] or obj.multipart_upload_id != intent['upload_id']
             or obj.multipart_upload_marker != intent['upload_marker'] or source.destination_bucket != intent['bucket']
             or object_destination_key(obj) != intent['object_key'] or obj.size_bytes != intent['size_bytes']
-            or obj.etag != intent['source_etag'] or obj.version_id != intent['source_version']):
+            or obj.etag != intent['source_etag'] or obj.version_id != intent['source_version']
+            or windows.dispatch_fingerprint(item, obj, source) != intent['dispatch_fingerprint']):
         raise RecoveryBlocked('LOCAL_IDENTITY_CHANGED')
     count = _checkpoint_count(db, obj, intent['checksum'], lock=lock)
     return (dict(grant), dict(intent), count), item, obj
