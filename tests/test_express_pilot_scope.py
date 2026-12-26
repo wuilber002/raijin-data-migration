@@ -786,6 +786,75 @@ def _parked_batch(listing, monkeypatch):
     return db, source, stamp, items, objects
 
 
+def test_scoped_orphan_parts_do_not_consume_a_turn_or_defer_restores(listing, monkeypatch):
+    from app import express_admission, real_worker as worker
+
+    db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)
+    # A missing upload identity does not make residual evidence a fresh upload.
+    for obj in objects[:3]:
+        obj.multipart_upload_id = obj.multipart_upload_marker = obj.multipart_part_size = None
+    objects[0].multipart_part_size = worker.DIRECT_SHA_LIMIT
+    objects[1].multipart_parts_json = '{"1":{"etag":"saved"}}'
+    part = main.MultipartCheckpointPart(object_id=objects[2].id, part_number=1,
+        size_bytes=worker.DIRECT_SHA_LIMIT, etag='saved', checksum_sha256=worker.sha256_b64(b'saved'))
+    db.add(part)
+    db.commit()
+    archive = main.Wave(restore_days=1)
+    assert express_admission.preflight(db, archive, 8_200_000_000_000, False).reason == 'WITHIN_CAPACITY'
+    assert worker._continuous_global_ready_item_count(db, stamp) == 1
+    assert worker._continuous_ready_item_count(db, source.id, stamp) == 1
+    assert express_priority.candidate(db, {source.id}, stamp) is items[-1]
+    assert express_priority.candidate(db, {source.id}, stamp, claim=True) is items[-1]
+    items[-1].state = 'CANCELLED'
+    db.commit()
+    assert express_admission.preflight(db, archive, 8_200_000_000_000, False).reason == 'NO_EXPRESS'
+    assert express_priority.candidate(db, {source.id}, stamp, claim=True) is None
+    assert all(not row.lease_token and not row.attempts for row in items)
+    assert objects[0].multipart_part_size == worker.DIRECT_SHA_LIMIT
+    assert objects[1].multipart_parts_json == '{"1":{"etag":"saved"}}'
+    assert db.get(main.MultipartCheckpointPart, (objects[2].id, 1)).etag == 'saved'
+
+
+def test_scoped_resume_requires_a_representable_part_count(listing, monkeypatch):
+    from app import raiju_multipart, real_worker as worker
+    from app.express_window_reservation import metadata
+    from test_express_priority import snapshot
+
+    db, source, _, _ = listing
+    width = raiju_multipart.DIRECT_SHA_LIMIT
+    size = width * raiju_multipart.MAX_MULTIPART_PARTS
+    data = page('approved/over', 'approved/boundary')
+    for entry, amount in zip(data['Contents'], (size + 1, size)):
+        entry['Size'] = amount
+    listed_batch(listing, 'part-count-limit', data)
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), source_id=source.id,
+                   project_id=source.migration_project_id, prefix='approved/', destination='target',
+                   route='', max_objects=2, max_bytes=2 * size + 1)
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', ApprovedBatch(
+        **options, expected_fingerprint=inspect_scope(db, **options)['scope_fingerprint']))
+    metadata.create_all(db.connection())
+    main.runtime_settings(db)
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=1, effective_worker_cap=1))
+    wave = db.scalars(select(main.Wave)).one()
+    wave.status = 'TRANSFER_DRAINING'
+    for obj in db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == wave.id)):
+        obj.state = 'RESTORED'
+        obj.multipart_upload_id, obj.multipart_upload_marker = 'upload', 'marker'
+        obj.multipart_part_size = width
+    main.enqueue_available_transfer_objects(db, wave)
+    db.flush()
+    over, boundary = db.scalars(select(main.TransferQueueItem).where(
+        main.TransferQueueItem.wave_id == wave.id).order_by(main.TransferQueueItem.size_bytes.desc())).all()
+    over.state = boundary.state = 'MULTIPART_RESUME'
+    db.commit()
+    stamp = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: snapshot(stamp))
+    assert worker._continuous_global_ready_item_count(db, stamp) == 1
+    assert express_priority.candidate(db, {source.id}, stamp, claim=True) is boundary
+    assert not over.attempts and not over.lease_token
+
+
 def test_scoped_parked_uploads_do_not_hide_the_last_dispatchable_file(listing, monkeypatch):
     from app import real_worker as worker
     db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)

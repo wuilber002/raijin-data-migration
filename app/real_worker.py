@@ -3711,10 +3711,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         ObjectRecord.version_id.is_not_distinct_from(obj.version_id),
                         ObjectRecord.etag.is_not_distinct_from(obj.etag),
                         ObjectRecord.last_modified.is_not_distinct_from(obj.last_modified),
-                        ObjectRecord.multipart_part_size.is_(None),
-                        ObjectRecord.multipart_parts_json == "{}",
-                        ~select(MultipartCheckpointPart.object_id).where(
-                            MultipartCheckpointPart.object_id == obj.id).exists(),
+                        express_priority.empty_multipart_checkpoint(ObjectRecord),
                     )
                     claimed = worker_session.execute(update(ObjectRecord).where(
                         *creation_identity, ObjectRecord.multipart_upload_marker.is_(None),

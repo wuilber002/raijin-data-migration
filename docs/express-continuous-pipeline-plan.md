@@ -880,6 +880,17 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       with two capacity checks, verified the checkpoint and leased only
       that file. The oldest entry still wins when it fits. The worker
       must continue to reconcile and reserve before I/O.
+- [x] EXPRESS-02.6e (isolated) — an upload without an ID or marker
+      but with retained part evidence passed the scoped selector even
+      though Raiju's conditional create would refuse it. SQLite and
+      PostgreSQL reproduced a false EXPRESS_PRESSURE decision with
+      80 GB spare and one runnable 50 GiB file. Share the worker's empty
+      checkpoint predicate with dispatch and future demand. Preserve
+      existing leases, reservations and receipts. Exclude resumptions
+      requiring over 10,000 parts; exactly 10,000 still qualifies.
+      The targeted read-only inspection distinguishes both conditions
+      without printing upload IDs or part data. Reproduce with
+      `-k 'scoped_orphan_parts or representable_part_count or parked_express or targeted_window_inspection'`.
 - [x] EXPRESS-02.6d (isolated) — parked multipart uploads no longer
       consume the entire candidate probe budget or hide ordinary dispatchers.
       The scoped selector keeps the first hold, then filters peers with

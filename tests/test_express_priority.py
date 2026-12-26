@@ -1662,13 +1662,18 @@ def _park_express(monkeypatch, session, mode, source, wave, item):
         obj = session.get(main.ObjectRecord, item.object_id)
         obj.multipart_part_size = DIRECT_SHA_LIMIT
         assert obj.multipart_upload_id and obj.multipart_upload_marker is None
+    elif mode == 'orphan-part':
+        obj = session.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id = obj.multipart_upload_marker = obj.multipart_part_size = None
+        session.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1,
+                    size_bytes=DIRECT_SHA_LIMIT, etag='preserved', checksum_sha256='preserved'))
     approval = ApprovedBatch(job_id + int(mode == 'other-batch'), source.migration_project_id,
         source.id, 'approved/', source.destination_bucket, source.destination_prefix,
         1, item.size_bytes, 'e' * 64)
     monkeypatch.setattr(priority, 'APPROVED_BATCH', approval)
 
 
-@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker'])
+@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker', 'orphan-part'])
 def test_parked_express_does_not_starve_ordinary_dispatchers(session, monkeypatch, mode):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
@@ -1687,10 +1692,15 @@ def test_parked_express_does_not_starve_ordinary_dispatchers(session, monkeypatc
     assert worker._continuous_ready_item_count(session, source.id, main.utcnow()) == 0
     assert worker._continuous_global_ready_item_count(session, main.utcnow()) == 1
     assert worker.claim_continuous_transfer_batch(session, normal_source, settings, claimed) == [normal]
-    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+    assert item.state == 'MULTIPART_RESUME' and not item.lease_token and not item.attempts
+    if mode == 'orphan-part':
+        assert obj.multipart_upload_id is None
+        assert session.get(main.MultipartCheckpointPart, (obj.id, 1)).etag == 'preserved'
+    else:
+        assert obj.multipart_upload_id == 'checkpoint'
 
 
-@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker'])
+@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct', 'missing-marker', 'orphan-part'])
 def test_parked_express_anchor_can_still_serve_same_source(session, monkeypatch, mode):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)

@@ -171,12 +171,21 @@ def requires_window(wave_id):
 _BLANK = ' \t\r\n'
 
 
+def empty_multipart_checkpoint(obj):
+    """Shared by scoped selection and the worker's conditional create writes."""
+    from app.main import MultipartCheckpointPart as part
+    return (obj.multipart_part_size.is_(None) & (obj.multipart_parts_json == '{}')
+            & ~select(part.object_id).where(part.object_id == obj.id).exists())
+
+
 def _multipart_ready(obj):
-    """SQL counterpart to the upload evidence required by _part_charge."""
-    from app.raiju_multipart import DIRECT_SHA_LIMIT
-    fresh = obj.multipart_upload_id.is_(None) & obj.multipart_upload_marker.is_(None)
+    """A new upload needs a clean checkpoint; a resume needs usable geometry."""
+    from app.raiju_multipart import DIRECT_SHA_LIMIT, MAX_MULTIPART_PARTS
+    fresh = (obj.multipart_upload_id.is_(None) & obj.multipart_upload_marker.is_(None)
+             & empty_multipart_checkpoint(obj))
     resume = ((func.trim(obj.multipart_upload_id, _BLANK) != '') & (func.trim(obj.multipart_upload_marker, _BLANK) != '')
-              & (obj.multipart_part_size >= DIRECT_SHA_LIMIT))
+              & (obj.multipart_part_size >= DIRECT_SHA_LIMIT)
+              & (obj.multipart_part_size.cast(BigInteger) * MAX_MULTIPART_PARTS >= obj.size_bytes))
     return fresh | resume
 
 
@@ -467,7 +476,8 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                or_(o.multipart_upload_marker.is_(None), o.multipart_upload_id.is_not(None)))
         .order_by(q.available_at, q.id).limit(1))
     if approved is not None:
-        query = query.join(batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
+        query = query.add_columns(_multipart_ready(o).label('multipart_ready')).join(
+            batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
             batch_runs.c.job_id == approved.job_id, q.source_id == approved.source_id,
             q.project_id == approved.project_id, q.size_bytes > DIRECT_SHA_LIMIT)
     if claim:
@@ -489,7 +499,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
         row = session.execute(probe.execution_options(populate_existing=True)).first()
         if not row:
             return None
-        item, obj, wave, source = row
+        item, obj, wave, source = row[:4]
         policy = for_wave(session, wave)
         route_matches = policy and (policy.bucket, policy.destination, policy.route) == (
             source.s3_bucket, source.destination_bucket, source.destination_prefix)
@@ -517,7 +527,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                     return hold('UNAVAILABLE')
             part_bytes = None
             if approved is not None:
-                part_bytes = _part_charge(obj, settings)
+                part_bytes = _part_charge(obj, settings) if row.multipart_ready else None
                 if part_bytes is None:
                     hold('PILOT_SCOPE_UNVERIFIED')
                     # Keep the first hold for diagnostics, then skip similarly

@@ -87,7 +87,7 @@ SELECT EXISTS (
     SELECT 1 FROM pg_attribute
     WHERE attrelid = to_regclass('objects') AND attname = 'multipart_upload_marker'
       AND attnum > 0 AND NOT attisdropped
-) AS create_marker_installed \gset
+) AND to_regclass('multipart_checkpoint_parts') IS NOT NULL AS create_marker_installed \gset
 \if :create_marker_installed
 -- Requested item only. A create hold can exist without a lane reservation.
 SELECT q.id AS queue_item_id, q.wave_id, q.state AS queue_state,
@@ -100,11 +100,16 @@ SELECT q.id AS queue_item_id, q.wave_id, q.state AS queue_state,
             WHEN (q.source_id, q.wave_id, q.size_bytes) IS DISTINCT FROM
                  (o.source_id, o.wave_id, o.size_bytes) THEN 'QUEUE_OBJECT_MISMATCH'
             WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
+                 AND (o.multipart_part_size IS NOT NULL OR o.multipart_parts_json IS DISTINCT FROM '{}'
+                      OR EXISTS (SELECT 1 FROM multipart_checkpoint_parts k WHERE k.object_id = o.id))
+                THEN 'ORPHANED_PART_EVIDENCE'
+            WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
                 THEN 'NO_UPLOAD_IDENTITY'
             WHEN o.multipart_upload_id IS NULL THEN 'EXPRESS_CREATE_UNCONFIRMED'
             WHEN btrim(o.multipart_upload_id, E' \t\r\n') = '' THEN 'EMPTY_UPLOAD_ID'
             WHEN coalesce(btrim(o.multipart_upload_marker, E' \t\r\n'), '') = '' THEN 'MISSING_UPLOAD_MARKER'
             WHEN coalesce(o.multipart_part_size, 0) < 16 * 1024 * 1024 THEN 'INVALID_PART_WIDTH'
+            WHEN o.multipart_part_size::bigint * 10000 < o.size_bytes THEN 'PART_LIMIT_EXCEEDED'
             ELSE 'LOCAL_RESUME_FIELDS_PRESENT'
        END AS multipart_evidence,
        CASE WHEN o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL

@@ -673,8 +673,13 @@ If it needs investigation, run `inspect-express-window.sql` with
 `EXPRESS_CREATE_UNCONFIRMED` even if there is no global reservation.
 The separate `multipart_evidence` field describes only the local record:
 
-- `NO_UPLOAD_IDENTITY` means neither an ID nor a marker is recorded.
-  It does not prove absence at OCI.
+- `NO_UPLOAD_IDENTITY` means neither an ID nor a marker is recorded and
+  the local part checkpoint is empty. It does not prove absence at OCI.
+- `ORPHANED_PART_EVIDENCE` means a part width, legacy part data or saved
+  part rows remain without an upload ID or marker. Preserve them. Do not
+  create a new upload or clear the evidence to unblock the queue.
+- `PART_LIMIT_EXCEEDED` means the frozen part width would need more than
+  10,000 parts for the recorded size. Do not resize an existing upload.
 - `EMPTY_UPLOAD_ID`, `MISSING_UPLOAD_MARKER` and `INVALID_PART_WIDTH`
   identify incomplete resumptions. `QUEUE_OBJECT_MISMATCH` means the
   source, wave or size changed. Preserve the evidence and investigate.

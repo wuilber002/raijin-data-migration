@@ -184,6 +184,7 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
                 ('private-upload', None, DIRECT_SHA_LIMIT, 'MISSING_UPLOAD_MARKER'),
                 ('private-upload', ' \t', DIRECT_SHA_LIMIT, 'MISSING_UPLOAD_MARKER'),
                 ('\t', 'a'*32, DIRECT_SHA_LIMIT, 'EMPTY_UPLOAD_ID'),
+                (None, None, DIRECT_SHA_LIMIT, 'ORPHANED_PART_EVIDENCE'),
                 (None, None, None, 'NO_UPLOAD_IDENTITY')):
             obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload, marker, width
             db.commit()
@@ -191,6 +192,21 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
             assert result['multipart_evidence'] == expected
             assert not result['remote_settlement_verified']
             assert 'a'*32 not in repr(result) and 'private-' not in repr(result)
+        obj.multipart_parts_json = '{"private-receipt":1}'
+        db.commit()
+        result = read(default, item.id)
+        assert result['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE' and 'private-' not in repr(result)
+        obj.multipart_parts_json = '{}'
+        db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=DIRECT_SHA_LIMIT,
+                                           etag='private-etag', checksum_sha256='private-checksum'))
+        db.commit()
+        result = read(default, item.id)
+        assert result['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE' and 'private-' not in repr(result)
+        obj.multipart_upload_id, obj.multipart_upload_marker = 'private-upload', 'a'*32
+        obj.multipart_part_size = DIRECT_SHA_LIMIT
+        item.size_bytes = obj.size_bytes = DIRECT_SHA_LIMIT * 10_000 + 1
+        db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'PART_LIMIT_EXCEEDED'
         item.size_bytes += 1
         db.commit()
         assert read(default, item.id)['multipart_evidence'] == 'QUEUE_OBJECT_MISMATCH'
