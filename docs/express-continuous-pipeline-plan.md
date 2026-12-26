@@ -1859,6 +1859,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       rede, proxy ou navegador; não comprova P95 em produção. Em ensaio
       separado de preparação com 800 lotes encerrados e 16 ativos: 57,95 ms
       no P95, nove comandos. Não confundir com latência HTTP sob carga real.
+- [x] EXPRESS-05.HTTP (local, multipart) — eight authenticated readers,
+      five rounds during a single simulated Raiju copy on PostgreSQL.
+      Four concurrent parts counted as one file, one active slot and one
+      free slot. All 40 reads used the published global Queue without
+      scanning operational sources, objects or queue items. HTTP ASGI P95
+      431.22 ms, 19 SQL commands/read. The same reservation survived the
+      reads. An urgent restore ran first after checkpointing, then only
+      the last byte was uploaded and the file committed once. Frozen lane
+      clock and simulated providers; not production or UI-ASYNC acceptance.
 - [ ] Testar com múltiplos usuários, sem consultas por item nem cálculos de
       negócio na UI. Registrar decisões e medir custo para o PostgreSQL.
 

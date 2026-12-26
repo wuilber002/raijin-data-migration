@@ -474,6 +474,13 @@ even if it names the correct revision.
    six global panels, publication within 30 seconds, HTTP P95 below 500 ms
    and no recurring consolidation timeouts under simultaneous use. Express
    shadow observations do not promote routes or satisfy this gate.
+   For local coverage with the isolated PostgreSQL test database, run
+   `pytest -s tests/test_express_raiju_restart.py -k 'postgres and queue-readers'`.
+   It holds four simulated uploads at one logical instant, publishes the
+   Queue and reads it from eight authenticated sessions before releasing
+   the parts and injecting restore pressure. The dispatcher does not renew
+   leases during the frozen interval. HTTP timing excludes consolidation,
+   the network and the browser; this is not a sustained throughput test.
 4. **Request approval for one batch.** Record the exact project, source,
    prefix, destination and byte/object cap, plus the approved revision and
    disabled rollback artifact. Request separate authorization for the

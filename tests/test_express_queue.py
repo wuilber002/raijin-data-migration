@@ -347,7 +347,7 @@ def verify_concurrent_readers(engine, factory):
     assert times[37] < 500
 
 
-def verify_http_readers(engine, factory, monkeypatch):
+def verify_http_readers(engine, factory, monkeypatch, *, check_queue=None):
     import httpx
     from app.web_auth import load_web_auth_settings
 
@@ -376,9 +376,14 @@ def verify_http_readers(engine, factory, monkeypatch):
         elapsed = (perf_counter() - started) * 1000
         assert response.status_code == 200, response.text[:200]
         assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
-        report = response.json()['express']
-        assert report['confirmed_objects'] == 1 and report['objects'] == 4 and report['active_raijus'] == 1
-        assert report['budget_reason'] == 'RECOVERING' and 'budget_sample_basis' not in report
+        payload = response.json()
+        report = payload['express']
+        assert 'budget_sample_basis' not in report
+        if check_queue is None:
+            assert report['confirmed_objects'] == 1 and report['objects'] == 4 and report['active_raijus'] == 1
+            assert report['budget_reason'] == 'RECOVERING'
+        else:
+            check_queue(payload)
         return elapsed
 
     async def run():

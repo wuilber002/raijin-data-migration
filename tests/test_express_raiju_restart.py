@@ -194,7 +194,19 @@ def _turn(schema, stage, modified, now, approval, sender):
     dest.list_multipart_upload_parts.return_value = SimpleNamespace(headers={}, data=[
         dict(partNumber=i, size=PART_BYTES if i <= 4 else 1, etag=str(i))
         for i in range(1, 6 if stage == 'commit-only' else 5)])
-    in_flight = Barrier(4, timeout=15) if stage == 'arrival' else None
+
+    def hold_for_readers():
+        sender.send('four-parts-in-flight')
+        assert sender.poll(240) and sender.recv() == 'release'
+
+    if sender.readable:
+        # Both processes use one frozen lane instant. Do not let wall-clock
+        # dispatcher timeouts renew the same lease while test time stands still.
+        wait = worker.wait
+        worker.wait = lambda futures, timeout, return_when: wait(futures, return_when=return_when)
+
+    in_flight = Barrier(4, action=hold_for_readers if sender.readable else None,
+                        timeout=15) if stage == 'arrival' else None
 
     def upload(ns, bucket, key, uid, number, payload, **kw):
         assert uid == 'restart' and 1 <= number <= 5
@@ -343,13 +355,17 @@ def restart_lane(listing, monkeypatch, request):
     return schema, entry['LastModified'], at, approval
 
 
-def _process_turn(target, *args):
+def _process_turn(target, *args, on_upload=None):
     ctx = get_context('spawn')
-    receiver, sender = ctx.Pipe(duplex=False)
+    receiver, sender = ctx.Pipe(duplex=on_upload is not None)
     child = ctx.Process(target=target, args=(*args, sender))
     child.start()
     sender.close()
     try:
+        if on_upload is not None:
+            assert receiver.poll(50) and receiver.recv() == 'four-parts-in-flight'
+            on_upload()
+            receiver.send('release')
         assert receiver.poll(50), f'No evidence returned by {target.__name__}'
         result = receiver.recv()
         child.join(5)
@@ -366,7 +382,7 @@ def _process_turn(target, *args):
         child.close()
 
 
-@pytest.mark.parametrize('arrival', ['arrival', 'before-commit'])
+@pytest.mark.parametrize('arrival', ['arrival', 'before-commit', 'queue-readers'])
 def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, restart_lane, monkeypatch, arrival):
     from app import express_decisions
     from app.express_window_reservation import commit_intent, reservation
@@ -383,8 +399,37 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
         db.commit()
         settle(db.bind, max_turns=200)
 
-    def turn(stage, expected):
-        assert _process_turn(_turn, schema, stage, modified, now, approval) == expected
+    def read_while_copying():
+        from test_express_queue import verify_http_readers
+
+        engine = db.bind
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+        with factory() as session:
+            grant = session.execute(select(reservation)).one()
+            assert (grant.part_count, grant.reserved_bytes) == (4, 4 * PART_BYTES)
+            item = session.get(main.TransferQueueItem, grant.item_id)
+            assert item.lease_token == grant.lease_token and item.source_id == approval.source_id
+            source = session.get(main.Source, item.source_id)
+            project = session.get(main.MigrationProject, approval.project_id)
+            wave = session.get(main.Wave, item.wave_id)
+            summary = dict(project_name=project.name, source_name=source.name, source_id=source.id, files=1)
+
+        def check_queue(payload):
+            lane, report = payload['continuous_lane'], payload['express']
+            assert report['leased_objects'] == report['objects'] == 1 and report['confirmed_objects'] == 0, report
+            assert lane['copying_sources'] == [summary]
+            assert (lane['active_items'], lane['idle_workers'], lane['worker_capacity']) == (1, 1, 2)
+            card, = lane['workers']
+            assert (card['source_name'], card['wave_id'], card['wave_name']) == (source.name, wave.id, wave.name)
+            assert card['total_bytes'] == FILE_BYTES and card['priority_band'] == item.priority_band
+
+        settle(engine, max_turns=200)
+        verify_http_readers(engine, factory, monkeypatch, check_queue=check_queue)
+        with factory() as session:
+            assert session.execute(select(reservation)).one() == grant
+
+    def turn(stage, expected, on_upload=None):
+        assert _process_turn(_turn, schema, stage, modified, now, approval, on_upload=on_upload) == expected
         db.expire_all()
         assert not db.scalar(select(reservation.c.id))
         assert not db.scalar(select(commit_intent.c.token))
@@ -396,7 +441,14 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
     refresh()
     commit_only = arrival == 'before-commit'
     sent = [1, 2, 3, 4, 5] if commit_only else [1, 2, 3, 4]
-    turn(arrival, (sent, 1, 0))
+    if arrival == 'queue-readers':
+        monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+        monkeypatch.setattr(main, 'utcnow', lambda: rm.panels.reference_time() or now)
+        gate = rm.panels.configure_reader(db.bind, 'transfer-queue', 0, promote=True)
+        assert gate['matches'] and gate['promoted']
+        turn('arrival', (sent, 1, 0), on_upload=read_while_copying)
+    else:
+        turn(arrival, (sent, 1, 0))
     hot = db.scalars(select(main.TransferQueueItem).where(
         main.TransferQueueItem.source_id == approval.source_id)).one()
     cold = db.scalars(select(main.TransferQueueItem).where(
