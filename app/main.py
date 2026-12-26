@@ -24373,7 +24373,10 @@ def claim_task(payload: ClaimRequest, session: Session = Depends(get_session)) -
     expired = Task.state == TaskState.RUNNING
     available = (Task.state == TaskState.READY) | (expired & (Task.lease_expires_at < now))
     task = session.scalar(select(Task).join(Wave).join(Source).where(
-        available, Task.available_at <= now, Wave.status != "PAUSED", Source.archived_at.is_(None)
+        available, Task.available_at <= now, Wave.status != "PAUSED", Source.archived_at.is_(None),
+        # Only the dedicated workers enforce the scoped Express handoff.
+        or_(Task.kind.not_in(('PREPARE_STANDARD', 'SUBMIT_BATCH_RESTORE', 'TRANSFER_CONTINUOUS')),
+            express_priority.ordinary(Task.wave_id)),
     ).order_by(Task.available_at, Task.id).with_for_update(skip_locked=True).limit(1))
     if not task:
         return None

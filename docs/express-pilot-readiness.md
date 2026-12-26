@@ -320,6 +320,13 @@ authorize an upload.
 Either the wave policy or its incremental run recording P0 is enough
 to exclude the wave from ordinary dispatch, including on rollback.
 Neither record alone is enough to grant scoped Express admission.
+On rollback, Sei skips queued P0 STANDARD preparations before its 64-task
+page. It can reclaim an interrupted preparation to release the lease, not
+to advance it. If the scope check fails after claim, expect a READY task
+with `PILOT_SCOPE_UNVERIFIED`, no extra failure or charged attempt, and
+the last committed preparation receipt intact. Time alone cannot release
+this hold without the correct transfer approval. Do not resubmit it as
+a restore. Polling of previously accepted ordinary jobs remains eligible.
 Keep charging existing leases if the wave policy is lost. Raiju also
 rejects a protected multipart file without its window before starting
 source I/O. Investigate missing or conflicting records; do not downgrade

@@ -100,8 +100,7 @@ def test_prepare_one_file_without_dispatch(first_batch, prepared, monkeypatch):
 
 
 @pytest.fixture
-def ready_batch(first_batch, prepared, monkeypatch):
-    from app import restore_submission
+def scheduled_batch(first_batch, prepared, monkeypatch):
     db, scope, *_ = first_batch
     settings = main.runtime_settings(db)
     def schedule():
@@ -116,6 +115,16 @@ def ready_batch(first_batch, prepared, monkeypatch):
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
     monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('unexpected AWS access'))
     schedule()
+    task = db.scalars(select(main.Task)).one()
+    assert task.kind == 'PREPARE_STANDARD' and task.state == 'READY'
+    return db, settings, task
+
+
+@pytest.fixture
+def ready_batch(first_batch, prepared, scheduled_batch):
+    from app import restore_submission
+    db, scope, *_ = first_batch
+    db, settings, _ = scheduled_batch
     task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
     assert task and task.kind == 'PREPARE_STANDARD'
     restore_submission.submit(db, task, settings, real_worker)
@@ -125,6 +134,131 @@ def ready_batch(first_batch, prepared, monkeypatch):
     assert not db.scalar(select(main.RestoreAttempt.id))
     assert prepared.matches_item(db, item)
     return db, db.get(main.Source, scope.source_id), item
+
+
+@pytest.mark.parametrize('mode', ['disabled', 'another-batch', 'legacy'])
+def test_pending_standard_task_does_not_bypass_rollback(scheduled_batch, prepared, monkeypatch, mode):
+    from dataclasses import replace
+    db, _, pending = scheduled_batch
+    if mode == 'another-batch':
+        monkeypatch.setattr(priority, 'APPROVED_BATCH', replace(prepared, job_id=prepared.job_id + 1))
+    elif mode == 'disabled':
+        monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+        monkeypatch.setattr(priority, 'APPROVED_BATCH', None)
+        db.execute(priority.policies.delete())
+    wave = main.Wave(source_id=prepared.source_id, name='accepted', max_bytes=100,
+                     restore_days=3, restore_tier='BULK', status='RESTORING')
+    poll = main.Task(wave=wave, kind='POLL_RESTORE')
+    db.add(poll)
+    db.commit()
+    if mode == 'legacy':
+        result = main.claim_task(main.ClaimRequest(worker_id='legacy'), db)
+        assert result['task_id'] == poll.id
+    else:
+        assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == poll
+    db.refresh(pending)
+    assert pending.state == 'READY' and pending.attempts == 0 and not pending.worker_id
+    assert not db.scalar(select(main.TransferQueueItem.id))
+
+
+@pytest.mark.parametrize('boundary', ['before-work', 'after-page', 'before-enqueue'])
+def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatch, boundary):
+    from dataclasses import replace
+    from app import restore_submission, restore_submission_state as store
+    db, settings, task = scheduled_batch
+    assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == task
+    saved = []
+    save = restore_submission._save
+    def save_page(session, owner, context, progress, worker):
+        save(session, owner, context, progress, worker)
+        if ((boundary == 'after-page' and progress['phase'] == 'PREPARE')
+                or (boundary == 'before-enqueue' and progress['phase'] == 'DIRECT')) and progress['cursor']:
+            saved.append(db.scalar(select(store.preparations.c.progress_json)))
+            monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+            monkeypatch.setattr(priority, 'APPROVED_BATCH', None)
+    monkeypatch.setattr(restore_submission, '_save', save_page)
+    if boundary == 'before-work':
+        monkeypatch.setattr(priority, 'APPROVED_BATCH', replace(prepared, expected_fingerprint='0'*64))
+    with pytest.raises(restore_submission.SubmissionHeld) as held:
+        restore_submission.submit(db, task, settings, real_worker)
+    restore_submission.release_submission_held(db, task, real_worker, held.value)
+    db.expire_all()
+    assert task.state == 'READY' and not task.attempts and not task.worker_id and not task.failure_count
+    if boundary == 'before-work':
+        assert not db.scalar(select(store.preparations.c.task_id))
+    else:
+        assert saved == [db.scalar(select(store.preparations.c.progress_json))]
+    assert not db.scalar(select(main.TransferQueueItem.id))
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    monkeypatch.setattr(restore_submission, '_save', save)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', prepared)
+    task.available_at = main.utcnow()
+    db.commit()
+    assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == task
+    restore_submission.submit(db, task, settings, real_worker)
+    assert db.scalars(select(main.TransferQueueItem)).one().state == 'READY'
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
+def test_sei_reclaims_interrupted_standard_only_to_park_on_rollback(scheduled_batch, prepared, monkeypatch):
+    from contextlib import nullcontext
+    from sqlalchemy.orm import sessionmaker
+    from app import restore_execution, restore_submission, restore_submission_state as store
+    db, settings, task = scheduled_batch
+    assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == task
+    save = restore_submission._save
+    class Interrupted(BaseException):
+        pass
+    def interrupt(*args):
+        save(*args)
+        raise Interrupted
+    with monkeypatch.context() as stopped:
+        stopped.setattr(restore_submission, '_save', interrupt)
+        with pytest.raises(Interrupted):
+            restore_submission.submit(db, task, settings, real_worker)
+    query = select(store.preparations.c.progress_json)
+    checkpoint = db.scalars(query).one()
+    task.worker_id = 'previous-sei'
+    task.lease_expires_at = main.utcnow() - timedelta(seconds=5)
+    attempts = task.attempts
+    db.commit()
+    monkeypatch.setattr(restore_execution, 'SessionLocal', sessionmaker(bind=db.bind, expire_on_commit=False))
+    monkeypatch.setattr(real_worker, 'task_lease_heartbeat', lambda *_: nullcontext())
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', None)
+    restore_execution.run_once()
+    db.expire_all()
+    assert task.state == 'READY' and task.attempts == attempts and task.failure_count == 0
+    assert not task.worker_id and not task.lease_expires_at and task.error == 'PILOT_SCOPE_UNVERIFIED'
+    assert db.scalars(query).one() == checkpoint
+    assert not db.scalar(select(main.TransferQueueItem.id))
+    task.available_at = main.utcnow()
+    db.commit()
+    restore_execution.run_once()
+    db.expire_all()
+    assert task.state == 'READY' and task.attempts == attempts and db.scalars(query).one() == checkpoint
+    db.commit()
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', prepared)
+    restore_execution.run_once()
+    db.expire_all()
+    assert task.state == 'SUCCEEDED' and task.attempts == attempts + 1
+    assert db.scalars(select(main.TransferQueueItem)).one().state == 'READY'
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
+def test_frozen_p0_cannot_fall_back_to_batch_restore(scheduled_batch):
+    from app import restore_submission
+    db, settings, task = scheduled_batch
+    task.kind = 'SUBMIT_BATCH_RESTORE'
+    task.wave.creation_configuration_id = None
+    db.execute(priority.policies.delete())
+    db.commit()
+    assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == task
+    with pytest.raises(real_worker.RestoreSubmissionError, match='Express waves cannot request restore'):
+        restore_submission.submit(db, task, settings, real_worker)
+    assert not db.scalar(select(main.RestoreAttempt.id))
 
 
 @pytest.mark.parametrize('change', ['missing', 'downgraded'])

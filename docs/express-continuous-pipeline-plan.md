@@ -2064,6 +2064,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       multipart attempt stops before S3 HEAD. The PostgreSQL handoff probes
       with 10,000 ordinary entries also passed. This is a local fault
       injection, not evidence of damaged production data.
+- [x] EXPRESS-06.2c (isolated) — stop queued STANDARD preparation on
+      rollback or a different approved batch. Recheck membership and
+      fingerprint at Sei checkpoints and before queue insertion. A recovered
+      lease may only park while disabled; the legacy worker cannot claim
+      protected preparation or transfer tasks. No fallback to a paid restore
+      if the configuration link and wave policy disappear but the P0 run
+      remains. Four failures reproduced locally before the change. See
+      test_express_first_batch.py for replay, held attempts and ordinary
+      restore polling. This is not a live rollback rehearsal.
 - [x] EXPRESS-06.5 (local) — reinício de um Raiju com piloto desligado após
       interrupção multipart. Mesmo com orçamento saudável, nenhuma chamada
       aos clientes simulados S3/OCI. As partes, configurações, política,

@@ -1304,6 +1304,10 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
         query = query.where(or_(Task.kind.not_in(PREPARATION_KINDS),Task.state != TaskState.READY,
             Wave.pipeline_run_id.is_(None),
             Wave.pipeline_run_id.not_in(import_pipeline_pool.blocked_submission_runs())))
+        # Recover RUNNING leases so Sei can park their checkpoint on rollback.
+        # Do not spend attempts or hide accepted-job polls behind held READY work.
+        query = query.where(or_(Task.state != TaskState.READY,
+            Task.kind != 'PREPARE_STANDARD', express_priority.standard_preparable(Task.wave_id)))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
     if (not express_priority.PILOT_ENABLED or express_priority.APPROVED_BATCH is not None) and (

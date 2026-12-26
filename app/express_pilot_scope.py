@@ -57,16 +57,16 @@ class ApprovedBatch:
     max_bytes: int
     expected_fingerprint: str
 
-    def matches(self, session, *, propagate_database_error=False, required_run_id=None):
+    def matches(self, session, *, propagate_database_error=False, required_run_id=None, required_wave_id=None):
         if not self.expected_fingerprint:
             return False
         # A failed scope read must never leak partial claim work or poison
         # the enclosing scheduler transaction on a database error.
         try:
             with _scoped_read(session):
-                if required_run_id is not None:
-                    return self._matches(session, required_run_id=required_run_id)
-                return self._matches(session)
+                if required_run_id is None and required_wave_id is None:
+                    return self._matches(session)
+                return self._matches(session, required_run_id=required_run_id, required_wave_id=required_wave_id)
         except SQLAlchemyError:
             if propagate_database_error:
                 raise
@@ -81,11 +81,7 @@ class ApprovedBatch:
         if (item.project_id != self.project_id or item.source_id != self.source_id
                 or not self.expected_fingerprint):
             return False
-        try:
-            with _scoped_read(session):
-                return self._matches(session, required_wave_id=item.wave_id)
-        except (ValueError, TypeError, AttributeError, SQLAlchemyError):
-            return False
+        return self.matches(session, required_wave_id=item.wave_id)
 
 
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,

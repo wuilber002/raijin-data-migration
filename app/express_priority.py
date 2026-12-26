@@ -183,6 +183,23 @@ def scoped_multipart(queue):
         obj.size_bytes == queue.size_bytes, _multipart_ready(obj)).exists()
 
 
+def _approved_waves(approved):
+    from app.incremental_pipeline import batch_runs
+    return select(policies.c.wave_id).join(
+        batch_runs, policies.c.pipeline_run_id == batch_runs.c.run_id
+    ).where(policies.c.priority == 0, policies.c.source_id == approved.source_id,
+            batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
+
+
+def standard_preparable(wave_id):
+    """Screen queued Sei work before paging; the worker verifies the exact batch."""
+    if not PILOT_ENABLED:
+        return ordinary(wave_id)
+    if APPROVED_BATCH is None:
+        return True
+    return or_(ordinary(wave_id), wave_id.in_(_approved_waves(APPROVED_BATCH)))
+
+
 def dispatchable(queue):
     """Filter potential work before paging. This never authorizes a claim."""
     if not PILOT_ENABLED:
@@ -190,14 +207,9 @@ def dispatchable(queue):
     approved = APPROVED_BATCH
     if approved is None:
         return True
-    from app.incremental_pipeline import batch_runs
-    scoped = select(policies.c.wave_id).join(
-        batch_runs, policies.c.pipeline_run_id == batch_runs.c.run_id
-    ).where(policies.c.priority == 0, policies.c.source_id == approved.source_id,
-            batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
     return or_(ordinary(queue.wave_id),
                (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
-               & queue.wave_id.in_(scoped) & scoped_multipart(queue))
+               & queue.wave_id.in_(_approved_waves(approved)) & scoped_multipart(queue))
 
 
 def publication_query(generation, version, computed_at):

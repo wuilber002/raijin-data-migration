@@ -33,6 +33,10 @@ class ExpressCapacityHeld(SubmissionHeld):
     """A not-yet-issued temporary restore needs a fresh capacity decision."""
 
 
+class ExpressScopeHeld(SubmissionHeld):
+    """The current build cannot prepare this frozen Express wave."""
+
+
 def release_region_held(session, task, worker):
     message = 'Restore aguardando alinhamento da região; jobs aceitos foram preservados.'
     _park_submission(session, task, worker, message, timedelta(minutes=5),
@@ -42,6 +46,8 @@ def release_region_held(session, task, worker):
 def release_submission_held(session, task, worker, error):
     if isinstance(error, RegionRouteHeld):
         release_region_held(session, task, worker)
+    elif isinstance(error, ExpressScopeHeld):
+        _park_submission(session, task, worker, 'PILOT_SCOPE_UNVERIFIED', timedelta(seconds=30))
     elif isinstance(error, ExpressCapacityHeld):
         from app.express_admission import CAPACITY_HOLD_PREFIX
         # The diagnostic is a stable policy code, not a failure from AWS.
@@ -116,9 +122,10 @@ def _request(context, family, item, attempt, task, worker):
 
 
 def _check(session, task, worker):
-    from app import main as m
+    from app import express_priority, main as m
     status = session.execute(select(m.Task.state, m.Task.worker_id, m.Wave.status,
-        m.Source.archived_at, m.MigrationProject.status).select_from(m.Task)
+        m.Source.archived_at, m.MigrationProject.status, m.Task.kind,
+        express_priority.requires_window(m.Task.wave_id).label('express')).select_from(m.Task)
         .join(m.Wave).join(m.Source).outerjoin(m.MigrationProject)
         .where(m.Task.id == task.id, m.Task.wave_id == task.wave_id)).first()
     if (not status or status[0] != 'RUNNING' or status[1] != worker.WORKER_ID
@@ -127,6 +134,13 @@ def _check(session, task, worker):
         raise SubmissionHeld('Restore preparation held by durable execution policy')
     if worker.worker_shutdown_requested():
         raise worker.GracefulWorkerShutdown('Sei shutdown requested at restore preparation checkpoint')
+    if status.express:
+        if status.kind != 'PREPARE_STANDARD' or task.kind != status.kind:
+            raise worker.RestoreSubmissionError('preparation checkpoint', 'Express waves cannot request restore')
+        approved = express_priority.APPROVED_BATCH
+        if not express_priority.PILOT_ENABLED or (
+                approved is not None and not approved.matches(session, required_wave_id=task.wave_id)):
+            raise ExpressScopeHeld('PILOT_SCOPE_UNVERIFIED')
 
 
 def _check_region_before_cloud(session, source_id):
