@@ -147,7 +147,6 @@
   "transferLane.copying": "Copying now",
   "transferLane.details": "Continuous transfer details",
   "transferLane.decisions": "Recent queue consumption — last {{count}} Raikō::Shin decisions",
-  "transferLane.detailsIntro": "Recent queue decisions and current worker utilization.",
   "transferLane.time": "Time",
   "transferLane.batch": "Dispatched batch",
   "transferLane.target": "Target capacity",

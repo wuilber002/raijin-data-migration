@@ -36,6 +36,9 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
         health.add_style_tag(content=style)
     health.add_style_tag(path="app/static/operational-shell.css")
     health.add_style_tag(path="app/static/transfer-history.css")
+    health.evaluate("""()=>document.body.insertAdjacentHTML('beforeend',
+        '<div id="transfer-history-modal" hidden><div id="transfer-history-content"></div><button id="transfer-history-refresh"></button></div>')""")
+    health.add_script_tag(path="app/static/transfer-history.js")
     health.add_script_tag(path="app/static/operational-shell.js")
     health.evaluate("OperationalShell.enhanceCards()")
     health.evaluate("""async locale => {
@@ -49,6 +52,7 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
       await raijinRefreshOperationsPanel();
     }""", locale)
     cards = health.locator("#activity .activity-metric")
+    assert cards.locator(".transfer-history-trigger").count() == 2
     assert cards.evaluate_all("nodes=>nodes.map(node=>node.dataset.activityMetric)") == [
         'cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores']
     estimate = health.locator('[data-activity-metric="transfer-planning"]')
@@ -62,12 +66,20 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
     assert cards.last.locator(".activity-primary-unit").count() == 0
     for width in (1457, 1191, 1024, 691, 680, 511, 500, 385, 320):
         health.set_viewport_size({"width": width, "height": 1050})
-        assert cards.evaluate_all("""cards=>new Set(cards.map(card=>{
-          const value=card.querySelector('.activity-primary-value');
-          const style=getComputedStyle(value);
-          return [style.fontSize,style.fontWeight,Math.round(value.getBoundingClientRect().top-
-            card.getBoundingClientRect().top)].join(':');
-        })).size===1"""), width
+        health.evaluate("()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))")
+        assert cards.evaluate_all("""cards=>cards.every(card=>{
+          const box=card.getBoundingClientRect();
+          const value=card.querySelector('.activity-primary').getBoundingClientRect();
+          const top=card.querySelector('.with-help').getBoundingClientRect().bottom;
+          const bottom=card.querySelector('.activity-secondary,.transfer-history-trigger')?.getBoundingClientRect().top
+            ?? box.bottom-parseFloat(getComputedStyle(card).paddingBottom)-1;
+          return Math.abs(value.left+value.right-box.left-box.right)<3 &&
+            Math.abs(value.top+value.bottom-top-bottom)<3;
+        })"""), width
+        assert cards.nth(4).locator('.activity-primary .activity-hourly').inner_text().endswith(' /h')
+        if width == 1457:
+            assert cards.evaluate_all("""cards=>cards.slice(0,2).every(card=>
+                parseFloat(getComputedStyle(card.querySelector('.activity-primary-value')).fontSize)>=42)""")
         assert cards.evaluate_all("""cards=>cards.every(card=>{
           const box=card.getBoundingClientRect();
           const title=document.createRange();title.selectNodeContents(card.querySelector('.activity-title-label'));
@@ -191,7 +203,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/discovery-queue": [], "/api/deep-audits": {"audits": [], "queue_paused": False},
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
-                "/api/activity-refresh-settings": {"enabled": False, "interval_seconds": 30},
+                "/api/activity-refresh-settings": {"enabled": True, "seconds": 30},
                 "/api/transfer-file-history": {
                     "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
                     "points": [{"at": "2026-12-03T19:59:00Z", "files": 12}], "total_files": 12},
@@ -226,6 +238,16 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert 'Versão 73' in status.get_attribute('data-popup-text')
     health.evaluate("showView('queue',{load:false})")
     health.wait_for_function("document.querySelector('#activity [data-activity-metric=transfer-live] .transfer-history-trigger')")
+    health.set_viewport_size({"width": 1458, "height": 900})
+    health.wait_for_function("""() => document.querySelector('#activity-auto-refresh').checked &&
+        document.querySelector('#activity-refresh-seconds').selectedOptions[0]?.textContent === '30s'""")
+    assert health.locator('.activity-toolbar').evaluate("""toolbar=>{
+      const center=el=>el.getBoundingClientRect().y+el.getBoundingClientRect().height/2;
+      return [...toolbar.querySelectorAll('h2,.activity-auto-refresh-toggle,.field span,select,button.secondary')]
+        .every(el=>Math.abs(center(el)-center(toolbar))<4) &&
+        toolbar.querySelector('select').offsetWidth<90 &&
+        toolbar.getBoundingClientRect().top >= document.querySelector('.app-banner').getBoundingClientRect().bottom;
+    }""")
     info = health.locator('#view-queue h2 [data-operations-freshness]')
     assert info.inner_text() == 'i'
     assert health.locator('#projection-info-operations').count() == 0
@@ -271,6 +293,25 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert files.evaluate('(el)=>document.activeElement===el')
     trigger.click()
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
+    health.keyboard.press('Escape')
+    for language, label, controls in [
+        ('en', 'VM CPU', ['Refresh now', 'Auto refresh', 'Interval']),
+        ('pt', 'CPU da VM', ['Atualizar agora', 'Atualização automática', 'Intervalo']),
+    ]:
+        health.evaluate("""async language => {
+          await setLanguage(language);
+          await raijinRefreshOperationsPanel();
+        }""", language)
+        assert health.locator('#activity .activity-metric').count() == 6
+        assert health.locator('#activity .activity-title-label').first.inner_text() == label
+        actions = health.locator('.activity-actions')
+        assert actions.locator('button.secondary,.activity-auto-refresh-label,.field span').all_inner_texts() == controls
+        assert actions.locator('select').input_value() == '30'
+        assert actions.locator('input').is_checked()
+        assert actions.evaluate("""el=>[...el.children].every(child=>
+            Math.abs(child.getBoundingClientRect().top-el.getBoundingClientRect().top)<2 &&
+            child.getBoundingClientRect().right<=el.getBoundingClientRect().right+1)""")
+        assert health.locator('#activity .transfer-history-trigger').count() == 2
     assert len(catalog_requests) == 1
     assert not errors
     assert not unknown

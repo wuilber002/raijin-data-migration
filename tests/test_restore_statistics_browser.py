@@ -402,6 +402,18 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
         'rgb(248, 113, 113)', 'rgb(251, 146, 60)', 'rgb(250, 204, 21)', 'rgb(129, 140, 248)']
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
     assert cards.last.inner_text() == 'Raiju 11'
+    assert cards.last.locator('.raiju-placeholder[aria-hidden=true] svg').count() == 4
+    assert cards.evaluate_all("""cards=>{
+        const active = [...cards[0].querySelectorAll('.raiju-stat svg')];
+        return cards.filter(card=>card.classList.contains('idle')).every(card=>
+          [...card.querySelectorAll('.raiju-placeholder')].every((row,i)=>
+            Math.abs(row.querySelector('svg').getBoundingClientRect().y-active[i].getBoundingClientRect().y)<1 &&
+            row.clientHeight<=Math.ceil(active[i].getBoundingClientRect().height)));
+    }""")
+    assert cards.last.locator('.raiju-placeholder').evaluate_all(r"""rows=>rows.every(row=>{
+        const color=getComputedStyle(row.querySelector('svg')).color.match(/\d+/g);
+        return new Set(color).size===1 && getComputedStyle(row,'::after').filter.startsWith('blur(');
+    })""")
     idle_icon = cards.last.locator('.help')
     assert panel.locator('.idle .help').count() == 3
     assert idle_icon.evaluate("""el => {
@@ -452,10 +464,32 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRITICAL','37.19 GB','40.62 GB','286.33 Mbps']
     page.mouse.move(0, 0)
     assert popup.is_visible()
+    # At the reference desktop width the source summary fills the six
+    # remaining columns beside the second row of idle workers.
+    page.set_viewport_size({'width':1458,'height':900})
     page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{...data.continuous_lane,
+        worker_capacity:16,active_items:5,idle_workers:11,
+        workers:data.continuous_lane.workers.slice(0,5),
+        copying_sources:[{project_name:'Study',source_name:'Lab',files:5}]}})""")
+    assert '5 copying now · 11 free' in summary.inner_text()
+    assert panel.locator('.idle').count() == 11
+    assert panel.locator('.raiju-sources li').text_content() == 'Study - Lab: 5'
+    assert panel.locator('.raiju-sources li').evaluate("""row=>
+        Math.abs(row.firstElementChild.getBoundingClientRect().top -
+                 row.lastElementChild.getBoundingClientRect().top)<2""")
+    assert panel.locator('.raiju-grid').evaluate("""grid=>{
+        const boxes=[...grid.children].map(el=>el.getBoundingClientRect());
+        const sources=boxes.pop();
+        return boxes.length===16 && boxes.every((box,i)=>
+            box.width===boxes[0].width && box.height===boxes[0].height &&
+            box.x===boxes[i%11].x && box.y===boxes[i<11?0:11].y) &&
+            sources.y>boxes[0].y && sources.y===boxes[11].y &&
+            sources.x===boxes[5].x && Math.abs(sources.right-boxes[10].right)<1;
+    }""")
+    page.evaluate("""renderTransferQueue(window.largeRateSnapshot={waves:[],continuous_lane:{...data.continuous_lane,
         worker_capacity:16,active_items:12,idle_workers:4,
         workers:Array.from({length:12},(_,i)=>({...data.continuous_lane.workers[i%8],slot:i+1,
-          source_id:i===11?12345:123})),
+          source_id:i===11?12345:123,rate_mbps:[1431.65,10435.68,123456.78][i%3]})),
         copying_sources:Array.from({length:12},(_,i)=>({
           project_name:'Project',source_name:'source-'+i+'x'.repeat(55),files:1}))}})""")
     sources = panel.locator('.raiju-sources')
@@ -463,8 +497,22 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert sources.bounding_box()['width'] > 4 * cards.last.bounding_box()['width']
     assert cards.locator('.raiju-source-id').evaluate_all("""ids=>ids.every(id=>
         Math.abs(id.getBoundingClientRect().y-id.parentElement.querySelector('.help').getBoundingClientRect().y)<3)""")
-    for width in (1470, 1024, 390):
+    for width in (1470, 1458, 1024, 390):
         page.set_viewport_size({'width':width,'height':900})
+        for locale, speed in [('pt-BR','10.435,68 Mbps'), ('en-US','10,435.68 Mbps')]:
+            page.evaluate("""locale=>{
+                window.raijinLocale=()=>locale;
+                renderTransferQueue(window.largeRateSnapshot);
+            }""", locale)
+            assert cards.nth(1).locator('.raiju-stat').last.inner_text() == speed
+            assert cards.locator('.raiju-stat').evaluate_all("""rows=>rows.every(row=>
+                row.scrollWidth<=row.clientWidth+1 && row.offsetHeight<=16)"""), (width, locale)
+        assert cards.evaluate_all("""cards=>{
+          const boxes=cards.map(card=>card.getBoundingClientRect());
+          const firstRow=boxes.filter(box=>box.y===boxes[0].y);
+          return boxes.every((box,i)=>box.width===boxes[0].width && box.height===boxes[0].height &&
+            box.x===firstRow[i%firstRow.length].x);
+        }"""), width
         assert sources.locator('li').count() == 12
         assert panel.evaluate("""p=>[p,...p.querySelectorAll('.raiju-sources,.raiju-card,li')].every(
           el=>el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1)""")

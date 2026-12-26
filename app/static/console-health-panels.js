@@ -18,7 +18,9 @@
     const node = document.querySelector(selector);
     if (!node) return;
     const signature = JSON.stringify(key), previous = painted.get(selector);
-    if (previous?.node === node && previous.signature === signature) return;
+    // A locale change can replace the cards with a preparation message
+    // between the local translation and an identical operations response.
+    if (previous?.node === node && previous.signature === signature && previous.first === node.firstElementChild) return;
     const focusables = () => [...node.querySelectorAll('button,a,input,select,textarea,summary,[tabindex]')];
     const focused = node.contains(document.activeElement) ? document.activeElement : null;
     const focusIndex = focused ? focusables().indexOf(focused) : -1;
@@ -35,8 +37,26 @@
       (candidates.find(item => (focusId && item.id === focusId) || (focusAction && item.getAttribute('onclick') === focusAction)
         || (focusHelp && item.dataset.help === focusHelp)) || candidates[focusIndex])?.focus({preventScroll: true});
     }
-    painted.set(selector, {node, signature});
+    painted.set(selector, {node, signature, first: node.firstElementChild});
   };
+  // Measure the localized number together with its units. Reset before measuring
+  // so a wider viewport can restore the preferred size. Batch layout reads.
+  const fitMetrics = entries => {
+    const cards = entries.filter(entry => entry.contentRect.width > 0).map(entry => entry.target);
+    const lines = cards.flatMap(card => [...card.querySelectorAll('.activity-primary, .activity-secondary, .activity-title-label')]);
+    for (const line of lines) line.style.removeProperty('font-size');
+    const sizes = lines.map(line => {
+      const title = line.classList.contains('activity-title-label');
+      const heading = title ? line.parentElement : line.parentElement.querySelector('.with-help');
+      const available = heading.clientWidth - (title ? heading.lastElementChild.offsetWidth + parseFloat(getComputedStyle(heading).columnGap) : 0);
+      const width = line.getBoundingClientRect().width;
+      return available > 0 && width > available ? Math.floor(parseFloat(getComputedStyle(line).fontSize) * available / width * 10) / 10 : null;
+    });
+    lines.forEach((line, index) => {
+      if (sizes[index]) line.style.fontSize = sizes[index] + 'px';
+    });
+  };
+  const metricObserver = new ResizeObserver(fitMetrics);
   const activity = () => {
     const data = globalOperations?.activity || {}, resources = platform?.available ? platform.resources || {} : {};
     const cpu = number(resources.cpu_percent), count = number(resources.cpu_count), memory = number(resources.memory_percent);
@@ -74,7 +94,20 @@
     ];
     const kinds = ['cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores'];
     paint('#activity', [window.raijinLocale?.(), rows], node => {
-      node.innerHTML = rows.map(([title, value, unit, secondary, help, band], index) => `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kinds[index]}"${band ? ` data-usage-band="${band}"` : ''}><span class="with-help"><span class="activity-title-label">${escape(title)}</span><span class="help" id="activity-help-${kinds[index]}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
+      metricObserver.disconnect();
+      node.innerHTML = rows.map(([title, value, unit, secondary, help, band], index) => {
+        const inline = kinds[index] === 'transfer-files';
+        return `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kinds[index]}"${band ? ` data-usage-band="${band}"` : ''}>
+          <span class="with-help"><span class="activity-title-label">${escape(title)}</span><span class="help" id="activity-help-${kinds[index]}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span>
+          <b class="activity-primary">
+            <span class="activity-primary-value">${escape(value)}</span>
+            ${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}
+            ${inline && secondary ? `<span class="activity-hourly">${escape(secondary)}</span>` : ''}
+          </b>
+          ${inline ? '' : `<small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small>`}
+        </div>`;
+      }).join('');
+      node.querySelectorAll('.activity-metric').forEach(card => metricObserver.observe(card));
       window.raijinEnhanceTransferHistory?.();
     });
   };

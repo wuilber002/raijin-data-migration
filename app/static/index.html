@@ -146,18 +146,22 @@
     #activity.activity-grid{grid-template-columns:minmax(0,.82fr) minmax(0,.92fr) minmax(0,1.19fr) minmax(0,1.29fr) minmax(0,1.19fr) minmax(0,1.05fr);gap:.6rem}
     #activity .activity-metric{min-width:0;min-height:142px;padding:.72rem .72rem;container-type:inline-size}
     #activity .activity-metric>.with-help{display:flex;justify-content:space-between;gap:.35rem;min-height:1.28em;align-items:center;line-height:1.28}
-    #activity .activity-title-label{white-space:nowrap;font-size:clamp(.78rem,7.2cqw,.9375rem)}
-    #activity .activity-primary{display:flex!important;align-items:baseline;align-content:flex-start;justify-content:center;flex-wrap:wrap;gap:.2rem .3rem;flex:1;min-height:0;margin:.35rem 0 .12rem!important;color:#f8fafc;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
-    #activity .activity-primary-value{min-width:0;font-size:clamp(1.4rem,2.05vw,1.9rem);font-weight:900;overflow-wrap:anywhere}
-    #activity .activity-primary-unit{color:#dbeafe;font-size:.88rem;font-weight:800;white-space:nowrap}
+    #activity .activity-title-label{white-space:nowrap;flex:none;font-size:clamp(.78rem,7.2cqw,.9375rem)}
+    #activity .activity-primary,#activity .activity-secondary{width:max-content;align-self:center;white-space:nowrap;overflow-wrap:normal}
+    #activity .activity-primary{display:flex!important;align-items:baseline;gap:.14em;margin:auto 0!important;color:#f8fafc;line-height:1;font-size:2.35rem;font-variant-numeric:tabular-nums}
+    #activity [data-usage-band] .activity-primary{font-size:3rem}
+    #activity .activity-primary-value{font-size:inherit;font-weight:900}
+    #activity .activity-primary-unit{color:#dbeafe;font-size:.39em;font-weight:800}
+    #activity [data-usage-band] .activity-primary-unit{font-size:.5em}
+    #activity .activity-hourly{margin-inline-start:.6em;color:#b7c6e0;font-size:.36em;font-weight:650}
+    #activity .activity-metric .transfer-history-trigger{margin:0;padding:.25rem 0 0}
     #activity [data-usage-band="normal"]{--activity-usage-color:#4ade80}
     #activity [data-usage-band="elevated"]{--activity-usage-color:#facc15}
     #activity [data-usage-band="high"]{--activity-usage-color:#fb923c}
     #activity [data-usage-band="critical"]{--activity-usage-color:#f87171}
     #activity .activity-metric[data-usage-band]:not([data-usage-band="unknown"]){border-color:var(--activity-usage-color)}
     #activity [data-usage-band] .activity-primary,#activity [data-usage-band] .activity-primary-unit{color:var(--activity-usage-color,#f8fafc)}
-    #activity .activity-secondary{display:block;min-height:1.25em;color:#b7c6e0;font-size:.78rem;font-weight:650;line-height:1.25;text-align:center;white-space:normal}
-    #activity .activity-secondary{overflow-wrap:anywhere}
+    #activity .activity-secondary{display:block;min-height:1.25em;color:#b7c6e0;font-size:.78rem;font-weight:650;line-height:1.25;text-align:center}
     @media(max-width:1190px){#activity.activity-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
     @media(max-width:690px){#activity.activity-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:510px){#activity.activity-grid{grid-template-columns:minmax(0,1fr)}}
@@ -202,7 +206,7 @@
     @media(max-width:980px){#global-pricing-settings .global-pricing-toolbar{grid-template-columns:auto minmax(230px,1fr)}#global-pricing-settings .global-pricing-toolbar button{width:100%}}
     @media(max-width:620px){#global-pricing-settings .global-pricing-toolbar{grid-template-columns:minmax(0,1fr)}#global-pricing-settings .global-pricing-auto-toggle{width:100%;min-width:0;white-space:normal}#global-pricing-settings .global-pricing-days{min-width:0}}
   </style>
-  <style>.help.status-help:hover::after,.help.status-help:focus::after{width:430px;white-space:pre-line}.tag-completed,.tag-transferring,.aws-connection-tag,.bucket-region-tag{display:inline-block;margin-top:.35rem;padding:.12rem .45rem;border-radius:999px;font-size:.75rem;font-weight:700;text-transform:uppercase}.tag-completed{border:1px solid #4ade80;background:#14532d;color:#dcfce7}.tag-transferring{border:1px solid #60a5fa;background:#1e3a8a;color:#dbeafe}.aws-connection-tag{border:1px solid #fb923c;background:#9a3412;color:#ffedd5;letter-spacing:.02em;text-transform:none}.bucket-region-tag{border:1px solid #38bdf8;background:#164e63;color:#cffafe}.bucket-region-tag.bucket-region-unverified{border-color:#94a3b8;background:#334155;color:#e2e8f0}.queue-restore code{display:inline-block;padding:.18rem .35rem;font-size:.88em;line-height:1.2;vertical-align:baseline}.activity-toolbar{display:grid;grid-template-columns:minmax(230px,1fr) auto minmax(230px,1fr) minmax(190px,1fr);gap:.6rem;align-items:end;margin-bottom:.9rem}.activity-toolbar h2{margin:0 0 .35rem}.activity-toolbar button{align-self:end;white-space:nowrap}.activity-toolbar .toggle-box{min-width:0;align-self:end;white-space:nowrap}.activity-toolbar .field{min-width:0}.activity-toolbar .field span{min-height:20px}.activity-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem}.activity-grid .metric{min-height:106px;display:flex;flex-direction:column;justify-content:flex-start;min-width:0}.activity-grid .metric .with-help{white-space:normal;align-items:flex-start;line-height:1.3;overflow-wrap:anywhere}.activity-grid .metric b{overflow-wrap:anywhere}#aws-connection-form{grid-template-columns:minmax(280px,1fr) minmax(280px,1fr) auto;align-items:end}#aws-connection-form button{width:220px;min-height:42px}#aws-connection-form .private-endpoint-fields{grid-column:1/-1;padding:.7rem;border:1px solid #334155;border-radius:.4rem}#aws-connection-form .private-endpoint-fields summary{cursor:pointer;font-weight:700;color:#bfdbfe}#aws-connection-form .private-endpoint-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.6rem;margin-top:.7rem}.aws-secret-template{margin-top:.9rem}.aws-secret-template summary{cursor:pointer;font-weight:700;color:#dbeafe}.json-template-toolbar{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.8rem}.json-template-toolbar .hint{max-width:900px}.json-code{min-height:330px;margin:.65rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font:14px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid #334155;background:#090f1d}.json-code code{display:block;padding:0;overflow:visible;background:transparent;white-space:pre-wrap;line-height:inherit}.json-key{color:#7dd3fc}.json-string{color:#86efac}.json-number{color:#fcd34d}.source-select-option:focus-visible{background:#1e3a5f;border-color:#60a5fa}@media(max-width:950px){.activity-toolbar{grid-template-columns:1fr 1fr}.activity-toolbar h2{grid-column:1/-1}#aws-connection-form{grid-template-columns:1fr 1fr}#aws-connection-form button{width:100%}}@media(max-width:600px){.activity-toolbar{grid-template-columns:1fr}.activity-toolbar h2{grid-column:auto}.json-template-toolbar{align-items:stretch;flex-direction:column}.json-template-toolbar button{width:100%}#aws-connection-form{grid-template-columns:1fr}}</style>
+  <style>.help.status-help:hover::after,.help.status-help:focus::after{width:430px;white-space:pre-line}.tag-completed,.tag-transferring,.aws-connection-tag,.bucket-region-tag{display:inline-block;margin-top:.35rem;padding:.12rem .45rem;border-radius:999px;font-size:.75rem;font-weight:700;text-transform:uppercase}.tag-completed{border:1px solid #4ade80;background:#14532d;color:#dcfce7}.tag-transferring{border:1px solid #60a5fa;background:#1e3a8a;color:#dbeafe}.aws-connection-tag{border:1px solid #fb923c;background:#9a3412;color:#ffedd5;letter-spacing:.02em;text-transform:none}.bucket-region-tag{border:1px solid #38bdf8;background:#164e63;color:#cffafe}.bucket-region-tag.bucket-region-unverified{border-color:#94a3b8;background:#334155;color:#e2e8f0}.queue-restore code{display:inline-block;padding:.18rem .35rem;font-size:.88em;line-height:1.2;vertical-align:baseline}.activity-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem}.activity-grid .metric{min-height:106px;display:flex;flex-direction:column;justify-content:flex-start;min-width:0}.activity-grid .metric .with-help{white-space:normal;align-items:flex-start;line-height:1.3;overflow-wrap:anywhere}.activity-grid .metric b{overflow-wrap:anywhere}#aws-connection-form{grid-template-columns:minmax(280px,1fr) minmax(280px,1fr) auto;align-items:end}#aws-connection-form button{width:220px;min-height:42px}#aws-connection-form .private-endpoint-fields{grid-column:1/-1;padding:.7rem;border:1px solid #334155;border-radius:.4rem}#aws-connection-form .private-endpoint-fields summary{cursor:pointer;font-weight:700;color:#bfdbfe}#aws-connection-form .private-endpoint-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.6rem;margin-top:.7rem}.aws-secret-template{margin-top:.9rem}.aws-secret-template summary{cursor:pointer;font-weight:700;color:#dbeafe}.json-template-toolbar{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.8rem}.json-template-toolbar .hint{max-width:900px}.json-code{min-height:330px;margin:.65rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font:14px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid #334155;background:#090f1d}.json-code code{display:block;padding:0;overflow:visible;background:transparent;white-space:pre-wrap;line-height:inherit}.json-key{color:#7dd3fc}.json-string{color:#86efac}.json-number{color:#fcd34d}.source-select-option:focus-visible{background:#1e3a5f;border-color:#60a5fa}@media(max-width:950px){#aws-connection-form{grid-template-columns:1fr 1fr}#aws-connection-form button{width:100%}}@media(max-width:600px){.json-template-toolbar{align-items:stretch;flex-direction:column}.json-template-toolbar button{width:100%}#aws-connection-form{grid-template-columns:1fr}}</style>
   <style>
     .activity-grid{grid-template-columns:repeat(6,minmax(0,1fr));gap:.55rem}.activity-grid .metric{min-height:88px;padding:.7rem}.activity-grid .metric b{font-size:1.08rem}.restore-count{line-height:1.42}.restore-count span{display:block}.queue-active{padding:1rem;border:1px solid #60a5fa;border-radius:8px;background:#102b52;margin:.6rem 0 1rem}.queue-active h3{margin:0 0 .6rem}.queue-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.6rem}.queue-summary .metric{padding:.65rem}.queue-summary .metric b{font-size:1rem;overflow-wrap:anywhere}.queue-workers{margin-top:.9rem}.queue-workers table{font-size:.86rem}.queue-list td:first-child{min-width:240px}.queue-state,.restore-availability{display:inline-block;padding:.12rem .4rem;border-radius:999px;font-size:.75rem;font-weight:700}.queue-state{background:#34425c}.restore-availability.partial{border:1px solid #fbbf24;background:#713f12;color:#fef3c7}.restore-availability.complete{border:1px solid #2dd4bf;background:#115e59;color:#ccfbf1}.queue-wave-link{display:inline;padding:0;border:0;border-radius:0;background:transparent;color:#93c5fd;font:inherit;text-align:left;text-decoration:underline;cursor:pointer}.queue-wave-link:hover,.queue-wave-link:focus-visible{color:#dbeafe;text-decoration-thickness:2px}.flight-board-legend{display:flex;flex-wrap:wrap;gap:.65rem;margin:.65rem 0}.flight-board-legend span{display:inline-flex;align-items:center;gap:.3rem;font-size:.82rem}.flight-board-legend i{width:.75rem;height:.75rem;border-radius:2px;display:inline-block}.flight-board-chart{overflow:hidden;max-height:none}.flight-board-row{display:grid;grid-template-columns:minmax(140px,210px) minmax(0,1fr);gap:.55rem;align-items:center;margin:.3rem 0}.flight-board-label{font-size:.82rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.flight-board-track{position:relative;height:20px;border-radius:4px;background:#0b1220;min-width:0}.flight-board-phase{position:absolute;top:5px;height:20px;border-radius:3px;min-width:2px}.flight-board-phase.planned{opacity:.55;background-image:repeating-linear-gradient(135deg,#ffffff22 0 5px,transparent 5px 10px)}.flight-board-phase.queue{background-color:#64748b}.flight-board-phase.restore{background-color:#d97706}.flight-board-phase.buffer{background-color:#0f766e}.flight-board-phase.transfer{background-color:#2563eb}.flight-board-empty{padding:.8rem 0}.flight-board-table{font-size:.86rem;table-layout:fixed}.flight-board-table td,.flight-board-table th{white-space:normal;overflow-wrap:anywhere}.worker-status-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.6rem}.worker-status{display:grid;gap:.28rem;padding:.7rem;border:1px solid #52627e;border-radius:7px;background:#0d1524}.worker-status b{font-size:1.05rem}.worker-status small{color:#b7c6e0}button .button-help{display:inline-flex;margin-left:.35rem;vertical-align:middle;pointer-events:auto}button:focus-visible .button-help::after{content:attr(data-help);position:absolute;z-index:5;left:0;top:23px;width:280px;padding:.7rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:6px;font-size:13px;font-weight:400;line-height:1.35;box-shadow:0 4px 15px #0008;white-space:normal}@media(max-width:1100px){.activity-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.queue-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.worker-status-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:600px){.activity-grid,.queue-summary,.worker-status-grid{grid-template-columns:minmax(0,1fr)}.flight-board-row{grid-template-columns:minmax(100px,140px) minmax(0,1fr)}}
   </style>
@@ -341,16 +345,6 @@
   .flight-board-progress-label{padding:0 .3rem;color:#fff;font-size:.68rem;font-weight:800;line-height:1;white-space:nowrap;text-shadow:0 1px 2px #000}
   .flight-board-phase.joins-previous{border-top-left-radius:0;border-bottom-left-radius:0}
   .flight-board-phase.joins-next{border-top-right-radius:0;border-bottom-right-radius:0}
-  </style>
-  <style>
-    /* Compact activity controls: the switch is one horizontal control, not a
-       full grid panel competing with the interval selector. */
-    .activity-toolbar{grid-template-columns:minmax(230px,1fr) auto auto minmax(220px,300px)}
-    .activity-toolbar .activity-auto-refresh-toggle{display:inline-flex!important;flex-direction:row!important;align-items:center!important;justify-content:flex-start!important;align-self:end!important;width:max-content;min-width:0;min-height:42px;height:42px;padding:.58rem .75rem;white-space:nowrap;text-align:left}
-    .activity-auto-refresh-toggle input{flex:0 0 auto;margin:0}
-  .activity-auto-refresh-label{display:inline;min-height:0!important;line-height:1.2}
-    @media(max-width:950px){.activity-toolbar{grid-template-columns:1fr 1fr}.activity-toolbar h2{grid-column:1/-1}.activity-toolbar .activity-auto-refresh-toggle{width:100%}}
-    @media(max-width:600px){.activity-toolbar{grid-template-columns:1fr}.activity-toolbar h2{grid-column:auto}}
   </style>
   <style>
     /* AWS region identifiers are atomic values; wrapping at a hyphen makes a
@@ -5749,19 +5743,28 @@ async function saveAwsConnectionRegion(event){
   .raiju-sources ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.3rem 1rem;margin:0;padding:0;list-style:none}
   .raiju-sources li{display:flex;align-items:baseline;gap:.4rem}
   .raiju-sources strong{color:#67e8f9;font-variant-numeric:tabular-nums}
-  .raiju-card{flex:1 0 6.9rem;max-width:8rem}
+  .queue-lane-details .lane-dispatches>summary{padding:.2rem 0}
+  .raiju-card{flex:0 0 clamp(6.85rem,calc((100% - 6rem) / 11),7.25rem);height:7.2rem;align-self:flex-start;min-width:0;box-sizing:border-box}
   .raiju-card[data-priority="ELEVATED"]{border-color:#facc15}
   .raiju-card[data-priority="URGENT"]{border-color:#fb923c}
   .raiju-card[data-priority="CRITICAL"]{border-color:#f87171}
-  .raiju-card{display:grid;align-content:start;gap:.32rem;min-width:min-content;min-height:7rem;padding:.5rem .32rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
+  .raiju-card{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:.32rem;padding:.5rem .32rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
   .raiju-card b,.raiju-stat{display:flex;gap:.4rem;align-items:center}
-  .raiju-stat{gap:.25rem;font-size:.69rem}
-  .raiju-card b{font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
-  .raiju-source-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650}
+  .raiju-stat{gap:.25rem;font-size:.69rem;white-space:nowrap}
+  .raiju-stat.long-rate{font-size:.6rem;letter-spacing:-.025em}
+  .raiju-card b{height:1rem;font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
+  .raiju-source-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650;min-width:0;text-overflow:ellipsis;overflow:hidden}
+  .raiju-card b:has(.raiju-source-id.long-id){font-size:.625rem;letter-spacing:-.04em}
+  .raiju-source-id.long-id{font-size:.56rem}
   .raiju-card .help{width:.8rem;height:.8rem;margin:0;flex:none;font-size:.62rem}
   .raiju-card .help::before{content:"i"}
   .raiju-card.idle .help{color:inherit!important;border-color:currentColor!important}
-  .raiju-stat svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+  .raiju-card svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+  .raiju-placeholder{display:flex;align-items:center;gap:.25rem;min-width:0}
+  .raiju-placeholder svg{color:#d4d4d4}
+  .raiju-placeholder::after{content:"▰▰.▰▰ ▰▰";white-space:nowrap;overflow:hidden;font-size:.69rem;line-height:1;filter:blur(2.5px);opacity:.8}
+  .raiju-placeholder:has(.raiju-priority)::after{content:"▰▰▰▰▰▰"}
+  .raiju-placeholder:has(.raiju-speed)::after{content:"▰▰▰.▰▰ ▰▰▰▰"}
   .raiju-priority{color:#b4baff}.raiju-copiedBytes{color:#2dd4bf}.raiju-fileSize{color:#bfdbfe}.raiju-speed{color:#22d3ee}
   .raiju-card.idle{border-color:#626262;background:#202020;color:#bdbdbd}
   .raiju-card.incomplete{border-style:dashed;color:#fcd34d}
@@ -5800,17 +5803,22 @@ async function saveAwsConnectionRegion(event){
         if(worker?.state==='TRANSFERRING'&&Number.isInteger(slot)&&slot>=1&&slot<=active)
           bySlot.set(slot,worker);
       });
-      const line=(key,value)=>`<span class="raiju-stat" aria-label="${laneCopy(key)}: ${value}">
-        <svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>${value}</span>`;
+      const icon=key=>`<svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>`;
+      const line=(key,value)=>{
+        const compact=key==='speed'&&value.length>=13;
+        return `<span class="raiju-stat${compact?' long-rate':''}" aria-label="${laneCopy(key)}: ${value}">${icon(key)}${value}</span>`;
+      };
+      const placeholders=Object.keys(raijuSymbols).map(key=>
+        `<span class="raiju-placeholder" aria-hidden="true">${icon(key)}</span>`).join('');
       const cards=Array.from({length:capacity},(_,index)=>{
         const w=bySlot.get(index+1), name='Raiju '+fmt(index+1);
         if(!w&&index<active)return `<div class="raiju-card incomplete"><b>${name}</b>${laneCopy('missingCopy')}</div>`;
         const info=w?laneCopy('raijuInfo',{source:w.source_name||'—',id:w.wave_id??'—',wave:w.wave_name||'—',file:w.object_key||'—'})
           :laneCopy('idleInfo',{name});
         const sourceId=Number.isSafeInteger(w?.source_id)&&w.source_id>0
-          ? `<span class="raiju-source-id" data-popup-text="${laneCopy('sourceId',{id:w.source_id})}">#${w.source_id}</span>` : '';
+          ? `<span class="raiju-source-id${w.source_id>=1000?' long-id':''}" data-popup-text="${laneCopy('sourceId',{id:w.source_id})}">#${w.source_id}</span>` : '';
         const header=`<b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}"></span>${name}${sourceId}</b>`;
-        if(!w)return `<div class="raiju-card idle">${header}</div>`;
+        if(!w)return `<div class="raiju-card idle">${header}${placeholders}</div>`;
         const band=laneCopy('band.'+w.priority_band,{},w.priority_band||'—');
         return `<div class="raiju-card copying" data-priority="${escape(w.priority_band||'')}">${header}
           ${line('priority',band)}
@@ -5993,7 +6001,7 @@ async function saveAwsConnectionRegion(event){
           window.RaijinS3TierIcon.render(name,totals)).join('')+'</div>';
       };
       const markup=`<div class="queue-panel-heading"><div><h3>${laneCopy('heading')} ${laneHelp('heading')}</h3><p class="hint">${laneCopy('intro')}</p></div><span class="queue-panel-tag">Raiju</span></div><section class="lane-drain"><div class="lane-drain-header"><div><h3>${laneCopy('drain')} ${laneHelp('drain')}</h3><p class="hint"><span>${laneCopy('nominal',{size:bytes(lane.bytes||0),count:fmt(lane.items||0)})}</span><span>${rateBasisLabel}: <output class="lane-live-rate">${fmt(rate)} Mbps</output></span></p></div><div class="lane-drain-eta"><small class="lane-drain-eta-label">${laneCopy('eta')} ${laneHelp('eta')}</small><b>${eta}</b></div></div><div class="lane-drain-flow"><div class="lane-flow-step ready"><strong>${laneCopy('eligible')} ${laneHelp('eligible')}</strong><b>${bytes(readyBytes)}</b><small>${laneCopy('eligibleCount',{count:fmt(ready)})}</small>${tierFooter('available')}</div><div class="lane-flow-step leased"><strong><span class="lane-flow-title">${laneCopy('leased')}</span>${laneHelp('leased')}</strong><b>${bytes(leasedBytes)}</b><small>${laneCopy('leasedCount',{count:fmt(leased)})}</small>${tierFooter('leased')}</div><div class="lane-flow-step retry"><strong>${laneCopy('retry')} ${laneHelp('retry')}</strong><b>${bytes(retryBytes)}</b><small>${laneCopy('retryCount',{count:fmt(retry)})}</small>${retry?`<button type="button" class="transfer-retry-open" data-transfer-retry-open>${escape(t('transferRetry.open'))}</button>`:''}${tierFooter('retry')}</div><div class="lane-flow-step waiting"><strong>${laneCopy('waiting')} ${laneHelp('waiting')}</strong><b>${fmt(reserved)}</b><small>${laneCopy('reservedBytes',{size:bytes(reservedBytes)})}${reconciling?` · ${laneCopy('reconciling',{count:fmt(reconciling),size:bytes(reconcilingBytes)})}`:''}</small>${tierFooter('reserved')}</div><div class="lane-flow-step copying"><strong>${laneCopy('copying')} ${laneHelp('copying')}</strong><b>${fmt(active)} / ${fmt(capacity)}</b><small>${laneCopy('assignedBytes',{size:bytes(activeBytes)})} · ${betweenEfetivoDispatches?laneCopy('between',{count:fmt(latestTarget),time:latestAt}):autoscaleText}</small>${tierFooter('active')}</div></div><div class="lane-backlog-rail" aria-label="${laneCopy('rail')}">${readyBytes>0?`<span class="lane-backlog-ready" style="width:${pct(readyBytes)}%"></span>`:''}${leasedBytes>0?`<span class="lane-backlog-copying" style="width:${pct(leasedBytes)}%"></span>`:''}${retryBytes>0?`<span class="lane-backlog-retry" style="width:${pct(retryBytes)}%"></span>`:''}</div><div class="lane-decision ${decisionClass}">${nextText}</div></section>`;
-      const detailsMarkup=`<section class="queue-operation-panel queue-lane-details shin-operation"><div class="queue-panel-heading"><div><h3>${laneCopy('details')} ${laneHelp('details')}</h3><p class="hint">${laneCopy('detailsIntro')}</p></div><div class="queue-panel-role-tags"><span class="raikou-role-tag raikou-shin">Raikō::Shin <small>Controller</small></span></div></div><details class="lane-dispatches"${dispatchesOpen?' open':''}><summary>${laneCopy('decisions',{count:fmt((lane.recent_dispatches||[]).length)})}</summary><div class="queue-table-wrap"><table><thead><tr><th><span class="lane-table-heading">${laneCopy('time')} ${laneHelp('time')}</span></th><th><span class="lane-table-heading">${laneCopy('batch')} ${laneHelp('batch')}</span></th><th><span class="lane-table-heading">${laneCopy('target')} ${laneHelp('target')}</span></th><th><span class="lane-table-heading">${laneCopy('priority')} ${laneHelp('priority')}</span></th><th><span class="lane-table-heading">${laneCopy('state')} ${laneHelp('state')}</span></th><th><span class="lane-table-heading">${laneCopy('reason')} ${laneHelp('reason')}</span></th></tr></thead><tbody>${dispatchRows}</tbody></table></div></details>
+      const detailsMarkup=`<section class="queue-operation-panel queue-lane-details shin-operation"><div class="queue-panel-heading"><div><h3>${laneCopy('details')} ${laneHelp('details')}</h3></div><div class="queue-panel-role-tags"><span class="raikou-role-tag raikou-shin">Raikō::Shin <small>Controller</small></span></div></div><details class="lane-dispatches"${dispatchesOpen?' open':''}><summary>${laneCopy('decisions',{count:fmt((lane.recent_dispatches||[]).length)})}</summary><div class="queue-table-wrap"><table><thead><tr><th><span class="lane-table-heading">${laneCopy('time')} ${laneHelp('time')}</span></th><th><span class="lane-table-heading">${laneCopy('batch')} ${laneHelp('batch')}</span></th><th><span class="lane-table-heading">${laneCopy('target')} ${laneHelp('target')}</span></th><th><span class="lane-table-heading">${laneCopy('priority')} ${laneHelp('priority')}</span></th><th><span class="lane-table-heading">${laneCopy('state')} ${laneHelp('state')}</span></th><th><span class="lane-table-heading">${laneCopy('reason')} ${laneHelp('reason')}</span></th></tr></thead><tbody>${dispatchRows}</tbody></table></div></details>
         <div class="raiju-progress">${raijuProgress(lane,workers,active,capacity,free)}</div></section>`;
       const panel=target.querySelector('.lane-operation');
       if(panel){
@@ -7051,10 +7059,23 @@ async function saveAwsConnectionRegion(event){
      compact and neutral, while successful audits remain green. */
   .deep-audit-actions{display:inline-flex;align-items:center;gap:.55rem}.deep-audit-queue-toggle{min-height:32px;padding:.3rem .65rem;white-space:nowrap}.deep-audit-list{gap:.16rem}.audit-progress.audit-progress-active{border-color:#d97706;background:#3f2a08}.audit-progress.audit-progress-collapsible:not(.completed):not(.failed){border-color:#52627e;background:#0d1524}.audit-progress.audit-progress-collapsible:not([open]){padding:0}.audit-progress.audit-progress-collapsible:not([open])>.audit-progress-summary{height:32px;min-height:32px;padding:.12rem .55rem;font-size:.86rem;line-height:1}.audit-progress.audit-progress-collapsible:not([open])>.audit-progress-summary::before{margin-right:.36rem}.audit-progress.audit-progress-collapsible[open]>.audit-progress-summary{padding:.55rem .75rem}.audit-progress.audit-progress-collapsible.completed{border-color:#10b981;background:#073b2c}
   .console-presence-about{max-width:none}.console-presence-about>p:first-of-type{margin:.25rem 0 .65rem}.console-presence-about .console-presence-value{color:#67e8f9;font-size:1.25rem}
-  .activity-toolbar{display:flex!important;align-items:flex-end;gap:.65rem;margin-bottom:.9rem}.activity-heading{display:flex;align-items:center;gap:.65rem;min-width:0;margin-right:auto}.activity-heading h2{margin:0}.activity-actions{display:flex;align-items:flex-end;justify-content:flex-end;gap:.6rem;flex-wrap:wrap}.activity-actions .field{min-width:220px}.activity-actions .field span{min-height:20px}.activity-actions .activity-auto-refresh-toggle{margin:0}
-  @media(max-width:950px){.activity-toolbar{align-items:stretch;flex-wrap:wrap}.activity-heading{width:100%}.activity-actions{width:100%;justify-content:flex-start}.activity-actions .field{flex:1 1 220px}}
+  @media(min-width:951px){body:has(#view-queue.active){padding:5.25rem .55rem 5.25rem}}
+  #view-queue>.raikou-shin-domain{margin-top:0}
+  .activity-toolbar{display:flex;align-items:center;gap:.65rem;margin-bottom:.65rem;flex-wrap:wrap}
+  .activity-heading{display:flex;align-items:center;gap:.65rem;min-width:0;margin-right:auto;flex-wrap:wrap}
+  .activity-heading h2{margin:0}
+  .activity-actions{display:flex;align-items:center;justify-content:flex-end;gap:.6rem;flex-wrap:wrap}
+  .activity-actions button{white-space:nowrap}
+  .activity-actions .field{display:flex;flex-direction:row;align-items:center;gap:.5rem;min-width:0;width:auto}
+  .activity-actions .field span{min-height:0}
+  .activity-actions #activity-refresh-seconds{width:auto;min-width:0;padding-inline:.55rem}
+  .activity-actions button,.activity-actions #activity-refresh-seconds,.activity-actions .activity-auto-refresh-toggle{min-height:42px}
+  .activity-actions .activity-auto-refresh-toggle{display:inline-flex!important;flex-direction:row!important;align-items:center;min-width:0;width:max-content;margin:0;padding:.58rem .75rem;white-space:nowrap}
+  .activity-auto-refresh-toggle input{flex:0 0 auto;margin:0}
+  .activity-auto-refresh-label{min-height:0!important;line-height:1.2}
+  @media(max-width:950px){.activity-actions{width:100%;justify-content:flex-start}}
   @media(max-width:700px){.role-section-heading{align-items:flex-start}.raikou-role-tag small{display:none}.queue-panel-role-tags{justify-content:flex-start}}
-  @media(max-width:600px){.activity-heading{align-items:flex-start;flex-direction:column}.activity-actions{align-items:stretch;flex-direction:column}.activity-actions .field{width:100%}.activity-actions button,.activity-actions .activity-auto-refresh-toggle{width:100%}}
+  @media(max-width:600px){.activity-actions .field,.activity-actions button,.activity-actions .activity-auto-refresh-toggle{width:100%}.activity-actions #activity-refresh-seconds{flex:1}}
   /* Keep the three New source columns independent. The previous flex row
      allowed the create action to compress the region and priority controls. */
   .source-region-submit{display:grid;grid-template-columns:minmax(120px,.8fr) minmax(145px,1fr);gap:.7rem;align-items:end}

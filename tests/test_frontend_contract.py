@@ -2038,61 +2038,59 @@ def test_restore_and_continuous_lane_panels_share_the_top_row_and_details_span_b
     assert '<h4 class="lane-raijus">' in page
     assert "${dispatchesOpen?' open':''}" in page
     assert '<div class="raiju-sources">' in page
-    assert "Reservado / aguardando Raiju" in page
-    assert "Capacidade alvo" in page
+    assert "laneCopy('waiting')" in page
+    assert "laneCopy('target')" in page
     assert "reference_mbps_basis" in page
     assert '--raikou-accent:#d97706' in page
     assert '--raiju-accent:#22d3ee' in page
     assert '<span class="queue-panel-tag">Raiju</span>' in page
-    assert '<h3>Detalhes da transferência contínua ' in page
+    assert """<h3>${laneCopy('details')} ${laneHelp('details')}</h3>""" in page
+    assert "laneCopy('detailsIntro')" not in page
     assert '.lane-backlog-copying{background:#d946ef}' in page
     assert '.lane-dispatches{border-top:0}' in page
     assert '.restore-operation .queue-table-wrap{width:100%;overflow-x:auto' in page
     assert '.queue-cell-line{display:block;white-space:nowrap}' in page
     assert '.lane-decision-lines{display:grid;gap:.12rem;margin:.3rem 0 0 1.65rem' in page
-    assert '<span class="lane-decision-title"><strong>Próxima decisão: despacho elegível.</strong></span>' in page
-    assert '${bytes(next.size_bytes||0)} · prioridade ${fmt(next.priority_score)}' in page
+    assert '<span class="lane-decision-title"><strong>${title}</strong></span>' in page
+    assert "decision(laneCopy('decisionReady'),laneCopy('itemPriority',{size:bytes(next.size_bytes||0),score:fmt(next.priority_score)" in page
 
 
 def test_raiju_lane_cards_and_tables_expose_contextual_help():
+    import json
+
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert 'const laneHelp=text=>' in page
-    for label in (
-        "Elegível agora",
-        "Retry / retomada",
-        "Reservado / aguardando Raiju",
-        "Em cópia agora",
-    ):
-        assert f"<strong>{label} ${{laneHelp(" in page
+    assert 'data-popup-text="${laneCopy(\'help.\'+key)}"' in page
+    steps = ("eligible", "retry", "waiting", "copying")
+    columns = ("time", "batch", "target", "priority", "state", "reason")
+    for locale in ("en-US", "pt-BR"):
+        catalog = json.loads((ROOT / f"app/static/locales/{locale}.json").read_text(encoding="utf-8"))
+        for key in (*steps, *columns, "leased", "details", "eta"):
+            assert catalog[f"transferLane.{key}"]
+            assert catalog[f"transferLane.help.{key}"]
+        for key in ("raijuInfo", "idleInfo", "copiedBytes", "fileSize", "speed", "decisionReady", "itemPriority"):
+            assert catalog[f"transferLane.{key}"]
+    for key in steps:
+        assert f"<strong>${{laneCopy('{key}')}} ${{laneHelp('{key}')}}" in page
     assert 'class="lane-backlog-legend"' not in page
-    assert "<b>${bytes(leasedBytes)}</b><small>${fmt(leased)} objetos reservados ou em cópia" in page
-    assert '<span class="lane-flow-title">Reservado/<wbr>copying</span>${laneHelp(' in page
+    assert "<b>${bytes(leasedBytes)}</b><small>${laneCopy('leasedCount',{count:fmt(leased)})}" in page
+    assert """<span class="lane-flow-title">${laneCopy('leased')}</span>${laneHelp('leased')}""" in page
     assert '.lane-flow-step.leased{border-color:#d946ef}' in page
     assert '.lane-flow-step.waiting,.lane-flow-step.copying{border-color:var(--raiju-accent,#22d3ee)}' in page
     assert page.rfind('.lane-flow-step.waiting,.lane-flow-step.copying') > page.find('.lane-flow-step.waiting{border-color:#64748b}')
     assert '.lane-flow-step.leased strong{display:grid;grid-template-columns:minmax(0,1fr) 17px' in page
     assert "<strong>Taxa de referência ${laneHelp(" not in page
-    assert "Estimativa para drenar a fila atual ${laneHelp('Estimativa pela taxa operacional atual; novas waves podem alterar o total.')}" in page
+    assert "${laneCopy('eta')} ${laneHelp('eta')}" in page
     assert '<output class="lane-live-rate">${fmt(rate)} Mbps</output>' in page
-    assert '<p class="hint"><span>${bytes(lane.bytes||0)} de volume nominal na fila' in page
+    assert """<p class="hint"><span>${laneCopy('nominal',{size:bytes(lane.bytes||0)""" in page
     assert '<span>${rateBasisLabel}: <output class="lane-live-rate">' in page
     assert '${readyBytes>0?`<span class="lane-backlog-ready"' in page
     assert '${leasedBytes>0?`<span class="lane-backlog-copying"' in page
     assert '${retryBytes>0?`<span class="lane-backlog-retry"' in page
     assert '.lane-backlog-rail span{min-width:2px}' not in page
-    for label in (
-        "Momento",
-        "Lote despachado",
-        "Capacidade alvo",
-        "Prioridade",
-        "Estado",
-        "Motivo",
-        "Worker",
-        "Origem",
-        "Arquivo atual",
-        "Progresso",
-    ):
-        assert f'<span class="lane-table-heading">{label} ${{laneHelp(' in page
+    for key in columns:
+        assert f"""<span class="lane-table-heading">${{laneCopy('{key}')}} ${{laneHelp('{key}')}}""" in page
+    assert "laneCopy('detailsIntro')" not in page
+    assert "laneCopy('raijuInfo'," in page and "laneCopy('idleInfo'," in page
     assert ".lane-table-heading{display:inline-flex" in page
 
 
@@ -2466,7 +2464,8 @@ def test_activity_auto_refresh_is_a_compact_horizontal_control():
     assert 'class="toggle-box activity-auto-refresh-toggle"' in page
     assert 'class="activity-auto-refresh-label"' in page
     assert ".activity-auto-refresh-toggle{display:inline-flex!important;flex-direction:row!important" in page
-    assert "grid-template-columns:minmax(230px,1fr) auto auto minmax(220px,300px)" in page
+    assert ".activity-actions .field{display:flex;flex-direction:row;align-items:center" in page
+    assert ".activity-actions #activity-refresh-seconds{width:auto;" in page
 
 
 def test_aws_connection_actions_are_compact_and_region_never_wraps():

@@ -147,7 +147,6 @@
   "transferLane.copying": "Em cópia agora",
   "transferLane.details": "Detalhes da transferência contínua",
   "transferLane.decisions": "Consumo recente da fila — últimas {{count}} decisões do Raikō::Shin",
-  "transferLane.detailsIntro": "Decisões recentes da fila e ocupação atual dos workers.",
   "transferLane.time": "Momento",
   "transferLane.batch": "Lote despachado",
   "transferLane.target": "Capacidade alvo",
