@@ -663,8 +663,11 @@ not validate S3 remotely, acquire a lease, or authorize a dispatch.
 
 Schema 171 adds an empty, revocable transfer grant. It never seeds an
 approval. Keep the normal observer release until all entry criteria are
-met. A preparation grant is not a transfer grant; revoke preparation
-before switching artifacts. Never install a transfer build as a way to
+met. Preparation and transfer grants are mutually exclusive across all
+sources. Revoke the previous grant in its own artifact before switching,
+even after expiry. Concurrent requests for a new grant can conflict;
+refresh and confirm the recorded decision before retrying. Revocation
+does not require the grant issuance lock. Never install a transfer build as a way to
 obtain missing observer evidence.
 
 Only in the separately approved transfer artifact, an ADMIN can open
@@ -684,8 +687,8 @@ check. A dispatcher cannot inherit a later grant. Before creating an
 upload, sending parts or committing, Raiju checks authorization in
 the risk snapshot and once more in a separate short transaction.
 No database lock spans a cloud call. The isolated queue benchmark
-uses a simulated grant; the real grant adds two singleton lookups
-and a transaction-local timeout setup to successful write preflights.
+exercises the two singleton lookups and transaction-local timeout
+setup on successful write preflights with simulated cloud clients.
 
 After a lost web response refresh the list and inspect the state before
 doing anything else. Revoke the old grant, including an expired one,
@@ -694,6 +697,16 @@ that leases have drained and all uncertain reservations are resolved
 before considering a new, independently reviewed grant. Keep the
 existing job and checkpoints. Do not delete a reservation to unblock
 authorization. No automatic renewal or expansion to another file.
+If the earlier dispatcher drained, allow a normal controller cycle to
+release the existing queue item after reauthorization. Do not recreate
+the discovery, wave or transfer task by hand.
+The controller can record zero eligible workers when the last ordinary
+transfer finishes during revocation. With a positive host limit and no
+active or observed leases, this known empty-lane state permits screening
+one scoped file again. It does not grant a lease, bypass the restore
+budget or increase the controller target. To reproduce the interruption
+on disposable PostgreSQL with simulated providers, run
+`pytest tests/test_express_raiju_restart.py -k 'postgres and urgent_restore_preempts and revoke'`.
 
 The normal artifact ships with no approved batch and no operator approval.
 An approved, already materialized batch is a transfer-only scope. Incremental
@@ -938,8 +951,16 @@ diagnostic only and is not available on older snapshots.
   with the [reversal procedure](express-continuous-pipeline-plan.md#evidências-do-ensaio-de-reversão).
   Verify ordinary transfers resume and the identified P0 backlog remains
   fenced before considering a new approval.
-- Use rollback evidence format 10 on schema 165 or later. Recapture both
-  sides with the same SQL if either file predates format 10. Check
+- Revoke preparation and dispatch in their respective artifacts **before**
+  switching builds. If a grant cannot be revoked, keep the lane held and
+  investigate. Do not clear the control rows manually. Expiry, maintenance
+  and a changed boot are not revocation evidence.
+- Use rollback evidence format 11 on schema 171 or later. Recapture both
+  sides with the same SQL if either file predates format 11. Both
+  `preparation_off` and `dispatch_off` must be true. The global
+  `authorization_fingerprint` detects replaced or lost revoked controls
+  even for another source. An empty control is safe for this comparison
+  but does not prove that revocation itself was exercised. Check
   `discovery_scope_fingerprint` for request, job scope, preview decision
   and summary changes. The current summary can point to a newer listing
   on the same configuration. It must be preserved across maintenance.
@@ -1031,7 +1052,7 @@ exposing the execution IDs. Separate rehearsals can show preservation in
 each scenario, not that both scenarios survived one update together.
 For a single execution, use distinct jobs for discovery and parked
 multipart. Capture both baselines before either post-update snapshot.
-If the generation, schema history or global reservation differs, or both
+If the generation, schema history, authorization or global reservation differs, or both
 jobs claim the reservation, the checklist flags
 `INCONSISTENT_MAINTENANCE_EVIDENCE`. Check the original files and repeat
 the isolated rehearsal if needed; do not combine incompatible captures.
@@ -1055,7 +1076,7 @@ even if it names the correct revision.
    acceptance is deferred. Verify the candidate has a measured fit across
    distinct physical inputs and review the entire window for risk and gaps.
 2. **Prove rollback before activation.** In an authorized isolated
-   environment, record before/after format-10 captures for the same
+   environment, record before/after format-11 captures for the same
    maintenance execution and compatible schema. Confirm the staged
    discovery (`--require-staged-discovery` on a batch with a saved listing
    cursor) and multipart coverage (`--require-checkpoint` on a parked batch),
@@ -1071,11 +1092,13 @@ even if it names the correct revision.
    shadow observations do not promote routes or satisfy this gate.
    For local coverage with the isolated PostgreSQL test database, run
    `pytest -s tests/test_express_raiju_restart.py -k 'postgres and queue-readers'`.
-   It holds four simulated uploads at one logical instant, publishes the
+   It uses a persisted test grant, holds four simulated parts at one logical instant, publishes the
    Queue and reads it from eight authenticated sessions before releasing
    the parts and injecting restore pressure. The dispatcher does not renew
    leases during the frozen interval. HTTP timing excludes consolidation,
    the network and the browser; this is not a sustained throughput test.
+   Run the process and rollback suites on separate databases or sequentially:
+   the consolidator uses a database-wide advisory lock, even in test schemas.
 
    In the pilot build the Express summary and its restore budget must
    belong to the same publication. A current global Queue does not by

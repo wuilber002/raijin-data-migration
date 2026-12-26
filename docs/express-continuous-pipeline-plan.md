@@ -10,6 +10,44 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Restart with persisted dispatch decisions
+
+- 87bb9e76: reproduced NO_WORKER after revocation, urgent delivery and
+  reauthorization. The drained controller recorded zero eligible work
+  despite eight host slots. Screen one scoped multipart candidate only
+  after a known idle decision with no live or observed leases, no active
+  workers, positive host capacity and all existing guards. Neither
+  unknown state nor a controller with no capacity qualifies.
+- PostgreSQL processes with simulated providers: the urgent arrival,
+  pre-commit and eight-reader tests passed using persisted grants. Queue
+  P95 was 357.65 ms over 40 local ASGI reads (19 statements each).
+  After fixing the drained-lane case its dedicated rerun passed: revocation
+  with four parts in flight preserved all four, ordinary urgent delivery
+  completed first, a fresh process stayed parked, a new grant and normal
+  controller pass released one dispatcher, only part five was sent and
+  one commit recorded. A final idle turn did not replay delivery.
+  Capacity/controller regressions: 34 passed, one skipped. This does
+  not measure the VM or establish UI-ASYNC acceptance or OCI integrity.
+
+### 2026-12-26 — Revocation and rollback evidence
+
+- d54dd2aa: reproduced preparation being allowed with a previous
+  unrevoked transfer decision. Require reciprocal revocation, even for
+  an expired decision on a different source. Serialize new decisions in
+  PostgreSQL without blocking emergency revocation on the issuance lock.
+  Authorization checks: 36 passed, four SQLite lock cases skipped; three
+  Chromium tests passed across EN/PT.
+- e507f534: rollback evidence format 11 requires schema 171, both grants
+  absent or revoked and the same control fingerprint before and after
+  maintenance and across paired jobs. Evidence tests: 154 passed, five
+  PostgreSQL-only cases skipped on SQLite. Three additional PostgreSQL
+  rehearsals passed (stop, lost part, lost commit) on an isolated database.
+  Running two consolidators on the same test database initially failed
+  to settle the projection; do not run these suites concurrently there.
+- No production change. UI-ASYNC acceptance, exact prefix and STANDARD
+  first-file evidence, route and capacity validation, operational reversal
+  and attended pilot approval are still required.
+
 ### 2026-12-26 — Separate dispatch authorization
 
 - Schema 171 (5bb65cbb) starts empty. A normal release still cannot authorize
@@ -28,8 +66,8 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
   Queue five times each measured 501.64 ms P95 under concurrent test
   load (above target) and 337.23 ms on repeat, both at 19 statements
   per request. This is not sustained production performance or UI-ASYNC
-  acceptance. The restart benchmark simulates grant approval; the
-  separate control suite exercises real local grant reads. Both initially
+  acceptance. That benchmark simulated grant approval; the
+  separate control suite exercised real local grant reads. Both initially
   failing scenarios passed on targeted rerun. All four cross-source
   refill scenarios passed together after isolating the timing poller.
 - [Operator procedure](express-pilot-readiness.md#one-file-dispatch-authorization).
@@ -2595,7 +2633,9 @@ versão de schema com o piloto desligado; não fazer downgrade, limpar leases
 ou reclassificar P0. Conferir checkpoints, evidências OCI e tarefas de restore
 antes de liberar a manutenção. Verificar que a fila normal avança e que o
 backlog P0 permanece retido. Só retomar o lote após nova autorização, com
-escopo e folga revalidados. A chave atual é de código, não um controle da UI.
+escopo e folga revalidados. O artefato de transferência exige também a
+autorização administrativa do arquivo. Revogar cada permissão no respectivo
+artefato antes da troca. Não apagar registros para desbloquear a reversão.
 
 #### Evidências do ensaio de reversão
 
@@ -2626,7 +2666,7 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; refazer as duas capturas se alguma for anterior ao formato 10.
+lados; refazer as duas capturas se alguma for anterior ao formato 11.
 O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.
@@ -2671,7 +2711,10 @@ estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
 Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
-10 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
+11 (schema 171 ou posterior). Os dois controles globais devem estar ausentes
+ou revogados. Expiração não basta. A impressão digital das autorizações
+deve ser igual nos dois lados e entre lotes da mesma manutenção.
+Além do checksum de entrega, o formato cobre a
 reserva global Express, a intenção de commit e os IDs de requisição por parte
 por impressão digital, sem expor nenhum desses valores. A reserva é conferida
 mesmo se pertence a outro lote, porque seu desaparecimento desbloquearia a
