@@ -66,6 +66,7 @@ class Grant:
     valid_until: datetime | None = None
     issue_before: datetime | None = None
     requests: tuple[PartRequest, ...] = ()
+    covered_bytes: int = 0
 
 
 class WindowUnavailable(RuntimeError):
@@ -135,6 +136,26 @@ def _lock_lane(session):
         .with_for_update(skip_locked=True)) == 1
 
 
+def _covered_bytes(busy, row):
+    """Only the same STANDARD dispatch can reuse its published occupancy."""
+    if not isinstance(busy, dict):
+        return 0
+    charges, batches = busy.get('standard_charges'), busy.get('batches')
+    if not isinstance(charges, dict) or not isinstance(batches, dict):
+        return 0
+    key = str(row.id)
+    entry, total = charges.get(key), busy.get('additional_bytes')
+    if not isinstance(entry, dict) or type(total) is not int:
+        return 0
+    expected = dict(batch_id=row.dispatch_batch_id, object_id=row.object_id, source_id=row.source_id,
+                    wave_id=row.wave_id, size_bytes=row.size_bytes)
+    if (type(batches.get(key)) is not int or batches[key] != row.dispatch_batch_id
+            or any(type(entry.get(k)) is not int or entry[k] != v or v <= 0 for k, v in expected.items())):
+        return 0
+    remaining = entry.get('remaining_bytes')
+    return remaining if type(remaining) is int and 0 < remaining <= min(total, row.size_bytes) else 0
+
+
 def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_guard_seconds):
     """Reserve a batch (or an empty commit) inside the caller's transaction.
 
@@ -156,6 +177,8 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
     queue = TransferQueueItem.__table__
     obj = ObjectRecord.__table__
     row = session.execute(select(queue.c.lease_token, queue.c.lease_expires_at, queue.c.state,
+            queue.c.id, queue.c.dispatch_batch_id, queue.c.object_id, queue.c.source_id,
+            queue.c.wave_id, queue.c.size_bytes,
             obj.c.storage_class, obj.c.etag).join(obj, obj.c.id == queue.c.object_id)
         .where(queue.c.id == item_id).with_for_update(of=queue, skip_locked=True)).first()
     if not row or row.lease_token != lease_token or row.state != 'LEASED' or not row.lease_expires_at:
@@ -177,22 +200,25 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
         if not observed <= now < until <= observed + restore_slack.TTL:
             return Grant('STALE_BUDGET')
         until = min(until, lease_until)
+        covered = _covered_bytes(budget.get('occupancy'), row)
         # Check the largest prefix first, including exact short tail sizes.
         for count in (range(len(sizes), 0, -1) if sizes else (0,)):
             size = sum(sizes[:count])
             charged = size + extra
-            reason = restore_slack.simulate(budget, charged, now)
+            overlap = min(size, covered)
+            reason = restore_slack.simulate(budget, charged - overlap, now)
             if reason == 'INSUFFICIENT_SLACK' and count:
                 continue
             if reason != 'WOULD_FIT':
                 return Grant(reason)
-            issue_before = restore_slack.checkpoint_deadline(budget, charged, until, checkpoint_guard_seconds)
+            issue_before = restore_slack.checkpoint_deadline(
+                budget, charged, until, checkpoint_guard_seconds, covered_bytes=overlap)
             if issue_before is None or now >= issue_before:
                 continue
             token = uuid4().hex
             session.execute(insert(reservation).values(id=1, token=token, item_id=item_id,
                 lease_token=lease_token, part_count=count, reserved_bytes=size, valid_until=until))
-            return Grant('RESERVED', token, count, size, until, issue_before)
+            return Grant('RESERVED', token, count, size, until, issue_before, covered_bytes=overlap)
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
         return Grant('UNKNOWN_BUDGET')
     return Grant('NO_PART_FITS' if sizes else 'NO_COMMIT_WINDOW')
@@ -611,7 +637,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         # never extends the original cutoff enforced by the issuance fence.
         if extra > admitted_extra and not restore_slack.checkpoint_fits(
                 admitted_budget, grant.reserved_bytes + extra, clock(), grant.valid_until,
-                DISPATCH_CHECKPOINT_GUARD_SECONDS):
+                DISPATCH_CHECKPOINT_GUARD_SECONDS, covered_bytes=grant.covered_bytes):
             return 'INSUFFICIENT_SLACK'
         return None
 

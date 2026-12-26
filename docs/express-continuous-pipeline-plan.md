@@ -960,6 +960,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   measurements only the missing byte or just the commit was issued;
   no extra retry, duplicate commit or restore attempt. The clock and
   providers were simulated. This does not resolve an ambiguous response.
+- [x] EXPRESS-02A.2b.2 (isolated) — a leased STANDARD file already charged
+  against every restore deadline no longer spends the same bytes a second
+  time at part admission. The observation records bounded per-dispatch
+  evidence. Without a matching queue item, batch, source, wave, object and
+  size, the reservation still charges the full part. SQLite and PostgreSQL
+  reproduced a 16 MiB part fitting six seconds of net restore slack with
+  five seconds of guard. The full physical cost must still fit the lease
+  and sample validity. One unobserved peer byte exhausts that margin.
 - [x] EXPRESS-02A.2c — armazenar uma reserva global, ligada ao lease e a
   um token próprio, na revisão de schema 160. Duas conexões não podem gastar
   a mesma janela. O prazo limita novos lotes; não libera uma reserva não

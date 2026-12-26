@@ -175,6 +175,10 @@ def test_express_active_multipart_is_counted_once(request, backend, monkeypatch)
     at = freeze(monkeypatch)
     with factory.begin() as session:
         active = wave(session, source)
+        batch = main.TransferDispatchBatch(source_id=source, wave_id=active.id)
+        session.add(batch)
+        session.flush()
+        batch_id = batch.id
         for tier, size in [('STANDARD', 100), ('GLACIER', 200)]:
             expiry = at+timedelta(hours=2) if tier == 'GLACIER' else None
             obj = main.ObjectRecord(source_id=source, wave_id=active.id, object_key=tier,
@@ -182,7 +186,11 @@ def test_express_active_multipart_is_counted_once(request, backend, monkeypatch)
                 transfer_progress_bytes=30, restore_expires_at=expiry, multipart_upload_id='active')
             session.add(obj)
             session.flush()
+            if tier == 'STANDARD':
+                charge = dict(batch_id=batch_id, source_id=source, wave_id=active.id,
+                              object_id=obj.id, size_bytes=size, remaining_bytes=70)
             session.add(main.TransferQueueItem(source_id=source, project_id=project, wave_id=active.id,
+                dispatch_batch_id=batch_id,
                 object_id=obj.id, size_bytes=size, state='LEASED', available_at=at,
                 restore_expires_at=expiry, priority_score=10, priority_band='NORMAL',
                 lease_expires_at=at+timedelta(minutes=5)))
@@ -190,7 +198,7 @@ def test_express_active_multipart_is_counted_once(request, backend, monkeypatch)
     with engine.connect() as c:
         budget = rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
     assert budget['occupancy'] == dict(leased_objects=2, multipart_objects=2, additional_bytes=70,
-                                        batches={'1': None, '2': None})
+        batches={'1': batch_id, '2': batch_id}, standard_charges={'1': charge})
     assert budget['windows'][0]['cumulative_bytes'] == 170
 
 

@@ -56,6 +56,7 @@ def occupancy(view, forecast):
         return None, 'ACTIVE_WITHOUT_LEASE'
     extra = multipart = 0
     batches = {}
+    standard_charges = {}
     accounted = {wave['wave_id']: wave['remaining_bytes'] for wave in forecast['waves']}
     if leases:
         c = models.ledger.c
@@ -91,10 +92,19 @@ def occupancy(view, forecast):
                 return None, 'ARCHIVE_EXPIRY_UNCONFIRMED'
             else:
                 extra += remaining
+                key = str(lease.entity_id)
+                batch = batches[key]
+                if obj.get('k') == 'STANDARD' and type(batch) is int and batch > 0 and remaining:
+                    standard_charges[key] = dict(batch_id=batch, object_id=identity,
+                        source_id=lease.source_id, wave_id=lease.wave_id,
+                        size_bytes=lease.size_bytes, remaining_bytes=remaining)
         if leases:
             return None, 'MISSING_OBJECT_EVIDENCE'
-    return dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra,
-                batches=batches), None
+    busy = dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra,
+                batches=batches)
+    if standard_charges:
+        busy['standard_charges'] = standard_charges
+    return busy, None
 
 
 def pending_windows(view, now):
@@ -326,24 +336,27 @@ def remaining_file_slack(budget, size_bytes, now):
     return slack - (cost + age)
 
 
-def checkpoint_deadline(budget, charged_bytes, until, guard_seconds):
-    """Exclusive latest start, retaining the entire batch cost and checkpoint guard."""
+def checkpoint_deadline(budget, charged_bytes, until, guard_seconds, *, covered_bytes=0):
+    """Occupancy reduces incremental restore cost, never physical transfer time."""
+    if type(covered_bytes) is not int or not 0 <= covered_bytes <= charged_bytes:
+        return None
     observed = timestamp(budget['observed_at'])
     slack = budget['minimum_slack_seconds']
-    available = (until - observed).total_seconds()
+    rate = budget['conservative_mbps']
+    available = (until - observed).total_seconds() - ceil(charged_bytes * 8 / 1_000_000 / rate)
     if slack is not None:
         if not isfinite(slack):
             return None
-        available = min(available, slack)
-    seconds = ceil(charged_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
-    if available <= seconds + guard_seconds:
+        incremental = ceil((charged_bytes - covered_bytes) * 8 / 1_000_000 / rate)
+        available = min(available, slack - incremental)
+    if available <= guard_seconds:
         return None
-    return observed + timedelta(seconds=available - (seconds + guard_seconds))
+    return observed + timedelta(seconds=available - guard_seconds)
 
 
-def checkpoint_fits(budget, charged_bytes, now, until, guard_seconds):
+def checkpoint_fits(budget, charged_bytes, now, until, guard_seconds, *, covered_bytes=0):
     """Use the same strict cutoff for shadow and dispatch."""
-    deadline = checkpoint_deadline(budget, charged_bytes, until, guard_seconds)
+    deadline = checkpoint_deadline(budget, charged_bytes, until, guard_seconds, covered_bytes=covered_bytes)
     return deadline is not None and timestamp(now) < deadline
 
 

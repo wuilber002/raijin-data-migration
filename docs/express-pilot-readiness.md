@@ -27,6 +27,13 @@ That wiring is not approval to flip the flag.
    claim after a hold, and no regression in ordinary FIFO, retry preference
    or restore urgency. Keep the live pilot disabled.
 
+For an ongoing dispatch, the observer includes outstanding STANDARD bytes
+in every restore window. Only the matching dispatch may reuse that charge,
+up to the smaller of the batch and the recorded remainder. The physical
+cutoff and the durable reservation always cover the full batch. Old snapshots
+without individual charges remain conservative. A newly arrived peer is
+priced separately. No occupancy adjustment can override an AT_RISK point.
+
 The isolated in-flight pressure rehearsal uses real Raiju dispatch and
 multipart execution, a shared PostgreSQL database, and simulated providers.
 While a part is in flight, a competing reservation is refused and a restored

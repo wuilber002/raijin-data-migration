@@ -420,6 +420,53 @@ def lease_ordinary_file(sessions, now, size):
         return ids
 
 
+def test_only_matching_standard_occupancy_covers_the_current_batch(dispatch):
+    sessions, source, item, _, point = dispatch
+    start = point['computed_at']
+    gate = windows.for_dispatch(sessions, item.id, item.lease_token, source_bucket=source.s3_bucket,
+                                destination_bucket=source.destination_bucket, clock=lambda: start,
+                                pause_requested=lambda: False)
+    part = 16 * 1024**2
+    key = str(item.id)
+    assert item.dispatch_batch_id
+    charge = dict(batch_id=item.dispatch_batch_id, object_id=item.object_id, source_id=item.source_id,
+                  wave_id=item.wave_id, size_bytes=item.size_bytes, remaining_bytes=item.size_bytes)
+    busy = dict(batches={key: item.dispatch_batch_id}, leased_objects=1, additional_bytes=item.size_bytes)
+    budget = point['payload']
+    budget.update(occupancy=busy, conservative_mbps=8, minimum_slack_seconds=6,
+                  windows=[dict(slack_seconds=6)])
+
+    def blocked(reason='NO_PART_FITS'):
+        with pytest.raises(windows.WindowUnavailable, match=reason):
+            with gate.admit((part,)):
+                pytest.fail('Unexpected admission')
+
+    blocked()  # Older observations have no evidence of the individual cost.
+    for mismatch in (dict(object_id=item.object_id+1), dict(batch_id=item.dispatch_batch_id+1),
+                     dict(source_id=item.source_id+1), dict(wave_id=item.wave_id+1),
+                     dict(size_bytes=item.size_bytes+1), dict(remaining_bytes=part-1)):
+        busy['standard_charges'] = {key: dict(charge, **mismatch)}
+        blocked()
+    busy['standard_charges'] = {key: charge}
+    busy['additional_bytes'] -= 1
+    blocked()
+    busy['additional_bytes'] += 1
+    budget['reason'] = 'AT_RISK'
+    blocked('AT_RISK')
+    budget['reason'] = 'OBSERVED'
+    # A covered part still needs 17 seconds of real time plus the five-second guard.
+    budget['valid_until'] = start + timedelta(seconds=22)
+    blocked()
+    budget['valid_until'] = start + timedelta(seconds=30)
+    with gate.admit((part,)) as count:
+        assert count == 1
+        assert gate._active_grant.issue_before == start + timedelta(seconds=1)
+        assert gate._active_grant.reserved_bytes == part
+        assert gate.issue_hold((None, None, None)) is None
+        lease_ordinary_file(sessions, start, 1)
+        assert gate.issue_hold((None, None, None)) == 'INSUFFICIENT_SLACK'
+
+
 def test_part_rechecks_competing_bytes_for_the_full_grant(dispatch):
     sessions, source, item, _, point = dispatch
     start = point['computed_at']
