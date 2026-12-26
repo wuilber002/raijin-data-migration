@@ -146,6 +146,32 @@ def test_preparation_requires_dispatch_revocation_even_after_expiry(enabled):
     assert post('authorize', **body)['state'] == 'AUTHORIZED'
 
 
+@pytest.mark.parametrize('authorized', [False, True])
+def test_expired_commit_reservation_blocks_preparation_not_revocation(enabled, authorized):
+    from datetime import timedelta
+    from app.express_window_reservation import reservation
+
+    db, source, post, body, _ = enabled
+    if authorized:
+        assert post('authorize', **body)['state'] == 'AUTHORIZED'
+    db.execute(reservation.insert().values(id=1, item_id=123, token='private', lease_token='private',
+        part_count=0, reserved_bytes=0, valid_until=main.utcnow() - timedelta(hours=1)))
+    db.commit()
+    if authorized:
+        assert priority.preparation_scope(db, lock=True) is None
+        assert control.status(db, source.id)['state'] == 'MULTIPART_HELD'
+        assert post('revoke', revision=1, build=body['build'], confirm=True)['state'] == 'MULTIPART_PENDING'
+        body = body | dict(revision=2)
+    with pytest.raises(HTTPException, match='EXPRESS_MULTIPART_PENDING') as error:
+        post('authorize', **body)
+    assert error.value.status_code == 409
+    db.rollback()
+    pending = control.status(db, source.id)
+    assert pending['state'] == 'MULTIPART_PENDING' and 'private' not in str(pending)
+    assert not db.scalar(select(control.grants.c.proposal))
+    assert db.scalar(select(reservation.c.token)) == 'private'
+
+
 def test_postgres_competing_authorization_preserves_revocation(enabled):
     from sqlalchemy.orm import Session
 

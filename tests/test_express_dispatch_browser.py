@@ -48,6 +48,7 @@ def test_dispatch_panel(page):
     page.evaluate("grant.restore_index='READY'")
     for state, en, pt in [
         ('PREPARATION_PENDING', 'Revoke the previous preparation', 'Revogue a autorização de preparação'),
+        ('MULTIPART_PENDING', 'multipart reservation', 'reserva multipart'),
         ('OTHER_BATCH', 'A different batch', 'Outro lote'),
     ]:
         page.evaluate("value=>{currentLocale='en-US';grant.state=value;return loadWaveConfigurations()}", state)

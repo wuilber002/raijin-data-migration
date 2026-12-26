@@ -18,7 +18,7 @@ def require_inactive(point):
 def snapshot(connection):
     from app.express_authorization import grants
     from app.express_dispatch_control import dispatch_control
-    from app.express_window_reservation import reservation
+    from app.express_window_reservation import multipart_reserved
 
     p, d = grants.c, dispatch_control.c
     now = func.statement_timestamp() if connection.dialect.name == 'postgresql' else datetime.now(timezone.utc)
@@ -30,7 +30,7 @@ def snapshot(connection):
         case((d.revoked_at.is_(None), 'UNREVOKED'),
              (d.revoked_at.between(d.issued_at, now), 'REVOKED'),
              else_='UNCONFIRMED'),
-        select(reservation.c.id).where(reservation.c.id == 1).exists(),
+        multipart_reserved(),
     ).select_from(anchor.outerjoin(grants, p.id == anchor.c.id)
                         .outerjoin(dispatch_control, d.id == anchor.c.id))).one()
 

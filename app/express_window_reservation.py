@@ -57,6 +57,11 @@ ROUTE_FIELDS = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_pre
                 'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
 
 
+def multipart_reserved():
+    """An expired window or a zero-byte commit still owns the lane until settlement."""
+    return select(reservation.c.id).where(reservation.c.id == 1).exists()
+
+
 def dispatch_fingerprint(item, obj, source):
     """Bind a commit to its original identity without duplicating keys or route details.
 

@@ -10,6 +10,7 @@ from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Integer, 
 from app import express_priority, pipeline_prefixes
 from app.express_first_file import first_batch, inspect_candidate, parse_candidate
 from app.express_pilot_scope import bound_pilot_reads
+from app.express_window_reservation import multipart_reserved
 
 TTL = timedelta(hours=1)
 grants = Table('express_preparation_control', MetaData(),
@@ -24,7 +25,7 @@ grants = Table('express_preparation_control', MetaData(),
 
 
 def _read(session, *, lock=False):
-    query = select(grants).where(grants.c.id == 1)
+    query = select(grants).where(grants.c.id == 1, ~multipart_reserved())
     if lock:
         query = query.with_for_update(read=True)
     return session.execute(query).first()
@@ -78,6 +79,7 @@ def status(session, source_id):
     anchor = select(literal(1).label('id')).subquery()
     row = session.execute(select(p.source_id, p.build, p.revision, p.expires_at,
         p.proposal.is_not(None).label('proposal'),
+        multipart_reserved().label('reserved'),
         (d.id.is_not(None) & d.revoked_at.is_(None)).label('dispatch_pending'))
         .select_from(anchor.outerjoin(grants, p.id == anchor.c.id)
                            .outerjoin(dispatch_control, d.id == anchor.c.id))).one()
@@ -86,6 +88,8 @@ def status(session, source_id):
         state = 'OTHER_SOURCE'
     elif state == 'OFF' and row.dispatch_pending:
         state = 'DISPATCH_PENDING'
+    elif row.reserved and state in ('OFF', 'AUTHORIZED'):
+        state = 'MULTIPART_PENDING' if state == 'OFF' else 'MULTIPART_HELD'
     return dict(state=state, enabled=enabled, revision=row.revision or 0,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None,
                 build=main.RAIJIN_BUILD_REVISION)
@@ -187,6 +191,8 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
         lock_grant_issuance(session)
         if session.scalar(select(dispatch_control.c.id).where(dispatch_control.c.revoked_at.is_(None))):
             raise HTTPException(409, 'EXPRESS_REVOKE_FIRST')
+        if session.scalar(select(multipart_reserved())):
+            raise HTTPException(409, 'EXPRESS_MULTIPART_PENDING')
         wave_configurations.lock_source(session, source_id, nowait=True)
     row = session.execute(select(grants).where(grants.c.id == 1).with_for_update()).first()
     if (row.revision if row else 0) != revision:

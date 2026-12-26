@@ -7,6 +7,7 @@ from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, M
 
 from app import express_priority as priority, express_restore_index, maintenance, runtime_context
 from app.express_pilot_scope import ApprovedBatch, bound_pilot_reads
+from app.express_window_reservation import multipart_reserved
 
 TTL = timedelta(hours=1)
 GATES = {'ui_async', 'destination', 'capacity', 'rollback', 'attended_pilot'}
@@ -88,7 +89,7 @@ def status(session, source_id):
     if not batch or batch.source_id != source_id:
         return None
     from app.express_authorization import grants
-    # Read all three decisions at the same instant, including when a
+    # Read all controls at the same instant, including when a
     # control has no row yet. A missing fence must not hide revocation.
     anchor = select(literal(1).label('id')).subquery()
     fence = maintenance.control.c
@@ -97,6 +98,7 @@ def status(session, source_id):
     info = session.execute(select(dispatch_control, fence.active,
         fence.generation.label('current_generation'),
         index.label('restore_index'),
+        multipart_reserved().label('reserved'),
         grants.c.proposal.is_not(None).label('preparation_pending'))
         .select_from(anchor.outerjoin(dispatch_control, dispatch_control.c.id == anchor.c.id)
                            .outerjoin(maintenance.control, fence.id == anchor.c.id)
@@ -108,6 +110,8 @@ def status(session, source_id):
         state = 'OTHER_BATCH'
     elif state in ('OFF', 'REVOKED') and info.preparation_pending:
         state = 'PREPARATION_PENDING'
+    elif state in ('OFF', 'REVOKED') and info.reserved:
+        state = 'MULTIPART_PENDING'
     return dict(state=state, job_id=batch.job_id, source_id=source_id, project_id=batch.project_id,
                 size_bytes=batch.max_bytes, revision=row.revision if row else 0, restore_index=info.restore_index,
                 build=main.RAIJIN_BUILD_REVISION, boot=boot, generation=info.current_generation,
@@ -118,7 +122,6 @@ def change(session, source_id, actor_id, payload, *, revoke):
     """Serialize decisions on a singleton. The worker still enforces all live risk checks."""
     from app import main, wave_configurations
     from app.express_authorization import grants, lock_grant_issuance
-    from app.express_window_reservation import reservation
     batch = artifact()
     if not batch or batch.source_id != source_id:
         raise HTTPException(409, 'EXPRESS_DISPATCH_DISABLED')
@@ -143,7 +146,7 @@ def change(session, source_id, actor_id, payload, *, revoke):
                 or not boot or boot != payload['boot'] or fence['active'] is not False
                 or type(payload['generation']) is not int or fence['generation'] != payload['generation']
                 or session.scalar(select(grants.c.id).where(grants.c.proposal.is_not(None)))
-                or session.scalar(select(reservation.c.id))):
+                or session.scalar(select(multipart_reserved()))):
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         wave_configurations.lock_source(session, source_id, nowait=True)
     row = session.execute(select(dispatch_control).where(dispatch_control.c.id == 1).with_for_update()).first()

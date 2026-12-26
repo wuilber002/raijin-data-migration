@@ -42,6 +42,16 @@ def test_preparation_panel(page, resume):
     assert not authorize.is_visible() and not panel.locator('button:visible').count()
     page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'Revogue a autorização de transferência anterior' in panel.inner_text()
+    for state, revocable in [('MULTIPART_PENDING', False), ('MULTIPART_HELD', True)]:
+        page.evaluate("state=>{currentLocale='pt-BR';grant.state=state;return loadWaveConfigurations()}", state)
+        warning = panel.locator('#express-prep-state.warning')
+        assert 'reserva multipart' in warning.inner_text()
+        assert not panel.locator('input:visible').count()
+        assert panel.locator('button:visible').count() == int(revocable)
+        assert panel.locator('[data-prep-copy="revoke"]').is_visible() == revocable
+        page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'multipart reservation' in warning.inner_text()
+        assert not authorize.is_visible() and not page.evaluate('writes.length')
     page.evaluate("currentLocale='en-US';grant.state='OFF';loadWaveConfigurations()")
     assert authorize.is_disabled()
     panel.locator('input').set_input_files(dict(name='proposal.json', mimeType='application/json', buffer=b'{}'))

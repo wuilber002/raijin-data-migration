@@ -80,7 +80,7 @@
     el('express-dispatch-scope').textContent=dispatchText('scope',{project:dispatch.project_id,source:context,
       job:dispatch.job_id,size:bytes(dispatch.size_bytes),build:dispatch.build});
     const state=el('express-dispatch-state');
-    const blocked=['PREPARATION_PENDING','OTHER_BATCH'].includes(dispatch.state);
+    const blocked=['PREPARATION_PENDING','OTHER_BATCH','MULTIPART_PENDING'].includes(dispatch.state);
     state.className=dispatchError||!listTrusted||blocked?'warning':'hint';
     state.textContent=dispatchText(dispatchError?'unknown':!listTrusted?'refresh':dispatch.state,
       {date:date(dispatch.expires_at)});
@@ -144,7 +144,7 @@
     const state=control.enabled?control.state:'disabled';
     const status=el('express-prep-state');
     status.textContent=prepText(state,{date:date(control.expires_at)});
-    status.classList.toggle('warning',['OTHER_SOURCE','DISPATCH_PENDING'].includes(state));
+    status.classList.toggle('warning',['OTHER_SOURCE','DISPATCH_PENDING','MULTIPART_PENDING','MULTIPART_HELD'].includes(state));
     const busy=prepBusy||!listTrusted||saving||creationRequests;
     const button=key=>prep.querySelector('[data-prep-copy="'+key+'"]');
     const open=control.state==='OFF';
@@ -154,7 +154,7 @@
     button('review').disabled=!!busy||!proposal.files.length;
     button('authorize').classList.toggle('hidden',!open||!control.enabled);
     button('authorize').disabled=!!busy||!review?.local_checks_passed;
-    button('revoke').classList.toggle('hidden',!['AUTHORIZED','BUILD_CHANGED','EXPIRED'].includes(state));
+    button('revoke').classList.toggle('hidden',!['AUTHORIZED','BUILD_CHANGED','EXPIRED','MULTIPART_HELD'].includes(state));
     button('revoke').disabled=!!busy;
     const result=el('express-prep-result');
     result.className=prepError||review&&!review.local_checks_passed?'warning':'hint';

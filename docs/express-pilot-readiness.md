@@ -602,6 +602,15 @@ do not authorize another batch, edit the database, or switch releases
 without an approved maintenance plan. Refresh after revocation. The
 server checks the controls again when receiving a decision.
 
+On preparation and transfer builds, an open multipart reservation blocks
+new grants across sources, even after expiry or for a zero-byte commit.
+The panel reports `MULTIPART_PENDING` when the prior decision is cleared
+but its reservation is not. An otherwise valid preparation is suspended
+(`MULTIPART_HELD`); revoke it before resolving the hold. An authorized
+transfer can still finish its own work. Revocation remains available and
+does not clear a reservation. Inspect the lane as described below before
+requesting another grant. Refresh after reconciliation.
+
 The isolated operational rehearsal replaces the frozen preparation
 artifact with a separately reviewed preparation-only build. It cannot be
 enabled by API or environment. It is not eligible for observer evidence.

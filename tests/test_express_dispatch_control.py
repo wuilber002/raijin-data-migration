@@ -370,6 +370,9 @@ def test_revoke_at_issuance(leased, stage):
                     issuance.checkpointed(1, ids[1])
                 gate.before_part_call(issuance, upload, 2, ids[2])
     assert bool(db.scalar(select(windows.reservation.c.id))) == (stage == 'lost_reply')
+    source_id = control.artifact().source_id
+    state = control.status(db, source_id)['state']
+    assert state == ('MULTIPART_PENDING' if stage == 'lost_reply' else 'REVOKED')
     if stage == 'lost_reply':
         with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
             post('authorize', 4)

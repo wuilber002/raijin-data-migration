@@ -10,6 +10,17 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Enforce the reservation hold during authorization
+
+- EXPRESS-02A.3d.29 (isolated): reproduced three gaps with an expired
+  commit reservation and a simulated lost part reply. Reject new
+  preparation grants and suspend existing preparation while held.
+  Both admin panels warn before a new grant. Keep revocation available
+  and allow an active dispatcher to finish its own reserved batch.
+- 61 preparation/dispatch tests passed across SQLite and PostgreSQL 16;
+  the five PostgreSQL-only checks skipped SQLite. Four Chromium cases
+  passed with English/Portuguese switching. No cloud calls or pilot.
+
 ### 2026-12-26 — Detect unresolved reservations in Express observations
 
 - EXPRESS-02A.3d.28 (isolated): add a redacted multipart reservation
