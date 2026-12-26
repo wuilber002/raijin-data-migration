@@ -76,6 +76,7 @@ class PartIssuance:
         self._authorized = {}
         self._pending = set()
         self._deadline = None
+        self._veto = None
 
     def arm(self, deadline, authorized):
         with self._lock:
@@ -84,12 +85,16 @@ class PartIssuance:
             self._deadline = deadline
             self._authorized = dict(authorized)
 
-    def begin(self, clock, number, request_id):
+    def begin(self, clock, number, request_id, *, veto=None):
         with self._lock:
             if self._closed or self._deadline is None:
                 raise WindowUnavailable('PART_WINDOW_CLOSED')
-            if clock() >= self._deadline:
-                raise WindowUnavailable('STALE_BUDGET')
+            # A sibling may have read an earlier snapshot and arrive here
+            # after a veto. Stop new starts, not receipts already in flight.
+            if not self._veto:
+                self._veto = veto or ('STALE_BUDGET' if clock() >= self._deadline else None)
+            if self._veto:
+                raise WindowUnavailable(self._veto)
             if number not in self._authorized or self._authorized[number] != request_id:
                 raise WindowUnavailable('INVALID_PART_REQUEST')
             del self._authorized[number]
@@ -222,9 +227,7 @@ class DurableWindow:
         return self._issue_hold(upload, self._active_grant)
 
     def before_part_call(self, issuance, upload, number, request_id):
-        if reason := self.issue_hold(upload):
-            raise WindowUnavailable(reason)
-        issuance.begin(self.clock, number, request_id)
+        issuance.begin(self.clock, number, request_id, veto=self.issue_hold(upload))
 
     def check_unresolved(self):
         """Block retries before any destination lookup or upload creation."""

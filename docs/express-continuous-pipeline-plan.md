@@ -1147,6 +1147,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   before and 24.71 / 40.03 ms after. Full preflight p95 varied from
   215.71 to 320.97 ms after the change (270.78 ms before); this is not
   evidence of a production SLA. Real-load calibration remains pending.
+- [x] EXPRESS-02A.3d.22 (isolated) — latch the first final preflight veto
+  for all unissued parts of that grant, even when a sibling's earlier
+  positive read returns late. Keep accepting durable receipts for parts
+  that crossed the SDK boundary. A missing receipt still blocks release.
+  The Raiju rehearsal times out the second part on PostgreSQL, allows
+  the third read to finish after recovery and checks that only part 1
+  was sent. A fresh grant resumes parts 2 and 3 and commits once.
+  No durable state change, ordinary transfer change or pilot activation.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

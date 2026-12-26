@@ -105,6 +105,12 @@ sending missing parts. A peer that never started does not require a
 receipt. The in-memory record of starts does not survive process death
 and must not be inferred from a partial set of saved parts on restart.
 
+A final preflight veto applies to all not-yet-issued parts in the same
+grant. A concurrent positive read cannot reopen it, even if PostgreSQL
+has recovered from a timeout. The worker drains requests already started
+and saves their receipts. Resuming missing parts requires a fresh grant.
+The local fence does not resolve a lost provider response.
+
 The scoped restart rehearsal uses the normal 16 MiB multipart threshold,
 one 64 MiB + 1 byte STANDARD object and a fixed test approval. The worker
 checkpoints the first four parts before shutdown. With approval removed,

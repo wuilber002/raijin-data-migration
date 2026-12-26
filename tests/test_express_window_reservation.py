@@ -210,6 +210,49 @@ def test_part_trace_rejects_changed_upload_without_leaving_reservation(session):
         assert db.scalar(select(windows.part_requests.c.token)) is None
 
 
+@pytest.mark.parametrize('veto', ['RESTORE_RISK', 'CONTROLLER_UNAVAILABLE'])
+@pytest.mark.parametrize('receipt', [False, True])
+def test_sibling_veto_fences_old_positive_read_but_accepts_inflight_checkpoint(session, veto, receipt):
+    from threading import Event
+
+    now, (first, _) = prepare(session)
+    item = session.get(main.TransferQueueItem, first[0])
+    session.get(main.ObjectRecord, item.object_id).multipart_upload_id = 'upload'
+    session.commit()
+    started, release = Event(), Event()
+
+    def check(upload, _grant):
+        if upload == 'earlier-read':
+            started.set()
+            assert release.wait(5)
+        if upload == 'veto':
+            return veto
+        return None
+
+    window = windows.DurableWindow(sessionmaker(bind=session.bind), *first,
+        observe=lambda _: (budget(now), 0, None), clock=lambda: now,
+        checkpoint_guard_seconds=4, issue_hold=check)
+    issuance, trace = windows.PartIssuance(), {}
+    with pytest.raises(windows.WindowUnavailable, match=veto):
+        with window.admit((1_000_000,) * 3, part_numbers=(1, 2, 3), request_ids=trace,
+                          upload_id='upload', issuance=issuance) as count:
+            assert count == 3
+            window.before_part_call(issuance, 'issued', 1, trace[1])
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                slow = pool.submit(window.before_part_call, issuance, 'earlier-read', 2, trace[2])
+                try:
+                    assert started.wait(5)
+                    window.before_part_call(issuance, 'veto', 3, trace[3])
+                finally:
+                    release.set()
+                    with pytest.raises(windows.WindowUnavailable, match=veto):
+                        slow.result(timeout=5)
+                    if receipt:
+                        issuance.checkpointed(1, trace[1])
+    assert (session.scalar(select(windows.reservation.c.token)) is None) == receipt
+    assert (session.scalar(select(windows.part_requests.c.token)) is None) == receipt
+
+
 def test_only_the_issued_request_can_acknowledge_its_checkpoint():
     now = main.utcnow()
     issuance = windows.PartIssuance()

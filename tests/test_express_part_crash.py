@@ -50,7 +50,7 @@ def _parts(remote):
         for n, (body, tag) in sorted(remote.items())])
 
 
-@pytest.mark.parametrize('outcome', ['checkpointed', 'restore-pressure', 'competing-copy',
+@pytest.mark.parametrize('outcome', ['checkpointed', 'restore-pressure', 'competing-copy', 'sql-timeout',
                                     'lost-response', 'failed-checkpoint', 'empty-etag'])
 def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
     """Only the first upload crosses the SDK boundary before the window closes."""
@@ -83,12 +83,38 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
     sent = []
     peer_id = None
     pressure = {'restore-pressure': 'RESTORE_RISK', 'competing-copy': 'INSUFFICIENT_SLACK'}
+    if outcome == 'sql-timeout':
+        # Part 2 times out after part 1 entered the SDK. Part 3 finishes
+        # reading after the database has recovered, still on the old grant.
+        vetoed = Event()
+        original_risk = express_priority.risk_pending
+        original_start = gate.before_part_call
+
+        def risk(db, *args):
+            if first_sent.is_set() and not vetoed.is_set():
+                db.execute(text('SELECT pg_sleep(1)'))
+                pytest.fail('Expected bounded preflight to time out')
+            return original_risk(db, *args)
+
+        def start(issuance, upload, number, request_id):
+            try:
+                original_start(issuance, upload, number, request_id)
+            except windows.WindowUnavailable as error:
+                if number == 2 and str(error) == 'CONTROLLER_UNAVAILABLE':
+                    vetoed.set()
+                raise
+
+        monkeypatch.setattr(express_priority, 'risk_pending', risk)
+        monkeypatch.setattr(gate, 'before_part_call', start)
 
     def delayed_read(**kwargs):
         nonlocal stamp
         if kwargs['Range'] != 'bytes=0-3':
             assert first_sent.wait(10)
-            if outcome not in pressure:
+            if outcome == 'sql-timeout':
+                if kwargs['Range'] == 'bytes=8-8':
+                    assert vetoed.wait(10)
+            elif outcome not in pressure:
                 stamp = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
         return read(**kwargs)
 
@@ -117,10 +143,12 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         monkeypatch.setattr(worker, 'transfer_progress_hint', Mock(side_effect=RuntimeError('Checkpoint failed')))
     s3.get_object.side_effect = delayed_read
     dest.upload_part.side_effect = upload
-    confirmed = outcome == 'checkpointed' or outcome in pressure
+    confirmed = outcome in ('checkpointed', 'sql-timeout') or outcome in pressure
     error = worker.ExpressMultipartWindowClosed if confirmed else (TimeoutError, RuntimeError)
     reason = pressure.get(outcome,
         'STALE_BUDGET|Lost response|Checkpoint failed|EXPRESS_OUTCOME_UNCONFIRMED')
+    if outcome == 'sql-timeout':
+        reason = 'CONTROLLER_UNAVAILABLE'
     with pytest.raises(error, match=reason):
         copy()
     assert sent == [1]
