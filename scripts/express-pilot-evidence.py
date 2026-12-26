@@ -513,6 +513,8 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
     at = instant(captured)
     if at < instant(observer_end):
         return dict(result, reason='CANDIDATE_SCOPE_CAPTURE_BEFORE_OBSERVER_END')
+    if scope.get('first_file_checked') is not True:
+        return dict(result, reason='FIRST_FILE_BINDING_UNCONFIRMED')
     return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', inspected_at=at.isoformat())
 
 

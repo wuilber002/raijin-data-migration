@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import express_priority, main, real_worker as worker, restore_submission
 from test_incremental_pipeline import inventory, listing, listed_batch, page, scope, session
-from test_express_first_batch import first_batch, prepared, ready_batch
+from test_express_first_batch import first_batch, prepared, ready_batch, scheduled_batch
 from app import console_read_models as rm, incremental_pipeline, restore_slack
 from app.express_pilot_scope import ApprovedBatch, inspect_batch
 from test_console_read_models import settle

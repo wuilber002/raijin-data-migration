@@ -372,6 +372,8 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
     ('old_scope', 'CANDIDATE_SCOPE_RUNTIME_UNCONFIRMED'),
     ('before_observer_end', 'CANDIDATE_SCOPE_CAPTURE_BEFORE_OBSERVER_END'),
     ('no_capture_time', 'CANDIDATE_SCOPE_CAPTURE_TIME_UNCONFIRMED'),
+    ('legacy', 'FIRST_FILE_BINDING_UNCONFIRMED'), ('generic', 'FIRST_FILE_BINDING_UNCONFIRMED'),
+    ('malformed', 'FIRST_FILE_BINDING_UNCONFIRMED'),
 ])
 def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, reason):
     bundle, observer, scope = (tmp_path/name for name in ('bundle.zip', 'observer.json', 'scope.json'))
@@ -392,7 +394,9 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
         boot_id='a' + BOOT_ID[1:] if scenario == 'other_boot' else BOOT_ID,
         captured_at=None if scenario == 'no_capture_time' else (
             STAMP + timedelta(seconds=-1 if scenario == 'before_observer_end' else 1)).isoformat(),
-        all_objects_multipart=scenario != 'small', prefix='do-not-output')))
+        all_objects_multipart=scenario != 'small', prefix='do-not-output',
+        **({} if scenario == 'legacy' else dict(first_file_checked=(
+            'false' if scenario == 'malformed' else scenario != 'generic'))))))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
         str(observer), str(bundle), '--express-only', '--candidate-scope', str(scope)],
         capture_output=True, text=True)
@@ -404,7 +408,8 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
     assert not report['pilot_authorized']
     assert report['candidate_scope']['reason'] == reason
     assert report['candidate_scope']['size_matches'] is (
-        scenario in ('match', 'small', 'before_observer_end', 'no_capture_time'))
+        scenario in ('match', 'small', 'before_observer_end', 'no_capture_time',
+                     'legacy', 'generic', 'malformed'))
     assert (reason in report['gaps']) is (scenario != 'match')
     check = report['operational_checklist']
     assert check.get('candidate_scope') == ([reason] if scenario != 'match' else None)

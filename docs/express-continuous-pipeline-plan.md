@@ -10,6 +10,25 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — First-file handoff and pending operational input
+
+- Local checks only: d098c877 preserves unassigned transfer evidence;
+  a4cba789 adds the [read-only first-file check](express-pilot-readiness.md#check-the-proposed-file-before-creating-a-batch).
+  The subsequent bound inspection checks the original request again.
+  Both PostgreSQL restart scenarios passed with the frozen request:
+  no dispatch while disabled, mismatched or under pressure; one final
+  part and one commit after recovery, including the one-byte tail case.
+  These are isolated runs, not VM capacity or real delivery evidence.
+- The 2026-12-25 21:35 UTC bundle (a2c308f4) identified the planned
+  Express source as project 2, source 71, region aligned, no recorded
+  source scope conflict, and no matching configuration or pipeline run
+  in either complete metadata export. Its whole-bucket inventory was
+  last discovered on Dec 22. This is not a current file observation.
+  The last ten minutes contain 28 rate samples averaging 779.47 Mbps,
+  not a new shadow budget. Keep both approvals off. Obtain the private
+  exact STANDARD metadata, non-root handoff prefix and intended route
+  on the VM before preflight. Do not repeat a generic 50 GB observation.
+
 ### 2026-12-25 — Express observation and next gate
 
 - Paired 21:06–21:16 UTC observation and 21:17 UTC bundle (a2c308f4,
@@ -1725,6 +1744,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       conflicts, an occupied source, prior delivery and changed input.
       PostgreSQL enforced a read-only snapshot and a bounded exact-key
       lookup. No production candidate or authorization was supplied.
+- [x] EXPRESS-04.14f (isolated) — bind the prepared first batch to the
+      proposed request across materialization and subsequent scope checks.
+      Changing only the saved request previously passed a frozen approval.
+      Reject a changed request, extra page or staged row, or coordinated
+      same-size ETag replacement. The evidence review flags older or
+      unbound scope reports. No additional database query or cloud call.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

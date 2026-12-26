@@ -56,6 +56,7 @@ class ApprovedBatch:
     max_objects: int
     max_bytes: int
     expected_fingerprint: str
+    expected_candidate: str | None = None
 
     def matches(self, session, *, propagate_database_error=False, required_run_id=None, required_wave_id=None):
         if not self.expected_fingerprint:
@@ -86,7 +87,7 @@ class ApprovedBatch:
 
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
                   max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None,
-                  required_run_id=None, require_all_multipart=False):
+                  required_run_id=None, require_all_multipart=False, expected_candidate=None):
     from app import express_priority, incremental_pipeline as inc, main
     from app.real_worker import DIRECT_SHA_LIMIT
 
@@ -98,6 +99,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         raise ValueError('Invalid inspection scope or limits')
     if expected_fingerprint is not None and not re.fullmatch(r'[0-9a-f]{64}', expected_fingerprint):
         raise ValueError('Invalid scope fingerprint')
+    if expected_candidate is not None and not re.fullmatch(r'[0-9a-f]{64}', expected_candidate):
+        raise ValueError('Invalid candidate fingerprint')
 
     def result(reason, **values):
         return dict(expected, scope_matches=reason == 'MATCH', reason=reason,
@@ -105,14 +108,15 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
 
     config = main.WaveCreationConfiguration
     job_model, source_model = main.DiscoveryJob, main.Source
-    batch = session.execute(select(inc.batches.c.state, inc.batches.c.revision, config, source_model, job_model)
+    batch = session.execute(select(inc.batches.c.state, inc.batches.c.revision, config, source_model, job_model,
+                                   inc.batches.c.request_id, inc.batches.c.excluded_count, inc.batches.c.cursor)
         .join(config, config.id == inc.batches.c.configuration_id)
         .outerjoin(source_model, source_model.id == config.source_id)
         .outerjoin(job_model, job_model.id == inc.batches.c.job_id)
         .where(inc.batches.c.job_id == job_id).execution_options(populate_existing=True)).one_or_none()
     if not batch:
         return result('BATCH_NOT_FOUND')
-    state, revision, parent, source, job = batch
+    state, revision, parent, source, job, request_id, excluded, cursor = batch
     if not source or source.archived_at or parent.source_id != source_id or parent.mode != inc.MODE:
         return result('SOURCE_SCOPE_MISMATCH')
     params = json.loads(parent.parameters_json)
@@ -128,6 +132,10 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     if (state != 'ADMITTED' or not job or job.state != 'SUCCEEDED'
             or job.source_id != source_id or job.mode != inc.JOB_MODE or job.checkpoint_prefix != prefix):
         return result('BATCH_NOT_FINALIZED')
+    if expected_candidate is not None and (request_id != expected_candidate or max_objects != 1
+            or excluded != 0 or cursor is not None or job.checkpoint_pages_completed != 1
+            or job.checkpoint_objects_observed != 1 or job.checkpoint_bytes_observed != max_bytes):
+        return result('FIRST_FILE_REQUEST_MISMATCH')
 
     runs = session.execute(select(inc.batch_runs.c.run_id, inc.batch_runs.c.priority)
         .where(inc.batch_runs.c.job_id == job_id).limit(max_objects + 1)).all()
@@ -150,9 +158,11 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             or any(row[2] is None for row in rows)
             or len({row[2].id for row in rows}) != len(rows)):
         return result('OBJECT_MEMBERSHIP_UNVERIFIED')
-    staged = session.execute(select(inc.items.c.object_key, inc.items.c.etag, inc.items.c.last_modified,
-        inc.items.c.size_bytes, inc.items.c.storage_class).where(inc.items.c.job_id == job_id,
-            inc.items.c.state.in_(('NEW', 'AVAILABLE'))).limit(max_objects + 1)).all()
+    listing = select(inc.items.c.object_key, inc.items.c.etag, inc.items.c.last_modified,
+        inc.items.c.size_bytes, inc.items.c.storage_class, inc.items.c.state).where(inc.items.c.job_id == job_id)
+    if expected_candidate is None:
+        listing = listing.where(inc.items.c.state.in_(('NEW', 'AVAILABLE')))
+    staged = session.execute(listing.limit(max_objects + 1)).all()
     if len(staged) > max_objects:
         return result('OBJECT_LIMIT_EXCEEDED')
     listed = {row.object_key: row for row in staged}
@@ -160,7 +170,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         return result('OBJECT_MEMBERSHIP_UNVERIFIED')
     for _, _, obj in rows:
         item = listed.get(obj.object_key)
-        if (not item or not obj.etag or not obj.last_modified
+        if (not item or item.state not in ('NEW', 'AVAILABLE') or not obj.etag or not obj.last_modified
                 or obj.etag.strip('"') != item.etag or obj.size_bytes != item.size_bytes
                 or main.utc_timestamp(obj.last_modified) != main.utc_timestamp(item.last_modified)
                 or item.storage_class != 'STANDARD'):
@@ -212,6 +222,18 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                 obj.size_bytes, main.utc_timestamp(obj.last_modified).isoformat()]
                for run_id, wave_id, obj in rows),
     ]
+    if expected_candidate is not None:
+        from app.express_preparation import FirstBatch
+        item = staged[0]
+        candidate = FirstBatch(project_id=project_id, source_id=source_id, bucket=source.s3_bucket,
+            region=source.aws_region, connection_id=source.aws_connection_id,
+            region_id=source.aws_connection_region_id, endpoint=source.aws_endpoint_snapshot_json,
+            destination=destination, route=route, prefix=prefix, key=item.object_key, size=item.size_bytes,
+            etag=item.etag, modified=main.utc_timestamp(item.last_modified))
+        if candidate.request_id != expected_candidate or volume != max_bytes:
+            return result('FIRST_FILE_IDENTITY_MISMATCH')
+        # A generic inspection must never reproduce a first-file approval.
+        identity.append(['FirstBatch', expected_candidate])
     fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=True, allow_nan=False,
                                             separators=(',', ':')).encode('ascii')).hexdigest()
     if expected_fingerprint is not None and expected_fingerprint != fingerprint:
@@ -223,6 +245,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                       below_multipart_bytes=sum(small), all_objects_multipart=False)
     return result('MATCH', objects=len(rows), bytes=volume, waves=len(policies),
                   scope_format=SCOPE_FORMAT, scope_fingerprint=fingerprint,
+                  first_file_checked=expected_candidate is not None,
                   direct_copy_limit_bytes=DIRECT_SHA_LIMIT, below_multipart_objects=len(small),
                   below_multipart_bytes=sum(small), all_objects_multipart=not small)
 
@@ -238,6 +261,8 @@ def run():
         parser.add_argument('--' + key, required=True)
     parser.add_argument('--expected-fingerprint',
                         help='Check against a prior scope inspection of the exact candidate batch.')
+    parser.add_argument('--expected-candidate',
+                        help='Bind a one-file inspection to the fingerprint from express_first_file.')
     parser.add_argument('--require-all-multipart', action='store_true',
                         help='Fail if any object is too small for the scoped Express pilot.')
     args = parser.parse_args()

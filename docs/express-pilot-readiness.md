@@ -379,8 +379,21 @@ limits with the operator's exact values (use `--route ''` for the root):
 ```bash
 python3 -m app.express_pilot_scope --job-id 123 --project-id 1 --source-id 2 \
   --prefix 'approved/' --destination 'target-bucket' --route '' \
-  --max-objects 1 --max-bytes 50000000000 --require-all-multipart
+  --max-objects 1 --max-bytes 50000000000 --require-all-multipart \
+  --expected-candidate CANDIDATE_FINGERPRINT
 ```
+
+For the first file use its exact size, not an approximate cap. Replace
+`CANDIDATE_FINGERPRINT` with the successful pre-discovery
+`candidate_fingerprint`. Require `first_file_checked: true` in this
+inspection. It checks the saved request ID, one page, one staged entry
+without exclusions, and reconstructs the original identity from the
+listing and local route. A generic inspection without this option is
+still available for other batches but is insufficient for this handoff.
+The separately approved transfer artifact must set
+`ApprovedBatch.expected_candidate` to this same candidate value and
+`expected_fingerprint` to the returned **batch** fingerprint. A bound
+fingerprint cannot be reused by dropping the candidate check.
 
 The check uses one read-only snapshot, including when the pilot is disabled.
 It verifies finalized discovery, the staged identities, P0 wave membership,
@@ -484,7 +497,10 @@ bundle from the same boot and revision.
 For the first single-file batch, pass the saved scope inspection JSON to
 `scripts/express-pilot-evidence.py --candidate-scope scope.json`. The
 report compares the observed byte count with the one inspected object and
-flags mismatches, multi-object batches and missing candidates. Equal
+flags mismatches, multi-object batches and missing candidates. A generic
+or older inspection results in `FIRST_FILE_BINDING_UNCONFIRMED`; repeat
+the read-only inspection with the original candidate fingerprint.
+The observer itself measures bytes only, not identity. Equal
 sizes do not establish object identity, scope approval or readiness.
 The scope report must identify the same VM boot and build revision as the
 observer and bundle. Rerun inspections made by earlier versions that do

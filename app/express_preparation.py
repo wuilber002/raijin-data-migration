@@ -75,6 +75,7 @@ class FirstBatch:
         bound_pilot_reads(session)
         result = inspect_batch(session, job_id=job_id, project_id=self.project_id,
             source_id=self.source_id, prefix=self.prefix, destination=self.destination,
-            route=self.route, max_objects=1, max_bytes=self.size, require_all_multipart=True)
+            route=self.route, max_objects=1, max_bytes=self.size, require_all_multipart=True,
+            expected_candidate=self.request_id)
         if not result['scope_matches'] or result['bytes'] != self.size:
             raise ValueError('First-batch materialization mismatch')

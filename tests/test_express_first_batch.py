@@ -30,6 +30,15 @@ def first_batch(inventory, monkeypatch, request):
         size=entry['Size'], etag='opaque', modified=entry['LastModified'])
     assert not priority.PILOT_ENABLED and priority.APPROVED_BATCH is None
     assert priority.PREPARATION_SCOPE is None and not priority.PREPARATION_OPERATOR_APPROVED
+    from app import express_first_file
+    import json
+    proposal = express_first_file.parse_candidate(json.dumps(dict(
+        project_id=scope.project_id, source_id=scope.source_id, bucket=scope.bucket,
+        prefix_uri=request_body().prefix_uri, key=entry['Key'], size_bytes=entry['Size'],
+        etag=entry['ETag'], storage_class=entry['StorageClass'],
+        last_modified=entry['LastModified'].isoformat(), destination_bucket='target',
+        destination_prefix='')).encode())
+    assert express_first_file.inspect_candidate(db, proposal)['candidate_fingerprint'] == scope.request_id
     monkeypatch.setattr(priority, 'PREPARATION_SCOPE', scope)
     with pytest.raises(HTTPException):
         main.create_incremental_pipeline(source.id, request_body(), db)
@@ -70,9 +79,9 @@ def prepared(first_batch):
     assert submit('another-request') == dict(job_id=job.id, state='ADMITTED')
     options = dict(job_id=job.id, source_id=scope.source_id, project_id=scope.project_id,
         prefix=scope.prefix, destination=scope.destination, route=scope.route, max_objects=1,
-        max_bytes=scope.size)
+        max_bytes=scope.size, expected_candidate=scope.request_id)
     report = inspect_batch(db, **options, require_all_multipart=True)
-    assert report['scope_matches'] and not report['pilot_authorized']
+    assert report['scope_matches'] and report['first_file_checked'] and not report['pilot_authorized']
     assert report['bytes'] == scope.size and report['objects'] == 1
     run = db.scalars(select(main.DynamicPipelineRun)).one()
     assert not main.wave_configurations.admit_run(db, run)
@@ -80,6 +89,45 @@ def prepared(first_batch):
     for model in (main.Task, main.RestoreAttempt, main.TransferQueueItem):
         assert not db.scalar(select(model.id))
     return ApprovedBatch(**options, expected_fingerprint=report['scope_fingerprint'])
+
+
+def test_frozen_approval_rejects_changed_preparation_request(first_batch, prepared):
+    from dataclasses import asdict, replace
+    db, scope, *_ = first_batch
+    assert prepared.matches(db)
+    assert not replace(prepared, expected_candidate=None).matches(db)
+    job = db.get(main.DiscoveryJob, prepared.job_id)
+    job.checkpoint_pages_completed = 2
+    db.commit()
+    assert not prepared.matches(db)
+    job.checkpoint_pages_completed = 1
+    db.commit()
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.object_key == scope.key)).one()
+    obj.etag = 'replacement'
+    db.execute(inc.items.update().where(inc.items.c.job_id == job.id).values(etag='replacement'))
+    db.commit()
+    # Even with both local copies of the ETag changed, a fresh inspection
+    # must not issue a fingerprint for this same-size replacement.
+    options = asdict(prepared)
+    options.pop('expected_fingerprint')
+    rejected = inspect_batch(db, **options)
+    assert rejected['reason'] == 'FIRST_FILE_IDENTITY_MISMATCH'
+    assert 'scope_fingerprint' not in rejected
+    obj.etag = scope.etag
+    db.execute(inc.items.update().where(inc.items.c.job_id == job.id).values(etag=scope.etag))
+    db.commit()
+    assert prepared.matches(db)
+    db.execute(inc.items.insert().values(job_id=job.id, object_key='approved/second', size_bytes=0,
+        etag='other', last_modified=scope.modified, storage_class='STANDARD', state='FOLDER_MARKER'))
+    db.commit()
+    assert not prepared.matches(db)
+    db.execute(inc.items.delete().where(inc.items.c.object_key == 'approved/second'))
+    db.commit()
+    assert prepared.matches(db)
+    db.execute(inc.batches.update().where(inc.batches.c.job_id == prepared.job_id)
+               .values(request_id='0' * 64))
+    db.commit()
+    assert not prepared.matches(db)
 
 
 def test_prepare_one_file_without_dispatch(first_batch, prepared, monkeypatch):
