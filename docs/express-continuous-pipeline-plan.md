@@ -2344,6 +2344,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Both PostgreSQL worker restart rehearsals passed with format 8,
       including the lost-part case with replay still fenced. This checks
       local evidence only and cannot authorize resumption.
+- [x] EXPRESS-06.19 (isolated) — rollback format 9 binds the queue snapshot
+      to its dispatch batch and lease context. Local PostgreSQL reproduced a
+      missed dispatch change under format 8. Regression tests mutate the
+      batch, owner, token and expired lease separately with zero active
+      leases and an unchanged commit intent. Only the digest is exported.
+      Recapture both sides; this comparison cannot clear a reservation.
 - [x] EXPRESS-06.13 (isolado) — o relatório rejeita a associação de
       evidências incompatíveis à mesma manutenção. Exige dois lotes
       distintos, mesma geração, mesmo schema e histórico de migrações,
@@ -2419,7 +2425,7 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; refazer as duas capturas se alguma for anterior ao formato 8.
+lados; refazer as duas capturas se alguma for anterior ao formato 9.
 O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.

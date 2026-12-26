@@ -74,6 +74,7 @@ WITH batch AS MATERIALIZED (
 ), lane AS MATERIALIZED (
     SELECT q.id, q.wave_id, q.object_id, q.state, q.size_bytes, q.attempts,
            q.project_id, q.source_id, q.priority_band, q.priority_score,
+           q.dispatch_batch_id, q.lease_owner, q.lease_token, q.lease_expires_at,
            q.available_at, q.retry_at, q.restore_expires_at,
            (o.restore_attempt_id IS NOT NULL OR o.restore_requested_at IS NOT NULL
             OR o.restore_expires_at IS NOT NULL) AS restore_link,
@@ -154,7 +155,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       8 AS evidence_format,
+       9 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -234,6 +235,7 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
                id, wave_id, object_id, state, size_bytes, attempts,
                project_id, source_id, priority_band, priority_score, object_digest,
+               dispatch_batch_id, lease_owner, lease_token, extract(epoch FROM lease_expires_at),
                extract(epoch FROM available_at), extract(epoch FROM retry_at), extract(epoch FROM restore_expires_at),
                extract(epoch FROM queue_transferred_at), extract(epoch FROM object_transferred_at),
                delivery_integrity_status, delivery_integrity_algorithm, delivery_integrity_checksum,

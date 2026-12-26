@@ -32,7 +32,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '8', 'at': path},
+        load=lambda path: {'evidence_format': '9', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -55,10 +55,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7', '8'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n8\n')
+    before.write_text('evidence_format\n9\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -392,7 +392,26 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         with_identity = read(job_id)['express_lane_fence']
         assert with_identity['fingerprint'] != armed['fingerprint']
         assert 'e' * 64 not in repr(with_identity)
-        assert read(job_id)['multipart_parts'] == row['multipart_parts']
+        batch = main.TransferDispatchBatch(source_id=item.source_id, wave_id=item.wave_id)
+        db.add(batch)
+        db.commit()
+        baseline = read(job_id)
+        assert baseline['multipart_parts'] == row['multipart_parts']
+        # A parked copy may lose its recovery identity without acquiring a live lease.
+        for field, value in (
+            ('dispatch_batch_id', batch.id), ('lease_owner', 'private-stale-owner'),
+            ('lease_token', 'private-stale-token'), ('lease_expires_at', main.utcnow() - timedelta(minutes=1)),
+        ):
+            previous = getattr(item, field)
+            setattr(item, field, value)
+            db.commit()
+            changed = read(job_id)
+            assert changed['express_lane_fence'] == with_identity
+            assert changed['active_transfer_leases'] == baseline['active_transfer_leases'] == 0
+            assert changed['queue_membership_fingerprint'] != baseline['queue_membership_fingerprint'], field
+            assert 'private-stale-' not in repr(changed)
+            setattr(item, field, previous)
+            db.commit()
         item.transferred_at = main.utcnow()
         db.commit()
         changed_receipt_stamp = read(job_id)

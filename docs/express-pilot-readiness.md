@@ -781,8 +781,12 @@ diagnostic only and is not available on older snapshots.
   with the [reversal procedure](express-continuous-pipeline-plan.md#evidências-do-ensaio-de-reversão).
   Verify ordinary transfers resume and the identified P0 backlog remains
   fenced before considering a new approval.
-- Use rollback evidence format 8 on schema 165 or later. Recapture both
-  sides with the same SQL if either file predates format 8. Format 7
+- Use rollback evidence format 9 on schema 165 or later. Recapture both
+  sides with the same SQL if either file predates format 9. Format 8
+  cannot detect a changed dispatch batch or stale lease fields on a parked
+  item. Format 9 fingerprints the current dispatch batch, lease owner, token
+  and deadline without exporting their values. Matching captures indicate
+  preservation only, not a valid identity or permission to resume. Format 7
   cannot rule out restore polling tasks, object restore links or a restore
   deadline on the queue item. Such records invalidate even identical
   snapshots; they do not prove AWS accepted a request. A STANDARD
@@ -885,7 +889,7 @@ even if it names the correct revision.
    acceptance is deferred. Verify the candidate has a measured fit across
    distinct physical inputs and review the entire window for risk and gaps.
 2. **Prove rollback before activation.** In an authorized isolated
-   environment, record before/after format-8 captures for the same
+   environment, record before/after format-9 captures for the same
    maintenance execution and compatible schema. Confirm the staged
    discovery (`--require-staged-discovery` on a batch with a saved listing
    cursor) and multipart coverage (`--require-checkpoint` on a parked batch),

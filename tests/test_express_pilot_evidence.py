@@ -447,7 +447,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     before, after = tmp_path/'before.csv', tmp_path/'after.csv'
     observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
     fingerprint = 'a'*64
-    row = dict(evidence_format=8, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+    row = dict(evidence_format=9, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
         import_membership=json.dumps(dict(items=0, fingerprint=fingerprint)),
         sei_preparation=json.dumps(dict(tasks=0, receipts=0, fingerprint=fingerprint)),
         maintenance_workers_held='t', active_discovery_lease='f', active_transfer_leases=0, non_p0_waves=0,
