@@ -739,6 +739,57 @@ def legacy_maintenance_poll(inv):
     return task, attempt
 
 
+@pytest.mark.parametrize('etag,size,ready', [('abc',1,True), ('changed',1,False), ('abc',2,False)])
+def test_unversioned_missing_receipt_requires_matching_head(inventory, etag, size, ready):
+    inv = inventory
+    inv.add(1, storage='INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS')
+    record = inv.session.scalar(select(m.ObjectRecord))
+    record.etag = 'abc'
+    inv.session.commit()
+    run(inv)
+    attempt_id = inv.session.scalar(select(m.RestoreAttempt.id))
+    packet = next(w.restore_object_packets(inv.session, inv.wave.id, attempt_id=attempt_id))
+    def head(**args):
+        assert args['IfMatch'] == '"abc"'
+        return {'StorageClass':'INTELLIGENT_TIERING','ETag':etag,'ContentLength':size}
+    results = []
+    available, _ = w.restored_pending_archives_from_head(SimpleNamespace(head_object=head), inv.source,
+        packet, observation_callback=lambda identity,response,valid,error:results.append(valid))
+    assert results == [ready]
+    assert (record.id in available) == ready
+
+
+@pytest.mark.parametrize('response, expected', [
+    ({}, 'AVAILABLE'),
+    ({'ArchiveStatus':'ARCHIVE_ACCESS'}, 'ARCHIVED'),
+    ({'ArchiveStatus':'DEEP_ARCHIVE_ACCESS','Restore':'ongoing-request = "true"'}, 'IN_PROGRESS'),
+    ({'ArchiveStatus':'ARCHIVE_ACCESS','Restore':'ongoing-request="false"'}, 'UNVERIFIED'),
+    ({'Restore':'unknown'}, 'UNVERIFIED'),
+    ({'StorageClass':None}, 'UNVERIFIED'),
+])
+def test_missing_receipt_check_is_read_only_and_matches_revision(inventory, monkeypatch, response, expected):
+    from app.restore_check import check
+
+    inv = inventory
+    inv.add(1, storage='INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS')
+    run(inv)
+    obj = inv.session.scalar(select(m.ObjectRecord))
+    obj.etag = 'abc'
+    inv.session.commit()
+    args = (inv.session, inv.wave.id, obj.restore_attempt_id, obj.id)
+    heads = []
+    def head(**kwargs):
+        heads.append(kwargs)
+        return {'StorageClass':'INTELLIGENT_TIERING','ContentLength':1,'ETag':'"abc"',**response}
+    monkeypatch.setattr(w, 'aws_clients', lambda *_: (SimpleNamespace(head_object=head),None,None))
+    assert check(*args)['state'] == expected
+    assert heads == [dict(Bucket='bucket',Key=obj.object_key,ExpectedBucketOwner='123456789012',IfMatch='"abc"')]
+    assert check(*args[:-1],obj.id+1)['state'] == 'UNVERIFIED' and len(heads) == 1
+    obj.etag = 'different'
+    assert check(*args)['state'] == 'UNVERIFIED'
+    assert inv.session.scalar(select(m.RestoreObjectResult)).task_status == 'PENDING'
+
+
 @pytest.mark.parametrize('outcome_kind', ['report', 'readable', 'archived', 'ongoing', 'storage_changed',
                                           'missing', 'batch_failure', 'all_available_policy',
                                           'approved', 'already_running', 'lost_response'])
@@ -853,6 +904,17 @@ def test_operator_recovers_availability_without_resubmitting(inventory, monkeypa
         assert not saved
     else:
         assert [(row['object_id'],row['state']) for row in saved] == [(objects[1].id,expected_observation[outcome_kind])]
+        report = {'restore_attempts':[{'id':attempt.id}],
+                  'restore_diagnosis':{'pending_evidence':1,'unexpected_failed':0}}
+        monkeypatch.setattr(m, '_read_wave_report', lambda *_: report)
+        def availability():
+            return m.wave_report(inv.wave.id,inv.session)['restore_diagnosis']['pending_availability']
+        assert availability() == expected_observation[outcome_kind]
+        report['restore_attempts'][0]['id'] += 1
+        assert availability() == 'UNVERIFIED'
+        report['restore_attempts'][0]['id'] = attempt.id
+        report['restore_diagnosis']['pending_evidence'] = 2
+        assert availability() == 'UNVERIFIED'
     assert heads == [(obj.object_key,obj.version_id) for obj in objects]
     assert inv.wave.availability_head_requests == 2
     if outcome_kind == 'report':
