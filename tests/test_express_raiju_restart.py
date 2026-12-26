@@ -29,7 +29,7 @@ PART_BYTES = 16 * 1024**2
 FILE_BYTES = 4 * PART_BYTES + 1
 
 
-def _sei_turn(schema, now, sender):
+def _sei_turn(schema, now, approval, sender):
     from app import restore_execution as executor
 
     url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
@@ -38,6 +38,7 @@ def _sei_turn(schema, now, sender):
     engine = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
     executor.SessionLocal = worker.SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     main.utcnow = worker.utcnow = rm.now = lambda: now
+    express_priority.APPROVED_BATCH = approval
     express_priority.PILOT_ENABLED = True
     s3, batch = Mock(), Mock()
     s3.put_object.return_value = {'ETag': '"manifest-etag"'}
@@ -97,23 +98,7 @@ def test_sei_restart_roundtrip_fences_raiju_until_restore_is_observed(restore_in
     settle(engine, max_turns=200)
 
     def turn():
-        ctx = get_context('spawn')
-        receiver, sender = ctx.Pipe(duplex=False)
-        child = ctx.Process(target=_sei_turn, args=(schema, now, sender))
-        child.start()
-        sender.close()
-        try:
-            assert receiver.poll(50), 'Sei process did not return provider-call counts'
-            result = receiver.recv()
-            child.join(5)
-            assert child.exitcode == 0
-            return result
-        finally:
-            receiver.close()
-            if child.is_alive():
-                child.terminate()
-                child.join(5)
-            child.close()
+        return _process_turn(_sei_turn, schema, now, None)
 
     assert turn() == (1, 0)
     db.expire_all()
@@ -200,6 +185,14 @@ def _turn(schema, stage, modified, now, approval, sender):
         dict(partNumber=i, size=PART_BYTES if i <= 4 else 1, etag=str(i))
         for i in range(1, 6 if stage == 'commit-only' else 5)])
 
+    if stage == 'reconcile':
+        def missing_parts(*args, **kwargs):
+            assert args[3] == 'restart'
+            sender.send('before-reconciliation')
+            assert sender.poll(240) and sender.recv() == 'release'
+            return SimpleNamespace(headers={}, data=[])
+        dest.list_multipart_upload_parts.side_effect = missing_parts
+
     def hold_for_readers():
         sender.send('four-parts-in-flight')
         assert sender.poll(240) and sender.recv() == 'release'
@@ -211,7 +204,7 @@ def _turn(schema, stage, modified, now, approval, sender):
         worker.wait = lambda futures, timeout, return_when: wait(futures, return_when=return_when)
 
     in_flight = Barrier(4, action=hold_for_readers if sender.readable else None,
-                        timeout=15) if stage == 'arrival' else None
+                        timeout=15) if stage in ('arrival', 'reconcile') else None
 
     def upload(ns, bucket, key, uid, number, payload, **kw):
         assert uid == 'restart' and 1 <= number <= 5
@@ -225,7 +218,7 @@ def _turn(schema, stage, modified, now, approval, sender):
                 raise TimeoutError('part response lost')
         if in_flight and number <= 4:
             in_flight.wait()
-            if number == 1:
+            if stage == 'arrival' and number == 1:
                 _release_urgent_restore(executor.SessionLocal, now)
         return SimpleNamespace(headers={'etag': str(number)})
     dest.upload_part.side_effect = upload
@@ -258,7 +251,7 @@ def _turn(schema, stage, modified, now, approval, sender):
             failures.append((type(error).__name__, str(error)))
             raise
     worker.transfer_object = observe_copy
-    if stage == 'stop':
+    if stage in ('stop', 'reconcile'):
         run = worker.raiju_multipart.run
         def stop_after_window(numbers, size, cap, check, copy, save, digest, report, **options):
             def interrupt(*values):
@@ -296,7 +289,7 @@ def _turn(schema, stage, modified, now, approval, sender):
         assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
     first = (4, 4 * PART_BYTES)
-    expected = {'stop': [first], 'arrival': [first], 'resume': [(1, 1)],
+    expected = {'stop': [first], 'reconcile': [first], 'arrival': [first], 'resume': [(1, 1)],
                 'lost-part': [(4, 3 * PART_BYTES)],
                 'before-commit': [first, (1, 1)], 'lost-commit': [first, (1, 1)]}
     with executor.SessionLocal() as db:
@@ -397,13 +390,17 @@ def _restart_budget(db, source, modified, approval, monkeypatch, protected_bytes
     return schema, modified, at, approval
 
 
-def _process_turn(target, *args, on_upload=None):
+def _process_turn(target, *args, on_upload=None, on_listing=None):
     ctx = get_context('spawn')
-    receiver, sender = ctx.Pipe(duplex=on_upload is not None)
+    receiver, sender = ctx.Pipe(duplex=on_upload is not None or on_listing is not None)
     child = ctx.Process(target=target, args=(*args, sender))
     child.start()
     sender.close()
     try:
+        if on_listing is not None:
+            assert receiver.poll(50) and receiver.recv() == 'before-reconciliation'
+            on_listing()
+            receiver.send('release')
         if on_upload is not None:
             assert receiver.poll(50) and receiver.recv() == 'four-parts-in-flight'
             on_upload()
@@ -617,6 +614,115 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
     assert not db.scalar(select(main.MultipartCheckpointPart.part_number))
     turn('idle', ([], 0, 0))
     assert cold.attempts == hot.attempts == 1
+
+
+@pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])
+def test_reconciled_parts_hold_sei_across_worker_restarts(first_batch, prepared, ready_batch, monkeypatch):
+    """A stale one-byte remainder must not finance a concurrent restore."""
+    from app import express_admission, express_window_reservation as windows
+
+    db, source, item = ready_batch
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Independent workers require shared PostgreSQL')
+    schema, modified, now, approval = _restart_budget(
+        db, source, first_batch[1].modified, prepared, monkeypatch)
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+
+    def refresh():
+        nonlocal now
+        now += timedelta(seconds=1)
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+        db.commit()
+        settle(db.bind, max_turns=200)
+
+    def transfer(stage, **callbacks):
+        db.commit()
+        calls = _process_turn(_turn, schema, stage, modified, now, approval, **callbacks)
+        db.expire_all()
+        assert not db.scalar(select(windows.reservation.c.id))
+        assert not db.scalar(select(windows.part_requests.c.token))
+        assert not db.scalar(select(windows.commit_intent.c.token))
+        return calls
+
+    refresh()
+    assert transfer('stop') == ([1, 2, 3, 4], 1, 0)
+    obj = db.get(main.ObjectRecord, item.object_id)
+    assert item.state == 'MULTIPART_RESUME' and obj.transfer_progress_bytes == FILE_BYTES - 1
+    refresh()
+    captured = {}
+
+    def publish_before_reconciliation():
+        settle(db.bind, max_turns=200)
+        db.expire_all()
+        budget = express_priority.published(db, claim=False)['payload']
+        charge = budget['occupancy']['standard_charges'][str(item.id)]
+        assert charge['remaining_bytes'] == 1 and charge['batch_id'] == item.dispatch_batch_id
+        assert budget['pending_restore_bytes'] == 10**12 and budget['healthy_samples'] == 2
+        captured['budget'] = budget
+        db.commit()
+
+    def attempt_during_upload():
+        db.expire_all()
+        grant = db.execute(select(windows.reservation)).one()
+        assert grant.item_id == item.id and grant.lease_token == item.lease_token
+        assert grant.reserved_bytes == 4 * PART_BYTES and obj.transfer_progress_bytes == 0
+        budget = captured['budget']
+        # Leave one full second plus half a batch. At this rate the stale
+        # remainder fits, while the four calls already in flight do not.
+        per_second = int(budget['conservative_mbps'] * 1_000_000 / 8)
+        size = (86400 - restore_slack.MARGIN - 1) * per_second - 2 * PART_BYTES - 10**12
+        assert size > 0
+        run = main.DynamicPipelineRun(source_id=source.id, status='SCHEDULED', scheduled_restores=True,
+            target_max_bytes=size, target_transfer_seconds=10, max_objects=2, restore_horizon_waves=2,
+            restore_days=1, restore_tier='BULK')
+        db.add(run)
+        db.flush()
+        wave = main.Wave(source_id=source.id, name='next-archive', pipeline_run_id=run.id,
+                         status='RESTORE_SCHEDULED', restore_days=1, restore_tier='BULK',
+                         max_bytes=size, restore_submission_deadline_at=now)
+        db.add(wave)
+        db.flush()
+        for i, volume in enumerate((size // 2, size - size // 2)):
+            db.add(main.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=f'archive/new-{i}',
+                storage_class='DEEP_ARCHIVE', state='WAVE_ASSIGNED', size_bytes=volume))
+        task = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='READY', available_at=now)
+        db.add(task)
+        db.commit()
+        assert _process_turn(_sei_turn, schema, now, approval) == (1, 0)
+        db.expire_all()
+        assert task.error == express_admission.CAPACITY_HOLD_PREFIX + 'RESTORE_RISK', task.error
+        assert (task.state, task.attempts, task.failure_count) == ('READY', 0, 0)
+        attempt = db.scalars(select(main.RestoreAttempt)).one()
+        assert attempt.wave_id == wave.id and not attempt.job_id and attempt.manifest_etag
+        captured.update(task=task, attempt=attempt.id, wave=wave, size=size)
+        assert db.execute(select(windows.reservation)).one() == grant
+        db.commit()
+
+    assert transfer('reconcile', on_listing=publish_before_reconciliation,
+                    on_upload=attempt_during_upload) == ([1, 2, 3, 4], 0, 0)
+    assert obj.transfer_progress_bytes == FILE_BYTES - 1 and obj.multipart_upload_id == 'restart'
+    assert item.state == 'MULTIPART_RESUME' and not item.lease_token and not item.attempts
+    refresh()
+    assert transfer('resume') == ([5], 0, 1)
+    assert item.state == 'TRANSFERRED' and obj.delivery_integrity_status == 'OCI_ACCEPTED'
+    task = captured['task']
+    assert task.available_at > now
+    now = task.available_at
+    refresh()
+    refresh()
+    assert _process_turn(_sei_turn, schema, now, approval) == (0, 1)
+    db.expire_all()
+    attempt = db.scalars(select(main.RestoreAttempt)).one()
+    assert attempt.id == captured['attempt'] and attempt.job_id == 'simulated-archive-job'
+    assert task.state == 'SUCCEEDED' and task.failure_count == 0
+    assert captured['wave'].batch_job_id == attempt.job_id and not obj.restore_requested_at
+    assert express_admission.awaiting_capture(db, {})
+    refresh()
+    final = express_priority.published(db, claim=False)['payload']
+    assert final['pending_restore_bytes'] == 10**12 + captured['size']
+    assert not express_admission.awaiting_capture(db, final)
+    assert transfer('idle') == ([], 0, 0)
 
 
 @pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])

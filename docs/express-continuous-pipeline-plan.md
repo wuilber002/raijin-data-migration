@@ -1714,6 +1714,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Eighteen focused regressions passed. Separate local PostgreSQL 16
       timing: P95 109.60 ms for 60 preflights with 8,000 synthetic queued
       files (400 TB), not physical throughput or production acceptance.
+- [x] EXPRESS-03.24 (isolated) — exercise the reopened-part reservation
+      with four Raiju and two Sei process turns on PostgreSQL 16. A
+      published one-byte remainder became four in-flight 16 MiB parts.
+      Sei held the restore without consuming an attempt. After the final
+      byte and one commit, the scheduled retry reused its manifest and
+      submitted one simulated job. The observer covered that job and the
+      previous 1 TB of pending restores before the idle turn. Simulated
+      providers and time; no live pilot or production timing evidence.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 

@@ -42,6 +42,18 @@ evidence, keep the entire reservation in addition to published occupancy.
 An unpublished lease already contributes its full size. Lease loss alone
 does not release an outstanding reservation.
 
+To reproduce the reopened-part handoff, use the disposable loopback
+`maintenance_test` database and `RAIJIN_TEST_POSTGRES_URL` described below.
+Run `python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and reconciled_parts_hold' -rs`
+and require one pass, not a skip. The simulated destination reports four
+missing parts after the observer published only one byte outstanding.
+While Raiju resends those parts, a separate Sei process must leave the
+restore READY with zero attempts and no job. After a checkpoint and a
+single commit, the test advances the clock to the scheduled retry without
+rewriting the task. Require one simulated submission using the original
+manifest, capture of both pending volumes and no work on the idle restart.
+This does not verify remote settlement or real request latency.
+
 The isolated in-flight pressure rehearsal uses real Raiju dispatch and
 multipart execution, a shared PostgreSQL database, and simulated providers.
 While a part is in flight, a competing reservation is refused and a restored
