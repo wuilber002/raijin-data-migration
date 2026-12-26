@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Preserve post-commit audit and retry evidence
+
+- EXPRESS-06.23 (isolated): reproduced three undetected changes in PostgreSQL:
+  lost Deep Audit receipts after commit, altered retry context and changed
+  working parts without an upload ID. Format 13 compares these fields even
+  when queue counts are unchanged. Orphan parts do not satisfy checkpoint
+  coverage. Neither raw receipt data nor retry text is exported.
+- Both captures must use format 13. The comparator rejects older captures,
+  impossible parked counts and incomplete evidence. The SQL refuses to
+  fingerprint a batch over the 64 MiB combined variable payload limit.
+- 22 capture/comparison checks passed across SQLite and PostgreSQL 16,
+  including the three regressions and the size limit. All 175 offline
+  pilot evidence checks passed. Four two-batch worker restart rehearsals
+  passed on PostgreSQL 16 with simulated providers: clean stop and lost
+  replies to create, part upload and commit. This does not replace the
+  operational rehearsal, UI-ASYNC acceptance or pilot authorization.
+
 ### 2026-12-26 — Rollback after losing the multipart creation response
 
 - EXPRESS-06 (isolated): exercised the Raiju copy path, two batches,
@@ -3096,7 +3113,7 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; refazer as duas capturas se alguma for anterior ao formato 11.
+lados; refazer as duas capturas se alguma for anterior ao formato 13.
 O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.

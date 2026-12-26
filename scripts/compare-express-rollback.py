@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint', 'discovery_scope_fingerprint', 'authorization_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 12
+EVIDENCE_FORMAT = 13
 
 
 class CaptureFormatError(ValueError):
@@ -141,7 +141,9 @@ def inspect(row, *, after=False):
         state[field] = (evidence[metric], digest(evidence[fingerprint]))
         if field == 'multipart_parts':
             parked = evidence['parked_parts']
-            if type(parked) is not int or not 0 <= parked <= evidence[metric]:
+            parked_uploads = sum(queue.get(key, {}).get('checkpoints', 0) for key in PARKED_STATES)
+            if (type(parked) is not int or not 0 <= parked <= evidence[metric] <= 20000
+                    or (parked and not parked_uploads)):
                 raise ValueError('Invalid parked part count')
             state['parked_parts'] = parked
     return at, job, (execution, target), state

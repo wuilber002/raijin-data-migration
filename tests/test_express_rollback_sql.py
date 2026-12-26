@@ -32,7 +32,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '12', 'at': path},
+        load=lambda path: {'evidence_format': '13', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -60,10 +60,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, *map(str, range(1, 12))])
+@pytest.mark.parametrize('format_version', [None, *map(str, range(1, 13))])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n12\n')
+    before.write_text('evidence_format\n13\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -391,6 +391,77 @@ def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_
         dict(kind='PREPARE_STANDARD', wave_id=wave.id) for _ in range(1024)])
     with pytest.raises(ValueError, match='truncated'):
         review()
+
+
+@pytest.mark.parametrize('change', ['audit_receipts', 'retry_context', 'orphan_parts'])
+def test_rollback_detects_local_evidence_loss_without_new_transfers(listing, schema_receipt, change):
+    db = listing[0]
+    listed_batch(listing, 'rollback-retention', page('approved/one'))
+    job_id = db.scalar(select(incremental_pipeline.batches.c.job_id))
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.is_not(None))).one()
+    item = main.TransferQueueItem(source_id=obj.source_id, wave_id=obj.wave_id, object_id=obj.id,
+                                  size_bytes=obj.size_bytes, state='MULTIPART_RESUME', attempts=1)
+    db.add(item)
+    if change == 'audit_receipts':
+        # Commit retires the upload ID and working parts, not Deep Audit evidence.
+        item.state = obj.state = 'TRANSFERRED'
+        item.transferred_at = obj.transferred_at = main.utcnow()
+        obj.delivery_integrity_status = 'OCI_ACCEPTED'
+        obj.delivery_integrity_algorithm = 'SHA256_MULTIPART'
+        obj.checksum_algorithm = 'SHA256_MULTIPART_PARTS'
+        obj.multipart_part_size = 16777216
+        obj.multipart_parts_json = '{"1":{"etag":"private-audit-receipt"}}'
+        changes = [(obj, 'multipart_parts_json', '{}'), (obj, 'multipart_part_size', 33554432),
+                   (obj, 'checksum_algorithm', None), (obj, 'source_checksum', 'private-source-digest')]
+    elif change == 'retry_context':
+        item.priority_details_json = '{"resume_reason":"EXPRESS_CREATE_UNCONFIRMED","copy_retry":{"oci_401_failures":2}}'
+        item.decision_reason = 'private-reason'
+        changes = [(item, 'priority_details_json', '{}'), (item, 'decision_reason', None)]
+    else:
+        part = main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=4,
+                                            etag='private-part', checksum_sha256='private-digest')
+        db.add(part)
+        changes = [(part, 'etag', 'private-replacement')]
+    db.commit()
+    script = Path('scripts/inspect-express-rollback.sql').read_text()
+    query = 'BEGIN' + script.split('BEGIN', 1)[1].split('\\else', 1)[0]
+    with closing(db.bind.raw_connection()) as raw, raw.driver_connection.cursor() as cursor:
+        def read(*, allow_truncated=False):
+            cursor.execute(query.replace(":'job_id'", str(job_id)))
+            while cursor.description is None:
+                assert cursor.nextset()
+            result = dict(zip((column.name for column in cursor.description), cursor.fetchone()))
+            assert cursor.nextset() and cursor.statusmessage == 'COMMIT'
+            assert 'private-' not in repr(result)
+            if not allow_truncated:
+                assert result['multipart_parts']['parked_parts'] == 0
+            return result
+
+        baseline = read()
+        for target, field, value in changes:
+            original = getattr(target, field)
+            setattr(target, field, value)
+            db.commit()
+            current = read()
+            assert baseline['queue'] == current['queue']
+            assert current['multipart_parts']['parts'] == baseline['multipart_parts']['parts']
+            assert any(current[key] != baseline[key] for key in (
+                'multipart_uploads_fingerprint', 'queue_membership_fingerprint', 'multipart_parts')), field
+            setattr(target, field, original)
+            db.commit()
+        if change == 'orphan_parts':
+            obj.multipart_upload_id = '   '
+            db.commit()
+            assert read()['multipart_parts']['parts'] == 1
+        if change == 'retry_context':
+            # Make the aggregate payload exceed the cap without moving a
+            # large string between the database and the test client.
+            db.execute(text("UPDATE transfer_queue_items SET priority_details_json = repeat('x', 67108864) "
+                            "WHERE id = :item"), {'item': item.id})
+            db.commit()
+            oversized = read(allow_truncated=True)
+            assert oversized['truncated'] and oversized['queue_membership_fingerprint'] is None
+            assert oversized['multipart_uploads_fingerprint'] is None
 
 
 def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(listing, schema_receipt):

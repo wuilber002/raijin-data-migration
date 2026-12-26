@@ -567,7 +567,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     before, after = tmp_path/'before.csv', tmp_path/'after.csv'
     observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
     fingerprint = 'a'*64
-    row = dict(evidence_format=12, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+    row = dict(evidence_format=13, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
         preparation_off='t', dispatch_off='t', authorization_fingerprint=fingerprint,
         discovery_scope_fingerprint=fingerprint,
         import_membership=json.dumps(dict(items=0, fingerprint=fingerprint)),
@@ -624,9 +624,11 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     report = review((before, after), (after, before))
     assert report['rollback_database_evidence']['parked_multipart']['state'] == 'INVALID_CAPTURE'
     for invalid in (dict(sei_preparation=json.dumps(dict(tasks=0, receipts=1, fingerprint=fingerprint))),
+                    dict(multipart_parts=json.dumps(dict(parts=1, parked_parts=1, parts_fingerprint=fingerprint))),
+                    dict(multipart_parts=json.dumps(dict(parts=20001, parked_parts=0, parts_fingerprint=fingerprint))),
                     dict(import_membership=json.dumps(dict(items=10001, fingerprint=fingerprint))),
                     dict(sei_preparation=''), dict(import_membership=''),
-                    dict(discovery_scope_fingerprint=''), dict(evidence_format=11), dict(schema_revision=170),
+                    dict(discovery_scope_fingerprint=''), dict(evidence_format=12), dict(schema_revision=170),
                     dict(worker_revision=''), dict(worker_revision='f'*40), dict(maintenance_workers_held='f'),
                     dict(authorization_fingerprint=''), dict(preparation_off='f'), dict(dispatch_off='f')):
         write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),

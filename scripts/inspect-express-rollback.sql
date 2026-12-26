@@ -83,6 +83,9 @@ WITH batch AS MATERIALIZED (
 ), lane AS MATERIALIZED (
     SELECT q.id, q.wave_id, q.object_id, q.state, q.size_bytes, q.attempts,
            q.project_id, q.source_id, q.priority_band, q.priority_score,
+           -- Reasons and retry policies can outlive the last priority refresh.
+           -- Keep raw text private, including malformed historical JSON.
+           q.decision_reason, q.priority_details_json,
            q.dispatch_batch_id, q.lease_owner, q.lease_token, q.lease_expires_at,
            q.available_at, q.retry_at, q.restore_expires_at,
            (o.restore_attempt_id IS NOT NULL OR o.restore_requested_at IS NOT NULL
@@ -95,15 +98,22 @@ WITH batch AS MATERIALIZED (
            q.transferred_at AS queue_transferred_at, o.transferred_at AS object_transferred_at,
            o.delivery_integrity_status, o.delivery_integrity_algorithm, o.delivery_integrity_checksum,
            o.delivery_integrity_verified_at, o.destination_checksum,
+           o.source_checksum, o.checksum_algorithm, o.integrity_verified_at, o.integrity_error,
+           o.multipart_upload_id, o.multipart_upload_marker, o.multipart_part_size,
+           o.multipart_parts_json, o.transfer_progress_bytes,
            q.lease_token IS NOT NULL AND q.lease_expires_at > now() AS active_lease,
-           o.multipart_upload_id IS NOT NULL AS checkpoint,
+           coalesce(btrim(o.multipart_upload_id, E' \t\r\n'), '') <> '' AS checkpoint,
            o.transferred_at IS NOT NULL AS transfer_stamp
     FROM batch_waves w JOIN transfer_queue_items q ON q.wave_id = w.id
     JOIN objects o ON o.id = q.object_id
     ORDER BY q.id
     LIMIT 10001
-), checkpoint_objects AS MATERIALIZED (
-    SELECT DISTINCT object_id FROM lane WHERE checkpoint
+), lane_objects AS MATERIALIZED (
+    -- Retain orphaned working parts for comparison, but do not count them
+    -- as recovery coverage without a parked upload.
+    SELECT object_id, bool_or(checkpoint AND state IN
+        ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')) AS parked
+    FROM lane GROUP BY object_id
 ), unconfirmed_creates AS MATERIALIZED (
     -- A creation intent can predate both the upload ID and normalized parts.
     SELECT o.id, o.wave_id, o.multipart_upload_marker, o.multipart_updated_at,
@@ -116,8 +126,8 @@ WITH batch AS MATERIALIZED (
     WHERE o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL
     LIMIT 10001
 ), checkpoint_parts AS MATERIALIZED (
-    SELECT p.object_id, p.part_number, p.size_bytes, p.etag, p.checksum_sha256
-    FROM checkpoint_objects c CROSS JOIN LATERAL (
+    SELECT p.object_id, p.part_number, p.size_bytes, p.etag, p.checksum_sha256, c.parked
+    FROM lane_objects c CROSS JOIN LATERAL (
         SELECT object_id, part_number, size_bytes, etag, checksum_sha256
         FROM multipart_checkpoint_parts WHERE object_id = c.object_id
         OFFSET 0
@@ -157,6 +167,12 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM preparation_tasks) > 1024
         OR EXISTS (SELECT 1 FROM preparation_tasks WHERE over_limit)
         OR (SELECT count(*) FROM lane) > 10000
+        -- Bound the combined variable-length receipt and retry payload
+        -- before hashing. Never report a matching pair of truncated values.
+        OR (SELECT coalesce(sum(coalesce(octet_length(multipart_parts_json), 0)::bigint
+                    + coalesce(octet_length(priority_details_json), 0)
+                    + coalesce(octet_length(decision_reason), 0)
+                    + coalesce(octet_length(integrity_error), 0)), 0) FROM lane) > 67108864
         OR (SELECT count(*) FROM checkpoint_parts) > 20000
         OR (SELECT count(*) FROM unconfirmed_creates) > 10000
         OR (SELECT count(*) FROM dispatch_history) > 20000
@@ -164,7 +180,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       12 AS evidence_format,
+       13 AS evidence_format,
        -- These grants are global. Expiry, a changed boot or maintenance
        -- alone is not explicit revocation. Never export a proposal.
        p.proposal IS NULL AS preparation_off,
@@ -248,11 +264,15 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
                id, wave_id, object_id, state, size_bytes, attempts,
                project_id, source_id, priority_band, priority_score, object_digest,
+               encode(sha256(convert_to(priority_details_json, 'UTF8')), 'hex'),
+               encode(sha256(convert_to(decision_reason, 'UTF8')), 'hex'),
                dispatch_batch_id, lease_owner, lease_token, extract(epoch FROM lease_expires_at),
                extract(epoch FROM available_at), extract(epoch FROM retry_at), extract(epoch FROM restore_expires_at),
                extract(epoch FROM queue_transferred_at), extract(epoch FROM object_transferred_at),
                delivery_integrity_status, delivery_integrity_algorithm, delivery_integrity_checksum,
-               extract(epoch FROM delivery_integrity_verified_at), destination_checksum
+               extract(epoch FROM delivery_integrity_verified_at), destination_checksum,
+               source_checksum, checksum_algorithm, extract(epoch FROM integrity_verified_at),
+               encode(sha256(convert_to(integrity_error, 'UTF8')), 'hex')
            ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex')
            FROM lane
        ) END AS queue_membership_fingerprint,
@@ -281,10 +301,7 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT jsonb_build_object(
                'parts', count(*),
-               'parked_parts', count(*) FILTER (WHERE EXISTS (
-                   SELECT 1 FROM lane q WHERE q.object_id = checkpoint_parts.object_id AND q.checkpoint
-                   AND q.state IN ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-               )),
+               'parked_parts', count(*) FILTER (WHERE parked),
                'parts_fingerprint', encode(sha256(decode(coalesce(string_agg(
                    encode(sha256(convert_to(jsonb_build_array(
                        object_id, part_number, size_bytes, etag, checksum_sha256
@@ -305,14 +322,13 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(decode(coalesce(string_agg(
                encode(sha256(convert_to(jsonb_build_array(
-                   o.id, o.multipart_upload_id, o.multipart_upload_marker,
-                   o.multipart_part_size, o.multipart_parts_json, o.transfer_progress_bytes,
-                   o.object_key, o.destination_object_key, o.version_id, o.etag,
-                   extract(epoch FROM o.last_modified), o.size_bytes, o.storage_class,
-                   o.is_current_revision
+                   -- Commit retires the upload ID but leaves Deep Audit receipts.
+                   id, object_id, object_digest, multipart_upload_id, multipart_upload_marker,
+                   multipart_part_size, encode(sha256(convert_to(multipart_parts_json, 'UTF8')), 'hex'),
+                   transfer_progress_bytes
                )::text, 'UTF8')), 'hex'),
-               '' ORDER BY o.id), ''), 'hex')), 'hex')
-           FROM checkpoint_objects c JOIN objects o ON o.id = c.object_id
+               '' ORDER BY id), ''), 'hex')), 'hex')
+           FROM lane
        ) END AS multipart_uploads_fingerprint,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT jsonb_build_object('items', count(*), 'fingerprint',

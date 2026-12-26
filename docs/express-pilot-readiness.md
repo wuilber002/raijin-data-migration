@@ -1152,8 +1152,8 @@ diagnostic only and is not available on older snapshots.
   switching builds. If a grant cannot be revoked, keep the lane held and
   investigate. Do not clear the control rows manually. Expiry, maintenance
   and a changed boot are not revocation evidence.
-- Use rollback evidence format 12 on schema 171 or later. Recapture both
-  sides with the same SQL if either file predates format 12. Record both
+- Use rollback evidence format 13 on schema 171 or later. Recapture both
+  sides with the same SQL if either file predates format 13. Record both
   batches in each phase while the hold is active. Check that all six
   worker components have acknowledged the open maintenance run within
   the last 30 seconds, with one build revision per phase. The two
@@ -1180,6 +1180,15 @@ diagnostic only and is not available on older snapshots.
   deadline on the queue item. Such records invalidate even identical
   snapshots; they do not prove AWS accepted a request. A STANDARD
   availability timestamp alone is not a restore request.
+  Format 13 compares the Deep Audit part receipts and part width after
+  commit, even when the upload ID and working parts have been retired.
+  It also compares checksum metadata, retry policy and reasons. Only
+  fingerprints leave the database. Changes in serialized text, including
+  formatting, require review. If the combined part JSON, priority JSON,
+  decision reason and integrity error exceed 64 MiB for the batch,
+  the capture is marked truncated and cannot establish preservation.
+  Working parts left without an upload ID are checked for changes, but
+  they never satisfy the parked checkpoint requirement.
   The capture checks up to 10,000 import links and 1,024 preparation
   tasks. A receipt field over 32,768 characters invalidates the capture.
   `import_membership` and `sei_receipt` in baseline coverage indicate
@@ -1322,7 +1331,7 @@ even if it names the correct revision.
    acceptance is deferred. Verify the candidate has a measured fit across
    distinct physical inputs and review the entire window for risk and gaps.
 2. **Prove rollback before activation.** In an authorized isolated
-   environment, record before/after format-12 captures for the same
+   environment, record before/after format-13 captures for the same
    maintenance execution and compatible schema. Confirm the staged
    discovery (`--require-staged-discovery` on a batch with a saved listing
    cursor) and multipart coverage (`--require-checkpoint` on a parked batch),
