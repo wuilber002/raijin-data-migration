@@ -19,7 +19,7 @@ from app.raiju_multipart import DIRECT_SHA_LIMIT, MIB, effective_multipart_part_
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS, TTL,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
-    critical_wave_breakdown, limiting_rate_inputs, protected_load, unique_fields,
+    critical_wave_breakdown, limiting_rate_inputs, prepared_observation_tag, protected_load, unique_fields,
 )
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -383,6 +383,12 @@ def observer_evidence(path):
     reference = file_evidence(diagnostics.get('reference_file'), 'REFERENCE_FILE')
     candidate = file_evidence(diagnostics.get('candidate_file'), 'CANDIDATE_FILE')
     tag = diagnostics['candidate_file'].get('observation_tag') if candidate is not None else None
+    prepared_tag = None
+    if candidate is not None and 'prepared_scope_tag' in diagnostics['candidate_file']:
+        prepared_tag = diagnostics['candidate_file']['prepared_scope_tag']
+        if not isinstance(prepared_tag, str) or not re.fullmatch('[0-9a-f]{64}', prepared_tag):
+            raise ValueError('Invalid prepared observation')
+        candidate['prepared_scope_observed'] = True
     simulation = diagnostics.get('new_upload_simulation')
     if simulation is not None:
         if (not candidate or not candidate['multipart_size_eligible'] or not isinstance(simulation, dict)
@@ -489,10 +495,11 @@ def observer_evidence(path):
                 budget_reasons=reasons, **({'candidate_file': candidate} if candidate is not None else {}),
                 sampled_stability=dict(longest_run_seconds=steady, ending_run_polls=ending,
                                        interrupted_poll_gaps=interrupted, max_poll_gap_seconds=max_gap),
-                gaps=gaps), tag
+                gaps=gaps), tag, prepared_tag
 
 
-def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, observer_end, observed_tag):
+def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, observer_end,
+                             observed_tag, prepared_tag):
     """Compare the proposal and byte count without disclosing local identifiers."""
     with open(path, 'rb') as handle:
         raw = handle.read(65537)
@@ -539,6 +546,14 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
         return dict(result, reason='FIRST_FILE_OBSERVATION_UNBOUND')
     if scope_tag != observed_tag:
         return dict(result, reason='FIRST_FILE_OBSERVATION_MISMATCH', observation_matches=False)
+    if prepared_tag is not None or 'unstarted_checked' in scope:
+        if scope.get('unstarted_checked') is not True or scope.get('preparation_authorized') is not False:
+            return dict(result, reason='UNSTARTED_SCOPE_UNCONFIRMED', prepared_scope_matches=False)
+        if prepared_tag is None:
+            return dict(result, reason='PREPARED_SCOPE_UNBOUND', prepared_scope_matches=False)
+        if prepared_tag != prepared_observation_tag(scope['scope_fingerprint'], scope_tag, job, size):
+            return dict(result, reason='PREPARED_SCOPE_CHANGED', prepared_scope_matches=False)
+        result['prepared_scope_matches'] = True
     return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', observation_matches=True, inspected_at=at.isoformat())
 
 
@@ -616,7 +631,7 @@ def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidat
 
 def review(observer_path, bundle_path, minutes=10, *, express_only=False, candidate_scope=None,
            rollback_discovery=None, rollback_multipart=None):
-    observer, observed_tag = observer_evidence(observer_path)
+    observer, observed_tag, prepared_tag = observer_evidence(observer_path)
     runtime = bundle_runtime(bundle_path)
     build = revision(runtime.get('build_revision'))
     observer_boot = observer.pop('boot_id')
@@ -641,7 +656,8 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
     if candidate_scope is not None:
         binding['candidate_scope'] = candidate_scope_evidence(
             candidate_scope, observer.get('candidate_file'), expected_build=build if not gaps else None,
-            expected_boot=bundle_boot if not gaps else None, observer_end=observer['end'], observed_tag=observed_tag)
+            expected_boot=bundle_boot if not gaps else None, observer_end=observer['end'],
+            observed_tag=observed_tag, prepared_tag=prepared_tag)
         if binding['candidate_scope']['reason'] != 'SINGLE_OBJECT_SIZE_MATCH':
             gaps.append(binding['candidate_scope']['reason'])
     checklist = operational_checklist(observer, runtime_gaps, lane_gaps, multipart, binding.get('candidate_scope'),

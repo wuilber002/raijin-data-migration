@@ -17,7 +17,7 @@ from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
-    critical_wave_breakdown, limiting_rate_inputs, observation_tag, protected_load, unique_fields,
+    critical_wave_breakdown, limiting_rate_inputs, observation_tag, prepared_observation_tag, protected_load, unique_fields,
 )
 
 def critical_window(budget, stamp, basis, expiry, checked_at, *, shortfall=False):
@@ -371,17 +371,14 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
                     start=initial_switch, end=express_priority.PILOT_ENABLED is True))
 
 
-def checked_candidate(raw):
-    """Read only the redacted proposal; this does not revalidate eligibility."""
+def _checked_input(raw):
     if len(raw) > 16384:
         raise ValueError('Oversized first-file report')
     data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
-    if (not isinstance(data, dict) or data.get('local_checks_passed') is not True
-            or data.get('reason') not in ('NEW', 'AVAILABLE')
+    if (not isinstance(data, dict)
             or data.get('pilot_authorized') is not False or data.get('preparation_authorized') is not False
             or any(type(data.get(k)) is not int or not 0 < data[k] < 2**63
-                   for k in ('project_id', 'source_id', 'size_bytes'))
-            or not raiju_multipart.DIRECT_SHA_LIMIT < data['size_bytes'] <= 10 * 1024**4
+                   for k in ('project_id', 'source_id'))
             or not re.fullmatch('[0-9a-f]{40}', RAIJIN_BUILD_REVISION)
             or data.get('build_revision') != RAIJIN_BUILD_REVISION
             or not data.get('boot_id') or data['boot_id'] != boot_identity()
@@ -390,7 +387,36 @@ def checked_candidate(raw):
     captured = datetime.fromisoformat(data['captured_at'].replace('Z', '+00:00'))
     if captured.utcoffset() is None or captured > models.now():
         raise ValueError('Invalid first-file time')
+    return data
+
+
+def checked_candidate(raw):
+    """Read only the redacted proposal; this does not revalidate eligibility."""
+    data = _checked_input(raw)
+    if (data.get('local_checks_passed') is not True or data.get('reason') not in ('NEW', 'AVAILABLE')
+            or type(data.get('size_bytes')) is not int
+            or not raiju_multipart.DIRECT_SHA_LIMIT < data['size_bytes'] <= 10 * 1024**4):
+        raise ValueError('Invalid proposed file')
     return data['size_bytes'], observation_tag(data.get('candidate_fingerprint'), data['size_bytes'])
+
+
+def checked_prepared_scope(raw):
+    from app import express_priority
+    from app.express_pilot_scope import SCOPE_FORMAT
+    data = _checked_input(raw)
+    size = data.get('bytes')
+    if (not express_priority.observer_build() or data.get('reason') != 'MATCH'
+            or any(data.get(key) is not True for key in (
+                'scope_matches', 'first_file_checked', 'unstarted_checked', 'all_objects_multipart'))
+            or any(type(data.get(key)) is not int or data[key] != expected for key, expected in (
+                ('scope_format', SCOPE_FORMAT), ('objects', 1), ('waves', 1), ('max_objects', 1),
+                ('max_bytes', size), ('below_multipart_objects', 0), ('below_multipart_bytes', 0),
+                ('direct_copy_limit_bytes', raiju_multipart.DIRECT_SHA_LIMIT)))
+            or type(size) is not int or not raiju_multipart.DIRECT_SHA_LIMIT < size <= 10 * 1024**4):
+        raise ValueError('Invalid prepared first file')
+    tag = data.get('observation_tag')
+    binding = prepared_observation_tag(data.get('scope_fingerprint'), tag, data.get('job_id'), size)
+    return size, tag, binding
 
 
 def main():
@@ -403,13 +429,19 @@ def main():
                            help='Simulate a size only; requires --explain.')
     candidate.add_argument('--candidate-report', action='store_true',
                            help='Read a successful express_first_file JSON report on stdin; requires --explain.')
+    candidate.add_argument('--prepared-scope', action='store_true',
+                           help='Read a successful --require-unstarted inspection on stdin; requires --explain.')
     args = parser.parse_args()
-    tag = None
-    if args.candidate_report:
+    tag = prepared_tag = None
+    if args.candidate_report or args.prepared_scope:
         if not args.explain:
-            parser.error('--candidate-report requires --explain')
+            parser.error('First-file reports require --explain')
         try:
-            args.candidate_bytes, tag = checked_candidate(sys.stdin.buffer.read(16385))
+            raw = sys.stdin.buffer.read(16385)
+            if args.prepared_scope:
+                args.candidate_bytes, tag, prepared_tag = checked_prepared_scope(raw)
+            else:
+                args.candidate_bytes, tag = checked_candidate(raw)
         except (ValueError, OverflowError, RecursionError, OSError):
             parser.error('Expected a successful first-file report from this build and VM boot.')
     if args.candidate_bytes is not None and (not args.explain or not 0 < args.candidate_bytes < 2**63):
@@ -419,6 +451,8 @@ def main():
                      candidate_bytes=args.candidate_bytes)
     if tag is not None:
         report['diagnostics']['candidate_file']['observation_tag'] = tag
+    if prepared_tag is not None:
+        report['diagnostics']['candidate_file']['prepared_scope_tag'] = prepared_tag
     print(json.dumps(report))
 
 

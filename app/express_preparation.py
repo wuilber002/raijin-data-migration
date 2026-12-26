@@ -9,11 +9,13 @@ from sqlalchemy import select
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
-def source_hold(session, source, *, own_job_id=None):
+def source_hold(session, source, *, own_job_id=None, prepared_wave=None):
     """The singleton rehearsal requires an otherwise idle, undrained source."""
     from app import main, wave_configurations
     from app.import_pipeline_pool import TERMINAL_WAVES
 
+    if source.status == 'PAUSED':
+        return 'SOURCE_PAUSED'
     if source.status in ('DISCOVERING', 'DISCOVERY_QUEUED'):
         return 'DISCOVERY_BUSY'
     if session.get(main.RuntimeSettings, 1) is None:
@@ -23,10 +25,16 @@ def source_hold(session, source, *, own_job_id=None):
     busy = main.DiscoveryJob.state.in_(('READY', 'RUNNING', 'PAUSED'))
     if own_job_id is not None:
         busy &= main.DiscoveryJob.id != own_job_id
+    pipeline_busy = main.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL)
+    wave_busy = main.Wave.status.not_in(TERMINAL_WAVES)
+    if prepared_wave is not None:
+        # Only after matching the exact singleton batch in a read-only inspection.
+        pipeline_busy &= main.DynamicPipelineRun.id != prepared_wave.pipeline_run_id
+        wave_busy &= main.Wave.id != prepared_wave.id
     for model, predicate, reason in (
         (main.DiscoveryJob, busy, 'DISCOVERY_BUSY'),
-        (main.DynamicPipelineRun, main.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL), 'PIPELINE_BUSY'),
-        (main.Wave, main.Wave.status.not_in(TERMINAL_WAVES), 'WAVE_BUSY'),
+        (main.DynamicPipelineRun, pipeline_busy, 'PIPELINE_BUSY'),
+        (main.Wave, wave_busy, 'WAVE_BUSY'),
     ):
         if session.scalar(select(model.id).where(model.source_id == source.id, predicate).limit(1)) is not None:
             return reason

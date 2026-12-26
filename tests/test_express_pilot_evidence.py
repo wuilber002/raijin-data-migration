@@ -365,6 +365,10 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
 
 
 @pytest.mark.parametrize('scenario, reason', [
+    ('prepared', 'SINGLE_OBJECT_SIZE_MATCH'), ('changed_batch', 'PREPARED_SCOPE_CHANGED'),
+    ('changed_job', 'PREPARED_SCOPE_CHANGED'), ('started', 'UNSTARTED_SCOPE_UNCONFIRMED'),
+    ('old_inspection', 'UNSTARTED_SCOPE_UNCONFIRMED'),
+    ('no_prepared_tag', 'PREPARED_SCOPE_UNBOUND'), ('bad_prepared_tag', None),
     ('match', 'SINGLE_OBJECT_SIZE_MATCH'), ('different_size', 'CANDIDATE_SCOPE_SIZE_MISMATCH'),
     ('multiple', 'CANDIDATE_SCOPE_NOT_SINGLETON'), ('missing_candidate', 'CANDIDATE_MEASUREMENT_MISSING'),
     ('small', 'CANDIDATE_SCOPE_NOT_MULTIPART'), ('invalid', None),
@@ -388,12 +392,22 @@ def test_candidate_scope_pairing_checks_same_file_without_disclosing_it(tmp_path
         ending_fit={'fits': True, 'seconds': 600, 'distinct_measurements': 20})
     if scenario != 'size_only':
         candidate['observation_tag'] = 'c'*64
+    prepared = scenario in ('prepared', 'changed_batch', 'changed_job', 'started', 'old_inspection',
+                            'no_prepared_tag', 'bad_prepared_tag')
+    if scenario == 'bad_prepared_tag':
+        candidate['prepared_scope_tag'] = None
+    elif prepared and scenario != 'no_prepared_tag':
+        from app.express_sample_contract import prepared_observation_tag
+        candidate['prepared_scope_tag'] = prepared_observation_tag('f'*64, 'c'*64, 1, size)
     observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
         end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'STABLE': 121},
         build_revision='a'*40, boot_id=BOOT_ID,
         diagnostics={} if scenario == 'missing_candidate' else {'candidate_file': candidate})))
     scope.write_text(json.dumps(dict(scope_matches=scenario != 'invalid', pilot_authorized=False,
-        reason='MATCH', scope_format=1, scope_fingerprint='f'*64, job_id=1,
+        reason='MATCH', scope_format=1, scope_fingerprint=('e' if scenario == 'changed_batch' else 'f')*64,
+        job_id=2 if scenario == 'changed_job' else 1,
+        **(dict(preparation_authorized=False, unstarted_checked=scenario != 'started')
+           if prepared and scenario != 'old_inspection' else {}),
         objects=2 if scenario == 'multiple' else 1, bytes=size + (scenario == 'different_size'),
         build_revision=None if scenario == 'old_scope' else ('b' if scenario == 'other_build' else 'a')*40,
         boot_id='a' + BOOT_ID[1:] if scenario == 'other_boot' else BOOT_ID,
@@ -414,11 +428,15 @@ def test_candidate_scope_pairing_checks_same_file_without_disclosing_it(tmp_path
     assert not report['pilot_authorized']
     assert report['candidate_scope']['reason'] == reason
     assert report['candidate_scope']['size_matches'] is (
-        scenario in ('match', 'small', 'before_observer_end', 'no_capture_time',
+        prepared or scenario in ('match', 'small', 'before_observer_end', 'no_capture_time',
                      'legacy', 'generic', 'malformed', 'different_file', 'size_only', 'old_binding'))
-    assert (reason in report['gaps']) is (scenario != 'match')
+    matched = scenario in ('match', 'prepared')
+    if prepared:
+        assert candidate.get('prepared_scope_tag', 'missing-tag') not in process.stdout
+        assert report['candidate_scope']['prepared_scope_matches'] is matched
+    assert (reason in report['gaps']) is not matched
     check = report['operational_checklist']
-    assert check.get('candidate_scope') == ([reason] if scenario != 'match' else None)
+    assert check.get('candidate_scope') == (None if matched else [reason])
     assert 'OPERATIONAL_ROLLBACK_REHEARSAL' in check['required_manual_checks']
     assert 'evidence_pairing' not in check
     assert 'do-not-output' not in process.stdout and 'f'*64 not in process.stdout

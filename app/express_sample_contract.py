@@ -43,6 +43,16 @@ def observation_tag(candidate_fingerprint, size_bytes):
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
+def prepared_observation_tag(fingerprint, candidate_tag, job_id, size_bytes):
+    """Keep batch identity separate from the pre-discovery proposal."""
+    if (any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v)
+            for v in (fingerprint, candidate_tag))
+            or any(type(v) is not int or not 0 < v < 2**63 for v in (job_id, size_bytes))):
+        raise ValueError('Invalid prepared scope')
+    payload = f'raijin-express-prepared-v1:{job_id}:{size_bytes}:{candidate_tag}:{fingerprint}'
+    return hashlib.sha256(payload.encode('ascii')).hexdigest()
+
+
 def limiting_rate_inputs(inputs, conservative_mbps):
     """Return the input rates only when they reconcile to the published rate."""
     if (not isinstance(inputs, dict) or set(inputs) != {'lane_samples_mbps', 'bandwidth_cap_mbps', 'active_forecast_mbps'}

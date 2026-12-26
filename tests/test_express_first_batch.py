@@ -94,6 +94,139 @@ def prepared(first_batch):
     return ApprovedBatch(**options, expected_fingerprint=report['scope_fingerprint'])
 
 
+def test_observe_prepared_file_after_restart(first_batch, prepared, monkeypatch):
+    from dataclasses import asdict
+    from app import maintenance
+
+    db, scope, *_ = first_batch
+    options = asdict(prepared)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('Unexpected listing'))
+
+    def inspect(**changes):
+        return inspect_batch(db, **(options | changes), require_unstarted=True)
+
+    assert inspect()['reason'] == 'NOT_OBSERVER_BUILD'
+    monkeypatch.setattr(priority, 'PREPARATION_SCOPE', None)
+    monkeypatch.setattr(priority, 'PREPARATION_OPERATOR_APPROVED', False)
+    report = inspect()
+    assert report['scope_matches'] and report['unstarted_checked'] and report['first_file_checked']
+    assert not report['pilot_authorized'] and not report['preparation_authorized']
+    assert report['scope_fingerprint'] == prepared.expected_fingerprint
+    assert not inspect(expected_fingerprint='0'*64)['scope_matches']
+    for key in ('expected_fingerprint', 'expected_candidate'):
+        with pytest.raises(ValueError):
+            inspect(**{key: None})
+    obj = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == scope.key))
+    wave = db.get(main.Wave, obj.wave_id)
+    source = db.get(main.Source, scope.source_id)
+    for row, field, value in (
+            (obj, 'multipart_upload_marker', 'a'*32), (obj, 'transfer_progress_bytes', 10),
+            (obj, 'delivery_integrity_status', 'OCI_ACCEPTED'), (obj, 'state', 'TRANSFERRED'),
+            (wave, 'status', 'PAUSED'), (source, 'continuous_transfer_drain_requested', True),
+            (wave, 'restore_reapproval_required', True), (wave, 'active_transfer_workers', 1),
+            (wave, 'manifest_key', 'unconfirmed'), (source, 'status', 'PAUSED'),
+            (source.migration_project, 'status', 'PAUSED')):
+        old = getattr(row, field)
+        setattr(row, field, value)
+        db.flush()
+        rejected = inspect()
+        assert not rejected['scope_matches'] and 'scope_fingerprint' not in rejected, field
+        setattr(row, field, old)
+        db.flush()
+    for other in (
+            main.Task(wave_id=wave.id, kind='PREPARE_STANDARD', state='READY'),
+            main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=5,
+                                         etag='part', checksum_sha256='checksum'),
+            main.TransferQueueItem(id=128, source_id=source.id, object_id=obj.id, wave_id=wave.id,
+                                   size_bytes=obj.size_bytes, state='READY'),
+            main.DynamicPipelineRun(source_id=source.id, status='SCHEDULED')):
+        with db.begin_nested() as nested:
+            db.add(other)
+            db.flush()
+            assert not inspect()['scope_matches']
+            nested.rollback()
+    assert inspect() == report
+    db.execute(maintenance.control.update().values(active=True))
+    assert inspect()['reason'] == 'MAINTENANCE_OR_UNKNOWN'
+    assert not db.scalar(select(main.TransferQueueItem.id))
+
+
+def test_prepared_scope_cli_repeats_observation_without_listing(first_batch, prepared, monkeypatch, capsys, tmp_path):
+    import json
+    import sys
+    import subprocess
+    from io import BytesIO
+    from pathlib import Path
+    from zipfile import ZipFile
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+    from app import express_pilot_scope, express_shadow, runtime_context
+
+    db, scope, *_ = first_batch
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Read-only PostgreSQL scope and observer transaction')
+    db.commit()
+    monkeypatch.setattr(priority, 'PREPARATION_SCOPE', None)
+    monkeypatch.setattr(priority, 'PREPARATION_OPERATOR_APPROVED', False)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('No listing'))
+    monkeypatch.setattr(main, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(main, 'engine', db.bind)
+    boot = '12345678-1234-4567-89ab-123456789abc'
+    for module in (express_shadow, runtime_context):
+        monkeypatch.setattr(module, 'RAIJIN_BUILD_REVISION', 'a'*40)
+        monkeypatch.setattr(module, 'boot_identity', lambda: boot)
+    queries = []
+
+    def capture(conn, cursor, statement, *_):
+        queries.append(' '.join(statement.lower().split()))
+
+    def inspect():
+        monkeypatch.setattr(sys, 'argv', ['scope', '--job-id', str(prepared.job_id),
+            '--source-id', str(scope.source_id), '--project-id', str(scope.project_id),
+            '--prefix', scope.prefix, '--destination', scope.destination, '--route', scope.route,
+            '--max-objects', '1', '--max-bytes', str(scope.size), '--expected-candidate', scope.request_id,
+            '--expected-fingerprint', prepared.expected_fingerprint, '--require-unstarted'])
+        queries.clear()
+        assert express_pilot_scope.run() == 0
+        assert queries[0] == 'set transaction isolation level repeatable read read only'
+        assert all(q.startswith(('set ', 'select ')) for q in queries)
+        return capsys.readouterr().out
+
+    event.listen(db.bind, 'before_cursor_execute', capture)
+    try:
+        checked = inspect()
+        monkeypatch.setattr(sys, 'argv', ['shadow', '--prepared-scope', '--explain'])
+        monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(checked.encode())))
+        queries.clear()
+        express_shadow.main()
+        observed = capsys.readouterr().out
+        assert queries[0] == 'set transaction isolation level repeatable read read only'
+        assert len([q for q in queries if q.startswith('select ')]) == 2
+        candidate = json.loads(observed)['diagnostics']['candidate_file']
+        assert candidate['size_bytes'] == scope.size
+        assert scope.request_id not in observed and prepared.expected_fingerprint not in observed
+        assert scope.key not in observed and scope.key not in checked
+        final = inspect()
+    finally:
+        event.remove(db.bind, 'before_cursor_execute', capture)
+
+    observer, bundle, after = (tmp_path/name for name in ('observer.json', 'bundle.zip', 'after.json'))
+    observer.write_text(observed)
+    after.write_text(final)
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=boot,
+            express_pilot_enabled=False, express_preparation_enabled=False)))
+    script = Path(__file__).resolve().parents[1]/'scripts/express-pilot-evidence.py'
+    result = subprocess.run([sys.executable, str(script), str(observer), str(bundle),
+                             '--express-only', '--candidate-scope', str(after)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    review = json.loads(result.stdout)
+    assert review['candidate_scope']['prepared_scope_matches']
+    assert not review['pilot_authorized'] and 'SHORT_OBSERVER_SAMPLE' in review['observer']['gaps']
+    assert candidate['prepared_scope_tag'] not in result.stdout
+    assert not db.scalar(select(main.Task.id)) and not db.scalar(select(main.TransferQueueItem.id))
+
+
 def test_frozen_approval_rejects_changed_preparation_request(first_batch, prepared):
     from dataclasses import asdict, replace
     db, scope, *_ = first_batch
@@ -473,6 +606,7 @@ def test_withdraw_preparation_after_claim(first_batch, monkeypatch):
 
 
 @pytest.mark.parametrize('boundary,blocker', [
+    ('listing', 'source-pause'), ('materialization', 'source-pause'),
     ('listing', 'wave'), ('listing', 'project-drain'), ('listing', 'discovery'),
     ('materialization', 'pipeline'), ('materialization', 'global-drain'),
     ('materialization', 'source-drain'),
@@ -483,7 +617,9 @@ def test_first_file_waits_for_source_recovery(first_batch, monkeypatch, boundary
     if boundary == 'materialization':
         assert step().state == 'PAUSED'
         accept()
-    if blocker == 'wave':
+    if blocker == 'source-pause':
+        previous_status, source.status = source.status, 'PAUSED'
+    elif blocker == 'wave':
         target = main.Wave(source_id=source.id, name='other', status='PAUSED',
                            max_bytes=1024, restore_days=1, restore_tier='BULK')
         db.add(target)
@@ -511,7 +647,9 @@ def test_first_file_waits_for_source_recovery(first_batch, monkeypatch, boundary
     parent = main.list_wave_configurations(source.id, None, 50, db, persisted_only=True)['items'][0]
     assert parent['incremental']['preparation_held'] is True
     assert not real_worker.claim_discovery_job(db, 300)
-    if blocker == 'discovery':
+    if blocker == 'source-pause':
+        source.status = previous_status
+    elif blocker == 'discovery':
         target.state = 'SUCCEEDED'
     elif blocker in ('wave', 'pipeline'):
         target.status = 'COMPLETED'

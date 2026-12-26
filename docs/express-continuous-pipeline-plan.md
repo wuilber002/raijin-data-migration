@@ -1803,6 +1803,21 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       SQLite and PostgreSQL cover recovery, cancellation and replacement
       claims. Chromium covers the hold notice in both locales. No change
       to ordinary incremental batches or authorization.
+- [x] EXPRESS-04.14i (isolated) — [repeat observation for a prepared
+      first file](express-pilot-readiness.md#repeating-the-observation-after-preparation)
+      after a build or VM boot change. With both approvals absent,
+      require the original request and batch fingerprints and confirm the
+      assigned wave has no execution or copy evidence before and after.
+      The PostgreSQL CLI rehearsal uses read-only snapshots, two SELECTs
+      per sample and no new listing. Four offline reproductions previously
+      matched on file identity despite a changed batch, different job,
+      started work or missing state check. The reviewer now distinguishes
+      these cases and still flags a short observation. No operational
+      evidence was collected. This does not waive the initial handoff.
+      A paused source previously passed the initial check, opened a
+      listing and materialized a preview in three separate SQLite cases.
+      Hold before either operation and preserve the preview and attempt
+      count until the source is available again.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

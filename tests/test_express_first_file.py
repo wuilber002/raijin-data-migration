@@ -43,6 +43,8 @@ def test_first_file_scope_and_source_checks(proposed, monkeypatch):
     source.continuous_transfer_drain_requested = False
     source.status = 'DISCOVERY_QUEUED'
     assert inspect() == 'DISCOVERY_BUSY'
+    source.status = 'PAUSED'
+    assert inspect() == 'SOURCE_PAUSED'
     source.status = 'CONFIGURED'
     run = main.DynamicPipelineRun(source_id=source.id)
     db.add(run)

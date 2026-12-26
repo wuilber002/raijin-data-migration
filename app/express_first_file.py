@@ -50,9 +50,7 @@ def inspect_candidate(session, candidate, expected=None):
                     project_id=candidate.project_id, source_id=candidate.source_id,
                     size_bytes=candidate.size_bytes, **extra)
 
-    if (express_priority.PILOT_ENABLED or express_priority.PILOT_OPERATOR_APPROVED
-            or express_priority.APPROVED_BATCH is not None or express_priority.PREPARATION_OPERATOR_APPROVED
-            or express_priority.PREPARATION_SCOPE is not None):
+    if not express_priority.observer_build():
         return report('NOT_OBSERVER_BUILD')
     if session.scalar(select(maintenance.control.c.active).where(maintenance.control.c.id == 1)) is not False:
         return report('MAINTENANCE_OR_UNKNOWN')

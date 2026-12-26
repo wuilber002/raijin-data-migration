@@ -43,6 +43,12 @@ class Decision:
         return dict(effective_priority=self.value, priority_origin=self.origin)
 
 
+def observer_build():
+    """A disabled pilot alone does not rule out a configured approval."""
+    return (not PILOT_ENABLED and not PILOT_OPERATOR_APPROVED and APPROVED_BATCH is None
+            and not PREPARATION_OPERATOR_APPROVED and PREPARATION_SCOPE is None)
+
+
 def preparation_scope():
     if (PREPARATION_OPERATOR_APPROVED is True and not PILOT_ENABLED
             and not PILOT_OPERATOR_APPROVED and APPROVED_BATCH is None):

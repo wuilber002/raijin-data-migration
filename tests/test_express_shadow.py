@@ -72,6 +72,42 @@ def test_first_file_cli_rejects_invalid_input_before_polling(monkeypatch, capsys
     assert 'private' not in out.err and report['candidate_fingerprint'] not in out.err
 
 
+@pytest.mark.parametrize('change', [
+    dict(boot_id='previous'), dict(build_revision='c'*40), dict(unstarted_checked=False),
+    dict(preparation_authorized=True), dict(pilot_authorized=True), dict(first_file_checked=False),
+    dict(scope_fingerprint=None), dict(observation_tag='private'), dict(max_bytes=50_000_000_001),
+    dict(job_id=True), dict(objects=2), dict(waves=2), dict(all_objects_multipart=False),
+    dict(scope_matches=False), dict(scope_format=True), dict(captured_at='2999-01-01T00:00:00Z'),
+    'preparation', 'transfer',
+])
+def test_prepared_scope_rejects_unverified_input_before_polling(monkeypatch, change, capsys):
+    from app import express_priority
+
+    monkeypatch.setattr(shadow, 'RAIJIN_BUILD_REVISION', 'a'*40)
+    monkeypatch.setattr(shadow, 'boot_identity', lambda: 'boot')
+    report = dict(build_revision='a'*40, boot_id='boot', captured_at=rm.now().isoformat(),
+        project_id=7, source_id=12, job_id=13, reason='MATCH', scope_matches=True,
+        scope_fingerprint='f'*64, observation_tag='c'*64, unstarted_checked=True,
+        pilot_authorized=False, preparation_authorized=False, first_file_checked=True,
+        all_objects_multipart=True, scope_format=1, objects=1, waves=1, max_objects=1,
+        bytes=50_000_000_000, max_bytes=50_000_000_000,
+        below_multipart_objects=0, below_multipart_bytes=0,
+        direct_copy_limit_bytes=shadow.raiju_multipart.DIRECT_SHA_LIMIT)
+    if change == 'preparation':
+        monkeypatch.setattr(express_priority, 'PREPARATION_OPERATOR_APPROVED', True)
+    elif change == 'transfer':
+        monkeypatch.setattr(express_priority, 'APPROVED_BATCH', object())
+    else:
+        report.update(change)
+    monkeypatch.setattr(sys, 'argv', ['shadow', '--explain', '--prepared-scope'])
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(json.dumps(report).encode())))
+    monkeypatch.setattr(shadow, 'collect', lambda *a, **kw: pytest.fail('unexpected poll'))
+    with pytest.raises(SystemExit) as exc:
+        shadow.main()
+    out = capsys.readouterr()
+    assert exc.value.code == 2 and not out.out and 'private' not in out.err
+
+
 def test_critical_window_reports_only_reconciled_aggregate_costs():
     from test_restore_slack import NOW, forecast, sample
 

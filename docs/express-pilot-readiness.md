@@ -393,7 +393,7 @@ both kinds of approval disables both modes.
 
 First-file availability is not reserved by the preflight. The preparation
 worker checks again before opening the listing client and, under the
-source lock, before reserving the file. If a drain, another active or
+source lock, before reserving the file. If a paused source, a drain, another active or
 paused discovery, an unfinished wave or pipeline, or missing settings
 prevent preparation, the same job returns to READY with
 `EXPRESS_PREPARATION_HELD`. It can retry after 30 seconds without
@@ -438,6 +438,43 @@ The separately approved transfer artifact must set
 `ApprovedBatch.expected_candidate` to this same candidate value and
 `expected_fingerprint` to the returned **batch** fingerprint. A bound
 fingerprint cannot be reused by dropping the candidate check.
+
+#### Repeating the observation after preparation
+
+Once the first wave exists, the original pre-discovery availability
+check should refuse its reserved object. If the build or VM boot
+changed, do not reuse a report from the previous runtime. Do not
+recreate the wave, clear checkpoints or repeat discovery.
+
+With **both approvals absent**, use the original proposal fingerprint
+and the independently recorded batch fingerprint. Run the inspection
+above in the current container with both additional options:
+`--expected-fingerprint BATCH_FINGERPRINT --require-unstarted`. Use
+the exact same arguments for the two inspections below. Write the
+first successful JSON result to a fresh private `before.json`.
+Require `first_file_checked: true` and `unstarted_checked: true`.
+Use only a single scheduled wave with an assigned STANDARD file and
+no task, queue entry, checkpoint or copy evidence. A competing job,
+maintenance, drain, changed route or mismatched identity stops this
+procedure. Do not use this simulation for an upload already in progress.
+
+```sh
+sudo podman exec -i -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_shadow --count 121 --interval 5 --explain \
+  --prepared-scope < before.json > express-shadow.json
+```
+
+After a successful capture, repeat the inspection into a fresh
+`after.json` and collect the diagnostic bundle immediately. Review
+with `python3 scripts/express-pilot-evidence.py express-shadow.json BUNDLE.zip --express-only --candidate-scope after.json`.
+Require `candidate_scope.prepared_scope_matches: true`. Missing or
+changed bindings (`PREPARED_SCOPE_UNBOUND`, `PREPARED_SCOPE_CHANGED`)
+and an unverified final state (`UNSTARTED_SCOPE_UNCONFIRMED`) require
+review. Do not substitute the earlier inspection. These are two local
+snapshots, not a lock, proof of continuous inactivity or proof of
+remote state. No permission, capacity or rollout gate is relaxed.
+
+#### Scope inspection guarantees and limits
 
 The check uses one read-only snapshot, including when the pilot is disabled.
 It verifies finalized discovery, the staged identities, P0 wave membership,
@@ -786,7 +823,9 @@ even if it names the correct revision.
 1. **Observe with the pilot disabled.** After the restore backlog changes,
    record the installed revision and run the shadow collector for ten
    minutes at five-second intervals. Use `--explain --candidate-report`
-   with the successful first-file check on stdin. Generate the diagnostic
+   with the successful first-file check on stdin. For an already
+   prepared but unstarted wave, follow [the repeat procedure](#repeating-the-observation-after-preparation)
+   instead. Generate the diagnostic
    bundle immediately afterward on the same boot and revision. Run
    `scripts/express-pilot-evidence.py` with `--express-only` while UI-ASYNC
    acceptance is deferred. Verify the candidate has a measured fit across

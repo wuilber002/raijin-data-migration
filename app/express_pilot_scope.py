@@ -87,9 +87,54 @@ class ApprovedBatch:
         return self.matches(session, required_wave_id=item.wave_id)
 
 
+def _unstarted_hold(session, source, wave, object_id, prefix):
+    """A new-upload simulation cannot describe a resume or an ongoing copy."""
+    from urllib.parse import quote
+    from fastapi import HTTPException
+    from app import incremental_pipeline as inc, main
+    from app.express_preparation import source_hold
+
+    run = session.get(main.DynamicPipelineRun, wave.pipeline_run_id)
+    if (wave.status != 'RESTORE_SCHEDULED'
+            or wave.restore_reapproval_required or wave.active_transfer_workers
+            or wave.restore_observed_at or wave.first_restore_available_at or wave.last_restore_available_at
+            or wave.batch_job_status or wave.manifest_key or wave.manifest_etag or wave.last_poll_at
+            or wave.transfer_observed_started_at or wave.transfer_observed_completed_at
+            or not run or run.status != 'SCHEDULED' or run.source_id != source.id):
+        return 'NOT_AWAITING_FIRST_DISPATCH'
+    obj = session.get(main.ObjectRecord, object_id, populate_existing=True)
+    try:
+        request = inc.Configuration(incremental=True, prefix_uri=f's3://{source.s3_bucket}/{quote(prefix)}',
+            storage_class='STANDARD', pipeline_priority=0, max_bytes=obj.size_bytes, size_unit='TB',
+            destination_bucket=source.destination_bucket, destination_prefix=source.destination_prefix)
+        inc.validate_route(session, source, request)
+    except HTTPException:
+        return 'ROUTE_OR_SOURCE_UNAVAILABLE'
+    if reason := source_hold(session, source, prepared_wave=wave):
+        return reason
+    if (obj.state != main.ObjectState.WAVE_ASSIGNED or obj.restored_at or obj.transferred_at or obj.transfer_started_at
+            or obj.transfer_progress_bytes or obj.transfer_progress_at or obj.transfer_elapsed_seconds
+            or obj.transfer_rate_mbps or obj.multipart_upload_marker is not None
+            or obj.multipart_upload_id is not None or obj.multipart_part_size is not None
+            or obj.multipart_parts_json != '{}' or obj.multipart_updated_at
+            or obj.delivery_integrity_status or obj.delivery_integrity_verified_at
+            or obj.delivery_integrity_checksum or obj.destination_checksum or obj.integrity_error
+            or obj.integrity_verified_at):
+        return 'PRIOR_COPY_EVIDENCE'
+    queue = main.TransferQueueItem
+    if session.scalar(select(
+            select(main.Task.id).where(main.Task.wave_id == wave.id).exists()
+            | select(main.TransferLaneSegment.id).where(main.TransferLaneSegment.wave_id == wave.id).exists()
+            | select(queue.id).where((queue.object_id == object_id) | (queue.wave_id == wave.id)).exists()
+            | select(main.MultipartCheckpointPart.object_id).where(
+                main.MultipartCheckpointPart.object_id == object_id).exists())):
+        return 'PRIOR_COPY_EVIDENCE'
+
+
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
                   max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None,
-                  required_run_id=None, require_all_multipart=False, expected_candidate=None):
+                  required_run_id=None, require_all_multipart=False, expected_candidate=None,
+                  require_unstarted=False):
     from app import express_priority, incremental_pipeline as inc, main
     from app.real_worker import DIRECT_SHA_LIMIT
 
@@ -107,6 +152,15 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     def result(reason, **values):
         return dict(expected, scope_matches=reason == 'MATCH', reason=reason,
                     pilot_authorized=False, **values)
+
+    if require_unstarted:
+        from app import maintenance
+        if not expected_candidate or not expected_fingerprint or max_objects != 1:
+            raise ValueError('Both original fingerprints and a singleton scope are required')
+        if not express_priority.observer_build():
+            return result('NOT_OBSERVER_BUILD')
+        if session.scalar(select(maintenance.control.c.active).where(maintenance.control.c.id == 1)) is not False:
+            return result('MAINTENANCE_OR_UNKNOWN')
 
     config = main.WaveCreationConfiguration
     job_model, source_model = main.DiscoveryJob, main.Source
@@ -240,12 +294,17 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                                             separators=(',', ':')).encode('ascii')).hexdigest()
     if expected_fingerprint is not None and expected_fingerprint != fingerprint:
         return result('SCOPE_FINGERPRINT_MISMATCH')
+    if require_unstarted:
+        _, wave_id, member = rows[0]
+        if reason := _unstarted_hold(session, source, waves[wave_id], member.id, prefix):
+            return result(reason)
     small = [obj.size_bytes for _, _, obj in rows if obj.size_bytes <= DIRECT_SHA_LIMIT]
     if small and require_all_multipart:
         return result('MULTIPART_MINIMUM_NOT_MET', objects=len(rows), bytes=volume, waves=len(policies),
                       direct_copy_limit_bytes=DIRECT_SHA_LIMIT, below_multipart_objects=len(small),
                       below_multipart_bytes=sum(small), all_objects_multipart=False)
     return result('MATCH', objects=len(rows), bytes=volume, waves=len(policies),
+                  **(dict(unstarted_checked=True, preparation_authorized=False) if require_unstarted else {}),
                   scope_format=SCOPE_FORMAT, scope_fingerprint=fingerprint,
                   first_file_checked=expected_candidate is not None,
                   **({'observation_tag': observation_tag(expected_candidate, volume)}
@@ -269,12 +328,16 @@ def run():
                         help='Bind a one-file inspection to the fingerprint from express_first_file.')
     parser.add_argument('--require-all-multipart', action='store_true',
                         help='Fail if any object is too small for the scoped Express pilot.')
+    parser.add_argument('--require-unstarted', action='store_true',
+                        help='Recheck a frozen first file before observing a new upload, with both approvals off.')
     args = parser.parse_args()
     try:
         with main.SessionLocal() as session:
             session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
             session.execute(text("SET LOCAL statement_timeout = '3s'"))
             session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+            if args.require_unstarted:
+                bound_pilot_reads(session)
             captured_at = session.scalar(text('SELECT statement_timestamp()'))
             report = inspect_batch(session, **vars(args))
             report.update(build_revision=RAIJIN_BUILD_REVISION, boot_id=boot_identity(),
