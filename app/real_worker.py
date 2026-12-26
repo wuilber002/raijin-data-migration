@@ -385,6 +385,10 @@ class ExpressMultipartWindowClosed(GracefulWorkerShutdown):
     """A multipart batch cannot start inside the current Express window."""
 
 
+class IncrementalSourceMismatch(RuntimeError):
+    """A non-retryable source conflict, without exposing the key or response headers."""
+
+
 class ExpressReceiptUnconfirmed(RuntimeError):
     """OCI returned success but the local delivery commit did not acknowledge."""
 
@@ -3447,6 +3451,17 @@ class DirectCopyClients:
         self.local = threading.local()
 
 
+def _check_incremental_range(part, head, start, expected, total):
+    """Bind the response to the requested position and the previously checked HEAD."""
+    if (part.get("ContentRange") != f"bytes {start}-{start + expected - 1}/{total}"
+            or type(part.get("ContentLength")) is not int or part["ContentLength"] != expected
+            or part.get("ETag") != head["ETag"]
+            or part.get("VersionId") != head.get("VersionId")
+            or part.get("LastModified") != head.get("LastModified")
+            or part.get("StorageClass", "STANDARD") != "STANDARD"):
+        raise IncrementalSourceMismatch("S3 range does not match the incremental object; review required")
+
+
 def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: str,
                     object_id: int, rate_bytes_per_second: float, preserve_s3_tags: bool,
                     configured_multipart_part_size: int = DEFAULT_MULTIPART_PART_SIZE,
@@ -3519,13 +3534,14 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
         response = s3.get_object(**read_args) if direct else s3.head_object(**read_args)
         if incremental and (response.get('ETag') != read_args['IfMatch']
+                or (obj.version_id and response.get('VersionId') != obj.version_id)
                 or response.get('ContentLength') != obj.size_bytes
                 or response.get('StorageClass', 'STANDARD') != 'STANDARD'
                 or not isinstance(response.get('LastModified'), datetime)
                 or _utc_timestamp(response['LastModified']) != _utc_timestamp(obj.last_modified)):
             if direct and response.get('Body') is not None:
                 response['Body'].close()
-            raise RuntimeError("S3 object changed since incremental discovery; review required")
+            raise IncrementalSourceMismatch("S3 object changed since incremental discovery; review required")
         if not direct and (response.get("ContentLength", obj.size_bytes) != obj.size_bytes or
                            (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
             raise RuntimeError("S3 object changed since discovery; refusing multipart copy")
@@ -3800,6 +3816,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         before = time.monotonic()
                         part = s3.get_object(**ranges, Range=f"bytes={start}-{start + expected - 1}")
                         try:
+                            if incremental or express_window is not None:
+                                _check_incremental_range(part, response, start, expected, size)
                             payload = read_range(part["Body"], expected)
                         finally:
                             part["Body"].close()

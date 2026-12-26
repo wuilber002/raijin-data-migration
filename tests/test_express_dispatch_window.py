@@ -62,7 +62,8 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     def read(**options):
         assert options['IfMatch'] == '"source"'
         lo, hi = map(int, options['Range'][6:].split('-'))
-        return {'Body': io.BytesIO(data[lo:hi+1])}
+        return dict(s3.head_object.return_value, ContentRange=f'bytes {lo}-{hi}/{len(data)}',
+                    ContentLength=hi - lo + 1, Body=io.BytesIO(data[lo:hi+1]))
 
     def upload(_ns, _bucket, _key, upload_id, number, body, **_):
         assert upload_id == 'test-window'
@@ -760,7 +761,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                 else:
                     db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
         lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
-        return dict(Body=io.BytesIO(payload[lo:hi+1]))
+        return dict(s3.head_object.return_value, ContentRange=f'bytes {lo}-{hi}/{len(payload)}',
+                    ContentLength=hi - lo + 1, Body=io.BytesIO(payload[lo:hi+1]))
 
     s3.get_object.side_effect = read
     monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
@@ -955,7 +957,8 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
 
     def read(**kwargs):
         lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
-        return dict(Body=io.BytesIO(payload[lo:hi+1]))
+        return dict(s3.head_object.return_value, ContentRange=f'bytes {lo}-{hi}/{len(payload)}',
+                    ContentLength=hi - lo + 1, Body=io.BytesIO(payload[lo:hi+1]))
 
     s3.get_object.side_effect = read
     prepare_commit = gate.prepare_commit

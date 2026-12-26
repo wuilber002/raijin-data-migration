@@ -80,7 +80,8 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
 
     def read(**args):
         lo, hi = map(int, args["Range"][6:].split("-"))
-        return {"Body": io.BytesIO(payload[lo:hi + 1])}
+        return dict(s3.head_object.return_value, ContentRange=f"bytes {lo}-{hi}/{len(payload)}",
+                    ContentLength=hi - lo + 1, Body=io.BytesIO(payload[lo:hi + 1]))
 
     def upload(_ns, _bucket, _key, _upload, number, body, **options):
         assert isinstance(options['retry_strategy'], worker.oci.retry.NoneRetryStrategy)
@@ -338,7 +339,8 @@ def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatc
     def get(**args):
         assert args["IfMatch"] == '"source"'
         lo, hi = map(int, args["Range"][6:].split("-"))
-        return {"Body": io.BytesIO(payload[lo:hi + 1])}
+        return dict(s3.head_object.return_value, ContentRange=f"bytes {lo}-{hi}/{len(payload)}",
+                    ContentLength=hi - lo + 1, Body=io.BytesIO(payload[lo:hi + 1]))
 
     def upload(_ns, _bucket, _key, upload_id, number, body, **options):
         assert options["opc_content_sha256"] == base64.b64encode(hashlib.sha256(body).digest()).decode()
@@ -398,6 +400,67 @@ def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatc
     assert obj.state == "TRANSFERRED" and obj.multipart_upload_id is None
 
 
+@pytest.mark.parametrize("drift", ["position", "missing-range", "size", "etag", "modified", "tier", "version",
+                                    "head-version"])
+def test_incremental_rejects_mismatched_range_before_upload(session, monkeypatch, tiny_parts, drift):
+    """A valid HEAD cannot attest the offset or source identity of each subsequent GET."""
+    from datetime import timedelta
+
+    source, wave, obj, _ = queued(session, "range-review")
+    config = main.WaveCreationConfiguration(source_id=source.id, mode="incremental-batch")
+    session.add(config)
+    session.flush()
+    wave.creation_configuration_id = config.id
+    obj.size_bytes, obj.etag, obj.last_modified = 9, "source", main.utcnow()
+    if drift == "head-version":
+        obj.version_id = "listed"
+    session.commit()
+    monkeypatch.setattr(worker, "SessionLocal", sessionmaker(bind=session.bind))
+    monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
+    monkeypatch.setattr(worker, "worker_pause_requested", lambda: False)
+    monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", object)
+    s3, dest = Mock(), Mock()
+    monkeypatch.setattr(worker, "object_storage_client", lambda *a, **kw: dest)
+    dest.create_multipart_upload.return_value.data.upload_id = "range-test"
+    dest.upload_part.return_value = SimpleNamespace(headers={"etag": "accepted"})
+    stamp = obj.last_modified
+    head = dict(ETag='"source"', LastModified=stamp, ContentLength=9, VersionId="original")
+    s3.head_object.return_value = head
+    streams = []
+
+    def get(**args):
+        assert args["IfMatch"] == head["ETag"] and args["Range"] == "bytes=0-3"
+        body = io.BytesIO(b"efgh")
+        streams.append(body)
+        return dict(head, Body=body, ContentLength=4, ContentRange="bytes 0-3/9") | {
+            "position": {"ContentRange": "bytes 4-7/9"},
+            "missing-range": {"ContentRange": None},
+            "size": {"ContentLength": 3},
+            "etag": {"ETag": '"other"'},
+            "modified": {"LastModified": stamp + timedelta(seconds=1)},
+            "tier": {"StorageClass": "DEEP_ARCHIVE"},
+            "version": {"VersionId": "replacement"},
+        }[drift]
+
+    s3.get_object.side_effect = get
+    with pytest.raises(worker.IncrementalSourceMismatch, match="review required") as failure:
+        worker.transfer_object(s3, "ns", source.s3_bucket, source.destination_bucket,
+                               obj.id, 0, False, 4, express_window=lambda sizes: 1 if sizes else 0)
+    assert worker.classify_task_error(failure.value) == ("failed", "IncrementalSourceMismatch")
+    if drift == "head-version":
+        assert s3.head_object.call_args.kwargs["VersionId"] == "listed"
+        s3.get_object.assert_not_called()
+        dest.create_multipart_upload.assert_not_called()
+        return
+    assert len(streams) == 1 and streams[0].closed
+    dest.upload_part.assert_not_called()
+    dest.commit_multipart_upload.assert_not_called()
+    session.refresh(obj)
+    assert obj.multipart_upload_id == "range-test" and not obj.transfer_progress_bytes
+    assert not session.query(main.MultipartCheckpointPart).count()
+
+
 @pytest.mark.parametrize("mode", ["fresh", "retry", "resume", "stop", "changed", "incremental"])
 def test_parallel_copy(session, monkeypatch, mode, tiny_parts):
     source, wave, obj, _ = queued(session, "parallel")
@@ -428,6 +491,9 @@ def test_parallel_copy(session, monkeypatch, mode, tiny_parts):
     def get(**args):
         assert args["IfMatch"] == '"source"'
         lo, hi = map(int, args["Range"][6:].split("-"))
+        if mode == "incremental":
+            return dict(s3.head_object.return_value, ContentRange=f"bytes {lo}-{hi}/{len(data)}",
+                        ContentLength=hi - lo + 1, Body=io.BytesIO(data[lo:hi+1]))
         return {"Body": io.BytesIO(data[lo:hi+1])}
 
     def upload(ns, bucket, key, uid, number, payload, **options):

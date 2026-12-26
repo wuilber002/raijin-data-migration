@@ -1842,6 +1842,16 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       listagem). Duplo clique simultâneo com duas sessões PostgreSQL: um job
       e um lote. SQLite e PostgreSQL: PREPARE_STANDARD até READY na fila P0
       sem restore ou acesso externo. Validação OCI real depende do piloto.
+- [x] EXPRESS-04.4b.1 (range validation, isolated) — a simulated S3 GET
+      returned bytes 4–7 for a request for 0–3 and the worker previously
+      advanced to the next part. Check the requested interval, total,
+      length, ETag, modification time, version and STANDARD class before
+      uploading each incremental or Express part. Refuse a version
+      mismatch at the initial read when discovery pinned a version.
+      SQLite and PostgreSQL cover malformed or mismatched responses.
+      With parallel part reads and PostgreSQL, only the valid sibling part
+      reached the simulated destination; its receipt survived without
+      a commit. No provider calls added or pilot activation.
 - [x] EXPRESS-04.4b (local) — validar ETag, tamanho, classe e LastModified da
       revisão incremental antes da entrega direta ou retomada multipart.
       Em SQLite e PostgreSQL, discovery → seleção → reserva → PUT simulado →

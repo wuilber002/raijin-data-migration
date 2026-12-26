@@ -223,6 +223,17 @@ with an incorrect fingerprint, and during restore pressure, fresh worker
 processes issue no simulated provider calls. Restoring the original scope
 and healthy budget permits only the last byte and one commit.
 
+During incremental or Express multipart copying, Raiju compares each
+GET response with the requested byte interval, total and part sizes,
+and the initial HEAD (ETag, version when present, LastModified and
+STANDARD storage). It checks the response before consuming its body
+or issuing that part to OCI. A mismatch requires operator review
+(`IncrementalSourceMismatch`); compare the approved object with the
+current source and retain existing checkpoints. Do not clear an
+uncertain reservation. The check uses existing response headers, not
+another provider call. It does not prove content integrity on its own
+or replace destination receipts and checksum verification.
+
 The dispatcher can screen a short tail or a commit only if the local
 receipt prefix agrees with the frozen geometry and saved byte count.
 Otherwise it budgets a full part. This is a scheduling hint, not proof

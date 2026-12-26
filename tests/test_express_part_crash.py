@@ -39,7 +39,8 @@ def _providers():
     def read(**kwargs):
         assert kwargs['IfMatch'] == '"source"'
         lo, hi = map(int, kwargs['Range'][6:].split('-'))
-        return {'Body': io.BytesIO(DATA[lo:hi+1])}
+        return dict(s3.head_object.return_value, ContentRange=f'bytes {lo}-{hi}/{len(DATA)}',
+                    ContentLength=hi - lo + 1, Body=io.BytesIO(DATA[lo:hi+1]))
 
     s3.get_object.side_effect = read
     return s3, dest
@@ -50,7 +51,7 @@ def _parts(remote):
         for n, (body, tag) in sorted(remote.items())])
 
 
-@pytest.mark.parametrize('outcome', ['checkpointed', 'restore-pressure', 'competing-copy', 'sql-timeout',
+@pytest.mark.parametrize('outcome', ['checkpointed', 'restore-pressure', 'competing-copy', 'sql-timeout', 'wrong-range',
                                     'lost-response', 'failed-checkpoint', 'empty-etag'])
 def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
     """Only the first upload crosses the SDK boundary before the window closes."""
@@ -111,6 +112,8 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         nonlocal stamp
         if kwargs['Range'] != 'bytes=0-3':
             assert first_sent.wait(10)
+            if outcome == 'wrong-range':
+                return dict(read(**kwargs), ContentRange=f'bytes 0-3/{len(DATA)}')
             if outcome == 'sql-timeout':
                 if kwargs['Range'] == 'bytes=8-8':
                     assert vetoed.wait(10)
@@ -143,12 +146,14 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         monkeypatch.setattr(worker, 'transfer_progress_hint', Mock(side_effect=RuntimeError('Checkpoint failed')))
     s3.get_object.side_effect = delayed_read
     dest.upload_part.side_effect = upload
-    confirmed = outcome in ('checkpointed', 'sql-timeout') or outcome in pressure
+    confirmed = outcome in ('checkpointed', 'sql-timeout', 'wrong-range') or outcome in pressure
     error = worker.ExpressMultipartWindowClosed if confirmed else (TimeoutError, RuntimeError)
     reason = pressure.get(outcome,
         'STALE_BUDGET|Lost response|Checkpoint failed|EXPRESS_OUTCOME_UNCONFIRMED')
     if outcome == 'sql-timeout':
         reason = 'CONTROLLER_UNAVAILABLE'
+    if outcome == 'wrong-range':
+        error, reason = RuntimeError, 'review required'
     with pytest.raises(error, match=reason):
         copy()
     assert sent == [1]
@@ -157,6 +162,11 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         assert list(db.scalars(select(main.MultipartCheckpointPart.part_number))) == ([1] if confirmed else [])
         assert (db.scalar(select(windows.reservation.c.id)) is None) == confirmed
         assert (db.scalar(select(windows.part_requests.c.token)) is None) == confirmed
+        if outcome == 'wrong-range':
+            obj = db.get(main.ObjectRecord, item.object_id)
+            assert obj.multipart_upload_id == UPLOAD and obj.transfer_progress_bytes == 4
+            assert not obj.transferred_at and not obj.delivery_integrity_status
+            return  # A source mismatch requires review, not automatic replay.
     if not confirmed:
         calls = len(s3.mock_calls), len(dest.mock_calls)
         with pytest.raises(worker.ExpressMultipartWindowClosed, match='WINDOW_ALREADY_RESERVED'):

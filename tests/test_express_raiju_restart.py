@@ -176,7 +176,8 @@ def _turn(schema, stage, modified, now, approval, sender):
         assert args['IfMatch'] == '"opaque"'
         lo, hi = map(int, args['Range'][6:].split('-'))
         assert lo % PART_BYTES == 0 and hi == min(lo + PART_BYTES, FILE_BYTES) - 1
-        return dict(Body=io.BytesIO(bytes([lo // PART_BYTES + 1]) * (hi - lo + 1)))
+        return dict(s3.head_object.return_value, ContentRange=f'bytes {lo}-{hi}/{FILE_BYTES}',
+                    ContentLength=hi - lo + 1, Body=io.BytesIO(bytes([lo // PART_BYTES + 1]) * (hi - lo + 1)))
     s3.get_object.side_effect = read
     dest.create_multipart_upload.return_value.data.upload_id = 'restart'
     part_digests = {}
