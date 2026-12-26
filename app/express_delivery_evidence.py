@@ -1,4 +1,4 @@
-"""Measure local continuous-lane deliveries or dispatches over a finished interval."""
+"""Measure local deliveries, dispatch intervals or the current first-dispatch backlog."""
 import argparse
 import json
 
@@ -13,7 +13,7 @@ from app.raiju_multipart import DIRECT_SHA_LIMIT
 MAX_OBJECTS = 10000
 MAX_SEGMENTS = 20000
 
-# Both cohorts use the same frozen lane identity, not today's source priority.
+# All cohorts use the same frozen lane identity, not today's source priority.
 LANE = """
     WHEN p.priority = 0 OR b.priority = 0 THEN
       CASE WHEN p.priority = 0 AND b.priority = 0 AND p.source_id = o.source_id
@@ -215,20 +215,150 @@ def measure_dispatches(engine, start, end):
     return dict(report, status=status)
 
 
+# Current queue state cannot reconstruct prior holds. Measure queue age and
+# time since the latest known release separately, never as time eligible.
+BACKLOG = f"""
+WITH pending AS MATERIALIZED (
+    SELECT id, source_id, project_id, wave_id, object_id, state, size_bytes, created_at,
+           available_at, retry_at, restore_expires_at, last_dispatched_at, lease_expires_at,
+           nullif(lease_token, '') IS NOT NULL AS has_lease
+      FROM transfer_queue_items
+     WHERE state IN ('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME', 'LEASED')
+       {{wave_filter}}
+     LIMIT :object_limit
+), sample AS MATERIALIZED (
+    SELECT q.*, EXISTS (SELECT 1 FROM transfer_lane_segments seg
+                         WHERE seg.queue_item_id = q.id) AS has_dispatch
+      FROM pending q
+     WHERE (SELECT count(*) FROM pending) < :object_limit
+), classified AS (
+    SELECT q.size_bytes, extract(epoch FROM :at - q.created_at) AS age_s,
+           extract(epoch FROM :at - greatest(q.created_at, q.available_at, q.retry_at)) AS due_s,
+           CASE
+             WHEN q.has_dispatch <> (q.last_dispatched_at IS NOT NULL) THEN 'DISPATCH_MISMATCH'
+             WHEN q.created_at > :at OR q.last_dispatched_at > :at
+               OR q.last_dispatched_at < q.created_at THEN 'INVALID_CLOCK'
+             WHEN q.has_dispatch THEN 'PREVIOUSLY_DISPATCHED'
+             WHEN (q.state = 'LEASED' AND (NOT q.has_lease OR q.lease_expires_at IS NULL
+                                          OR q.lease_expires_at <= :at))
+               OR (q.state <> 'LEASED' AND (q.has_lease OR q.lease_expires_at IS NOT NULL))
+               THEN 'LEASE_UNCONFIRMED'
+             WHEN o.source_id IS DISTINCT FROM q.source_id OR o.wave_id IS DISTINCT FROM q.wave_id
+               OR w.source_id IS DISTINCT FROM q.source_id OR q.size_bytes <> o.size_bytes
+               OR q.size_bytes < 0 OR NOT o.is_current_revision OR o.transferred_at IS NOT NULL
+               OR (q.project_id IS NOT NULL AND q.project_id IS DISTINCT FROM s.migration_project_id)
+               THEN 'UNMATCHED_QUEUE'
+             WHEN o.multipart_upload_id IS NOT NULL OR o.multipart_upload_marker IS NOT NULL
+               OR o.transfer_progress_bytes > 0 OR q.state = 'MULTIPART_RESUME'
+               OR EXISTS (SELECT 1 FROM multipart_checkpoint_parts part WHERE part.object_id = o.id)
+               THEN 'UNCONFIRMED_HISTORY'
+             {LANE}
+           END AS lane,
+           CASE
+             WHEN q.state = 'LEASED' THEN 'LEASED'
+             WHEN least(q.restore_expires_at, o.restore_expires_at) <= :at THEN 'EXPIRED'
+             WHEN w.restore_reapproval_required OR w.status = 'RESTORE_REAPPROVAL_REQUIRED'
+               THEN 'REAPPROVAL_REQUIRED'
+             WHEN (SELECT active FROM maintenance_control WHERE id = 1) IS NOT FALSE THEN 'MAINTENANCE_HOLD'
+             WHEN s.archived_at IS NOT NULL OR project.archived_at IS NOT NULL THEN 'ARCHIVED'
+             WHEN s.status = 'PAUSED' OR project.status = 'PAUSED' OR w.status = 'PAUSED' THEN 'PAUSED'
+             WHEN s.continuous_transfer_drain_requested OR project.continuous_transfer_drain_requested
+               OR EXISTS (SELECT 1 FROM runtime_settings WHERE continuous_transfer_drain_requested)
+               THEN 'DRAINING'
+             WHEN q.retry_at > :at THEN 'RETRY_SCHEDULED'
+             WHEN q.available_at > :at THEN 'NOT_YET_AVAILABLE'
+             WHEN q.state = 'AVAILABLE' OR o.state <> 'RESTORED' THEN 'NOT_READY'
+             WHEN p.priority = 0 AND (b.job_id IS DISTINCT FROM :approved_job
+                    OR q.project_id IS DISTINCT FROM s.migration_project_id
+                    OR EXISTS (SELECT 1 FROM express_multipart_window_reservations)) THEN 'PILOT_HELD'
+             ELSE 'WAITING'
+           END AS reason
+      FROM sample q
+      LEFT JOIN objects o ON o.id = q.object_id
+      LEFT JOIN waves w ON w.id = q.wave_id
+      LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
+      LEFT JOIN incremental_batch_runs b ON b.run_id = w.pipeline_run_id
+      LEFT JOIN sources s ON s.id = q.source_id
+      LEFT JOIN migration_projects project ON project.id = s.migration_project_id
+)
+SELECT lane, reason, count(*) AS files, sum(size_bytes) AS bytes,
+       max(age_s) AS max_age_s, max(due_s) AS max_due_s,
+       percentile_disc(0.95) WITHIN GROUP (ORDER BY due_s) AS p95_due_s
+  FROM classified GROUP BY lane, reason
+UNION ALL
+SELECT 'OBJECT_LIMIT', NULL, count(*), NULL, NULL, NULL, NULL
+  FROM pending HAVING count(*) >= :object_limit
+ORDER BY lane, reason
+"""
+
+
+def measure_backlog(engine, *, wave_id=None):
+    from app import express_dispatch_control as control
+
+    if engine.dialect.name != 'postgresql' or (wave_id is not None and not 0 < wave_id < 2**63):
+        raise ValueError('Expected PostgreSQL and an optional positive wave ID')
+    query = text(BACKLOG.format(wave_filter='AND wave_id = :wave_id' if wave_id else ''))
+    with Session(engine) as session:
+        session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+        bound_pilot_reads(session, ordered_joins=True)
+        captured = session.scalar(text('SELECT statement_timestamp()'))
+        # A persisted grant alone cannot establish that the frozen batch
+        # still matches. Check the single approved scope once per snapshot.
+        approval = control.artifact()
+        job = None
+        if (approval and control.active_revision(session) is not None
+                and approval.matches(session, propagate_database_error=True)):
+            job = approval.job_id
+        rows = session.execute(query, dict(at=captured, wave_id=wave_id, approved_job=job,
+                                           object_limit=MAX_OBJECTS + 1)).mappings().all()
+    report = dict(measurement='LOCAL_FIRST_DISPATCH_BACKLOG', captured_at=captured.isoformat(),
+                  wave_id=wave_id, pilot_authorized=False, previously_dispatched=0,
+                  pending_files=0, excluded={}, lanes={})
+    for row in rows:
+        if row.lane == 'OBJECT_LIMIT':
+            return dict(report, status='OBJECT_LIMIT', pending_files=None, previously_dispatched=None)
+        if row.lane == 'PREVIOUSLY_DISPATCHED':
+            report['previously_dispatched'] += row.files
+        elif row.lane not in ('ORDINARY', 'RESTORED', 'EXPRESS'):
+            excluded = report['excluded']
+            excluded[row.lane] = excluded.get(row.lane, 0) + row.files
+        else:
+            report['pending_files'] += row.files
+            waiting = row.reason == 'WAITING'
+            report['lanes'].setdefault(row.lane, {})[row.reason] = dict(
+                files=row.files, bytes=int(row.bytes), max_age_s=float(row.max_age_s),
+                max_due_s=float(row.max_due_s) if waiting else None,
+                p95_due_s=float(row.p95_due_s) if waiting else None)
+    status = 'PARTIAL' if report['excluded'] else 'OBSERVED' if report['pending_files'] else 'EMPTY'
+    return dict(report, status=status)
+
+
 def run():
     from app.main import engine
     from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--start', required=True, help='Inclusive ISO timestamp with time zone.')
-    parser.add_argument('--end', required=True, help='Exclusive ISO timestamp with time zone.')
-    parser.add_argument('--dispatches', action='store_true',
-                        help='Measure worker intervals and first dispatch waits instead of completions.')
+    parser.add_argument('--start', help='Inclusive ISO timestamp with time zone.')
+    parser.add_argument('--end', help='Exclusive ISO timestamp with time zone.')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--dispatches', action='store_true',
+                      help='Measure worker intervals and first dispatch waits instead of completions.')
+    mode.add_argument('--backlog', action='store_true', help='Inspect current work awaiting first dispatch.')
+    parser.add_argument('--wave-id', type=int, help='Limit --backlog to one wave.')
     args = parser.parse_args()
+    if args.backlog and (args.start is not None or args.end is not None):
+        parser.error('--backlog is a current snapshot and cannot use --start or --end.')
+    if not args.backlog and (not args.start or not args.end or args.wave_id is not None):
+        parser.error('Provide --start and --end, or use --backlog with an optional --wave-id.')
     try:
-        reader = measure_dispatches if args.dispatches else measure
-        report = reader(engine, stamp(args.start), stamp(args.end))
+        if args.backlog:
+            report = measure_backlog(engine, wave_id=args.wave_id)
+        else:
+            reader = measure_dispatches if args.dispatches else measure
+            report = reader(engine, stamp(args.start), stamp(args.end))
     except (SQLAlchemyError, ValueError, OverflowError):
+        if args.backlog:
+            parser.exit(2, 'Backlog unavailable. Check the wave ID or limit the read to one wave.\n')
         parser.exit(2, 'Delivery measurement unavailable. Check the interval or try a shorter window.\n')
     report.update(build_revision=RAIJIN_BUILD_REVISION, boot_id=boot_identity())
     print(json.dumps(report))

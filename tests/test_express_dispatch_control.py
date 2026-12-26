@@ -279,6 +279,38 @@ def test_unsettled_window_does_not_occupy_dispatch_slots_after_lease_recovery(le
     assert bool(db.scalar(select(windows.commit_intent.c.token))) == (stage == 'commit')
 
 
+def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
+    from app.express_delivery_evidence import measure_backlog
+
+    db, batch, _, post = pilot
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires PostgreSQL read-only snapshots')
+    assert post('authorize')['state'] == 'AUTHORIZED'
+    settings = main.runtime_settings(db)
+    real_worker.release_dynamic_restore_horizon(db, settings)
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    restore_submission.submit(db, task, settings, real_worker)
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    source = db.get(main.Source, batch.source_id)
+
+    def reasons():
+        db.commit()
+        report = measure_backlog(db.bind, wave_id=item.wave_id)
+        assert not report['pilot_authorized'] and report['status'] == 'OBSERVED'
+        return set(report['lanes']['EXPRESS'])
+
+    assert reasons() == {'WAITING'}
+    source.destination_prefix = 'drift/'
+    assert reasons() == {'PILOT_HELD'}
+    source.destination_prefix = batch.route
+    assert reasons() == {'WAITING'}
+    post('revoke', 1)
+    assert reasons() == {'PILOT_HELD'}
+    db.refresh(item)
+    assert item.state == 'READY' and not item.lease_token and not item.attempts
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
 def test_drained_lane_needs_measured_capacity_even_with_a_live_grant(pilot, monkeypatch):
     db, batch, _, post = pilot
     settings = main.runtime_settings(db)

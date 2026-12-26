@@ -1,5 +1,6 @@
 """PostgreSQL-only receipt evidence, no cloud or production credentials."""
 from datetime import timedelta
+from time import perf_counter
 import json
 import sys
 
@@ -196,6 +197,111 @@ def test_dispatch_window_includes_unfinished_files_and_clips_intervals(session, 
     assert read()['excluded'] == {'CONFLICTING_P0': 2}
 
 
+def test_first_dispatch_backlog_separates_holds_and_history(session, monkeypatch, capsys):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires PostgreSQL read-only snapshots')
+    now = main.utcnow()
+    source, wave, _, hot, run, config = prepare(session, 'private-hot')
+    express_priority.freeze(session, wave, run, config, source)
+    session.execute(incremental_pipeline.batch_runs.insert().values(run_id=run.id, job_id=1, priority=0))
+    hot.state = 'READY'
+    settings = main.RuntimeSettings(id=1)
+    session.add(settings)
+    cold_source, cold_wave, archive, cold = queued(session, 'private-archive', restored=True)
+    _, _, _, peer = queued(session, 'peer')
+    _, _, _, retried = queued(session, 'retried')
+    _, _, _, held = queued(session, 'held')
+    _, _, _, leased = queued(session, 'leased')
+    _, _, _, started = queued(session, 'started')
+    _, _, _, done = queued(session, 'done')
+    done.state = 'TRANSFERRED'
+    for row in (hot, cold, peer, retried, held, leased, started):
+        row.created_at = now - timedelta(hours=3)
+        row.available_at = now - timedelta(minutes=30)
+    leased.state, leased.attempts = 'LEASED', 1
+    leased.lease_token = 'private-lease'
+    leased.lease_expires_at = now + timedelta(minutes=5)
+    held.available_at = now + timedelta(hours=1)
+    retried.state, retried.retry_at = 'RETRY_WAIT', now + timedelta(minutes=5)
+    started.last_dispatched_at = now - timedelta(minutes=10)
+    session.add(main.TransferLaneSegment(queue_item_id=started.id, source_id=started.source_id,
+        wave_id=started.wave_id, started_at=started.last_dispatched_at, completed_at=now))
+    session.commit()
+    monkeypatch.setattr(main, 'engine', session.bind)
+    monkeypatch.setattr(sys, 'argv', ['measure', '--backlog'])
+    statements = []
+
+    def capture(conn, cursor, statement, *_):
+        statements.append(' '.join(statement.lower().split()))
+
+    event.listen(session.bind, 'before_cursor_execute', capture)
+    try:
+        assert evidence.run() == 0
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', capture)
+    raw = capsys.readouterr().out
+    assert 'private-' not in raw and 'approved/' not in raw
+    report = json.loads(raw)
+    assert not report['pilot_authorized'] and report['measurement'] == 'LOCAL_FIRST_DISPATCH_BACKLOG'
+    assert statements[0].endswith('repeatable read read only')
+    assert sum('from transfer_queue_items' in sql for sql in statements) == 1
+    assert report['previously_dispatched'] == 1 and report['pending_files'] == 6
+    assert report['lanes']['EXPRESS']['PILOT_HELD']['files'] == 1
+    ordinary = report['lanes']['ORDINARY']
+    assert set(ordinary) == {'WAITING', 'LEASED', 'RETRY_SCHEDULED', 'NOT_YET_AVAILABLE'}
+    assert ordinary['WAITING']['files'] == ordinary['WAITING']['bytes'] == 1
+    assert 10800 <= ordinary['WAITING']['max_age_s'] < 10860
+    assert 1800 <= ordinary['WAITING']['p95_due_s'] < 1860
+    assert ordinary['LEASED']['max_due_s'] is None
+    assert report['lanes']['RESTORED']['WAITING']['files'] == 1
+
+    def read(wave_id=None):
+        session.commit()
+        return evidence.measure_backlog(session.bind, wave_id=wave_id)
+
+    with monkeypatch.context() as limits:
+        limits.setattr(evidence, 'MAX_OBJECTS', 1)
+        capped = read()
+        assert capped['status'] == 'OBJECT_LIMIT' and not capped['lanes']
+        assert read(cold_wave.id)['pending_files'] == 1
+    assert read(done.wave_id)['status'] == 'EMPTY'
+    assert read(started.wave_id)['previously_dispatched'] == 1
+    leased.lease_expires_at = now - timedelta(minutes=1)
+    assert read(leased.wave_id)['excluded'] == {'LEASE_UNCONFIRMED': 1}
+    leased.lease_expires_at = now + timedelta(minutes=5)
+    leased.lease_token = None
+    assert read(leased.wave_id)['status'] == 'PARTIAL'
+    leased.lease_token = 'private-lease'
+    started.last_dispatched_at = None
+    peer.last_dispatched_at = now
+    result = read()
+    assert result['status'] == 'PARTIAL' and result['excluded'] == {'DISPATCH_MISMATCH': 2}
+    cold_wave.status = 'PAUSED'
+    assert 'PAUSED' in read(cold_wave.id)['lanes']['RESTORED']
+    cold_wave.status = 'TRANSFER_DRAINING'
+    for owner in (cold_source, cold_source.migration_project, settings):
+        owner.continuous_transfer_drain_requested = True
+        assert 'DRAINING' in read(cold_wave.id)['lanes']['RESTORED']
+        owner.continuous_transfer_drain_requested = False
+    archive.restore_expires_at = now - timedelta(minutes=1)
+    assert 'EXPIRED' in read(cold_wave.id)['lanes']['RESTORED']
+    archive.restore_expires_at = None
+    cold.created_at = now + timedelta(minutes=10)
+    assert read(cold_wave.id)['excluded'] == {'INVALID_CLOCK': 1}
+    cold.created_at = now - timedelta(hours=1)
+    session.add(main.MultipartCheckpointPart(object_id=archive.id, part_number=1, etag='private-etag',
+        size_bytes=1, checksum_sha256='private-checksum'))
+    assert read(cold_wave.id)['excluded'] == {'UNCONFIRMED_HISTORY': 1}
+    session.execute(incremental_pipeline.batch_runs.delete())
+    assert read(wave.id)['excluded'] == {'CONFLICTING_P0': 1}
+    for options in (['--start', now.isoformat()], ['--end', now.isoformat()],
+                    ['--dispatches'], ['--wave-id', '0']):
+        monkeypatch.setattr(sys, 'argv', ['measure', '--backlog', *options])
+        with pytest.raises(SystemExit) as error:
+            evidence.run()
+        assert error.value.code == 2
+
+
 def test_delivery_window_with_older_history(session):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
@@ -231,3 +337,26 @@ def test_delivery_window_with_older_history(session):
     active = intervals['lanes']['ORDINARY']
     assert active['first_dispatches'] == 1000 and active['p95_wait_s'] == 8
     assert active['busy_seconds'] == 12000 and active['mean_busy_workers'] == 20
+
+    # Pending volume similar to the full 400 TB scenario, not a live pilot.
+    _, backlog_wave, _, anchor = queued(session, 'backlog', source=source)
+    anchor.state = 'CANCELLED'
+    i = func.generate_series(21100, 29099).column_valued('i')
+    common = dict(source_id=literal(source.id), wave_id=literal(backlog_wave.id),
+                  size_bytes=literal(50_000_000_000))
+    seed(main.ObjectRecord.__table__, **common, id=i, object_key=func.concat('private/', i),
+         storage_class=literal('STANDARD'), state=literal('RESTORED'))
+    seed(main.TransferQueueItem.__table__, **common, id=i, object_id=i, state=literal('READY'),
+         available_at=literal(end), created_at=literal(start))
+    session.execute(text('ANALYZE objects, transfer_queue_items, transfer_lane_segments'))
+    session.commit()
+    samples = []
+    for _ in range(20):
+        before = perf_counter()
+        backlog = evidence.measure_backlog(session.bind, wave_id=backlog_wave.id)
+        samples.append((perf_counter() - before) * 1000)
+        assert backlog['status'] == 'OBSERVED' and backlog['pending_files'] == 8000
+        waiting = backlog['lanes']['ORDINARY']['WAITING']
+        assert waiting['bytes'] == 400_000_000_000_000
+        assert waiting['max_age_s'] - waiting['p95_due_s'] == pytest.approx(600)
+    print(f'First dispatch backlog, 20 reads of 8,000 files: P95 {sorted(samples)[18]:.2f} ms')

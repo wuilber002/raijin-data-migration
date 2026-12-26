@@ -1539,7 +1539,8 @@ even if it names the correct revision.
    deadline risk, waits, retries, occupancy and panel P95 against baseline.
    Use the [delivery window report](#delivery-window-report) for the
    completed cohort and the [dispatch window report](#dispatch-window-report)
-   for intervals of work, alongside independent live queue measurements.
+   for intervals of work. Capture the [first-dispatch backlog](#first-dispatch-backlog)
+   separately while each scenario is running.
    Check that the OCI receipts, object counts and durable checkpoints show
    no duplicate delivery, lost work or Express restore. If a part has an
    uncertain result, stop and retain the reservation. Automatic orphan
@@ -1618,3 +1619,40 @@ apply, with a limit of 20,000 dispatch segments, not a receipt limit.
   records are reported separately. A cap, timeout or missing sample is
   not evidence of idle workers. No result changes admission or authorizes
   a pilot.
+
+### First-dispatch backlog
+
+While observing each scenario, take a current snapshot, not a historical
+window. No AWS/OCI access, configuration changes or worker claims:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_delivery_evidence --backlog
+```
+
+For a large queue add `--wave-id ID`. The limit is 10,000 open entries
+**before** excluding work already dispatched. `OBJECT_LIMIT` never reports
+truncated totals. A timeout or limit is not evidence of an empty queue.
+Do not combine snapshots taken at different times as a global count.
+
+- The report covers AVAILABLE, READY, RETRY_WAIT, MULTIPART_RESUME and
+  LEASED rows. Terminal work, including failures and reapproval outside
+  the open queue, is not counted. Check the wave report separately.
+- `previously_dispatched` counts open rows with both a dispatch timestamp
+  and a recorded worker segment. A lease attempt alone is not a dispatch.
+  Inconsistent evidence, orphaned multipart progress and unconfirmed
+  leases are excluded with `PARTIAL`, not counted as fresh work.
+- `pending_files` counts the remaining first-dispatch backlog, grouped
+  by lane and one current condition. It includes recorded holds, future
+  availability, scheduled retries and reservations. An inactive pilot,
+  scope mismatch or outstanding global multipart reservation keeps an
+  otherwise due Express item in `PILOT_HELD`.
+- `max_age_s` runs from enqueue. Only `WAITING` reports `p95_due_s` and
+  `max_due_s`, measured from the latest of enqueue, availability and
+  scheduled retry. They include earlier pauses. WAITING does not prove
+  dispatch eligibility: budget, credentials, capacity and final worker
+  checks still apply. Rising waits with little or no first-dispatch
+  activity warrant investigation, not automatic priority escalation.
+- The report emits aggregates, not keys or credentials. `EMPTY` means
+  no first-dispatch backlog in scope, not no active copies. No status
+  grants permission to run a pilot.

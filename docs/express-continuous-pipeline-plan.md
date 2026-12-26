@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Account for files still awaiting first dispatch
+
+- EXPRESS-06.29 (isolated): [current backlog](express-pilot-readiness.md#first-dispatch-backlog)
+  complements the delivery and dispatch cohorts. Compare queue age and
+  time since the last known release, by lane and current hold. Never
+  infer first dispatch from an attempt counter or missing history alone.
+  The bounded read-only snapshot supports a single wave and omits file
+  identities. A cap does not yield a sample presented as a total.
+- Five PostgreSQL 16 cases passed. With 21,000 historical segments,
+  a synthetic wave of 8,000 ordinary files (400 TB) returned the exact
+  pending volume. Local P95 for 20 scoped reads was 142.82 ms. The
+  separately simulated one-file P0 grant test distinguished route drift
+  and revocation from waiting without consuming attempts or leases.
+- This measures current backlog, not historical eligibility, actual
+  starvation, production panel performance or authorization. Real
+  baseline, pressure, UI-ASYNC acceptance and live pilot gates remain open.
+
 ### 2026-12-26 — Measure work that crosses delivery windows
 
 - EXPRESS-06.28 (isolated): the completion cohort alone missed ongoing
