@@ -478,12 +478,20 @@ the actual frozen route and first-file identity separately before approval.
 
 ### Preparing the first file without authorizing dispatch
 
-**Admin console, schema 170.** In Configure wave, open P0 · Prepare one file
+**Admin console, schema 171.** In Configure wave, open P0 · Prepare one file
 and select the same private JSON as for the first-file CLI check (16 KiB
 maximum). The explicit check submits the proposal only to the local API.
 No credentials belong in this file. It is not a remote validation or a
 substitute for the CLI evidence. Normal releases allow review only and
 perform no authorization lookups when the configuration list opens.
+
+On separately approved builds, the admin panel warns when a decision from
+the other phase remains unrevoked, including an expired one. If the
+transfer release does not match the outstanding batch, it cannot revoke
+that batch. Stop and follow the original approved revocation procedure;
+do not authorize another batch, edit the database, or switch releases
+without an approved maintenance plan. Refresh after revocation. The
+server checks the controls again when receiving a decision.
 
 The isolated operational rehearsal replaces the frozen preparation
 artifact with a separately reviewed preparation-only build. It cannot be

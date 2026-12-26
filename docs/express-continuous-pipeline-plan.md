@@ -10,6 +10,33 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Observation across grant changes
+
+- bd7f5408: a drained lane with a valid dispatch grant still refused
+  missing, zero and stale throughput. Positive synthetic capacity
+  permitted screening again without creating a lease. SQLite and
+  PostgreSQL both passed.
+- 5d02fa89: read the persisted preparation and dispatch states and
+  revisions in one SELECT at each observation edge and in runtime.json.
+  Bound first-file observations refuse uncertain or unrevoked controls
+  before polling and discard changed evidence. Unbound reports retain
+  capacity diagnostics. Offline review flags missing or changed decisions
+  separately from the application switches. No scope fields exported.
+- 38efa23f: the admin panel on scoped builds now warns about the
+  opposite phase or a different batch before offering a decision.
+  No new read on the ordinary build. Authorization tests passed
+  40 cases (four PostgreSQL-only cases skipped on SQLite); the
+  single-query dispatch panel rerun passed 14 cases. Three Chromium
+  scenarios passed with EN-US/PT-BR switching and no page reload.
+- Local results: 157 offline reviews passed; 84 observer and maintenance
+  checks passed including locked-table isolation. The additional bound
+  CLI and timing checks passed in a 57-test subset. Prepared-scope
+  PostgreSQL CLI round trip passed (SQLite intentionally skipped).
+  This does not establish uninterrupted revocation or real VM capacity.
+  See the [operational checks](express-pilot-readiness.md). The live
+  prefix, exact STANDARD file metadata, destination verification,
+  UI-ASYNC acceptance, rollback and attended pilot remain outstanding.
+
 ### 2026-12-26 — Restart with persisted dispatch decisions
 
 - 87bb9e76: reproduced NO_WORKER after revocation, urgent delivery and
