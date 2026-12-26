@@ -846,8 +846,9 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
         assert sorted(db.scalars(select(main.MultipartCheckpointPart.part_number))) == [1, 2]
 
 
-@pytest.mark.parametrize('ambiguous', [False, True])
-def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypatch, ambiguous):
+@pytest.mark.parametrize('outcome', ['veto', 'ambiguous', 'recorded', 'lease_changed'])
+def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypatch, outcome):
+    ambiguous = outcome == 'ambiguous'
     sessions, _, item, _, _ = dispatch
     submitted = []
 
@@ -876,6 +877,18 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
             assert current.state == 'LEASED' and current.lease_token == express_window.lease_token
         express_window.check_unresolved()
         submitted.append(express_window.item_id)
+        if outcome in ('recorded', 'lease_changed'):
+            with sessions.begin() as db:
+                obj = db.get(main.ObjectRecord, item.object_id)
+                obj.state, obj.transferred_at = 'TRANSFERRED', main.utcnow()
+                obj.delivery_integrity_algorithm = 'SHA256_MULTIPART'
+                obj.delivery_integrity_status = 'OCI_ACCEPTED'
+                obj.delivery_integrity_verified_at = obj.transferred_at
+                checksum = obj.delivery_integrity_checksum = 'B' * 43 + '='
+                receipt = worker.Delivery(obj.id, obj.size_bytes, obj.transferred_at)
+                if outcome == 'lease_changed':
+                    db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
+            raise worker.ExpressReceiptUnconfirmed(receipt, checksum)
         if ambiguous:
             with sessions.begin() as db:
                 obj = db.get(main.ObjectRecord, item.object_id)
@@ -918,6 +931,16 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
         db.commit()
         worker.transfer_continuous(db, task, settings)
         db.refresh(current)
+        if outcome in ('recorded', 'lease_changed'):
+            assert submitted == [item.id]
+            if outcome == 'recorded':
+                assert current.state == 'TRANSFERRED' and current.lease_token is None
+                assert current.retry_at is None
+                assert db.scalar(select(main.TransferLaneSegment.bytes_transferred).where(
+                    main.TransferLaneSegment.queue_item_id == item.id)) == current.size_bytes
+            else:
+                assert current.state == 'LEASED' and current.lease_token == 'replacement'
+            return
         assert current.state == ('MULTIPART_RESUME' if ambiguous else 'READY')
         assert current.attempts == 0 and current.lease_token is None
         held = db.scalar(select(windows.reservation.c.item_id))

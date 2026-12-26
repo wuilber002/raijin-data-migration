@@ -1161,6 +1161,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   acknowledgment. SQLite and PostgreSQL now reconcile the surviving receipt
   without another upload. A failed write or changed intent retains the
   checkpoints and hold. No change to already stranded grants or pilot flags.
+- [x] EXPRESS-02A.3d.24 (isolated) — distinguish an unacknowledged local
+  commit after OCI acceptance from an unknown provider result. The running
+  dispatcher rechecks the exact lease and receipt before closing the queue
+  item and accounting for the bytes. A changed lease remains untouched.
+  Reproduced an incorrect FAILED transition before this fix and verified
+  the corrected path on SQLite and PostgreSQL. No additional provider call.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

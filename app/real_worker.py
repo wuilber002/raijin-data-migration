@@ -385,6 +385,26 @@ class ExpressMultipartWindowClosed(GracefulWorkerShutdown):
     """A multipart batch cannot start inside the current Express window."""
 
 
+class ExpressReceiptUnconfirmed(RuntimeError):
+    """OCI returned success but the local delivery commit did not acknowledge."""
+
+    def __init__(self, receipt, checksum):
+        super().__init__("Express delivery commit unconfirmed")
+        self.receipt = receipt
+        self.checksum = checksum
+
+    def matches(self, obj):
+        return (obj is not None and obj.state == ObjectState.TRANSFERRED
+                and obj.id == self.receipt.object_id and obj.size_bytes == self.receipt.size
+                and obj.transferred_at is not None
+                and _utc_timestamp(obj.transferred_at) == _utc_timestamp(self.receipt.transferred_at)
+                and obj.delivery_integrity_status == "OCI_ACCEPTED"
+                and obj.delivery_integrity_verified_at is not None
+                and obj.delivery_integrity_algorithm == "SHA256_MULTIPART"
+                and bool(self.checksum) and obj.delivery_integrity_checksum == self.checksum
+                and not obj.multipart_upload_id and not obj.multipart_upload_marker)
+
+
 def release_express_window_at_checkpoint(item, obj):
     release_transfer_at_checkpoint(item, obj)
     from app.transfer_retry_report import remember_resume
@@ -3956,10 +3976,12 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         receipt = Delivery(object_id, obj.size_bytes, obj.transferred_at)
         try:
             worker_session.commit()
-        except Exception:
+        except Exception as exc:
             if not direct and commit_started is not None:
                 emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed',
                                              provider_seconds=provider_seconds)
+            if not direct and hasattr(express_window, "stage_delivery"):
+                raise ExpressReceiptUnconfirmed(receipt, delivery_checksum) from exc
             raise
         if not direct and commit_started is not None:
             emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'recorded',
@@ -6016,9 +6038,24 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             timing.started_in_shared_slot()
         return started
 
-    def _settle(item_id: int, error: Exception | None) -> None:
+    def _settle(item_id: int, error: Exception | None, token, object_id) -> None:
         session.expire_all()
-        item = session.get(TransferQueueItem, item_id)
+        unconfirmed = isinstance(error, ExpressReceiptUnconfirmed)
+        item = session.get(TransferQueueItem, item_id, with_for_update=unconfirmed)
+        if unconfirmed:
+            # The worker may have lost only the database acknowledgment.
+            # Serialize with recovery and never overwrite a replacement lease.
+            if (not item or not token or item.state != TransferQueueState.LEASED
+                    or item.lease_token != token or item.object_id != object_id):
+                bandwidth_plan.unregister(object_id)
+                return
+            current = session.get(ObjectRecord, object_id, with_for_update=True)
+            if error.matches(current):
+                error = None
+            elif not current or not current.multipart_upload_marker:
+                # Conflicting evidence: leave the lease for reconciliation.
+                bandwidth_plan.unregister(object_id)
+                return
         if not item:
             return
         source = session.get(Source, item.source_id)
@@ -6145,7 +6182,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # Serialize mixed outcomes for the same dispatch batch.
             finalizer.drain()
             session.flush()
-            timing.call('settle', _settle, item_id, error)
+            timing.call('settle', _settle, item_id, error, token, object_id)
         settled_ids.append(item_id)
 
     def commit_settlements():

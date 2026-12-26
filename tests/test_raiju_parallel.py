@@ -139,10 +139,19 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
 
         event.listen(sessions, "before_commit", mark_delivery)
         event.listen(sessions, "after_commit", lose_ack)
-        with pytest.raises(TimeoutError, match="delivery acknowledgment lost"):
+        with pytest.raises(worker.ExpressReceiptUnconfirmed) as raised:
             copy()
+        assert isinstance(raised.value.__cause__, TimeoutError)
         with sessions.begin() as db:
             current = db.get(main.ObjectRecord, obj.id)
+            assert raised.value.matches(current)
+            with db.no_autoflush:
+                current.delivery_integrity_checksum = "different"
+                assert not raised.value.matches(current)
+                db.refresh(current)
+                current.transferred_at += timedelta(seconds=1)
+                assert not raised.value.matches(current)
+                db.refresh(current)
             assert current.state == "TRANSFERRED" and current.delivery_integrity_status == "OCI_ACCEPTED"
             assert not current.multipart_upload_id and not current.multipart_upload_marker
             assert db.execute(windows.reservation.select()).first() is None
@@ -203,8 +212,11 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
                     raise TimeoutError("receipt write lost")
 
             event.listen(sessions, "before_commit", fail_delivery_commit)
-        with pytest.raises(TimeoutError, match="receipt write lost|commit response lost"):
+        expected = worker.ExpressReceiptUnconfirmed if failure == "receipt_write_lost" else TimeoutError
+        with pytest.raises(expected) as error:
             copy()
+        if failure == "receipt_write_lost":
+            assert isinstance(error.value.__cause__, TimeoutError)
         assert committed == ["existing"]
         with sessions() as db:
             assert db.get(main.ObjectRecord, obj.id).state != "TRANSFERRED"
