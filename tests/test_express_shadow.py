@@ -23,6 +23,40 @@ def first_file_report(monkeypatch):
                 build_revision='a' * 40, boot_id='boot', captured_at=rm.now().isoformat())
 
 
+@pytest.mark.parametrize('gate', ['PREPARATION_SCOPE', 'PREPARATION_OPERATOR_APPROVED',
+                                  'PILOT_OPERATOR_APPROVED', 'APPROVED_BATCH', 'PILOT_ENABLED'])
+def test_candidate_report_requires_an_observer_build_before_polling(monkeypatch, capsys, gate):
+    from app import express_priority
+
+    raw = json.dumps(first_file_report(monkeypatch)).encode()
+    monkeypatch.setattr(sys, 'argv', ['shadow', '--explain', '--candidate-report'])
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(raw)))
+    monkeypatch.setattr(express_priority, gate, 'private' if gate in ('PREPARATION_SCOPE', 'APPROVED_BATCH') else True)
+    monkeypatch.setattr(shadow, 'collect', lambda *a, **kw: pytest.fail('unexpected poll'))
+    with pytest.raises(SystemExit) as exc:
+        shadow.main()
+    out = capsys.readouterr()
+    assert exc.value.code == 2 and not out.out and 'private' not in out.err
+
+
+def test_bound_observation_discards_report_if_approval_changes(monkeypatch, capsys):
+    from app import express_priority
+
+    raw = json.dumps(first_file_report(monkeypatch)).encode()
+    monkeypatch.setattr(sys, 'argv', ['shadow', '--explain', '--candidate-report'])
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(raw)))
+
+    def sample(*args, **kwargs):
+        monkeypatch.setattr(express_priority, 'APPROVED_BATCH', 'private')
+        return dict(at=rm.now(), state='NO_CURRENT_POINT')
+
+    monkeypatch.setattr(shadow, 'sample', sample)
+    with pytest.raises(SystemExit) as exc:
+        shadow.main()
+    out = capsys.readouterr()
+    assert exc.value.code == 2 and not out.out and 'private' not in out.err
+
+
 def test_first_file_cli_binds_only_checked_proposals(monkeypatch, capsys):
     report = first_file_report(monkeypatch)
     sizes = []

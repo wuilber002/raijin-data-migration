@@ -1900,6 +1900,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       a false clean restart. Keep the evidence for review; inventory
       checksums and planning estimates alone do not indicate a copy.
       No production observation or approval is implied.
+- [x] EXPRESS-04.14k (isolated) — require an observer-only build
+      before reading either kind of bound report and before emitting
+      its observation tag. Five first-file cases previously began polling
+      with an approval or scope configured. A sixth still emitted bound
+      evidence after the approval changed. Generic sizing remains
+      diagnostic only; no real capacity, scope or approval was observed.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

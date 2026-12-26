@@ -652,7 +652,12 @@ sudo podman exec -i -e PYTHONPATH=/app raijin-app \
   --candidate-report < first-file-check.json > express-shadow.json
 ```
 
-The report must come from the same build and VM boot. The collector
+The report must come from the same build and VM boot. For either bound
+input, the collector requires an observer build before sampling and again
+before emitting the tagged result. A configured scope or approval alone
+is enough to refuse the run, even if the effective switches are off.
+On refusal, discard the empty output and check the installed artifact;
+do not substitute an unbound simulation. The collector
 uses the exact byte count and derives a correlation tag from that size
 and the proposed request. It does not repeat the preflight. For general
 simulations only, use `--candidate-bytes BYTES` instead of

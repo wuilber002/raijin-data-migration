@@ -372,6 +372,9 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
 
 
 def _checked_input(raw):
+    from app import express_priority
+    if not express_priority.observer_build():
+        raise ValueError('Bound observations require an observer build')
     if len(raw) > 16384:
         raise ValueError('Oversized first-file report')
     data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
@@ -401,11 +404,10 @@ def checked_candidate(raw):
 
 
 def checked_prepared_scope(raw):
-    from app import express_priority
     from app.express_pilot_scope import SCOPE_FORMAT
     data = _checked_input(raw)
     size = data.get('bytes')
-    if (not express_priority.observer_build() or data.get('reason') != 'MATCH'
+    if (data.get('reason') != 'MATCH'
             or any(data.get(key) is not True for key in (
                 'scope_matches', 'first_file_checked', 'unstarted_checked', 'all_objects_multipart'))
             or any(type(data.get(key)) is not int or data[key] != expected for key, expected in (
@@ -443,13 +445,16 @@ def main():
             else:
                 args.candidate_bytes, tag = checked_candidate(raw)
         except (ValueError, OverflowError, RecursionError, OSError):
-            parser.error('Expected a successful first-file report from this build and VM boot.')
+            parser.error('Expected a successful first-file report from this observer build and VM boot.')
     if args.candidate_bytes is not None and (not args.explain or not 0 < args.candidate_bytes < 2**63):
         parser.error('--candidate-bytes must be positive, fit in 64 bits, and be used with --explain')
     from app.main import engine
     report = collect(engine, args.count, args.interval, explain=args.explain,
                      candidate_bytes=args.candidate_bytes)
     if tag is not None:
+        from app import express_priority
+        if not express_priority.observer_build():
+            parser.error('Express approval state changed during observation. No bound report was produced.')
         report['diagnostics']['candidate_file']['observation_tag'] = tag
     if prepared_tag is not None:
         report['diagnostics']['candidate_file']['prepared_scope_tag'] = prepared_tag
