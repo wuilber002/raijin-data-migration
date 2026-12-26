@@ -365,6 +365,8 @@ console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
 from app import express_priority, incremental_pipeline, express_decisions
+from app import express_authorization
+express_authorization.grants.to_metadata(Base.metadata)
 express_decisions.history.to_metadata(Base.metadata)
 express_priority.policies.to_metadata(Base.metadata)
 for table in incremental_pipeline.metadata.sorted_tables:
@@ -2847,6 +2849,8 @@ def login_throttled(failures_in_window: int, failures_in_short_window: int) -> b
 
 def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     """Central deny-by-default route policy; keep worker APIs out of human RBAC."""
+    if path.startswith("/api/express-preparation/"):
+        return ConsoleRole.ADMIN
     # Login and its early restart guard must load without a console session.
     # Every other console static asset remains session-protected.
     if path in {"/healthz", "/api/update-readiness", "/metrics", "/login", "/api/auth/login", "/api/auth/mfa/verify", "/static/login.js", "/static/update-session.js"}:
@@ -7545,7 +7549,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
             "build_revision": RAIJIN_BUILD_REVISION,
             "boot_id": boot_identity(),
             "express_pilot_enabled": express_priority.PILOT_ENABLED is True,
-            "express_preparation_enabled": express_priority.preparation_scope() is not None,
+            "express_preparation_enabled": express_priority.OPERATIONAL_PREPARATION or express_priority.preparation_scope() is not None,
             "host": {"platform": os.uname().sysname, "release": os.uname().release},
             "settings": settings_dict(runtime_settings(session)),
         }),
@@ -19483,12 +19487,41 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
         ))
 
 
+@app.post("/api/express-preparation/{source_id}/{action}")
+def manage_express_preparation(source_id: int, action: str, payload: dict, request: FastAPIRequest,
+                               session: Session = Depends(get_session)) -> dict:
+    from sqlalchemy.exc import SQLAlchemyError
+    principal = console_principal(request)
+    if principal["role"] != ConsoleRole.ADMIN:
+        raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
+    try:
+        if action == "review" and payload.keys() == {"proposal"}:
+            return express_authorization.review(session, source_id, payload["proposal"])
+        required = {"revision", "build", "confirm"}
+        if action == "authorize":
+            required.update(("proposal", "fingerprint"))
+        if (action not in ("authorize", "revoke") or payload.keys() != required
+                or payload["confirm"] is not True):
+            raise ValueError("Invalid confirmation")
+        result = express_authorization.change(session, source_id, principal["id"],
+            revision=payload["revision"], build=payload["build"], revoke=action == "revoke",
+            proposal=payload.get("proposal"), fingerprint=payload.get("fingerprint"))
+        session.commit()
+        return result
+    except (ValueError, OverflowError, RecursionError):
+        raise HTTPException(422, "EXPRESS_INVALID_PROPOSAL") from None
+    except SQLAlchemyError:
+        session.rollback()
+        raise HTTPException(409, "EXPRESS_REFRESH_REQUIRED") from None
+
+
 @app.get("/api/sources/{source_id}/wave-configurations")
 def list_wave_configurations(source_id: int, before_id: int | None = Query(default=None, gt=0),
                              limit: int = Query(default=50, ge=1, le=100),
                              session: Session = Depends(get_session), managed_read: bool = False,
                              persisted_only: bool = False, defer_editability: bool = False,
-                             incremental_first: bool = False, before_incremental: bool = False) -> dict:
+                             incremental_first: bool = False, before_incremental: bool = False,
+                             request: FastAPIRequest = None) -> dict:
     source = source_or_404(session, source_id)
     if defer_editability and not persisted_only:
         raise HTTPException(422, 'Deferred editability requires persisted-only totals')
@@ -19512,8 +19545,13 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
               else wave_configurations.data_totals.for_page(session, rows[:limit]))
     summaries = incremental_pipeline.summaries_for_page(session, rows[:limit])
     holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
-    return {"source_id": source_id, "incremental_enabled": express_priority.incremental_discovery_enabled(source),
+    preparation = express_priority.preparation_scope(session)
+    principal = getattr(request.state, "console_principal", None) if request else None
+    return {"source_id": source_id, "incremental_enabled": express_priority.incremental_discovery_enabled(source, session),
+            **({"express_control": express_authorization.status(session, source_id)}
+               if principal and principal["role"] == ConsoleRole.ADMIN else {}),
             "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
+                preparation_scope=preparation,
                 totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
                 run=runs.get(item.pipeline_run_id), defer_editability=defer_editability,
                 prefetched_holds=holds.get(item.pipeline_run_id)) for item in rows[:limit]],

@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Operational control, preparation only
+
+- Added the admin-only local review in Configure wave. Normal releases
+  expose no preparation action. Schema 170 adds an empty singleton control.
+  A separately approved preparation build can bind one listing for one hour
+  to the reviewed file, route and build. No transfer authorization.
+- Isolated checks: 10 Chromium cases (including EN/PT switching),
+  9 authorization cases across SQLite/PostgreSQL (one SQLite row-lock
+  case skipped), 14 targeted preparation/migration cases across both engines.
+  The broader SQLite run passed 156 checks (137 skipped). Revocation during
+  simulated LIST preserved the checkpoint without staging the response;
+  the positive case materialized one wave and zero transfer or restore tasks.
+- Still pending: UI-ASYNC acceptance, exact isolated non-root prefix,
+  first-file identity and current destination validation, explicit live
+  listing approval, independent dispatch authorization, stable capacity
+  evidence and the monitored pilot. No live change or recurring release.
+
 ### 2026-12-26 — First-file handoff and pending operational input
 
 - Local checks only: d098c877 preserves unassigned transfer evidence;

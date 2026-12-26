@@ -14,8 +14,10 @@ APPROVED_BATCH = None
 PILOT_OPERATOR_APPROVED = False
 PREPARATION_SCOPE = None
 PREPARATION_OPERATOR_APPROVED = False
+OPERATIONAL_PREPARATION = False
 PILOT_ENABLED = (PILOT_OPERATOR_APPROVED and APPROVED_BATCH is not None
-                 and PREPARATION_SCOPE is None and not PREPARATION_OPERATOR_APPROVED)
+                 and PREPARATION_SCOPE is None and not PREPARATION_OPERATOR_APPROVED
+                 and not OPERATIONAL_PREPARATION)
 MAX_CANDIDATE_SCOPE_PROBES = 8
 
 metadata = MetaData()
@@ -43,24 +45,36 @@ class Decision:
         return dict(effective_priority=self.value, priority_origin=self.origin)
 
 
-def observer_build():
-    """A disabled pilot alone does not rule out a configured approval."""
+def _no_frozen_approval():
     return (not PILOT_ENABLED and not PILOT_OPERATOR_APPROVED and APPROVED_BATCH is None
             and not PREPARATION_OPERATOR_APPROVED and PREPARATION_SCOPE is None)
 
 
-def preparation_scope():
+def observer_build():
+    return OPERATIONAL_PREPARATION is False and _no_frozen_approval()
+
+
+def operational_build():
+    return OPERATIONAL_PREPARATION is True and _no_frozen_approval()
+
+
+def preparation_scope(session=None, *, lock=False):
+    if OPERATIONAL_PREPARATION:
+        if session is not None and operational_build():
+            from app.express_authorization import active_scope
+            return active_scope(session, lock=lock)
+        return None
     if (PREPARATION_OPERATOR_APPROVED is True and not PILOT_ENABLED
             and not PILOT_OPERATOR_APPROVED and APPROVED_BATCH is None):
         return PREPARATION_SCOPE
 
 
-def incremental_discovery_enabled(source=None):
+def incremental_discovery_enabled(source=None, session=None):
     """A frozen transfer approval never grants permission to discover more files."""
-    scope = preparation_scope()
+    scope = preparation_scope(session)
     if scope is not None:
         return source is not None and scope.matches_source(source)
-    return (PILOT_ENABLED and APPROVED_BATCH is None and PREPARATION_SCOPE is None
+    return (not OPERATIONAL_PREPARATION and PILOT_ENABLED and APPROVED_BATCH is None and PREPARATION_SCOPE is None
             and not PREPARATION_OPERATOR_APPROVED)
 
 

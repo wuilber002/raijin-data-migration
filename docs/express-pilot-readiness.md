@@ -478,6 +478,27 @@ the actual frozen route and first-file identity separately before approval.
 
 ### Preparing the first file without authorizing dispatch
 
+**Admin console, schema 170.** In Configure wave, open P0 · Prepare one file
+and select the same private JSON as for the first-file CLI check (16 KiB
+maximum). The explicit check submits the proposal only to the local API.
+No credentials belong in this file. It is not a remote validation or a
+substitute for the CLI evidence. Normal releases allow review only and
+perform no authorization lookups when the configuration list opens.
+
+The isolated operational rehearsal replaces the frozen preparation
+artifact with a separately reviewed preparation-only build. It cannot be
+enabled by API or environment. It is not eligible for observer evidence.
+The approval and revocation actions are ADMIN-only. One one-hour grant
+can exist at a time; it binds the release, source, route, prefix, exact
+revision and size. The private proposal stays in the database until revoked;
+revocation clears the proposal and keeps the revision and audit trail.
+No discovery starts automatically. Expiry, build changes or mismatched
+metadata block work. A LIST already in flight cannot be recalled; Raijin
+rechecks the grant before saving results. Revoke after preparation and
+return to the same-schema observer release before collecting evidence.
+Never delete a parked job or clear prior checkpoints to repeat a listing.
+This control does not grant transfer permission or enable recurring batches.
+
 The normal build has neither preparation nor transfer approval. The
 isolated rehearsal in `tests/test_express_first_batch.py` simulates a
 separately authorized preparation build using a mock provider. Do not

@@ -1,0 +1,56 @@
+"""Review, explicit authorization and revocation in the wave modal."""
+import json
+from pathlib import Path
+
+from test_incremental_pipeline_browser import configure, page
+
+
+def test_preparation_panel(page):
+    configure(page, 'ADMIN')
+    catalogs = {loc: json.loads(Path(f'app/static/locales/{loc}.json').read_text())
+                for loc in ('pt-BR', 'en-US')}
+    page.evaluate(r"""async catalogs=>{
+      window.currentLocale='en-US';window.raijinLocale=()=>currentLocale;
+      window.t=(key,values={})=>(catalogs[currentLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      window.grant={enabled:false,revision:0,state:'OFF',build:'a'.repeat(40)};
+      window.fetch=async(path,options={})=>{
+        if(options.method==='POST'){
+          writes.push({path,body:JSON.parse(options.body),csrf:options.headers.get('x-raijin-csrf-token')});
+          if(path.endsWith('/review'))return new Response(JSON.stringify({local_checks_passed:true,
+            project_id:2,source_id:34,size_bytes:150,candidate_fingerprint:'f'.repeat(64)}));
+          grant.state=path.endsWith('/authorize')?'AUTHORIZED':'OFF';grant.revision++;
+          grant.expires_at='2026-12-26T15:00:00Z';
+          return new Response(JSON.stringify(grant));
+        }
+        return new Response(JSON.stringify({items:[],express_control:grant,incremental_enabled:false}));
+      };
+      await loadWaveConfigurations();
+    }""", catalogs)
+    panel = page.locator('#express-preparation')
+    panel.locator('summary').click()
+    assert 'Observation only' in panel.inner_text()
+    authorize = panel.locator('[data-prep-copy="authorize"]')
+    assert not authorize.is_visible()
+    page.evaluate("grant.enabled=true;loadWaveConfigurations()")
+    assert authorize.is_disabled()
+    panel.locator('input').set_input_files(dict(name='proposal.json', mimeType='application/json', buffer=b'{}'))
+    panel.locator('[data-prep-copy="review"]').click()
+    page.wait_for_function("document.querySelector('[data-prep-copy=authorize]').disabled===false")
+    assert 'Local check passed' in panel.inner_text()
+    page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Verificação local aprovada' in panel.inner_text()
+    page.evaluate("window.ask=async()=>false")
+    authorize.click()
+    assert len(page.evaluate('writes')) == 1
+    page.evaluate("window.ask=async()=>true")
+    authorize.click()
+    panel.get_by_text('Preparação autorizada até', exact=False).wait_for()
+    panel.locator('[data-prep-copy="revoke"]').click()
+    panel.get_by_text('Nenhuma preparação autorizada.').wait_for()
+    posts = page.evaluate('writes')
+    assert [row['path'].split('/')[-1] for row in posts] == ['review', 'authorize', 'revoke']
+    assert all(row['csrf'] == 'csrf-removal-test' for row in posts)
+    assert posts[1]['body']['fingerprint'] == 'f'*64
+    assert posts[2]['body'] == dict(confirm=True, build='a'*40, revision=1)
+    page.evaluate("raijinConsoleRole='OPERATOR';loadWaveConfigurations()")
+    assert not panel.is_visible()

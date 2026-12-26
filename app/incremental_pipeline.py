@@ -120,13 +120,20 @@ def validate_route(session, source, payload):
     return prefix
 
 
+def _authorized_scope(session, source):
+    """Fence each mutation through commit. A missing grant is never unrestricted."""
+    scope = express_priority.preparation_scope(session, lock=True)
+    if scope is not None and scope.matches_source(source):
+        return scope
+    if not express_priority.incremental_discovery_enabled():
+        raise HTTPException(409, 'O piloto incremental não está habilitado.')
+
+
 def configure(session, source_id, payload):
     from app import main as m
-    if not express_priority.incremental_discovery_enabled() and express_priority.preparation_scope() is None:
+    if not express_priority.incremental_discovery_enabled() and express_priority.preparation_scope(session) is None:
         raise HTTPException(409, 'O piloto incremental não está habilitado.')
     source = wave_configurations.lock_source(session, source_id, nowait=True)
-    if not express_priority.incremental_discovery_enabled(source):
-        raise HTTPException(409, 'O piloto incremental não está habilitado.')
     params = parameters(session, source, payload)
     prefix = params['approved_prefix']
     config = m.WaveCreationConfiguration
@@ -144,12 +151,12 @@ def configure(session, source_id, payload):
 
 
 def parameters(session, source, payload):
+    scope = _authorized_scope(session, source)
     prefix = validate_route(session, source, payload)
     params = dict(payload.model_dump(), approved_prefix=prefix, approved_bucket=source.s3_bucket,
                   approved_destination=source.destination_bucket, approved_route=source.destination_prefix,
                   approved_project=source.migration_project_id, approved_connection=source.aws_connection_id,
                   approved_region=source.aws_connection_region_id, transfer_strategy='AS_OBJECTS_AVAILABLE')
-    scope = express_priority.preparation_scope()
     if scope is not None and not scope.matches_configuration(source, params):
         raise HTTPException(409, 'O escopo incremental mudou. Revise a configuração.')
     return params
@@ -157,8 +164,6 @@ def parameters(session, source, payload):
 
 def approved(session, source, configuration_id, revision):
     from app import main as m
-    if not express_priority.incremental_discovery_enabled(source):
-        raise HTTPException(409, 'O piloto incremental não está habilitado.')
     config = session.get(m.WaveCreationConfiguration, configuration_id, populate_existing=True)
     if not config or config.source_id != source.id or config.mode != MODE:
         raise HTTPException(404, 'Configuração incremental não encontrada.')
@@ -174,7 +179,7 @@ def enqueue(session, source_id, configuration_id, payload):
     from app import main as m
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     prefix = approved(session, source, configuration_id, payload.revision)
-    scope = express_priority.preparation_scope()
+    scope = _authorized_scope(session, source)
     request_id = scope.request_id if scope is not None else payload.request_id
     prior = session.execute(select(batches).where(batches.c.configuration_id == configuration_id,
                             batches.c.request_id == request_id)).first()
@@ -230,7 +235,7 @@ def summaries_for_page(session, configurations):
             batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
         ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
         ).where(summaries.c.configuration_id.in_(ids))
-    scope = express_priority.preparation_scope()
+    scope = express_priority.preparation_scope(session)
     if scope is not None:
         # Do not expose the candidate fingerprint or read staged keys.
         query = query.add_columns((batches.c.request_id == scope.request_id).label('current_preparation'))
@@ -254,7 +259,7 @@ def choose_scope(session, source_id, configuration_id, payload):
     from app import main as m
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     approved(session, source, configuration_id, payload.revision)
-    scope = express_priority.preparation_scope()
+    scope = _authorized_scope(session, source)
     if scope is not None and not session.scalar(select(batches.c.job_id).where(
             batches.c.job_id == payload.job_id, batches.c.configuration_id == configuration_id,
             batches.c.request_id == scope.request_id)):
@@ -508,7 +513,7 @@ def _start(session, source, batch, selected, prefix):
     session.add_all(m.ImportPipelineItem(pipeline_run_id=pipeline.id, object_id=obj.id, sequence=index)
                     for index, obj in enumerate(selected, 1))
     session.flush()
-    if express_priority.preparation_scope() is not None:
+    if _authorized_scope(session, source) is not None:
         m.materialize_import_pipeline_horizon(session, settings, pipeline, preparation_job_id=batch.job_id)
     else:
         m.materialize_dynamic_pipeline_horizon(session, settings, pipeline)
@@ -545,7 +550,7 @@ def _reconcile(session, source_id, identity):
     query = select(items).where(items.c.job_id == job.id, items.c.state == 'PENDING')
     if batch.cursor is not None:
         query = query.where(items.c.object_key > batch.cursor)
-    scope = express_priority.preparation_scope()
+    scope = _authorized_scope(session, source)
     if scope is not None:
         if batch.cursor is not None or batch.request_id != scope.request_id or job.checkpoint_pages_completed != 1:
             raise ValueError('First-batch scope changed')
@@ -594,7 +599,7 @@ def _park_if_disabled(session, identity):
     """Keep the last committed cursor; never release a replacement claim."""
     if express_priority.incremental_discovery_enabled():
         return False
-    scope = express_priority.preparation_scope()
+    scope = express_priority.preparation_scope(session)
     if scope is not None:
         from app.main import DiscoveryJob
         if session.scalar(select(DiscoveryJob.id).where(
@@ -623,7 +628,7 @@ def run(session, source, settings, job):
                                 batches.c.state.in_(('LISTING', 'LISTED')))).one()
         if batch.state == 'LISTED':
             return _reconcile(session, source_id, identity)
-        scope = express_priority.preparation_scope()
+        scope = _authorized_scope(session, source)
         if scope is not None:
             if (source.id != source_id or batch.cursor is not None or job.checkpoint_pages_completed
                     or batch.request_id != scope.request_id):

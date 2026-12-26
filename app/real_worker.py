@@ -1411,7 +1411,7 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         )
     )
     allowed = DiscoveryJob.mode.is_distinct_from('INCREMENTAL_PREFIX')
-    preparation = express_priority.preparation_scope()
+    preparation = express_priority.preparation_scope(session)
     if preparation is not None:
         allowed = or_(allowed, preparation.job_filter(DiscoveryJob))
     job = session.scalar(

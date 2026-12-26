@@ -1,0 +1,157 @@
+"""The control grants local preparation only, never transfer."""
+import json
+from types import SimpleNamespace
+
+from fastapi import HTTPException
+import pytest
+from sqlalchemy import select
+
+from app import express_priority as priority, incremental_pipeline as inc, main, real_worker
+from app import express_authorization as control
+from test_express_first_file import proposed
+from test_incremental_pipeline import inventory, session, request_body
+
+
+@pytest.fixture
+def operator(proposed, monkeypatch):
+    db, source, record = proposed
+    monkeypatch.setattr(main, 'RAIJIN_BUILD_REVISION', 'a' * 40)
+    admin = main.ConsoleUser(username='owner', password_hash='unused', role='ADMIN')
+    db.add(admin)
+    db.commit()
+    principal = dict(role='ADMIN', id=admin.id)
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
+
+    def post(action, **payload):
+        return main.manage_express_preparation(source.id, action, payload, request, db)
+
+    proposal = json.dumps(record)
+    result = post('review', proposal=proposal)
+    assert result['local_checks_passed']
+    body = dict(proposal=proposal, fingerprint=result['candidate_fingerprint'],
+                build=main.RAIJIN_BUILD_REVISION, revision=0, confirm=True)
+    return db, source, post, body, principal
+
+
+def test_normal_release_read_only_and_admin_boundary(operator):
+    db, source, post, body, principal = operator
+    assert main.auth_route_requirement('/api/express-preparation/1/review', 'POST') == main.ConsoleRole.ADMIN
+    assert control.status(db, source.id)['enabled'] is False
+    with pytest.raises(HTTPException) as error:
+        post('authorize', **body)
+    assert error.value.status_code == 409
+    for role in ['VIEWER', 'OPERATOR']:
+        principal['role'] = role
+        for action in ['review', 'authorize', 'revoke']:
+            with pytest.raises(HTTPException) as error:
+                post(action, **body)
+            assert error.value.status_code == 403
+    assert not db.scalar(select(control.grants.c.id))
+    assert not priority.incremental_discovery_enabled(source, db)
+
+
+@pytest.fixture
+def enabled(operator, monkeypatch):
+    monkeypatch.setattr(priority, 'OPERATIONAL_PREPARATION', True)
+    assert not priority.observer_build()
+    return operator
+
+
+def test_recheck_and_revoke(enabled, monkeypatch):
+    db, source, post, body, _ = enabled
+    for patch in [dict(confirm=1), dict(fingerprint=''), dict(build='b' * 40),
+                  dict(proposal=body['proposal'].replace('private-etag', 'other')),
+                  dict(proposal='x' * 16385), dict(revision=1)]:
+        with pytest.raises(HTTPException):
+            post('authorize', **(body | patch))
+        db.rollback()
+    result = post('authorize', **body)
+    assert result['state'] == 'AUTHORIZED' and result['revision'] == 1
+    assert 'private' not in str(result) and body['fingerprint'] not in str(result)
+    assert not priority.incremental_discovery_enabled() and not priority.PILOT_ENABLED
+    assert priority.incremental_discovery_enabled(source, db)
+    assert control.status(db, source.id + 1)['state'] == 'OTHER_SOURCE'
+    with pytest.raises(HTTPException):
+        post('authorize', **body)
+    db.rollback()
+    with monkeypatch.context() as changed:
+        changed.setattr(main, 'RAIJIN_BUILD_REVISION', 'b' * 40)
+        assert priority.preparation_scope(db) is None
+    with monkeypatch.context() as changed:
+        changed.setattr(priority, 'PILOT_OPERATOR_APPROVED', True)
+        assert priority.preparation_scope(db) is None
+    with monkeypatch.context() as changed:
+        changed.setattr(main, 'utcnow', lambda: result['expires_at'])
+        assert priority.preparation_scope(db) is None
+        assert control.status(db, source.id)['state'] == 'EXPIRED'
+    source.destination_bucket = 'changed'
+    assert priority.preparation_scope(db) is None
+    db.rollback()
+    assert post('revoke', revision=1, build=body['build'], confirm=True)['state'] == 'OFF'
+    assert not priority.incremental_discovery_enabled(source, db)
+    assert db.scalar(select(control.grants.c.proposal)) is None
+    evidence = db.scalars(select(main.ConsoleAuthAuditEvent).where(
+        main.ConsoleAuthAuditEvent.event_type.like('EXPRESS_PREPARATION_%'))).all()
+    assert len(evidence) == 2 and all('private' not in row.detail_json for row in evidence)
+
+
+def test_postgres_revocation_serializes_with_preparation(enabled):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+    db, source, post, body, principal = enabled
+    if db.get_bind().dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL row locking')
+    post('authorize', **body)
+    assert priority.preparation_scope(db, lock=True)
+    with Session(db.get_bind()) as other:
+        with pytest.raises(OperationalError) as error:
+            control.change(other, source.id, principal['id'], revision=1,
+                           build=body['build'], revoke=True)
+        assert error.value.orig.sqlstate == '55P03'
+        other.rollback()
+        db.commit()
+        control.change(other, source.id, principal['id'], revision=1, build=body['build'], revoke=True)
+        other.commit()
+    assert priority.preparation_scope(db) is None
+
+
+@pytest.mark.parametrize('revoke', [True, False])
+def test_operational_single_listing(enabled, monkeypatch, revoke):
+    db, source, post, body, _ = enabled
+    post('authorize', **body)
+    scope = priority.preparation_scope(db)
+    with pytest.raises(HTTPException):
+        main.create_incremental_pipeline(source.id, request_body(), db)
+    db.rollback()
+    config = main.create_incremental_pipeline(source.id, request_body(
+        prefix_uri=json.loads(body['proposal'])['prefix_uri']), db)
+    job_id = main.request_incremental_discovery(source.id, config['configuration_id'],
+        inc.DiscoveryRequest(request_id='first-request', revision=config['revision']), db)['job_id']
+
+    def fetch(**kwargs):
+        assert kwargs == dict(Bucket=scope.bucket, Prefix=scope.prefix, MaxKeys=2)
+        if revoke:
+            post('revoke', revision=1, build=body['build'], confirm=True)
+        return dict(IsTruncated=False, KeyCount=1, Contents=[dict(Key=scope.key, Size=scope.size,
+            ETag=scope.etag, LastModified=scope.modified, StorageClass='STANDARD')])
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: (SimpleNamespace(list_objects_v2=fetch), None, None))
+
+    def step():
+        job = real_worker.claim_discovery_job(db, 300)
+        assert job.id == job_id
+        inc.run(db, source, None, job)
+        db.expire_all()
+        return job.state
+    if revoke:
+        assert step() == 'READY'
+        assert real_worker.claim_discovery_job(db, 300) is None
+        assert not db.scalar(select(inc.items.c.job_id))
+        assert not db.scalar(select(main.Wave.id))
+    else:
+        assert step() == 'PAUSED'
+        main.choose_incremental_scope(source.id, config['configuration_id'],
+            inc.PreviewChoice(job_id=job_id, revision=config['revision'], choice='INCLUDE_LISTED'), db)
+        assert step() == 'SUCCEEDED'
+        assert db.scalars(select(main.Wave.id)).one()
+    for model in (main.Task, main.RestoreAttempt, main.TransferQueueItem):
+        assert not db.scalar(select(model.id))

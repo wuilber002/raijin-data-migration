@@ -133,7 +133,7 @@ def admit_run(session, run, *, allow_reference_inserts=False, preparation_job_id
         if not express_priority.PILOT_ENABLED:
             # Only the one-file reconciliation transaction may materialize.
             # Scheduler calls have no preparation ID, even on a staging build.
-            scope = express_priority.preparation_scope()
+            scope = express_priority.preparation_scope(session, lock=True)
             inc = m.incremental_pipeline
             if (scope is None or preparation_job_id is None or not scope.matches_source(source)
                     or not session.scalar(select(inc.batch_runs.c.run_id).join(
@@ -254,7 +254,8 @@ _RUN_UNSET = object()
 
 
 def describe(session, config, source, *, totals=None, persisted_only=False, wave_count=None,
-             run=_RUN_UNSET, defer_editability=False, incremental=None, prefetched_holds=None):
+             run=_RUN_UNSET, defer_editability=False, incremental=None, prefetched_holds=None,
+             preparation_scope=_RUN_UNSET):
     from app import main as m
     if run is _RUN_UNSET:
         run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
@@ -298,7 +299,8 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
     incremental_fields = {}
     if config.mode == m.incremental_pipeline.MODE:
         incremental_fields['incremental'] = incremental
-        scope = m.express_priority.preparation_scope()
+        scope = (m.express_priority.preparation_scope(session)
+                 if preparation_scope is _RUN_UNSET else preparation_scope)
         if scope is not None:
             matches = (scope.matches_configuration(source, parameters)
                        and (not incremental or incremental.get('current_preparation')))

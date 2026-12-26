@@ -60,6 +60,79 @@
   const sameSource = () => context && String(selectedSource) === context;
   const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
   const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
+  const prep=el('express-preparation'), proposal=el('express-proposal');
+  const prepText=(key,values={})=>window.t('expressPrep.'+key,values);
+  let control=null, review=null, prepError=null, prepBusy=false;
+  function resetPreparation(next){
+    control=next;review=null;prepError=null;proposal.value='';
+    if(!control)prep.open=false;
+    renderPreparation();
+  }
+  function renderPreparation(){
+    const allowed=control&&window.raijinConsoleRole==='ADMIN'&&sameSource();
+    prep.classList.toggle('hidden',!allowed);
+    if(!allowed)return;
+    for(const node of prep.querySelectorAll('[data-prep-copy]'))node.textContent=prepText(node.dataset.prepCopy);
+    const state=control.enabled?control.state:'disabled';
+    el('express-prep-state').textContent=prepText(state,{date:date(control.expires_at)});
+    const busy=prepBusy||!listTrusted||saving||creationRequests;
+    const button=key=>prep.querySelector('[data-prep-copy="'+key+'"]');
+    const open=control.state==='OFF';
+    proposal.closest('label').classList.toggle('hidden',!open);
+    proposal.disabled=!!busy;
+    button('review').classList.toggle('hidden',!open);
+    button('review').disabled=!!busy||!proposal.files.length;
+    button('authorize').classList.toggle('hidden',!open||!control.enabled);
+    button('authorize').disabled=!!busy||!review?.local_checks_passed;
+    button('revoke').classList.toggle('hidden',!['AUTHORIZED','BUILD_CHANGED','EXPIRED'].includes(state));
+    button('revoke').disabled=!!busy;
+    const result=el('express-prep-result');
+    result.className=prepError||review&&!review.local_checks_passed?'warning':'hint';
+    result.textContent=prepError?prepText(prepError):!review?'':review.local_checks_passed
+      ?prepText('passed',{source:review.source_id,project:review.project_id,size:bytes(review.size_bytes)})
+      :prepText('failed',{reason:review.reason});
+  }
+  proposal.onchange=()=>{review=null;prepError=null;renderPreparation();};
+  prep.addEventListener('click',async event=>{
+    const action=event.target.closest('button')?.dataset.prepCopy;
+    const source=context, snapshot=control, token=requestId, file=proposal.files[0];
+    const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
+      &&control===snapshot&&window.raijinConsoleRole==='ADMIN'&&!saving&&!creationRequests;
+    if(!action||!snapshot||prepBusy||!valid())return;
+    prepBusy=true;prepError=null;renderPreparation();
+    try{
+      const checking=action==='review',revoke=action==='revoke';
+      const payload={};
+      if(!revoke){
+        if(!file||file.size>16384)throw new Error();
+        payload.proposal=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+      }
+      if(!checking){
+        if(!revoke){
+          if(!review?.local_checks_passed||!snapshot.enabled)return;
+          payload.fingerprint=review.candidate_fingerprint;
+        }
+        Object.assign(payload,{revision:snapshot.revision,build:snapshot.build,confirm:true});
+        const prompt=()=>({message:prepText(revoke?'confirmRevoke':'confirmAuthorize',{source}),
+          confirmLabel:prepText(action)});
+        if(!valid())return;
+        const accepted=typeof confirmLocalizedAction==='function'
+          ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
+        if(!accepted)return;
+      }
+      if(!valid())return;
+      const result=await api('/api/express-preparation/'+source+'/'+action,
+        {method:'POST',body:JSON.stringify(payload)});
+      if(!valid())return;
+      if(checking)review=result;
+      else await loadWaveConfigurations(false,{postMutation:true});
+    }catch{
+      if(valid()){
+        review=null;prepError=action==='review'?'invalid':'unknown';
+        if(action!=='review'){listTrusted=false;sync();}
+      }
+    }finally{prepBusy=false;renderPreparation();}
+  });
   let draftEpoch=0, creationRequests=0;
   const draftChannels=new Map(), draftControllers=new Set(), initialControls=new Map();
   const previewDefaults=new Map([...document.querySelectorAll('#wave-creation-card [id$="-preview"]')].map(node=>[node,node.textContent]));
@@ -536,6 +609,7 @@
     if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
     const source = context, token = ++requestId;
     listController?.abort();listTrusted=false;
+    renderPreparation();
     const controller=new AbortController();listController=controller;
     // A confirmed write must not keep the editor locked indefinitely while
     // a managed read waits for admission or the transport stops responding.
@@ -561,9 +635,10 @@
         ?await RaijinPanelReads.retryTransient(read,controller.signal,{visible,visibilityTarget:options.visibilityTarget}):await read();
       if(controller.signal.aborted||token!==requestId||!sameSource()||context!==source||!visible())return false;
       incrementalEnabled=data.incremental_enabled===true;
+      resetPreparation(data.express_control);
       nextIncremental=data.next_before_incremental===true;
       rows = append ? [...rows,...data.items] : data.items;
-      nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;readingLabels.delete(list);render();syncIncremental();scheduleTotals(source,token);return true;
+      nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;readingLabels.delete(list);render();renderPreparation();syncIncremental();scheduleTotals(source,token);return true;
     } catch(error) {
       if(!controller.signal.aborted&&token===requestId&&sameSource()&&visible()) {
         if(!listLoaded)readLabel(list,'failed',{details:error.message});
@@ -580,6 +655,7 @@
     if(saving||creationRequests)return say('Há uma alteração de configuração em andamento. Aguarde a confirmação antes de abrir outra edição.',true);
     if(!selectedSource)return say('Selecione uma origem.',true);
     rememberDefaults();resetDraft();
+    resetPreparation(null);
     incrementalEnabled=false;
     context = String(selectedSource);editing=null;syncSourceDependentControls();
     el('wave-configuration-removal-status').classList.add('hidden');
@@ -716,6 +792,7 @@
     } finally {saving=false;sync();}
   }
   document.addEventListener('raijin:language-changed',()=>{
+    renderPreparation();
     if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)
       el('wave-configuration-removal-message').textContent=removalCopy();
     if(!visible()||!sameSource())return;

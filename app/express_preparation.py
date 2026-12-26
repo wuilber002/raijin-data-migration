@@ -1,4 +1,4 @@
-"""Build-only, one-file discovery scope. Never grants transfer admission."""
+"""One-file discovery scope. Never grants transfer admission."""
 from dataclasses import asdict, dataclass
 from datetime import datetime
 import hashlib

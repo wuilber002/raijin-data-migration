@@ -47,7 +47,16 @@ def parse_candidate(raw, *, inventory_only=False):
     return SimpleNamespace(**data)
 
 
-def inspect_candidate(session, candidate, expected=None, *, inventory_only=False):
+def first_batch(source, candidate, prefix):
+    return FirstBatch(project_id=candidate.project_id, source_id=source.id, bucket=source.s3_bucket,
+        region=source.aws_region, connection_id=source.aws_connection_id,
+        region_id=source.aws_connection_region_id, endpoint=source.aws_endpoint_snapshot_json,
+        destination=candidate.destination_bucket, route=candidate.destination_prefix,
+        prefix=prefix, key=candidate.key, size=candidate.size_bytes, etag=candidate.etag,
+        modified=candidate.last_modified)
+
+
+def inspect_candidate(session, candidate, expected=None, *, inventory_only=False, operational=False):
     """No ownership, approval or remote observations are created here."""
     from app import express_priority, incremental_pipeline as inc, main, maintenance
 
@@ -57,7 +66,7 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
                     project_id=candidate.project_id, source_id=candidate.source_id,
                     size_bytes=size_bytes if inventory_only else candidate.size_bytes, **extra)
 
-    if not express_priority.observer_build():
+    if not (express_priority.operational_build() if operational else express_priority.observer_build()):
         return report('NOT_OBSERVER_BUILD')
     if session.scalar(select(maintenance.control.c.active).where(maintenance.control.c.id == 1)) is not False:
         return report('MAINTENANCE_OR_UNKNOWN')
@@ -97,12 +106,7 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
         candidate = SimpleNamespace(**vars(candidate), size_bytes=record.size_bytes,
             etag=record.etag.strip('"'), last_modified=main.utc_timestamp(record.last_modified).astimezone(timezone.utc))
     try:
-        scope = FirstBatch(project_id=candidate.project_id, source_id=source.id, bucket=source.s3_bucket,
-            region=source.aws_region, connection_id=source.aws_connection_id,
-            region_id=source.aws_connection_region_id, endpoint=source.aws_endpoint_snapshot_json,
-            destination=candidate.destination_bucket, route=candidate.destination_prefix,
-            prefix=prefix, key=candidate.key, size=candidate.size_bytes, etag=candidate.etag,
-            modified=candidate.last_modified)
+        scope = first_batch(source, candidate, prefix)
         main.resolve_destination_object_key(source, scope.key)
     except ValueError:
         return report('OUTSIDE_FIRST_FILE_SCOPE')
