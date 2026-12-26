@@ -327,6 +327,43 @@ def test_reject_unapproved_listing(first_batch, change):
     assert not db.scalar(select(main.Wave.id))
 
 
+@pytest.mark.parametrize('evidence', ['marker', 'upload', 'part', 'legacy', 'progress', 'clean'])
+def test_first_batch_does_not_adopt_unowned_transfer_evidence(first_batch, evidence):
+    db, scope, _, _, step, accept = first_batch
+    assert step().state == 'PAUSED'
+    accept()
+    obj = main.ObjectRecord(source_id=scope.source_id, object_key=scope.key,
+        destination_object_key=scope.key, size_bytes=scope.size, storage_class='STANDARD',
+        etag=scope.etag, last_modified=scope.modified)
+    db.add(obj)
+    db.flush()
+    if evidence == 'marker':
+        obj.multipart_upload_marker = 'a' * 32
+    elif evidence == 'upload':
+        obj.multipart_upload_id = 'private-id'
+    elif evidence == 'part':
+        db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1,
+            etag='private-etag', size_bytes=4096, checksum_sha256='private-checksum'))
+    elif evidence == 'legacy':
+        obj.multipart_parts_json = '{"1":"private-etag"}'
+    elif evidence == 'progress':
+        obj.transfer_progress_bytes = 4096
+    db.commit()
+    before = (obj.multipart_upload_marker, obj.multipart_upload_id, obj.multipart_parts_json,
+              obj.transfer_progress_bytes, db.scalar(select(main.MultipartCheckpointPart.etag)))
+    job = step()
+    assert job.state == 'SUCCEEDED'
+    state = db.scalar(select(inc.batches.c.state).where(inc.batches.c.job_id == job.id))
+    assert state == ('ADMITTED' if evidence == 'clean' else 'REVIEW')
+    assert (obj.wave_id is not None) == (evidence == 'clean')
+    if evidence != 'clean':
+        assert not db.scalar(select(main.DynamicPipelineRun.id))
+        assert not db.scalar(select(main.Wave.id))
+        assert db.scalar(select(inc.items.c.state)) == 'REVIEW_STATE'
+        assert before == (obj.multipart_upload_marker, obj.multipart_upload_id, obj.multipart_parts_json,
+                          obj.transfer_progress_bytes, db.scalar(select(main.MultipartCheckpointPart.etag)))
+
+
 def test_recheck_identity_after_preview(first_batch):
     db, scope, _, _, step, accept = first_batch
     assert step().state == 'PAUSED'

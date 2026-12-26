@@ -353,7 +353,7 @@ def _unseen_page_rows(session, job_id, rows):
     return list(unique.values())
 
 
-def _classify(m, source, row, obj, reserved):
+def _classify(m, source, row, obj, reserved, checkpointed):
     if obj is None:
         return 'NEW'
     if (not obj.is_current_revision or not obj.etag or not obj.last_modified
@@ -370,10 +370,32 @@ def _classify(m, source, row, obj, reserved):
         return 'DELIVERED'
     if obj.wave_id or obj.id in reserved:
         return 'RESERVED'
+    # A fresh admission must not inherit an earlier upload or an unresolved
+    # creation. Only the original queue owner may resume a checkpoint.
     if (obj.state != 'DISCOVERED' or obj.transferred_at or obj.delivery_integrity_status
-            or obj.restore_requested_at or obj.restore_expires_at):
+            or obj.restore_requested_at or obj.restore_expires_at or obj.restore_attempt_id is not None
+            or obj.multipart_upload_id is not None or obj.multipart_upload_marker is not None
+            or obj.multipart_part_size is not None or obj.multipart_parts_json != '{}'
+            or obj.id in checkpointed or obj.transfer_progress_bytes or obj.transfer_started_at
+            or obj.delivery_integrity_verified_at or obj.delivery_integrity_checksum):
         return 'REVIEW_STATE'
     return 'AVAILABLE'
+
+
+def _prior_work(session, ids):
+    from app import main as m
+    if not ids:
+        return set(), set()
+    model = m.ObjectRecord
+    queued = select(m.TransferQueueItem.object_id).where(m.TransferQueueItem.object_id.in_(ids))
+    imported = select(m.ImportPipelineItem.object_id).join(m.DynamicPipelineRun).where(
+        m.ImportPipelineItem.object_id.in_(ids), m.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL))
+    held = select(model.id).where(model.id.in_(ids), m.import_discovery.blocked(model, m.utcnow()))
+    reserved = set(session.scalars(queued.union_all(imported, held)))
+    # Probe the part PK per candidate, not one result per uploaded part.
+    has_part = select(m.MultipartCheckpointPart.object_id).where(
+        m.MultipartCheckpointPart.object_id == model.id).exists()
+    return reserved, set(session.scalars(select(model.id).where(model.id.in_(ids), has_part)))
 
 
 def _reserve(session, source, batch, rows):
@@ -399,15 +421,7 @@ def _reserve(session, source, batch, rows):
             ambiguous.add(obj.object_key)
         known[obj.object_key] = obj
     ids = [obj.id for obj in known.values()]
-    reserved = set()
-    if ids:
-        reserved.update(session.scalars(select(m.TransferQueueItem.object_id).where(
-            m.TransferQueueItem.object_id.in_(ids))))
-        reserved.update(session.scalars(select(m.ImportPipelineItem.object_id).join(m.DynamicPipelineRun).where(
-            m.ImportPipelineItem.object_id.in_(ids),
-            m.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL))))
-        reserved.update(session.scalars(select(model.id).where(model.id.in_(ids),
-            m.import_discovery.blocked(model, m.utcnow()))))
+    reserved, checkpointed = _prior_work(session, ids)
     selected, states = [], {}
     for row in rows:
         if row.object_key in historical:
@@ -415,7 +429,7 @@ def _reserve(session, source, batch, rows):
             continue
         obj = known.get(row.object_key)
         state = ('REVIEW_REVISION' if row.object_key in ambiguous else
-                 _classify(m, source, row, obj, reserved))
+                 _classify(m, source, row, obj, reserved, checkpointed))
         if state == 'NEW':
             obj = model(source_id=source.id, object_key=row.object_key,
                         destination_object_key=m.resolve_destination_object_key(source, row.object_key),

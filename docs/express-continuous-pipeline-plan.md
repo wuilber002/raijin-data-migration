@@ -1713,6 +1713,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       and pre-commit checks on SQLite and PostgreSQL. A local PostgreSQL 16
       rehearsal at the 100-object cap used eight SELECTs per inspection
       (40 runs, P95 73.39 ms). This is not production timing or approval.
+- [x] EXPRESS-04.14d (isolated) — do not reuse prior multipart work as
+      a fresh incremental admission. A discovered object without a queue
+      owner but with a creation marker was previously admitted in SQLite.
+      Classify unowned transfer evidence as REVIEW_STATE and preserve it.
+      Existing queue ownership and delivery checks retain precedence.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

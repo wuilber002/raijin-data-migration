@@ -303,7 +303,11 @@ both kinds of approval disables both modes.
    and final scope inspection share a transaction. A failed inspection
    rolls back the new object, run and wave. A successful inspection
    does not release the scheduler. No further discovery, restore or
-   copying is authorized by the preparation. The inspection below and
+   copying is authorized by the preparation. An unassigned inventory
+   row with prior transfer progress, multipart state or a restore link
+   needs review, not a new wave. Preserve the original receipts and
+   investigate ownership rather than clearing fields to force admission.
+   The inspection below and
    all other approval gates still apply before a separate transfer build.
 
 Rehearse the handoff on disposable PostgreSQL with
