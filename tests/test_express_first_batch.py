@@ -416,19 +416,25 @@ def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, ho
     assert db.scalar(dispatchable) == item.id
 
 
-@pytest.mark.parametrize('boundary', ['before-work', 'after-page', 'before-enqueue', 'pause-before-enqueue'])
+@pytest.mark.parametrize('boundary', ['before-work', 'after-page', 'before-enqueue', 'pause-before-enqueue',
+                                     'owner-lost-before-enqueue'])
 def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatch, boundary):
     from dataclasses import replace
     from app import restore_submission, restore_submission_state as store
     db, settings, task = scheduled_batch
     assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == task
     saved = []
+    run_owner = db.execute(select(inc.run_owners)).mappings().one()
     save = restore_submission._save
     def save_page(session, owner, context, progress, worker):
         save(session, owner, context, progress, worker)
         if ((boundary == 'after-page' and progress['phase'] == 'PREPARE')
                 or (boundary.endswith('before-enqueue') and progress['phase'] == 'DIRECT')) and progress['cursor']:
             saved.append(db.scalar(select(store.preparations.c.progress_json)))
+            if boundary == 'owner-lost-before-enqueue':
+                with db.bind.begin() as other:
+                    other.execute(inc.run_owners.delete().where(inc.run_owners.c.run_id == run_owner.run_id))
+                return
             if boundary == 'pause-before-enqueue':
                 from sqlalchemy import update
                 with db.bind.begin() as other:
@@ -447,6 +453,8 @@ def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatc
     assert task.state == 'READY' and not task.attempts and not task.worker_id and not task.failure_count
     if boundary == 'pause-before-enqueue':
         db.get(main.Source, prepared.source_id).status = original_status
+    if boundary == 'owner-lost-before-enqueue':
+        db.execute(inc.run_owners.insert().values(**run_owner))
     if boundary == 'before-work':
         assert not db.scalar(select(store.preparations.c.task_id))
     else:

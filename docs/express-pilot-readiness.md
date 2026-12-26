@@ -698,7 +698,12 @@ remote state. No permission, capacity or rollout gate is relaxed.
 The check uses one read-only snapshot, including when the pilot is disabled.
 It verifies finalized discovery, the staged identities, P0 wave membership,
 absence of restore evidence, and the total byte/object caps across the whole
-job. It won't print keys or route values. Exit 0 means the inspected scope
+job. Every run must still belong to the parent configuration and use the
+approved STANDARD prefix. The child configuration must match the batch,
+parent revision, route and frozen wave policy. Missing ownership or unreadable
+child parameters (including over 32,768 characters) block verification;
+review the original batch before considering any retry. The inspection
+won't print keys or route values. Exit 0 means the inspected scope
 matched, 1 means it didn't, and 2 means the check was unavailable. The object
 cap is limited to 100 for this inspection. It is not enforcement or approval
 and does not require creating a live batch just to run the check.

@@ -1,4 +1,6 @@
 """The operational scope check never changes leases or authorizes a pilot."""
+import json
+
 import pytest
 from sqlalchemy import select, text
 
@@ -18,6 +20,41 @@ def _freeze_listing(listing, monkeypatch):
     monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
     assert approval.matches(db)
     return approval
+
+
+def test_transfer_approval_requires_intact_run_ownership(listing, monkeypatch):
+    db, _, _, _ = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    wave = db.scalars(select(main.Wave)).one()
+    run = db.get(main.DynamicPipelineRun, wave.pipeline_run_id)
+    child = db.get(main.WaveCreationConfiguration, wave.creation_configuration_id)
+    owner = inc.run_owners
+    owned = owner.c.run_id == run.id
+    parent_id = db.scalar(select(owner.c.configuration_id).where(owned))
+    db.execute(owner.delete().where(owned))
+    assert not approval.matches(db)
+    db.execute(owner.insert().values(run_id=run.id, configuration_id=child.id))
+    assert not approval.matches(db, required_wave_id=wave.id)
+    db.execute(owner.update().where(owned).values(configuration_id=parent_id))
+    assert approval.matches(db)
+    original_params = child.parameters_json
+    for changes in (dict(parent_revision=0), dict(incremental_job_id=approval.job_id + 1),
+                    dict(parent_configuration_id=child.id), dict(pipeline_priority=False),
+                    dict(approved_route='other/')):
+        child.parameters_json = json.dumps(dict(json.loads(original_params), **changes))
+        assert not approval.matches(db), changes
+    child.parameters_json = original_params
+    for record, attribute, replacement in (
+        (run, 'planner_version', 'unknown'),
+        (run, 'selection_prefix', 'another/'), (run, 'selection_storage_class', 'GLACIER'),
+        (child, 'mode', 'dynamic'), (child, 'revision', child.revision + 1),
+        (child, 'parameters_json', '{}'), (child, 'parameters_json', 'invalid'),
+    ):
+        original = getattr(record, attribute)
+        setattr(record, attribute, replacement)
+        assert not approval.matches(db, required_run_id=run.id), attribute
+        setattr(record, attribute, original)
+        assert approval.matches(db), attribute
 
 
 def test_transfer_approval_refuses_restore_work_even_without_job_id(listing, monkeypatch):

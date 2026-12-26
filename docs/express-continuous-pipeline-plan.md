@@ -10,6 +10,22 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Incremental run ownership
+
+- EXPRESS-04.14p (isolated): reproduced acceptance of a frozen batch
+  after deleting its run owner in SQLite. The bounded membership read
+  now checks ownership, planner, STANDARD scope, child parameters and
+  revision against the approved batch and wave policy. SQLite and
+  PostgreSQL 16 both parked Sei on ownership loss immediately before
+  enqueue, retained its receipt and resumed once on fixture repair.
+  No restore or provider request. The disabled pilot remains disabled.
+- Local PostgreSQL at 100 objects: eight reads, 143.93 ms P95 over
+  40 scope checks. With concurrent test load one preflight hit the
+  statement timeout in the restore risk query and blocked issuance.
+  The isolated rerun passed 40 part checks at width four (587.92 ms P95
+  end to end, 68.85 ms P95 for identity). This is not operational
+  acceptance. Investigate query cost without relaxing the guard.
+
 ### 2026-12-26 — Worker acknowledgements during rollback
 
 - EXPRESS-06.22 (isolated): PostgreSQL reproduced a false hold with a

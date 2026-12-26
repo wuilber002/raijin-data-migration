@@ -6,7 +6,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
@@ -130,6 +130,13 @@ def _unstarted_hold(session, source, wave, object_id, prefix):
         return 'PRIOR_COPY_EVIDENCE'
 
 
+def _matches_parameters(values, expected):
+    # JSON booleans compare equal to 0/1 in Python, but are not valid IDs or priorities.
+    return isinstance(values, dict) and all(
+        key in values and type(values[key]) is type(value) and values[key] == value
+        for key, value in expected.items())
+
+
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
                   max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None,
                   required_run_id=None, require_all_multipart=False, expected_candidate=None,
@@ -180,15 +187,18 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     state, revision, parent, source, job, request_id, excluded, cursor = batch
     if not source or source.archived_at or parent.source_id != source_id or parent.mode != inc.MODE:
         return result('SOURCE_SCOPE_MISMATCH')
-    params = json.loads(parent.parameters_json)
+    try:
+        params = json.loads(parent.parameters_json)
+    except (ValueError, TypeError, RecursionError):
+        return result('CONFIGURATION_SCOPE_MISMATCH')
+    scope = dict(approved_project=project_id, approved_prefix=prefix, approved_bucket=source.s3_bucket,
+                 approved_connection=source.aws_connection_id, approved_region=source.aws_connection_region_id,
+                 approved_destination=destination, approved_route=route, storage_class='STANDARD',
+                 incremental=True, pipeline_priority=0)
     if (parent.revision != revision or source.migration_project_id != project_id
             or source.destination_bucket != destination or source.destination_prefix != route
             or not main.source_key_in_scope(source, prefix)
-            or any(params.get(key) != value for key, value in dict(
-                approved_project=project_id, approved_prefix=prefix, approved_bucket=source.s3_bucket,
-                approved_connection=source.aws_connection_id, approved_region=source.aws_connection_region_id,
-                approved_destination=destination, approved_route=route, storage_class='STANDARD',
-                pipeline_priority=0).items())):
+            or not _matches_parameters(params, scope)):
         return result('CONFIGURATION_SCOPE_MISMATCH')
     if (state != 'ADMITTED' or not job or job.state != 'SUCCEEDED'
             or job.source_id != source_id or job.mode != inc.JOB_MODE or job.checkpoint_prefix != prefix):
@@ -198,10 +208,38 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             or job.checkpoint_objects_observed != 1 or job.checkpoint_bytes_observed != max_bytes):
         return result('FIRST_FILE_REQUEST_MISMATCH')
 
-    runs = session.execute(select(inc.batch_runs.c.run_id, inc.batch_runs.c.priority)
-        .where(inc.batch_runs.c.job_id == job_id).limit(max_objects + 1)).all()
-    if (not runs or len(runs) > max_objects or any(row.priority != 0 for row in runs)
-            or (required_run_id is not None and all(row.run_id != required_run_id for row in runs))):
+    # Outer joins preserve broken links: losing one of several runs must
+    # invalidate the entire batch, not silently reduce the approved scope.
+    link, owner, run = inc.batch_runs.c, inc.run_owners.c, main.DynamicPipelineRun
+    runs = session.execute(select(link.run_id, link.priority, owner.configuration_id,
+            run.source_id, run.planner_version, run.selection_prefix, run.selection_storage_class,
+            config.id.label('child_id'), config.source_id.label('child_source'), config.mode,
+            config.revision, func.substr(config.parameters_json, 1, 32769).label('parameters'))
+        .select_from(inc.batch_runs)
+        .outerjoin(inc.run_owners, owner.run_id == link.run_id)
+        .outerjoin(run, run.id == link.run_id)
+        .outerjoin(config, config.pipeline_run_id == link.run_id)
+        .where(link.job_id == job_id).limit(max_objects + 1)).all()
+    if not runs or len(runs) > max_objects:
+        return result('RUN_MEMBERSHIP_UNVERIFIED')
+    expected_child = dict(scope, parent_configuration_id=parent.id, parent_revision=revision,
+                          incremental_job_id=job_id, prefix=prefix)
+    children = {}
+    for row in runs:
+        if (row.priority != 0 or row.configuration_id != parent.id or row.source_id != source_id
+                or row.planner_version != main.IMPORT_PIPELINE_PLANNER_VERSION
+                or row.selection_prefix != prefix or row.selection_storage_class != 'STANDARD'
+                or row.child_source != source_id or row.mode != inc.CHILD_MODE
+                or not row.parameters or len(row.parameters) > 32768):
+            return result('RUN_MEMBERSHIP_UNVERIFIED')
+        try:
+            child = json.loads(row.parameters)
+        except (ValueError, RecursionError):
+            return result('RUN_MEMBERSHIP_UNVERIFIED')
+        if not _matches_parameters(child, expected_child):
+            return result('RUN_MEMBERSHIP_UNVERIFIED')
+        children[row.run_id] = (row.child_id, row.revision)
+    if required_run_id is not None and required_run_id not in children:
         return result('RUN_MEMBERSHIP_UNVERIFIED')
     membership = main.ImportPipelineItem
     obj = main.ObjectRecord
@@ -211,11 +249,11 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             obj.etag, obj.last_modified, obj.size_bytes, obj.wave_id, obj.is_current_revision, obj.storage_class,
             obj.archive_status, obj.restore_attempt_id, obj.restore_requested_at, obj.restore_expires_at,
             raiseload=True))
-        .where(membership.pipeline_run_id.in_([row.run_id for row in runs]))
+        .where(membership.pipeline_run_id.in_(children))
         .limit(max_objects + 1).execution_options(populate_existing=True)).all()
     if len(rows) > max_objects:
         return result('OBJECT_LIMIT_EXCEEDED')
-    if (not rows or {row[0] for row in rows} != {row.run_id for row in runs}
+    if (not rows or {row[0] for row in rows} != children.keys()
             or any(row[2] is None for row in rows)
             or len({row[2].id for row in rows}) != len(rows)):
         return result('OBJECT_MEMBERSHIP_UNVERIFIED')
@@ -262,7 +300,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         main.Task.kind.in_(('SUBMIT_BATCH_RESTORE', 'POLL_RESTORE'))).exists()
     wave_rows = session.execute(select(wave_model, *policy.c, (attempt | restore_task).label('has_restore'))
         .outerjoin(policy, policy.c.wave_id == wave_model.id)
-        .where(wave_model.pipeline_run_id.in_([row.run_id for row in runs])).limit(max_objects + 1)
+        .where(wave_model.pipeline_run_id.in_(children)).limit(max_objects + 1)
         .execution_options(populate_existing=True)).all()
     waves = {row[0].id: row[0] for row in wave_rows}
     actual_objects = set(session.scalars(select(main.ObjectRecord.id)
@@ -276,6 +314,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         wave, frozen = waves[wave_id], policies.get(wave_id)
         if (not frozen or wave.source_id != source_id or wave.pipeline_run_id != run_id
                 or wave.creation_configuration_id != frozen.configuration_id
+                or children[run_id] != (frozen.configuration_id, frozen.revision)
                 or frozen.pipeline_run_id != run_id or frozen.prefix != prefix
                 or not express_priority.eligible(frozen, source, obj)):
             return result('OBJECT_SCOPE_MISMATCH')
