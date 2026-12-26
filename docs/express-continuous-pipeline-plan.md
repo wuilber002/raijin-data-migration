@@ -10,6 +10,29 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Restore slack before queue insertion
+
+- EXPRESS-03.33 (isolated): reproduced admission before refill at exactly
+  six hours of viable slack, including after cancellation. At a ten-hour
+  deadline, a three-hour buffer, one hour of copying and twelve minutes of
+  retries leave only 5h48. The old wall-clock check also missed the risk
+  before simulated multipart creation, upload and commit.
+- The live guard now uses each object's planned service time and retry
+  allowance before enqueue. The PostgreSQL index `ix_objects_express_slack`
+  covers known and missing deadlines. The previous undated-only index does
+  not qualify; neither index is built or dropped on an existing installation
+  during an update. See the [operational check](express-pilot-readiness.md).
+- Local PostgreSQL 16: 8,000 waiting files, 40 risk checks P95 151.03 ms;
+  with 100,000 measurements, 40 full SDK preflights P95 188.40 ms. The
+  indexed prequeue check required no extra SQL round trip. No production
+  measurement, pilot activation or cloud operation.
+- Independent Raiju processes with simulated providers: an urgent restore
+  observed during four in-flight uploads parked the fifth part before
+  refill. The ordinary copy finished first, all four checkpoints survived,
+  and only the final part and one commit ran after recovery. The idle
+  process issued no duplicate write. Final targeted runs: 72 passed, 14
+  SQLite variants skipped for PostgreSQL-specific behavior.
+
 ### 2026-12-26 — Offline restore protection check
 
 - EXPRESS-03.32 (isolated): diagnostic bundles include the catalog status

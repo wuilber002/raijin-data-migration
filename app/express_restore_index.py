@@ -1,13 +1,21 @@
-"""Sparse access path for temporary copies awaiting both expiry and queue evidence."""
+"""Sparse access path for restored objects awaiting queue evidence."""
 from sqlalchemy import Integer, case, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-NAME = 'ix_objects_express_undated'
+NAME = 'ix_objects_express_slack'
 # Literal conditions let even a generic prepared plan use the partial index.
 PREDICATE = (
-    "restore_expires_at IS NULL AND wave_id IS NOT NULL AND is_current_revision IS TRUE "
-    "AND state = 'RESTORED' AND storage_class IN ('GLACIER', 'DEEP_ARCHIVE')"
+    "wave_id IS NOT NULL AND is_current_revision IS TRUE AND state = 'RESTORED' "
+    "AND (restore_expires_at IS NOT NULL OR storage_class IN ('GLACIER', 'DEEP_ARCHIVE'))"
 )
+# UTC conversion makes the expression independent of the session time zone.
+# NULL means a missing temporary deadline. Match the queue's minimum copy
+# time and retry allowance, without rounding the measured deadline forward.
+SLACK = """(CASE WHEN planned_transfer_seconds > 0 AND planned_transfer_seconds < 'Infinity'::float8
+    THEN COALESCE(date_part('epoch', restore_expires_at AT TIME ZONE 'UTC'), '-Infinity'::float8)
+    - greatest(1::float8, planned_transfer_seconds)
+    - greatest(60::float8, planned_transfer_seconds * 0.2::float8)
+    ELSE '-Infinity'::float8 END)"""
 
 # Validate the actual relation, not just the presence of a familiar name.
 # Do not attempt an inventory scan after an interrupted online index build.
@@ -15,14 +23,16 @@ READY = text("""
     SELECT 1 AS present FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
     JOIN pg_catalog.pg_am am ON am.oid = idx.relam
-    WHERE i.indexrelid = to_regclass('ix_objects_express_undated')
+    WHERE i.indexrelid = to_regclass('ix_objects_express_slack')
       AND i.indrelid = to_regclass('objects')
       AND i.indisvalid AND i.indisready AND i.indislive
-      AND i.indexprs IS NULL AND i.indnkeyatts = 3 AND am.amname = 'btree'
-      AND pg_get_indexdef(i.indexrelid, 1, true) = 'wave_id'
-      AND pg_get_indexdef(i.indexrelid, 2, true) = 'id'
-      AND pg_get_indexdef(i.indexrelid, 3, true) = 'source_id'
-      AND pg_get_expr(i.indpred, i.indrelid) = $predicate$((restore_expires_at IS NULL) AND (wave_id IS NOT NULL) AND (is_current_revision IS TRUE) AND ((state)::text = 'RESTORED'::text) AND ((storage_class)::text = ANY ((ARRAY['GLACIER'::character varying, 'DEEP_ARCHIVE'::character varying])::text[])))$predicate$
+      AND i.indnkeyatts = 1 AND am.amname = 'btree'
+      AND pg_get_indexdef(i.indexrelid, 1, true) = $key$(
+CASE
+    WHEN planned_transfer_seconds > 0::double precision AND planned_transfer_seconds < 'Infinity'::double precision THEN COALESCE(date_part('epoch'::text, (restore_expires_at AT TIME ZONE 'UTC'::text)), '-Infinity'::double precision) - GREATEST(1::double precision, planned_transfer_seconds) - GREATEST(60::double precision, planned_transfer_seconds * 0.2::double precision)
+    ELSE '-Infinity'::double precision
+END)$key$
+      AND pg_get_expr(i.indpred, i.indrelid) = $predicate$((wave_id IS NOT NULL) AND (is_current_revision IS TRUE) AND ((state)::text = 'RESTORED'::text) AND ((restore_expires_at IS NOT NULL) OR ((storage_class)::text = ANY ((ARRAY['GLACIER'::character varying, 'DEEP_ARCHIVE'::character varying])::text[]))))$predicate$
 """).columns(present=Integer).exists()
 
 
@@ -66,7 +76,7 @@ def prepare(engine, *, confirmed=False):
             connection.exec_driver_sql("SET lock_timeout = '1s'")
             connection.exec_driver_sql("SET statement_timeout = '30min'")
             connection.exec_driver_sql(
-                f'CREATE INDEX CONCURRENTLY IF NOT EXISTS {NAME} ON objects (wave_id, id, source_id) '
+                f'CREATE INDEX CONCURRENTLY IF NOT EXISTS {NAME} ON objects ({SLACK}) '
                 f'WHERE {PREDICATE}')
             return status(connection)
         finally:

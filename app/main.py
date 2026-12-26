@@ -833,9 +833,8 @@ class ObjectRecord(Base):
               postgresql_where=text("is_current_revision = true AND storage_class = 'INTELLIGENT_TIERING'")),
         Index("ix_objects_source_destination_key_id", "source_id", "destination_object_key", "id"),
         Index("ix_objects_wave_state", "wave_id", "state"),
-        Index(express_restore_index.NAME, "wave_id", "id", "source_id",
-              postgresql_where=text(express_restore_index.PREDICATE),
-              sqlite_where=text(express_restore_index.PREDICATE)),
+        Index(express_restore_index.NAME, text(express_restore_index.SLACK),
+              postgresql_where=text(express_restore_index.PREDICATE)).ddl_if(dialect="postgresql"),
         Index("ix_objects_monitor_wave_id", "wave_id", "id",
               postgresql_where=text("wave_id IS NOT NULL"), sqlite_where=text("wave_id IS NOT NULL")),
     )

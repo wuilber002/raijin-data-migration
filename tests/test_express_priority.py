@@ -623,6 +623,7 @@ def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(sess
         restored.restore_expires_at = pending.restore_expires_at = main.utcnow() + timedelta(hours=10)
     pending.predicted_transfer_seconds = 10
     if queue_snapshot == 'absent':
+        restored.planned_transfer_seconds = pending.predicted_transfer_seconds
         session.delete(pending)
     session.commit()
     assert priority.candidate(session, {source.id}, main.utcnow()) == item
@@ -687,6 +688,7 @@ def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeyp
         assert obj.multipart_upload_id == 'checkpoint'
         # Leaving the protection horizon is enough to retry using the
         # existing healthy publication; the object stays outside the queue.
+        restored_object.planned_transfer_seconds = restored.predicted_transfer_seconds
         restored_object.restore_expires_at = main.utcnow() + timedelta(hours=12)
         session.commit()
     else:
@@ -1605,9 +1607,44 @@ def test_undated_restore_before_queue_insertion_protects_live_lane(session, monk
     session.flush()
     assert priority.risk_pending(session, settings, now)
     archive.restore_expires_at = now + timedelta(days=2)
+    session.flush()
+    assert priority.risk_pending(session, settings, now)  # Missing service time is not a free copy.
+    archive.planned_transfer_seconds = 120
     session.commit()
     assert express_admission.preflight(session, candidate, 10**12, True).allow
     assert real_worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+
+
+@pytest.mark.parametrize('cancelled,seconds,retry', [(False, 3600, 720), (True, 10, 60)])
+def test_prequeue_slack_matches_enqueued_restore(session, monkeypatch, cancelled, seconds, retry):
+    from app import express_admission, real_worker
+
+    source, _, checkpoint, item, task, settings, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'next-restore')
+    _, wave, obj, peer = queued(session, 'before-refill', restored=True)
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    if cancelled:
+        peer.state = 'CANCELLED'
+    else:
+        session.delete(peer)
+    obj.planned_transfer_seconds = seconds
+    boundary = now + timedelta(hours=6, seconds=settings.continuous_transfer_min_buffer_seconds + seconds + retry)
+    obj.restore_expires_at = boundary + timedelta(seconds=1)
+    session.commit()
+    assert priority.candidate(session, {source.id}, now) == item
+    obj.restore_expires_at = boundary
+    session.commit()
+    assert express_admission.preflight(session, candidate, 10**12, True).reason == 'RESTORE_RISK'
+    assert priority.candidate(session, {source.id}, now) is None
+    assert not real_worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert not item.attempts and not item.lease_token and checkpoint.multipart_upload_id == 'checkpoint'
+    assert main.enqueue_available_transfer_objects(session, wave, now) == 1
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+    assert not session.scalar(select(main.RestoreAttempt.id))
 
 
 def test_postgres_undated_index_online_preparation_and_refusal(session):

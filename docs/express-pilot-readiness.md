@@ -111,10 +111,17 @@ and the current object revision. An unknown expiry is not proof of
 expiration. STANDARD and Intelligent-Tiering copies need no temporary
 expiry. A current RESTORED Glacier or Deep Archive object on a non-archived
 source is also protected before queue insertion or after queue cancellation.
+Use the same object's planned copy time (minimum one second) and retry
+allowance (at least 60 seconds or 20% of the estimate, whichever is larger)
+before comparing slack to the six-hour protection band. A missing or
+invalid estimate on a dated restore also holds Express. Do not sum object
+service times across workers or add them to the cumulative byte forecast.
 The sparse check cannot substitute for a new poll.
 
 Before a dispatch build on an existing installation, check the sparse
-index with `python3 -m app.express_restore_index check` inside raijin-app.
+index `ix_objects_express_slack` with `python3 -m app.express_restore_index check`
+inside raijin-app. The older `ix_objects_express_undated` alone does not
+cover dated work. Neither the update nor the preparation command drops it.
 Fresh installations include it. MISSING or INCOMPATIBLE blocks dispatch,
 not revocation. For MISSING only, during a separately approved window with
 adequate disk and I/O capacity, run `python3 -m app.express_restore_index prepare --confirm`.
@@ -133,7 +140,8 @@ Rehearse locally with the isolated PostgreSQL fixture:
 
 ```sh
 python3 -m pytest tests/test_express_priority.py tests/test_express_dispatch_window.py \
-  -k 'earlier_object_deadline or urgent_lease or undated or (not sqlite and (risk_with_mixed_deadlines or stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
+  tests/test_express_raiju_restart.py \
+  -k 'earlier_object_deadline or urgent_lease or undated or prequeue or (not sqlite and (risk_with_mixed_deadlines or stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
 ```
 
 Require the independent polling transaction to block the claim and no

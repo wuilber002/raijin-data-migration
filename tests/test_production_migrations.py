@@ -132,7 +132,7 @@ def test_observer_upgrade_never_rebuilds_optional_dispatch_index(timeline_databa
     with engine.begin() as connection:
         if engine.dialect.name == 'postgresql':
             assert sparse.status(connection) == 'READY'
-        connection.exec_driver_sql(f'DROP INDEX {sparse.NAME}')
+            connection.exec_driver_sql(f'DROP INDEX {sparse.NAME}')
         connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 171"))
         dispatch_control.drop(connection)
     statements = []

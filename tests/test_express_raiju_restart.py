@@ -222,7 +222,7 @@ def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=Fa
         worker.wait = lambda futures, timeout, return_when: wait(futures, return_when=return_when)
 
     in_flight = Barrier(4, action=hold_for_readers if sender.readable else None,
-                        timeout=15) if stage in ('arrival', 'reconcile', 'revoke') else None
+                        timeout=15) if stage in ('arrival', 'reconcile', 'revoke', 'prequeue') else None
 
     def upload(ns, bucket, key, uid, number, payload, **kw):
         assert uid == 'restart' and 1 <= number <= 5
@@ -290,7 +290,7 @@ def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=Fa
 
         DurableWindow.prepare_commit = after_intent
     handoff = executor.run_once('raiju')
-    if stage in ('arrival', 'before-commit'):
+    if stage in ('arrival', 'before-commit', 'prequeue'):
         assert handoff and failures == [('ExpressMultipartWindowClosed', 'RESTORE_RISK')], failures
     if stage == 'revoke':
         assert failures == [('ExpressMultipartWindowClosed', 'DISPATCH_PAUSED')], failures
@@ -310,7 +310,7 @@ def _turn(schema, stage, modified, now, approval, sender, *, runtime_dispatch=Fa
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
     first = (4, 4 * PART_BYTES)
     expected = {'stop': [first], 'reconcile': [first], 'arrival': [first], 'revoke': [first], 'resume': [(1, 1)],
-                'lost-part': [(4, 3 * PART_BYTES)],
+                'prequeue': [first], 'lost-part': [(4, 3 * PART_BYTES)],
                 'before-commit': [first, (1, 1)], 'lost-commit': [first, (1, 1)]}
     with executor.SessionLocal() as db:
         item = db.scalars(select(main.TransferQueueItem).where(
@@ -549,7 +549,7 @@ def test_lost_commit_fences_restart_until_assisted_delivery(listing, restart_lan
 
 
 @pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])
-@pytest.mark.parametrize('arrival', ['arrival', 'before-commit', 'queue-readers', 'revoke'])
+@pytest.mark.parametrize('arrival', ['arrival', 'before-commit', 'queue-readers', 'revoke', 'prequeue'])
 def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
         first_batch, dispatch_pilot, monkeypatch, arrival):
     from app import express_decisions
@@ -628,6 +628,26 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
         gate = rm.panels.configure_reader(db.bind, 'transfer-queue', 0, promote=True)
         assert gate['matches'] and gate['promoted']
         turn('arrival', (sent, 1, 0), on_upload=read_while_copying)
+    elif arrival == 'prequeue':
+        def poll_before_refill():
+            # Four calls are in flight. The poll has published a deadline
+            # but the ordinary controller has not yet exposed this copy.
+            with sessionmaker(bind=db.bind)() as poller:
+                _, _, pending, row = queued(poller, 'urgent-archive', restored=True)
+                poller.delete(row)
+                pending.restored_at = now
+                pending.restore_expires_at = now + timedelta(hours=10)
+                pending.planned_transfer_seconds = 3600
+                poller.commit()
+
+        turn('prequeue', (sent, 1, 0), on_upload=poll_before_refill)
+        pending = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'urgent-archive')).one()
+        assert not db.scalar(select(main.TransferQueueItem.id).where(main.TransferQueueItem.object_id == pending.id))
+        assert express_priority.risk_pending(db, settings, now)
+        wave = db.get(main.Wave, pending.wave_id)
+        assert main.enqueue_available_transfer_objects(db, wave, now) == 1
+        assert worker.ensure_transfer_task(db, wave)
+        db.commit()
     elif arrival == 'revoke':
         def revoke():
             assert db.execute(select(reservation.c.part_count)).scalar_one() == 4

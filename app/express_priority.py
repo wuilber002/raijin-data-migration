@@ -377,35 +377,34 @@ def risk_pending(session, settings, now):
 
 def unqueued_restore_risk(session, settings, now):
     """Fence urgent or unknown temporary deadlines before queue insertion."""
-    from sqlalchemy import text
+    from sqlalchemy import literal_column, text
     from app import express_restore_index as sparse, main
 
     obj, queue = main.ObjectRecord, main.TransferQueueItem
-    # Match the furthest slack band that can become urgent with maximum
-    # bonuses. Beyond this deadline range, use the cumulative projection;
-    # do not scan the inventory or invent a per-object transfer estimate.
+    # Use the same per-object prediction enqueue will copy to the queue.
+    # The threshold is the furthest urgent band with maximum bonuses.
     horizon = now + timedelta(hours=6, seconds=max(0, settings.continuous_transfer_min_buffer_seconds or 0))
     attached = select(queue.id).where(queue.wave_id == obj.wave_id, queue.object_id == obj.id,
                                       queue.state != 'CANCELLED').exists()
     wave = main.Wave
-    pending = (select(obj.id).join(main.Source, main.Source.id == obj.source_id)
-        .join(wave, wave.id == obj.wave_id)
-        .where(obj.restore_expires_at <= horizon,
-               obj.is_current_revision.is_(True), obj.state == 'RESTORED',
-               or_(obj.restore_expires_at > now,
-                   wave.restore_reapproval_required.is_(False) & (wave.status != 'RESTORE_REAPPROVAL_REQUIRED')),
-               main.Source.archived_at.is_(None), ~attached)
-        .limit(1))
-    # Probe the sparse membership separately: an OR over the inventory
-    # could defeat both the expiry range seek and the partial index.
-    # A queue deadline, if present, was already checked by risk_pending.
-    undated = (select(obj.id).where(text(sparse.PREDICATE), ~attached,
-        select(main.Source.id).where(main.Source.id == obj.source_id,
-                                     main.Source.archived_at.is_(None)).exists()).exists())
-    if session.get_bind().dialect.name == 'postgresql':
-        # Do not run the unindexed subplan while the index is unavailable.
-        undated = case((sparse.READY, undated), else_=true())
-    return session.scalar(select(pending.exists() | undated))
+    postgres = session.get_bind().dialect.name == 'postgresql'
+    if postgres:
+        urgent = literal_column(sparse.SLACK) <= horizon.timestamp()
+    else:
+        seconds = obj.planned_transfer_seconds
+        charge = func.max(1., seconds) + func.max(60., seconds * .2)
+        # SQLite's Julian dates round to milliseconds; err on the safe side at the boundary.
+        urgent = or_(obj.restore_expires_at.is_(None), seconds.is_(None), seconds <= 0,
+                     (func.julianday(obj.restore_expires_at) - func.julianday(horizon)) * 86400 <= charge + .001)
+    pending = select(obj.id).where(text(sparse.PREDICATE), urgent, ~attached,
+        select(main.Source.id).where(main.Source.id == obj.source_id, main.Source.archived_at.is_(None)).exists(),
+        or_(obj.restore_expires_at.is_(None), obj.restore_expires_at > now,
+            select(wave.id).where(wave.id == obj.wave_id, wave.restore_reapproval_required.is_(False),
+                                  wave.status != 'RESTORE_REAPPROVAL_REQUIRED').exists())).exists()
+    if postgres:
+        # Never scan the inventory while the optional index is unavailable.
+        pending = case((sparse.READY, pending), else_=true())
+    return session.scalar(select(pending))
 
 
 def _part_charge(obj, settings):
