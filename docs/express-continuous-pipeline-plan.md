@@ -1473,6 +1473,19 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       capture. No-demand ordinary admission stays available. The isolated
       PostgreSQL observer measured 58.00 ms P95 over 40 preparations with
       100,000 historical cells. This is not production acceptance.
+- [x] EXPRESS-03.5c (isolated) — keep a known deadline shortfall visible
+      when a different submission is uncertain. Two scenarios reproduced
+      the missed warning: an interrupted submission and a second wave with
+      no request time. At 72 Mbps, 45 MB restored plus 45 MB requested
+      exactly consume the ten seconds left after the safety margin.
+      Unknown work never counts as free capacity. Queue marks the known
+      volume as partial, withholds residual rates and slack, and expires
+      the warning with the measurement. No added HTTP reads or UI
+      calculations. Both scenarios passed on SQLite and PostgreSQL 16;
+      Chromium checked English, Portuguese and expiry. Queue preparation
+      with 800 closed and 16 active batches measured 78.86 ms P95 over
+      20 iterations including snapshot storage, not HTTP or commit time.
+      This does not authorize the pilot or validate actual AWS deadlines.
 - [x] EXPRESS-03.6 (local) — pressão futura considera apenas waves com
       vínculo congelado íntegro e rota regional compatível, como no claim.
       Uma rota invalidada deixa de penalizar novos restores pela fila P0

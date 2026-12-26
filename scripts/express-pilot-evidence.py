@@ -404,6 +404,11 @@ def observer_evidence(path):
             limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
                             slack_seconds=slack, conservative_mbps=rate,
                             window_bytes=remaining, window_pending_restore_bytes=pending)
+            if 'pending_uncertainty' in window:
+                uncertainty = window['pending_uncertainty']
+                if not isinstance(uncertainty, str) or uncertainty not in PENDING_UNCERTAINTY_REASONS:
+                    raise ValueError('Invalid partial restore risk evidence')
+                limiting['pending_uncertainty'] = uncertainty
             # Historical observer summaries do not include occupied bytes or
             # the exact operational margin. Report an explicitly optimistic
             # lower bound instead of reconstructing those inputs.

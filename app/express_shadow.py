@@ -50,6 +50,9 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
                 window_expires_at=deadline.isoformat(), slack_seconds=seconds,
                 window_bytes=remaining, window_pending_restore_bytes=pending,
                 cumulative_bytes=cumulative, conservative_mbps=rate)
+    uncertainty = budget.get('pending_uncertainty')
+    if isinstance(uncertainty, str) and uncertainty in PENDING_UNCERTAINTY_REASONS:
+        evidence['pending_uncertainty'] = uncertainty
     if (details := critical_wave_breakdown(budget.get('critical_wave_breakdown'), cumulative)) is not None:
         evidence['wave_breakdown'] = details
     if (inputs := limiting_rate_inputs(budget.get('rate_inputs'), rate)) is not None:

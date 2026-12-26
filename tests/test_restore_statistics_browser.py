@@ -50,7 +50,17 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert warning.is_visible() and details.count() == 0
     assert 'Janela com menor folga' in warning.inner_text()
     assert '125 B' in warning.inner_text() and '300 Mbps' in warning.inner_text()
+    partial = dict(risk, pipelines=[], risk_partial=True, observed_rates=None, minimum_slack_seconds=None)
+    page.evaluate(show, partial)
+    assert 'Só o volume conhecido' in warning.inner_text() and '125 B' in warning.inner_text()
+    page.evaluate("expressLocale='en-US'")
+    page.evaluate(show, partial)
+    assert 'The known volume alone' in warning.inner_text() and '125 B' in warning.inner_text()
+    page.evaluate(show, dict(partial, state='STALE', budget_reason='STALE_BUDGET'))
+    assert not warning.count()
+    page.evaluate("expressLocale='pt-BR'")
     page.evaluate(show, dict(state='LIMIT', budget_reason='AT_RISK'))
+    assert 'volume conhecido' not in warning.inner_text()
     assert warning.is_visible() and details.count() == 0
     page.evaluate(show, risk)
     assert warning.is_visible() and not details.evaluate('el=>el.open')

@@ -113,6 +113,7 @@ def pending_windows(view, now):
 
     A request timestamp plus retention is a conservative lower bound, not
     an authoritative AWS expiration. Never infer one for Intelligent-Tiering.
+    With any issue, complete waves can prove risk but never capacity.
     """
     from app import main, console_read_models as models, console_read_facts as facts
     c = models.cells.c
@@ -129,9 +130,11 @@ def pending_windows(view, now):
                or_(*(c.dimension.startswith('all:' + state + ':', autoescape=True) for state in PENDING)))
         .limit(MAX_GROUPS + 1)).all()
     if len(rows) > MAX_GROUPS:
-        return None, 'GROUP_LIMIT'
+        return [], 'GROUP_LIMIT'
     volumes = defaultdict(int)
     mixed = set()
+    issues = set()
+    incomplete = set()
     for identity, dimension, raw in rows:
         tier = dimension.split(':', 2)[2]
         if tier in ('STANDARD', 'INTELLIGENT_TIERING', 'INTELLIGENT_TIERING_ARCHIVE_ACCESS',
@@ -139,16 +142,24 @@ def pending_windows(view, now):
             mixed.add(identity)
             continue
         if tier not in PENDING_TIMED_TIERS:
-            return None, 'UNKNOWN_CLASS'
+            issues.add('UNKNOWN_CLASS')
+            incomplete.add(identity)
+            continue
         counts = json.loads(raw)
         if counts.get('bytes', 0) < 0:
-            return None, 'INVALID_VOLUME'
-        if counts.get('objects', 0) != counts.get('restore_requested_objects', 0):
-            return None, 'MISSING_REQUEST_TIME'
-        if counts.get('objects', 0):
+            issues.add('INVALID_VOLUME')
+            incomplete.add(identity)
+        elif counts.get('objects', 0) != counts.get('restore_requested_objects', 0):
+            issues.add('MISSING_REQUEST_TIME')
+            incomplete.add(identity)
+        elif counts.get('objects', 0):
             volumes[identity] += counts.get('bytes', 0)
+    # The earliest timestamp and the overlap probe are wave-wide. Do not
+    # use an incomplete wave's other groups to reconstruct its deadline.
+    for identity in incomplete:
+        volumes.pop(identity, None)
     if not volumes:
-        return [], None
+        return [], min(issues, default=None)
     f = facts.facts.c
     ledger = models.ledger.c
     tier = (func.json_extract(ledger.payload_json, '$.k') if view.connection.dialect.name == 'sqlite'
@@ -168,7 +179,6 @@ def pending_windows(view, now):
         f.entity_type == 'restore_risk_objects', f.wave_id == wave.id,
         f.state.in_(PENDING), possibly_timed).correlate(wave).exists()
     windows = []
-    issues = set()
     for identity, days, start, duplicate in view.connection.execute(
             select(wave.id, wave.restore_days, first, overlap).where(wave.id.in_(volumes))):
         if duplicate:
@@ -181,9 +191,9 @@ def pending_windows(view, now):
             issues.add('INVALID_RETENTION')
         else:
             windows.append((timestamp(start) + timedelta(days=days), volumes[identity], identity))
-    if issues:
-        return None, sorted(issues)[0]
-    return (windows, None) if len(windows) == len(volumes) else (None, 'MISSING_WAVE')
+    if not issues and len(windows) != len(volumes):
+        issues.add('MISSING_WAVE')
+    return windows, min(issues, default=None)
 
 
 def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=0):
@@ -527,15 +537,22 @@ def prepare(view, forecast, now, generation):
     samples = recent_samples(view.connection)
     busy, occupancy_reason = occupancy(view, forecast)
     pending, uncertainty = pending_windows(view, timestamp(now))
-    if pending is not None and interrupted_restore_uncertain(view.connection.execute(interrupted_submissions(view))):
-        pending, uncertainty = None, 'INTERRUPTED_SUBMISSION'
+    if not uncertainty and interrupted_restore_uncertain(view.connection.execute(interrupted_submissions(view))):
+        uncertainty = 'INTERRUPTED_SUBMISSION'
     limit = view.session.get(RuntimeSettings, 1).max_throughput_mbps
+    # A missing submission can only add pressure. Preserve an independently
+    # measured shortfall, never infer free capacity from the known subset.
     result = observe(forecast, samples, now,
                    occupied_bytes=busy['additional_bytes'] if busy is not None else None,
                    pending=pending,
                    limit_mbps=limit)
-    if result['reason'] == 'PENDING_RESTORE_UNCERTAIN' and uncertainty:
-        result['pending_uncertainty'] = uncertainty
+    if uncertainty:
+        if result['reason'] != 'AT_RISK':
+            # Discard partial rates, windows and volumes, including for
+            # ordinary cold-start admission. No second database read.
+            result = observe(forecast, samples, now, pending=None)
+        if result['reason'] in ('AT_RISK', 'PENDING_RESTORE_UNCERTAIN'):
+            result['pending_uncertainty'] = uncertainty
     if result['reason'] == 'OCCUPANCY_UNCERTAIN':
         result['occupancy_uncertainty'] = occupancy_reason
     if (breakdown := attribute_critical_window(result, forecast, pending)) is not None:

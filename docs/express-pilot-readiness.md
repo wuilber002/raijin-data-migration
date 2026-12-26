@@ -77,7 +77,7 @@ A later snapshot cannot authorize a part under an older grant. Legacy
 STANDARD-only completions without a job do not require restore capture.
 
 An interrupted Sei task can still have issued a temporary restore.
-The observer reports `NO_ESTIMATE` / `INTERRUPTED_SUBMISSION` for a
+The observer normally reports `NO_ESTIMATE` / `INTERRUPTED_SUBMISSION` for a
 possible send, partial application, unreadable receipt or more than 16
 interrupted receipts in scope. This is not proof of AWS acceptance,
 availability or expiry. The live check reads the same bounded progress
@@ -85,6 +85,19 @@ fields alongside the active-task check; a previously healthy snapshot
 does not bypass it. An explicitly unissued manifest and Intelligent-Tiering
 alone do not imply a timed restore. Ordinary admission without Express
 demand is unchanged.
+
+An independent shortfall takes precedence over `NO_ESTIMATE`. When
+the known load already consumes the safety margin, the observer keeps
+`AT_RISK`. If the worst window is partial, inspect
+`diagnostics.worst_at_risk_window.pending_uncertainty` in the capture
+or `observer.critical_window.pending_uncertainty` in the paired review.
+The figures cover known work only. No missing request time is inferred
+and an incomplete wave's pending groups are not priced. The Queue warning
+identifies partial volume without presenting a spare rate or a precise
+slack figure. Both outcomes veto Express. Reconciliation and two distinct
+fresh healthy samples are still required before resuming.
+Run `python3 -m pytest tests/test_express_shadow.py -k partial_restore_pressure -rs`
+with the isolated PostgreSQL fixture to verify both databases.
 
 Keep the pilot off and reconcile the original task and job before
 re-evaluating. Starting another task does not clear the original receipt.

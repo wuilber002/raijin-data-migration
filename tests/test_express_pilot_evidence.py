@@ -585,6 +585,29 @@ def test_review_reconciles_protected_load_at_publication(tmp_path, extra, margin
     assert cost['occupancy_tipped_window'] is (3610 - margin > 8)
 
 
+@pytest.mark.parametrize('reason', ['INTERRUPTED_SUBMISSION', 'private value', ['OVERLAPPING_EXPIRY']])
+def test_partial_pressure_evidence_only_accepts_known_reason_codes(tmp_path, reason):
+    observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
+    bundle_file(bundle)
+    window = dict(checked_at=STAMP.isoformat(), published_at=STAMP.isoformat(),
+        valid_until=(STAMP+timedelta(seconds=30)).isoformat(),
+        window_expires_at=(STAMP+timedelta(seconds=3610)).isoformat(),
+        cumulative_bytes=90_000_000, slack_seconds=0, conservative_mbps=72,
+        pending_uncertainty=reason)
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK': 121},
+        build_revision='a'*40, boot_id=BOOT_ID, diagnostics=dict(worst_at_risk_window=window))))
+    result = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+        str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if reason != 'INTERRUPTED_SUBMISSION':
+        assert result.returncode == 2 and not result.stdout and 'private value' not in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)['observer']
+    assert report['critical_window']['pending_uncertainty'] == reason
+    assert 'RESTORE_RISK_OBSERVED' in report['gaps']
+
+
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
     samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
                     reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)

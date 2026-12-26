@@ -850,6 +850,7 @@
   "Bucket OCI": "OCI bucket",
   "Prefixo OCI": "OCI prefix",
   "expressQueue.risk": "Restores at risk.",
+  "expressQueue.riskPartial": "The known volume alone leaves no safety margin. Some pending restores are unconfirmed and may add more data. New Express dispatches are suspended.",
   "expressQueue.criticalWindow": "Tightest deadline: {{deadline}} · volume due by then: {{volume}} · conservative throughput: {{rate}} Mbps.",
   "expressQueue.riskDetail": "Estimated throughput cannot meet restore deadlines with the safety margin. New Express dispatches are suspended.",
   "expressQueue.unavailable": "Express summary unavailable ({{state}}).",

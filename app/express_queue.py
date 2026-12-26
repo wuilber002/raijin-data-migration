@@ -57,6 +57,7 @@ def read(session, health):
         expiry = None
     if (health['availability'] != 'AVAILABLE' or not expiry
             or not published <= now < expiry <= published + restore_slack.TTL):
+        payload.pop('risk_partial', None)
         return dict(payload, state='STALE', minimum_slack_seconds=None,
                     budget_reason='STALE_BUDGET', critical_window=None, observed_rates=None)
     reason = payload.get('budget_reason')
@@ -130,6 +131,9 @@ def prepare(view, budget, stamp):
     if budget['reason'] == 'AT_RISK':
         from app.express_shadow import critical_window
         from app.restore_slack import timestamp
+        if budget.get('pending_uncertainty'):
+            capacity.update(risk_partial=True, minimum_slack_seconds=None)
+            capacity.pop('observed_rates', None)
         expiry = timestamp(budget.get('valid_until'))
         if expiry is not None and stamp < expiry:
             window = critical_window(budget, stamp, timestamp(budget.get('sample_at')), expiry, stamp)

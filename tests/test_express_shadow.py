@@ -388,6 +388,74 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+@pytest.mark.parametrize('uncertainty', ['INTERRUPTED_SUBMISSION', 'MISSING_REQUEST_TIME'])
+def test_partial_restore_pressure_retains_known_risk_until_expiry(request, backend, monkeypatch, uncertainty):
+    from app import express_priority, express_queue, restore_submission_state as store
+
+    engine, factory, _, source = request.getfixturevalue(backend)
+    now = rm.now() + timedelta(seconds=1)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+                   aggregate_mbps=80, active_workers=1) for age in (40, 20, 0))
+        wave = main.Wave(source_id=source, name='partial', status='PAUSED',
+                         max_bytes=10**12, restore_days=3, restore_tier='BULK')
+        db.add(wave)
+        db.flush()
+        if uncertainty == 'INTERRUPTED_SUBMISSION':
+            task = main.Task(wave=wave, kind='SUBMIT_BATCH_RESTORE', state='CANCELLED')
+            db.add(task)
+            db.flush()
+            family = dict(phase='AWS_ACCEPTED', applied_cursor=1, issue_started=True)
+            db.execute(store.preparations.insert().values(task_id=task.id, wave_id=wave.id,
+                protocol=store.VERSION, context_json='private', updated_at=now,
+                progress_json=json.dumps(dict(phase='SUBMIT', families={'GLACIER': family}))))
+        else:
+            other = main.Wave(source_id=source, name='missing', status='RESTORING',
+                              max_bytes=10**12, restore_days=3, restore_tier='BULK')
+            db.add(other)
+            db.flush()
+            db.add(main.ObjectRecord(source_id=source, wave_id=other.id, object_key='private',
+                storage_class='GLACIER', size_bytes=10**12, state='RESTORE_REQUESTED'))
+        # Neither 45 MB alone is critical. Together they use exactly the
+        # ten seconds available at 72 Mbps after the safety margin.
+        due = now + timedelta(hours=1, seconds=10)
+        for state in ('RESTORED', 'RESTORE_REQUESTED'):
+            db.add(main.ObjectRecord(source_id=source, wave_id=wave.id, object_key=state,
+                storage_class='DEEP_ARCHIVE', size_bytes=45_000_000, state=state,
+                restore_expires_at=due if state == 'RESTORED' else None,
+                restore_requested_at=due-timedelta(days=3)))
+    settle(engine)
+    with factory() as db:
+        c = db.connection()
+        budget = rm.read_snapshot(c, shadow.slack.SCOPE, 0)['payload']
+        assert budget['reason'] == 'AT_RISK'
+        assert budget['healthy_samples'] == budget['free_mbps'] == 0
+        assert shadow.slack.simulate(budget, 1, now) == 'AT_RISK'
+        health = dict(generation=rm.state(c)['generation'], availability='AVAILABLE')
+        report = express_queue.read(db, health)
+        assert report['budget_reason'] == 'AT_RISK' and report['risk_partial']
+        assert not report.get('observed_rates') and report['minimum_slack_seconds'] is None
+        assert report['critical_window']['cumulative_bytes'] == 90_000_000
+    observed = shadow.collect(engine, 1, 5, explain=True, candidate_bytes=50_000_000_000)
+    assert observed['states'] == {'AT_RISK': 1}
+    diagnostics = observed['diagnostics']
+    assert diagnostics['candidate_file']['stable_poll_results'] == {}
+    worst = diagnostics['worst_at_risk_window']
+    assert worst['pending_uncertainty'] == uncertainty
+    assert worst['slack_seconds'] == 0 and worst['cumulative_bytes'] == 90_000_000
+    assert worst['wave_breakdown']['waves'] == [
+        dict(wave_id=wave.id, pending_bytes=45_000_000, restored_bytes=45_000_000)]
+    assert 'private' not in json.dumps(observed)
+    now += timedelta(seconds=30)
+    with factory() as db:
+        expired = express_queue.read(db, health)
+        assert expired['budget_reason'] == 'STALE_BUDGET' and not expired.get('risk_partial')
+    assert shadow.sample(engine)['state'] == 'EXPIRED'
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 def test_interrupted_submission_veto_survives_publication(request, backend, monkeypatch):
     from app import restore_submission_state as store
 
