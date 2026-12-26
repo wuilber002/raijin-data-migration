@@ -694,7 +694,7 @@ def test_paged_history_keeps_confirmed_page_on_failed_navigation_and_shows_publi
       return raijinRefreshPipelineHistory();
     }''')
     assert page.locator('tbody tr').count()==20
-    assert 'Histórico desatualizado' in page.locator('#pipeline-history').inner_text()
+    assert 'Dados desatualizados' in page.locator('#pipeline-history').inner_text()
     assert 'Falha na atualização' not in page.locator('#pipeline-history').inner_text()
     assert page.get_by_role('button',name='Pipelines anteriores',exact=True).is_disabled()
     page.get_by_role('button',name='Próximos pipelines',exact=True).click()
@@ -704,7 +704,7 @@ def test_paged_history_keeps_confirmed_page_on_failed_navigation_and_shows_publi
     assert 'Falha na atualização' in page.locator('#pipeline-history').inner_text()
     page.evaluate('failPage=true')
     page.get_by_role('button',name='Pipelines anteriores',exact=True).click()
-    page.get_by_role('status').wait_for()
+    page.locator('[data-panel-read-error]').wait_for()
     assert page.locator('tbody tr').get_attribute('data-pipeline-run-id')=='1'
     assert 'Página 2' in page.locator('.pipeline-history-navigation').inner_text()
     page.evaluate('failPage=false')

@@ -66,8 +66,8 @@
       note.textContent=`Exibindo as ${rows.length} evidências mais recentes.`;body.append(note);
     }
     if(data.read_model){
-      const info=document.createElement('p');info.className=data.read_model.availability==='STALE'?'warning':'hint';
-      info.textContent=`${data.read_model.availability==='STALE'?'Evidências desatualizadas':'Evidências consolidadas'} · ${date(data.read_model.computed_at)}`;
+      const info=document.createElement('span');
+      RaijinFreshness.update(info,data.read_model);
       body.prepend(info);
     }
   }

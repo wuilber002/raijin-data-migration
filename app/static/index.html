@@ -935,6 +935,13 @@
 <script src="/static/vendor/i18next-26.0.0.min.js"></script>
 <script src="/static/vendor/i18next-http-backend-3.0.2.min.js"></script>
 <script src="/static/i18n.js"></script>
+<script src="/static/console-freshness.js"></script>
+<style>
+  .help[data-freshness]{margin-inline:.35rem;font-weight:600;line-height:1}
+  .projection-read-info[hidden]{display:none!important}
+  .warning[data-freshness]{display:block;margin-block:.5rem}
+  :is(.source-completion-publication-note,.wave-report-publication-note) p:empty{display:none}
+</style>
 <script src="/static/s3-tier-icon.js"></script>
 <link rel="stylesheet" href="/static/action-menu.css">
 <script src="/static/action-menu.js"></script>
@@ -1052,39 +1059,52 @@ function projectionInfoTarget(path){
   if(source){if(String(selectedSource||'')!==source[1])return null;return[source[2]==='waves'?'waves':'source-summary',source[2]==='waves'?'#waves':'#source-summary']}
   if(project){if(String(window.raijinSelectedProjectId||'')!==project[1])return null;return[`project-${project[2]}`,project[2]==='waves'?'#migration-project-waves':'#migration-project-summary']}
   const scoped=url.searchParams.get('project_id');if(scoped&&scoped!==String(window.raijinSelectedProjectId||''))return null;
-  return({'/api/sources':['source-catalog','#source-summary'],'/api/migration-projects':['project-catalog','#migration-project-summary'],'/api/discovery-queue':['discovery-queue','#discovery-queue'],'/api/deep-audits':['deep-audits','#deep-audits'],'/api/active-operations':['active-operations','#active-operations'],'/api/transfer-queue':['transfer-queue','#transfer-queue'],'/api/operations':['operations','#health'],'/api/observability':['observability','#observability'],'/api/admin/auth-security-summary':['console-security','#alerts']})[route]||null;
+  return({'/api/sources':['source-catalog','#source-summary'],'/api/migration-projects':['project-catalog','#migration-project-summary'],'/api/discovery-queue':['discovery-queue','#discovery-queue'],'/api/deep-audits':['deep-audits','#deep-audits'],'/api/active-operations':['active-operations','#active-operations'],'/api/transfer-queue':['transfer-queue','#transfer-queue'],'/api/observability':['observability','#observability'],'/api/admin/auth-security-summary':['console-security','#alerts']})[route]||null;
 }
+// Operations owns its own per-view indicator, using the same response body.
 function renderProjectionInfo(node){
-  const english=raijinLocale()==='en-US',stamp=new Date(node.dataset.computedAt),age=Math.max(0,Math.floor((Date.now()-stamp.getTime())/1000));
-  const stale=node.dataset.state==='STALE',failed=node.dataset.state==='UNAVAILABLE';
-  const label=failed?(english?'Update unavailable; previous data retained.':'Atualização indisponível; dados anteriores preservados.'):
-    node.dataset.buildFailed==='true'?(english?'Update failed; last published data retained.':'Falha na atualização; últimos dados publicados preservados.'):
-    stale?(english?'Outdated data; previous version retained.':'Dados desatualizados; última versão preservada.'):(english?'Persisted data.':'Dados persistidos.');
-  node.className=`projection-read-info ${stale||failed?'warning':'hint'}`;
-  const time=Number.isFinite(stamp.getTime())?`${stamp.toLocaleString(raijinLocale())} · ${duration(age)} ${english?'ago':'atrás'}`:
-    (english?'Calculation time unavailable':'Horário do cálculo indisponível');
-  const scope=node.id==='projection-info-source-summary'?(english?'Source summary: ':'Resumo da origem: '):
-    node.id==='projection-info-source-catalog'?(english?'Source list: ':'Lista de origens: '):'';
-  node.textContent=`${scope}${label} ${english?'Version':'Versão'} ${node.dataset.version} · ${time}.`;
+  const {key,state,computedAt,version,buildFailed}=node.dataset;
+  const scope=/^(project-|source-|console-)/.test(key)?key:null;
+  const model={availability:state,computed_at:computedAt,version,reason_codes:buildFailed==='true'?['PANEL_BUILD_ERROR']:[]};
+  RaijinFreshness.update(node,model,scope);
+  const target=$(node.dataset.target);
+  if(!target)return;
+  const heading=key.startsWith('project-')?target.closest('#migration-project-panel')?.querySelector('h2'):
+    key.startsWith('source-')?target.closest('section')?.querySelector('.source-inventory-heading h2'):
+    target.closest('section')?.querySelector('h2');
+  if(heading&&node.classList.contains('help')){
+    if(node.parentNode!==heading)heading.append(node);
+  }else{
+    node.hidden=false;
+    if(node.parentNode!==target.parentNode)target.before(node);
+  }
+  RaijinFreshness.group(heading);
+}
+function clearProjectionInfo(node){
+  const heading=node.closest('h2');
+  node.remove();
+  RaijinFreshness.group(heading);
 }
 function showProjectionReadInfo(path,response){
   window.RaijinPublicationRefresh?.observe(path,response);
   const mapping=projectionInfoTarget(path);if(!mapping)return;const[key,selector]=mapping,target=$(selector);if(!target)return;
   let node=document.getElementById(`projection-info-${key}`);const state=response.headers.get('X-Raijin-Read-State'),computedAt=response.headers.get('X-Raijin-Read-Computed-At'),version=response.headers.get('X-Raijin-Read-Version');
   if(!response.ok&&response.status!==304){if(node){node.dataset.state='UNAVAILABLE';renderProjectionInfo(node)}return}
-  if(!state||!version){node?.remove();return}
-  if(!['AVAILABLE','STALE'].includes(state)||!/^\d+$/.test(version))return;
+  if(!state||!version){if(node)clearProjectionInfo(node);return}
+  if(!/^\d+$/.test(version))return;
   const buildFailed=response.headers.get('X-Raijin-Read-Error')==='PANEL_BUILD_ERROR';
-  if(!node){node=document.createElement('p');node.id=`projection-info-${key}`;node.setAttribute('role','status');target.before(node)}
+  if(!node){
+    node=document.createElement('span');node.id='projection-info-'+key;
+    node.className='projection-read-info';Object.assign(node.dataset,{key,target:selector});
+  }
   const url=new URL(path,location.origin);
   node.dataset.scope=['source-summary','waves'].includes(key)?'source':
     (key.startsWith('project-')||key==='source-catalog'||url.searchParams.has('project_id'))?'project':'global';
-  Object.assign(node.dataset,{state:buildFailed||!Number.isFinite(Date.parse(computedAt))?'STALE':state,
+  Object.assign(node.dataset,{state,
     computedAt:computedAt||'',version,buildFailed:String(buildFailed)});renderProjectionInfo(node);
 }
-setInterval(()=>document.querySelectorAll('.projection-read-info').forEach(renderProjectionInfo),15_000);
-document.addEventListener('raijin:source-changed',()=>document.querySelectorAll('.projection-read-info[data-scope="source"]').forEach(node=>node.remove()));
-document.addEventListener('raijin:project-changed',()=>document.querySelectorAll('.projection-read-info:not([data-scope="global"])').forEach(node=>node.remove()));
+document.addEventListener('raijin:source-changed',()=>document.querySelectorAll('.projection-read-info[data-scope="source"]').forEach(clearProjectionInfo));
+document.addEventListener('raijin:project-changed',()=>document.querySelectorAll('.projection-read-info:not([data-scope="global"])').forEach(clearProjectionInfo));
 const API_READ_CACHE_MS=5_000,API_READ_TIMEOUT_MS=30_000;
 const sayOutsidePlatformUpdate=say;
 say=function(...args){if(!window.raijinUpdateSession?.active())return sayOutsidePlatformUpdate(...args)};
@@ -5243,10 +5263,9 @@ async function saveAwsConnectionRegion(event){
     const en=raijinLocale()==='en-US',note=document.createElement('aside');note.className='source-throughput-publication-note hint';note.setAttribute('role','status');
     note.dataset.sourceId=String(data.source_id);note.dataset.generation=String(health.generation);note.dataset.version=String(health.version);
     Object.assign(note.style,{position:'static',padding:'.75rem',marginBottom:'.75rem',border:'1px solid #52627e',borderRadius:'6px',overflowWrap:'anywhere'});
-    const label=value=>new Date(value).toLocaleString(raijinLocale()),date=document.createElement('p');
-    date.textContent=`${en?'Observed at':'Dados observados em'}: ${label(point.sampled_at)} · ${en?'Consolidated at':'Consolidado em'}: ${label(point.computed_at)} · ${en?'Version':'Versão'}: ${health.version}.`;
+    const date=document.createElement('span');
+    RaijinFreshness.update(date,{...health,sampled_at:point.sampled_at,computed_at:point.computed_at});
     note.append(date);
-    if(health.availability==='STALE'){const warning=document.createElement('p');warning.className='warning';warning.textContent=en?'Stale — last published series retained.':'Desatualizado — última série publicada preservada.';warning.title=(health.reason_codes||[]).slice(0,20).join(', ');note.append(warning)}
     const refresh=document.createElement('button');refresh.type='button';refresh.className='secondary';refresh.textContent=en?'Refresh chart':'Atualizar gráfico';refresh.title=en?'Reads the published version; does not calculate or transfer.':'Relê a versão publicada; não inicia cálculo ou transferência.';refresh.onclick=()=>loadSourceThroughputChart(data.source_id,target.id);note.append(refresh);target.prepend(note);
     RaijinSourceCompletionPublication.seriesAttached(data.source_id);
   }
@@ -6297,7 +6316,11 @@ async function saveAwsConnectionRegion(event){
         }
         metrics[4].querySelector('small').textContent=window.t?.('migrationExecutive.confirmedPartialCount',{count:number(values.total_oci_files)})??number(values.total_oci_files)+' arquivo(s) confirmado(s) nas sources disponíveis';
       }else if(data.inventory_available===false)content.insertAdjacentHTML('afterbegin','<p class="warning">Há sources sem inventário completo; valores desconhecidos não representam zero.</p>');
-      if(data.read_model){const model=data.read_model;content.insertAdjacentHTML('afterbegin',`<p class="${model.availability==='STALE'?'warning':'hint'}" data-read-model-state="${escape(model.availability)}">${escape(executiveText(model.availability==='STALE'?'stale':'persisted',{version:model.version,date:new Date(model.computed_at).toLocaleString(raijinLocale())}))}</p>`)}
+      if(data.read_model){
+        const model=data.read_model;
+        content.insertAdjacentHTML('afterbegin',`<span data-read-model-state="${escape(model.availability)}"></span>`);
+        RaijinFreshness.update(content.firstElementChild,model);
+      }
     restoreExecutiveSummaryScroll(content,savedScroll);
   }
   const projectClosureView={controller:null,token:0};

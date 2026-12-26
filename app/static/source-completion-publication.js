@@ -49,11 +49,12 @@
     Object.assign(note.style, {position: 'static', padding: '.75rem', marginBottom: '1rem', border: '1px solid #52627e',
       borderRadius: '6px', overflowWrap: 'anywhere'});
     const title = document.createElement('strong');
-    const date = document.createElement('p'); date.className = 'hint';
+    const date = document.createElement('span'); date.className = 'hint';
     date.dataset.popupText = `${point.sampled_at} · ${point.computed_at}`;date.tabIndex=0;
     note.append(title, date);
     let warning=null;
-    if (health.availability === 'STALE') {
+    if (health.availability === 'STALE' || health.reason_codes?.includes('PANEL_BUILD_ERROR') ||
+        !Number.isFinite(Date.parse(point.computed_at))) {
       warning = document.createElement('p'); warning.className = 'warning';
       warning.dataset.popupText = (Array.isArray(health.reason_codes) ? health.reason_codes : []).filter(v => typeof v === 'string').slice(0, 20).join(', ');
       if(warning.dataset.popupText)warning.tabIndex=0;
@@ -71,9 +72,12 @@
     };
     const localize=()=>{
       title.textContent=t('Relatório persistido da source','Persisted source report');
-      date.textContent=`${t('Dados observados em','Data observed at')}: ${dateLabel(point.sampled_at)} · `+
+      const details=`${t('Dados observados em','Data observed at')}: ${dateLabel(point.sampled_at)} · `+
         `${t('Consolidado em','Consolidated at')}: ${dateLabel(point.computed_at)} · ${t('Versão','Version')}: ${health.version}. `+
         t('Abrir esta tela não recalcula o relatório.','Opening this screen does not recalculate the report.');
+      title.hidden=!warning;
+      if(title.hidden)RaijinFreshness.present(date,true,title.textContent+' · '+details);
+      else date.textContent=' '+details;
       if(warning)warning.textContent=t('Desatualizado — último resultado preservado; não representa necessariamente o estado atual.',
         'Stale — last result retained; it may not reflect the current state.');
       refresh.textContent=t('Atualizar relatório','Refresh report');

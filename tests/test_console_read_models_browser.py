@@ -6,6 +6,8 @@ import re
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium UI tests")
 
 
@@ -19,12 +21,31 @@ def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
         page.route("http://raijin.test/", lambda route: route.fulfill(content_type="text/html",
             body='<section><h2>Ondas</h2><div id="waves">Dados preservados</div></section>'))
         page.goto("http://raijin.test/")
+        page.add_style_tag(content="".join(re.findall(r"<style>(.*?)</style>", shell, re.S)))
         page.evaluate('''() => {
           window.$=s=>document.querySelector(s);window.selectedSource='64';
           window.raijinSelectedProjectId='2';window.raijinLocale=()=> 'pt-BR';
           window.duration=v=>`${v}s`;window.networkCalls=0;window.fetch=()=>{networkCalls++;throw Error('Unexpected fetch')};
         }''')
+        install_freshness(page)
         page.add_script_tag(content=functions)
+        page.evaluate("""() => {
+          document.body.insertAdjacentHTML('beforeend',
+            '<section><div class="source-inventory-heading"><h2>Sources</h2></div><div id="source-summary"></div></section>');
+          window.publish = (path, version) => showProjectionReadInfo(path, {ok:true,status:200,headers:new Headers({
+            'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Version':version,
+            'X-Raijin-Read-Computed-At':'2026-12-02T12:01:00Z'})});
+          publish('/api/sources', 30);publish('/api/sources/64/summary', 31);
+        }""")
+        grouped = page.locator('.source-inventory-heading .help:visible')
+        assert grouped.count() == 1
+        assert 'Versão 30' in grouped.get_attribute('data-popup-text')
+        assert 'Versão 31' in grouped.get_attribute('data-popup-text')
+        page.evaluate("document.dispatchEvent(new Event('raijin:source-changed'))")
+        assert 'Versão 31' not in grouped.get_attribute('data-popup-text')
+        page.evaluate("document.dispatchEvent(new Event('raijin:project-changed'))")
+        assert not grouped.count()
+        page.locator('#source-summary').evaluate("node=>node.closest('section').remove()")
         def show(state):
             page.evaluate('''state => showProjectionReadInfo('/api/sources/64/waves',{
               ok:true,status:200,headers:new Headers({'X-Raijin-Read-State':state,
@@ -53,7 +74,10 @@ def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
         page.evaluate("""showProjectionReadInfo('/api/sources/64/summary',{ok:true,status:200,headers:new Headers({
           'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Version':'38','X-Raijin-Read-Computed-At':'2026-12-02T12:01:00Z'
         })})""")
-        assert 'Resumo da origem: Dados persistidos. Versão 38' in page.locator('#projection-info-source-summary').inner_text()
+        summary = page.locator('#projection-info-source-summary')
+        assert summary.inner_text() == 'i'
+        assert 'Resumo da origem: Consolidado em' in summary.get_attribute('data-popup-text')
+        assert 'Versão 38' in summary.get_attribute('data-popup-text')
         page.evaluate("""() => {
           document.body.insertAdjacentHTML('beforeend','<div id="transfer-queue"></div>');
           showProjectionReadInfo('/api/transfer-queue',{ok:true,status:200,headers:new Headers({
@@ -412,7 +436,7 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
 
 @pytest.mark.parametrize("unknown,stale,partial", [(True, False, False), (False, True, False),
                                                   (False, False, False), (False, False, True)])
-def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, stale, partial):
+def test_summary_keeps_seven_cards_and_never_displays_unknown_as_zero(unknown, stale, partial):
     playwright = pytest.importorskip("playwright.sync_api")
     shell = Path("app/static/index.html").read_text()
     functions = shell[shell.index("  const executiveSummaryView="):
@@ -450,15 +474,18 @@ def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, sta
                          "oci": {"bucket_files": value, "bucket_size_bytes": value},
                          "percentage": {"size": value}}],
         })
+        install_freshness(page)
         page.add_script_tag(content=functions)
         page.evaluate("openProjectExecutiveSummaryModal()")
         content = page.locator("#project-executive-summary-content")
         cards = content.locator(".project-executive-summary-metrics .metric")
-        assert cards.count() == 6
+        assert cards.count() == 7
         assert len({round(card.bounding_box()["y"]) for card in cards.all()}) == 1
         assert not page.locator("#project-executive-summary-export").is_disabled()  # Can queue and explicitly wait for the snapshot.
         assert content.locator("img").count() == 0
-        assert "Versão 37" in content.inner_text()
+        info = content.locator('[data-read-model-state]')
+        assert "Versão 37" in (info.inner_text() if stale else info.get_attribute('data-popup-text'))
+        assert ("Versão 37" in content.inner_text()) == stale
         if unknown:
             # UNKNOWN is not evidence that a preparation is running. It is
             # rendered as an unknown value, rather than zero or a fake job.
@@ -472,7 +499,7 @@ def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, sta
             assert "0,00%" in content.locator("tbody").inner_text()
             assert cards.nth(2).locator("b").inner_text() == "0"
         if stale:
-            assert "Dados desatualizados — última versão preservada." in content.inner_text()
+            assert "Dados desatualizados; última versão preservada." in content.inner_text()
         if partial:
             notice = content.locator("[data-partial-inventory]")
             assert "17 arquivo(s)" in notice.inner_text()

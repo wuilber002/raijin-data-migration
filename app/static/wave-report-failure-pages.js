@@ -52,9 +52,12 @@
     heading.textContent = t('Falhas de transferência — amostra persistida', 'Transfer failures — persisted sample'); root.append(heading);
     const note = document.createElement('p'); note.className = 'hint';
     note.textContent = `${t('Últimos', 'Latest')} ${info.sample_size} ${t('itens com falha, em', 'failed items, in')} ` +
-      `${info.group_count} ${t('grupos. Não representa todo o inventário. Consolidado em', 'groups. Not the entire inventory. Consolidated at')} ${info.sampled_at}. ` +
+      `${info.group_count} ${t('grupos. Não representa todo o inventário.', 'groups. Not the entire inventory.')} ` +
       t('As páginas mantêm o mesmo ponto do relatório; o download entrega a evidência JSON completa de cada grupo.',
         'Pages keep the same report point; downloads contain the complete JSON evidence for each group.');
+    const stamp = document.createElement('span');
+    RaijinFreshness.present(stamp, true, t('Consolidado em','Consolidated at') + ': ' + info.sampled_at);
+    heading.append(stamp);
     root.append(note);
     const controls = document.createElement('div'); controls.className = 'row'; controls.style.flexWrap = 'wrap'; root.append(controls);
     const status = document.createElement('p'); status.setAttribute('role', 'status'); root.append(status);

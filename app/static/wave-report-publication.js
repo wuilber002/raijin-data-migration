@@ -15,10 +15,10 @@
     note.style.padding = '.75rem'; note.style.marginBottom = '1rem'; note.style.border = '1px solid #52627e';
     note.style.borderRadius = '6px'; note.style.overflowWrap = 'anywhere';
     const title = document.createElement('strong');
-    const date = document.createElement('p'); date.className = 'hint'; date.style.marginBottom = '0';
+    const date = document.createElement('span'); date.className = 'hint';
     note.append(title, date);
     let stale=null;
-    if (health.availability === 'STALE') {
+    if (health.availability === 'STALE' || health.reason_codes?.includes('PANEL_BUILD_ERROR')) {
       stale = document.createElement('p'); stale.className = 'warning';
       const reasons = Array.isArray(health.reason_codes) ? health.reason_codes.filter(value => typeof value === 'string').slice(0, 20) : [];
       if (reasons.length) {stale.dataset.popupText = reasons.join(', ');stale.tabIndex=0;}
@@ -39,10 +39,13 @@
     function localize(){
       title.textContent=point.kind==='SAVED'?t('Relatório histórico preservado','Preserved historical report'):
         t('Relatório persistido da wave','Persisted wave report');
-      date.textContent=`${t('Consolidado em','Consolidated at')}: ${new Date(point.sampled_at).toLocaleString(window.raijinLocale?.()||'pt-BR')} · `+
+      const details=`${t('Consolidado em','Consolidated at')}: ${new Date(point.sampled_at).toLocaleString(window.raijinLocale?.()||'pt-BR')} · `+
         `${t('Versão de origem','Source version')}: ${point.source_version}. `+
         (point.kind==='SAVED'?t('Evidência preservada; não representa o processamento atual.','Preserved evidence; not current processing.'):
           t('Dados do mesmo ponto; abrir a tela não os recalcula.','Data from one point; opening the screen does not recalculate it.'));
+      title.hidden=!stale && point.kind==='CURRENT';
+      if(title.hidden)RaijinFreshness.present(date,true,title.textContent+' · '+details);
+      else date.textContent=' '+details;
       date.dataset.sampledAt=point.sampled_at;
       if(stale)stale.textContent=t('Desatualizado — exibindo a última publicação válida.','Stale — showing the last valid publication.');
       refresh.textContent=t('Atualizar relatório','Refresh report');

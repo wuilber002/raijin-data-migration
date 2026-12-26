@@ -201,7 +201,7 @@ def test_same_version_hint_rechecks_stale_board_only_once(page):
     page.clock.fast_forward(600)
     path = '/api/flight-board?source_id=64'
     assert page.evaluate('calls') == [path, path+'&published_only=true']
-    assert page.locator('[data-flight-board-stamp]').inner_text().startswith('Versão 42')
+    assert page.locator('[data-flight-board-stamp]').get_attribute('data-popup-text').startswith('Versão 42')
     page.evaluate('hint()')
     page.clock.fast_forward(600)
     assert page.evaluate('[calls.length,renders.length]') == [2, 1]
@@ -221,7 +221,7 @@ def test_published_board_coalesces_continuous_events_and_one_inflight_followup(p
     assert page.evaluate('calls.length') == 2
     page.evaluate('async()=>{const p=refreshFlightBoard();release();await p}')
     page.clock.fast_forward(600)
-    page.wait_for_function("document.querySelector('[data-flight-board-stamp]').textContent.includes('Versão 3')")
+    page.wait_for_function("document.querySelector('[data-flight-board-stamp]').dataset.popupText?.includes('Versão 3')")
     path = '/api/flight-board?source_id=64'
     assert page.evaluate('calls') == [path, path+'&published_only=true', path+'&published_only=true']
     assert page.evaluate('renders.length') == 1
@@ -279,7 +279,7 @@ def test_unidentified_background_response_cannot_replace_board_or_lose_next_publ
     page.clock.fast_forward(6100)
     page.wait_for_function("document.querySelector('[data-wave-id=\"110\"]')")
     assert page.evaluate('calls.length') == 3
-    assert page.locator('[data-flight-board-stamp]').inner_text().startswith('Versão 3')
+    assert page.locator('[data-flight-board-stamp]').get_attribute('data-popup-text').startswith('Versão 3')
 
 
 @pytest.mark.parametrize('status', [401, 403, 404])
@@ -524,6 +524,7 @@ def test_one_response_supplies_whole_board_in_each_scope(page, kind, id):
 def install_managed_api(page):
     page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
     page.goto('http://raijin.test/')
+    script(page, 'console-freshness.js')
     page.evaluate("""()=>{window.$=s=>document.querySelector(s);window.selectedSource='64';
       window.raijinSelectedProjectId='2';window.raijinLocale=()=> 'pt-BR';window.calls=[];
       window.apiReadCache=new Map();window.apiConditionalCache=new Map();
@@ -560,7 +561,7 @@ def test_capture_header_guard_recovers_on_published_data_only(page):
     page.wait_for_function('renders.length===1')
     assert page.evaluate('calls') == ['/api/flight-board?source_id=64&managed_read=true',
                                       '/api/flight-board?source_id=64&published_only=true&managed_read=true']
-    assert 'Versão 43' in page.locator('[data-flight-board-stamp]').inner_text()
+    assert 'Versão 43' in page.locator('[data-flight-board-stamp]').get_attribute('data-popup-text')
     assert not page.locator('[data-panel-read-error]').count()
     samples = page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
     assert [(s['panel'], s['outcome'], s.get('mode')) for s in samples] == [
@@ -572,7 +573,8 @@ def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_respons
     install_managed_api(page)
     assert page.evaluate('loadFlightBoard(context(),{initial:true})')
     stamp = page.locator('[data-flight-board-stamp]')
-    assert 'Versão 42' in stamp.inner_text() and '15/11/2026' in stamp.inner_text()
+    details = stamp.get_attribute('data-popup-text')
+    assert 'Versão 42' in details and '15/11/2026' in details
     if denied:
         page.evaluate("""()=>{
           consoleAuthenticationRequired=code=>code==='AUTH_REQUIRED';
@@ -586,7 +588,7 @@ def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_respons
         assert not page.locator('[data-flight-board-previous]').count()
         return
     assert page.evaluate('refreshFlightBoard()')
-    assert 'Gerada em' in stamp.inner_text() and 'Versão' not in stamp.inner_text()
+    assert 'Gerada em' in stamp.get_attribute('data-popup-text') and 'Versão' not in stamp.get_attribute('data-popup-text')
     assert page.evaluate('calls') == ['/api/flight-board?source_id=64&managed_read=true'] * 2
 
 
@@ -601,8 +603,8 @@ def test_publication_follows_response_not_render_clock_or_latest_network_reply(p
       await loadFlightBoard(context(),{initial:true});
     }""")
     stamp = page.locator('[data-flight-board-stamp]')
-    assert 'Versão 700' in stamp.inner_text()
-    assert '10/11/2026' in stamp.inner_text()
+    assert 'Versão 700' in stamp.get_attribute('data-popup-text')
+    assert '10/11/2026' in stamp.get_attribute('data-popup-text')
     page.evaluate("""async()=>{
       api=async()=>{const d={...value};RaijinFlightPublication.record(d,
         new Headers({'X-Raijin-Read-Version':'701','X-Raijin-Read-State':'STALE',
@@ -643,7 +645,7 @@ def test_refresh_error_preserves_confirmed_chart_with_backoff_and_manual_recover
       await refreshFlightBoard();await refreshFlightBoard({background:true})}''')
     assert page.evaluate('calls.length') == 2
     assert page.locator('[data-wave-id="109"]').count() == 1
-    assert '503 preparing' in page.get_by_role('status').inner_text()
+    assert '503 preparing' in page.locator('[data-panel-read-error]').inner_text()
     assert page.evaluate('errors.length') == 0
     page.evaluate('''async()=>{api=async()=>{calls.push({});return {...value,waves:[{wave_id:110,pipeline_run_id:17}]}};
       await refreshFlightBoard()}''')

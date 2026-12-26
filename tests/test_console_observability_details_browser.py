@@ -133,7 +133,7 @@ def test_disk_object_recovery_truncation_and_publication_fields_are_preserved(pa
       return showObservabilityDetails('failures_24h')}''')
     content=page.locator('#observability-details').inner_text()
     assert all(value in content for value in ('RECOVERED','5 B / 10 B','20 B livres de 30 B',
-        'Exibindo as 3 evidências','Evidências desatualizadas'))
+        'Exibindo as 3 evidências','Dados desatualizados'))
 
 
 def test_unknown_indicator_and_invalid_task_never_issue_a_read(page):

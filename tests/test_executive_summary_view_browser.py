@@ -6,6 +6,8 @@ import re
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
@@ -52,6 +54,7 @@ def page():
             return response;
           };
         }""")
+        install_freshness(page)
         page.add_script_tag(path='app/static/s3-tier-icon.js')
         page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(') and 's3-tier-icon' in line))
         page.add_style_tag(content='\n'.join(line for line in shell.splitlines() if line.strip().startswith((
@@ -219,7 +222,7 @@ def test_executive_publication_uses_open_project_and_one_follow_up(page):
     page.evaluate('defer=false;response=point(1,2);pending.shift()(point())')
     page.clock.run_for(10)
     assert page.evaluate('calls.length') == 2
-    assert 'Versão 2' in content(page).inner_text()
+    assert 'Versão 2' in content(page).locator('[data-read-model-state]').get_attribute('data-popup-text')
     page.evaluate('notifyProject(2)')
     page.clock.run_for(6000)
     assert page.evaluate('calls.length') == 2
@@ -282,7 +285,7 @@ def test_first_preparation_is_explicit_and_becomes_ready_without_reopening(page)
     page.evaluate('preparing=false')
     page.clock.run_for(10_001)
     assert content(page).locator('.metric').count() == 7
-    assert 'Versão 1' in content(page).inner_text()
+    assert 'Versão 1' in content(page).locator('[data-read-model-state]').get_attribute('data-popup-text')
     assert page.evaluate('calls.length') == 2
 
 
@@ -450,7 +453,7 @@ def test_reopen_immediately_preserves_last_point_while_refreshing_and_on_failure
     assert 'Última versão recebida; verificando' in content(page).inner_text()
     assert 'Carregando resumo' not in content(page).inner_text()
     page.evaluate('pending.shift()(point(1,2));opening')
-    assert 'Versão 2' in content(page).inner_text()
+    assert 'Versão 2' in content(page).locator('[data-read-model-state]').get_attribute('data-popup-text')
     page.evaluate('defer=false;fail=true')
     page.clock.run_for(30_001)
     assert content(page).locator('.metric').count() == 7
@@ -458,7 +461,7 @@ def test_reopen_immediately_preserves_last_point_while_refreshing_and_on_failure
     assert content(page).locator('img').count() == 0
     page.evaluate('fail=false;response=point(1,3)')
     page.clock.run_for(30_001)
-    assert 'Versão 3' in content(page).inner_text()
+    assert 'Versão 3' in content(page).locator('[data-read-model-state]').get_attribute('data-popup-text')
     assert content(page).locator('[data-executive-read-status]').count() == 0
 
 
@@ -581,7 +584,8 @@ def test_project_switch_fences_late_response_and_bounds_cache(page):
     assert page.evaluate('calls[1].signal.aborted') is True
     page.evaluate('pending[1](point(2,22));newRequest')
     page.evaluate('pending[0](point(1,99));oldRequest')
-    assert 'Versão 22' in content(page).inner_text() and 'Versão 99' not in content(page).inner_text()
+    details = content(page).locator('[data-read-model-state]').get_attribute('data-popup-text')
+    assert 'Versão 22' in details and 'Versão 99' not in details
     assert 'Projeto 2' in page.locator('#project-executive-summary-title').inner_text()
     page.evaluate('defer=false;raijinSelectedProjectId=3;response=point(3,3);openProjectExecutiveSummaryModal()')
     assert page.evaluate('executiveSummaryView.cache.size') == 2

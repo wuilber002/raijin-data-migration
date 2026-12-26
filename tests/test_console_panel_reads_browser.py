@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
 
 
@@ -16,6 +18,7 @@ def page():
         page = browser.new_page()
         page.set_content('''<div class="banner-clocks"></div><div id="source-modal" class="hidden"></div>
           <div id="view-queue" class="view active"><section><div id="test-panel">Initial</div></section></div>''')
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/status-led.js').read_text())
         page.evaluate("""() => {
           window.$=s=>document.querySelector(s);window.selectedSource='64';window.raijinSelectedProjectId='2';
@@ -2378,7 +2381,7 @@ def test_operations_reader_is_independent_from_host_and_skips_time_only_dom_chur
     assert page.locator("[data-panel-read-error]").count() == 1
 
 
-def test_operations_freshness_changes_without_rerender_and_is_scoped_to_project(page):
+def test_global_operations_freshness_changes_without_rerender(page):
     page.locator('#view-queue').evaluate("node=>node.id='view-dashboard'")
     page.evaluate("""() => {
       $('#test-panel').id='health';
@@ -2391,14 +2394,27 @@ def test_operations_freshness_changes_without_rerender_and_is_scoped_to_project(
     script(page, "console-operations-panel.js")
     page.evaluate("raijinRefreshOperationsPanel()")
     freshness = page.locator("[data-operations-freshness]")
-    assert freshness.inner_text() == "Operações consolidadas"
+    assert freshness.inner_text() == "Operações: Horário do cálculo indisponível"
     page.evaluate("$('#health button').dataset.keep='yes';ops.read_model={availability:'STALE',computed_at:'2026-12-11T07:00:00Z'};raijinRefreshOperationsPanel()")
-    assert "Dados de operações desatualizados" in freshness.inner_text()
+    assert "Dados desatualizados" in freshness.inner_text()
     assert page.locator("#health button[data-keep=yes]").count() == 1
     page.evaluate("ops.read_model.availability='AVAILABLE';raijinRefreshOperationsPanel()")
-    assert "Operações consolidadas" in freshness.inner_text()
+    assert freshness.inner_text() == "i"
+    assert "Consolidado em" in freshness.get_attribute('data-popup-text')
+    page.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert "Operations: Consolidated at" in freshness.get_attribute('aria-label')
+    assert freshness.inner_text() == 'i'
+    for state, expected in [('PREPARING', 'Data is being prepared'), ('UNAVAILABLE', 'Update unavailable'),
+                            ('STALE', 'Outdated data')]:
+        page.evaluate("state=>{ops.read_model.availability=state;return raijinRefreshOperationsPanel()}", state)
+        assert expected in freshness.inner_text()
+        assert freshness.get_attribute('data-popup-text') is None
+    page.evaluate("ops.read_model={availability:'AVAILABLE',reason_codes:['PANEL_BUILD_ERROR']};raijinRefreshOperationsPanel()")
+    assert 'Update failed' in freshness.inner_text()
+    page.evaluate("raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Falha na atualização' in freshness.inner_text()
     page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'))")
-    assert freshness.count() == 0
+    assert freshness.count() == 1
     page.evaluate("delete ops.read_model;raijinRefreshOperationsPanel()")
     assert freshness.count() == 0
 

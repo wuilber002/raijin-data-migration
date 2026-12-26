@@ -6,6 +6,8 @@ import re
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in local Chromium')
 
 
@@ -25,6 +27,7 @@ def page():
               version:44,generation:'a'.repeat(32)}};
           window.api=()=>{throw Error('Notice must not fetch')};
         }''')
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/wave-report-publication.js').read_text())
         yield page
         browser.close()
@@ -34,10 +37,11 @@ def test_current_notice_has_persisted_point_and_no_query_or_duplicate(page):
     page.evaluate('RaijinWaveReportPublication.attach(data)')
     page.evaluate('RaijinWaveReportPublication.attach(data)')
     note = page.locator('.wave-report-publication-note')
-    assert note.count() == 1 and 'Relatório persistido' in note.inner_text()
+    assert note.count() == 1 and 'Relatório persistido' not in note.inner_text()
+    details = note.locator('.help').get_attribute('data-popup-text')
     assert note.locator('[data-sampled-at]').get_attribute('data-sampled-at') == '2026-12-04T03:00:00+00:00'
-    assert 'Versão de origem: 44' in note.inner_text()
-    assert 'não os recalcula' in note.inner_text() and page.evaluate('calls.length') == 0
+    assert 'Versão de origem: 44' in details
+    assert 'não os recalcula' in details and page.evaluate('calls.length') == 0
     assert page.locator('#totals').inner_text() == '2.402 objetos · 5 TB'
     assert note.evaluate('node=>getComputedStyle(node).position') == 'static'
 
@@ -105,7 +109,7 @@ def test_new_publication_offers_explicit_reread_without_losing_opened_details(pa
     page.evaluate('''() => {window.replaceReport=true;data.read_model.version=45;data.report_publication.source_version=45}''')
     page.get_by_role('button', name='Atualizar relatório').click()
     assert page.evaluate('calls') == [64]
-    assert 'Versão de origem: 45' in page.locator('.wave-report-publication-note').inner_text()
+    assert 'Versão de origem: 45' in page.locator('.wave-report-publication-note .help').get_attribute('data-popup-text')
     assert 'mais nova' not in page.locator('.wave-report-publication-note').inner_text()
 
 

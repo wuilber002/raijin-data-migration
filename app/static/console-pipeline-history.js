@@ -192,11 +192,8 @@
         draft.prepend(info);
       }
       if(data.read_model){
-        const info=document.createElement('p');info.className=data.read_model.availability==='STALE'?'warning':'hint';
-        const stamp=new Date(data.read_model.computed_at);
-        bind(info,()=>[copy(data.read_model.availability==='STALE'?'stale':'published'),
-          Number.isFinite(stamp.getTime())?stamp.toLocaleString(window.raijinLocale?.()||'pt-BR'):null,
-          data.read_model.reason_codes?.includes('PANEL_BUILD_ERROR')?copy('retained'):null].filter(Boolean).join(' · '));
+        const info=document.createElement('span');
+        RaijinFreshness.update(info,data.read_model);
         draft.prepend(info);
       }
       if(runs.length||data.requestedPage){

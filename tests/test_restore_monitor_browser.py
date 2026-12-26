@@ -5,6 +5,8 @@ import json
 import time
 import pytest
 
+from console_freshness_browser import install_freshness
+
 from test_restore_statistics_browser import browser, render, wave
 
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
@@ -49,6 +51,7 @@ def setup(browser,role='OPERATOR',stored=None,initial_transferred=1,clock_time=N
       };
     }''',{'role':role,'initial':initial_transferred})
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    install_freshness(page)
     page.add_script_tag(content=Path('app/static/restore-monitor.js').read_text())
     page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
     page.wait_for_function("Boolean(document.querySelector('.restore-monitor-dismiss'))")
@@ -543,7 +546,7 @@ def test_delta_survives_navigation_and_stale_snapshot_without_fabricating_increa
     page.evaluate('''()=>{const original=window.api;window.api=async(...args)=>{const data=await original(...args);
       if(!args[1]?.method)data.read_model={availability:'STALE',computed_at:new Date().toISOString()};return data};
       renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
-    page.wait_for_function("document.querySelector('.restore-monitor-publication')?.textContent.includes('desatualizada')")
+    page.wait_for_function("document.querySelector('.restore-monitor-publication.warning')?.textContent.includes('Dados desatualizados')")
     assert page.locator('.restore-operation .queue-file-delta').inner_text()=='+12'
     page.close()
 
@@ -622,10 +625,10 @@ def test_stale_snapshot_clears_file_delta_and_needs_new_baseline(browser):
       items[0]={...items[0],transferred_files:13};window.freshness='STALE';
       renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
     }''')
-    page.wait_for_function("document.querySelector('.restore-monitor-publication')?.textContent.includes('desatualizada')")
+    page.wait_for_function("document.querySelector('.restore-monitor-publication.warning')?.textContent.includes('Dados desatualizados')")
     assert page.locator('.restore-operation .queue-file-delta').count()==0
     page.evaluate("freshness='AVAILABLE';items[0].transferred_files=20;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
-    page.wait_for_function("document.querySelector('.restore-monitor-publication')?.textContent.includes('Dados consolidados')")
+    page.wait_for_function("document.querySelector('.restore-monitor-publication.help')?.dataset.popupText.includes('Consolidado em')")
     assert page.locator('.restore-operation .queue-file-delta').count()==0
     page.close()
 
@@ -877,7 +880,7 @@ def test_persisted_monitor_shows_its_asof_and_staleness_and_preserves_rows_on_pr
     page.evaluate('''window.api=async()=>({project_id:null,items:[...items],page:1,total_pages:1,total_items:items.length,
       read_model:{availability:'STALE',computed_at:'2026-12-06T12:00:00Z'}});
       renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})''')
-    page.wait_for_function("document.querySelector('.restore-monitor-publication')?.textContent.includes('Consolidação desatualizada')")
+    page.wait_for_function("document.querySelector('.restore-monitor-publication.warning')?.textContent.includes('Dados desatualizados')")
     assert '2026' in page.locator('.restore-monitor-publication').inner_text()
     page.evaluate('''window.api=async()=>{const failure=new Error('Informações persistidas em preparação');failure.status=503;throw failure;};
       renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})''')

@@ -22,17 +22,17 @@
     else if (active) fragments.push(english() ? 'Loading estimate…' : 'Carregando estimativa…');
     else if (newer) fragments.push(english() ? 'A newer persisted version is available.' : 'Uma versão persistida mais recente está disponível.');
     else if (uncertain) fragments.push(english() ? 'The estimate may have changed since the last read. Refresh to check.' : 'A estimativa pode ter mudado desde a última leitura. Atualize para conferir.');
-    if (info) {
-      fragments.push(info.availability === 'STALE'
-        ? (english() ? 'Outdated data; last published version retained.' : 'Dados desatualizados; última versão publicada preservada.')
-        : (english() ? 'Persisted data.' : 'Dados persistidos.'));
-      const stamp = Date.parse(info.computed_at);
-      if (Number.isFinite(stamp)) fragments.push(`${english() ? 'Version' : 'Versão'} ${info.version} · ${new Date(stamp).toLocaleString(raijinLocale())} · ${duration(Math.max(0, Math.floor((Date.now()-stamp)/1000)))} ${english() ? 'ago' : 'atrás'}.`);
+    let message = node.querySelector('[data-cost-message]');
+    if (!message) {
+      message = document.createElement('span'); message.dataset.costMessage = ''; node.prepend(message);
     }
-    node.className = failure || newer || uncertain || info?.availability === 'STALE' ? 'warning' : 'hint';
-    let message = node.querySelector('span');
-    if (!message) { message = document.createElement('span'); node.append(message); }
     message.textContent = fragments.join(' ');
+    let point = node.querySelector('[data-freshness]');
+    if (info) {
+      if (!point) { point = document.createElement('span'); message.after(point); }
+      RaijinFreshness.update(point, info);
+    } else point?.remove();
+    node.className = failure || newer || uncertain || point?.classList.contains('warning') ? 'warning' : 'hint';
     let button = node.querySelector('button');
     if (!button) {
       button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';

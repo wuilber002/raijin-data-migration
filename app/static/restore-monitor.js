@@ -228,11 +228,10 @@
     const help=panel.querySelector('h3 .help');
     if(help)help.dataset.help=copy('sortHelp');
     if(page?.read_model){
-      const info=document.createElement('p');info.className='hint restore-monitor-publication';
-      const stamp=new Date(page.read_model.computed_at),valid=Number.isFinite(stamp.getTime());
-      info.textContent=`${page.read_model.availability==='STALE'?copy('stale'):copy('consolidated')}${valid?` · ${stamp.toLocaleString(locale())}`:''}`;
-      if(page.read_model.availability==='STALE')info.classList.add('warning');
-      panel.querySelector('.queue-panel-heading')?.after(info);
+      const info=document.createElement('span');info.className='restore-monitor-publication';
+      RaijinFreshness.update(info,page.read_model);
+      if(info.classList.contains('help')&&heading)heading.append(info);
+      else panel.querySelector('.queue-panel-heading')?.after(info);
     }
     if(!items.length&&page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent=copy('empty');}
     if(!page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent=error?copy('unavailable'):copy('loading');}

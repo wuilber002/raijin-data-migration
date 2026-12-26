@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium tests')
 
 
@@ -338,6 +340,7 @@ def test_published_object_sample_uses_one_report_read_without_inventory_request(
 
 
 def test_signed_failures_attach_to_actual_report_wrapper_without_an_extra_request(page):
+    install_freshness(page)
     page.add_script_tag(content=Path('app/static/wave-report-failure-pages.js').read_text())
     page.evaluate('''() => {
       payload={...payload,object_sample:{reference:'APPLIED_REPORT_SAMPLE',order:'OBJECT_ID_ASC',total:2402,limit:20,offset:0,items:[]},

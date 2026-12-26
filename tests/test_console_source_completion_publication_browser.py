@@ -5,6 +5,8 @@ import re
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in local Chromium')
 
 
@@ -44,6 +46,7 @@ def page():
           };
         '''+helpers)
         current.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_freshness(current)
         current.add_script_tag(content=Path('app/static/source-completion-publication.js').read_text())
         current.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
         current.add_script_tag(content=script)
@@ -56,8 +59,8 @@ def test_real_modal_reads_only_on_demand_dates_stale_point_and_keeps_notice_in_f
     page.evaluate('showSourceCompletion()')
     note=page.locator('.source-completion-publication-note')
     assert 'Relatório persistido' in note.inner_text()
-    assert '2026-12-04T20:00:00+00:00' in note.locator('p.hint').first.get_attribute('data-popup-text')
-    assert note.locator('p.hint').first.get_attribute('title') is None
+    assert '2026-12-04T20:00:00+00:00' in note.locator('span.hint').first.get_attribute('data-popup-text')
+    assert note.locator('span.hint').first.get_attribute('title') is None
     assert 'Desatualizado' in note.inner_text() and 'não representa necessariamente' in note.inner_text()
     assert note.evaluate('el=>getComputedStyle(el).position')=='static'
     assert page.locator('#unsafe-note').count()==0
@@ -231,7 +234,7 @@ def test_initial_series_read_failure_keeps_manual_retry_without_reopening_modal(
 def test_chart_reads_one_published_series_dates_staleness_and_manual_refresh_keeps_failed_view(page,tmp_path):
     series_http(page)
     note=page.locator('.source-throughput-publication-note')
-    assert 'Desatualizado' in note.inner_text() and 'Dados observados em' in note.inner_text()
+    assert 'Dados desatualizados' in note.inner_text() and 'Observado em' in note.inner_text()
     assert note.evaluate('el=>getComputedStyle(el).position')=='static'
     assert page.locator('#unsafe-series').count()==0
     assert len(page.evaluate('calls'))==2

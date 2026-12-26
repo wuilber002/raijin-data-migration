@@ -151,6 +151,7 @@ def test_queue_operations_freshness_is_global_and_survives_project_change(health
 def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_catalog(health):
     """Load the actual HTML and every asset, not extracted loader functions."""
     data = health.evaluate("({ops,host,obs})")
+    data["ops"]["read_model"] = {"availability": "AVAILABLE", "computed_at": "2026-12-26T12:58:37Z", "version": 73}
     errors, catalog_requests, unknown, operations_requests = [], [], [], []
     file_requests = []
     health.on("pageerror", lambda error: errors.append(str(error)))
@@ -184,6 +185,9 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/maintenance": {"active": False, "state": "NORMAL"},
                 "/api/migration-projects": [], "/api/operational-alerts": {"items": []},
                 "/api/active-operations": {"items": [], "limit_per_kind": 20},
+                "/api/transfer-queue": {"project_id": None, "waves": [], "continuous_lane": {}},
+                "/api/restore-monitor": {"project_id": None, "items": [], "page": 1, "page_size": 5,
+                                         "total_pages": 1, "total_items": 0},
                 "/api/discovery-queue": [], "/api/deep-audits": {"audits": [], "queue_paused": False},
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
@@ -201,7 +205,9 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 unknown.append(path)
                 route.fulfill(status=503, json={"detail": "Unconfigured smoke-test endpoint"})
             else:
-                route.fulfill(json=payload)
+                headers = {"X-Raijin-Read-State": "AVAILABLE", "X-Raijin-Read-Version": "73",
+                           "X-Raijin-Read-Computed-At": data["ops"]["read_model"]["computed_at"]}
+                route.fulfill(json=payload, headers=headers if path == '/api/operations' else {})
 
     health.route("http://raijin.test/**", route_request)
     health.goto("http://raijin.test/?view=dashboard", wait_until="domcontentloaded")
@@ -215,8 +221,22 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         assert health.locator(f'#health [data-status-metric="{key}"] .platform-health-number').inner_text() == value
     assert operations_requests and all('project_id=' not in url for url in operations_requests)
     assert health.locator('#observability button[onclick*="disk_space"]').count() == 0
+    status = health.locator('#view-dashboard h2 [data-operations-freshness]')
+    assert status.inner_text() == 'i'
+    assert 'Versão 73' in status.get_attribute('data-popup-text')
     health.evaluate("showView('queue',{load:false})")
     health.wait_for_function("document.querySelector('#activity [data-activity-metric=transfer-live] .transfer-history-trigger')")
+    info = health.locator('#view-queue h2 [data-operations-freshness]')
+    assert info.inner_text() == 'i'
+    assert health.locator('#projection-info-operations').count() == 0
+    assert 'Versão 73' not in health.locator('#view-queue').inner_text()
+    info.hover()
+    popup = health.locator('#raijin-context-tooltip')
+    assert popup.is_visible() and 'Versão 73' in popup.inner_text()
+    health.keyboard.press('Escape')
+    info.focus()
+    assert popup.is_visible() and info.get_attribute('aria-describedby') == 'raijin-context-tooltip'
+    health.keyboard.press('Escape')
     trigger = health.locator('#activity [data-activity-metric="transfer-live"] .transfer-history-trigger')
     assert trigger.count() == 1
     assert health.locator('#activity [data-activity-metric="transfer-files"] .transfer-history-trigger').count() == 1

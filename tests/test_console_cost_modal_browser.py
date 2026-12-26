@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium tests')
 
 
@@ -34,6 +36,7 @@ def page():
         page.evaluate(r"""catalogs=> {
           window.t=(key,values={})=>(catalogs[raijinLocale()][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
         }""", catalogs)
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/console-cost-modal.js').read_text())
         yield page
         browser.close()
@@ -41,7 +44,7 @@ def page():
 
 def test_cost_dialog_retains_last_data_and_focus_with_one_inline_message_and_no_sse_reads(page):
     page.evaluate('RaijinCostModal.load(selection(64))')
-    assert 'Versão 7' in page.locator('#cost-read-info').inner_text()
+    assert 'Versão 7' in page.locator('#cost-read-info .help').get_attribute('data-popup-text')
     assert page.locator('#wave-cost-content').bounding_box()['y'] >= (
         page.locator('#cost-read-info').bounding_box()['y']+page.locator('#cost-read-info').bounding_box()['height'])
     page.locator('#wave-cost-content button').evaluate("node=>node.dataset.sentinel='kept'")

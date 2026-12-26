@@ -6,6 +6,8 @@ import re
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in local Chromium')
 
 
@@ -31,6 +33,7 @@ def page():
           window.more={...point,items:[group(28),group(27)],next:null};
           window.api=async(path,options)=>{calls.push({path,signal:options.signal});return more};
         }''')
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/wave-report-failure-pages.js').read_text())
         page.evaluate('RaijinWaveReportFailurePages.attach(data)')
         yield page
@@ -46,7 +49,7 @@ def test_initial_page_has_dated_partial_evidence_safe_text_and_exact_complete_fi
     assert page.evaluate('calls.length') == 0
     assert panel(page).locator('.wave-report-failure-group').count() == 2
     assert 'Últimos 30' in panel(page).inner_text() and 'Não representa todo o inventário' in panel(page).inner_text()
-    assert '2026-12-04T03:00:00+00:00' in panel(page).inner_text()
+    assert '2026-12-04T03:00:00+00:00' in panel(page).locator('[data-freshness]').get_attribute('data-popup-text')
     assert 'Prévia parcial' in panel(page).inner_text() and '150000000000000001 bytes' in panel(page).inner_text()
     assert page.locator('#unsafe-failure').count() == 0
     assert '<img' in panel(page).locator('pre').first.inner_text()

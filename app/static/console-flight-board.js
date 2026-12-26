@@ -52,9 +52,10 @@
     const stamp = modal.querySelector('[data-flight-board-stamp]');
     if (!stamp || !confirmed || !lastBoard) return;
     const prefix = previous ? (window.raijinLocale?.() === 'en-US' ? 'Previous result · ' : 'Resultado anterior · ') : '';
-    stamp.className = previous || publications.get(lastBoard.data)?.state === 'STALE' ? 'warning' : 'hint';
-    const text = prefix + provenance(lastBoard.data);
-    if (stamp.textContent !== text) stamp.textContent = text;
+    const point = verifiedPublication(lastBoard.data);
+    const current = !previous && (point ? point.state === 'AVAILABLE'
+      : !publications.has(lastBoard.data) && Number.isFinite(Date.parse(lastBoard.data.generated_at)));
+    RaijinFreshness.present(stamp, current, prefix + provenance(lastBoard.data));
   };
   const notice = () => {
     let node = modal.querySelector('[data-flight-board-stale]');

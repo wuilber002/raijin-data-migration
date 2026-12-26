@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 
 import pytest
+
+from console_freshness_browser import install_freshness
 from test_restore_statistics_browser import browser, render as restore_page, wave
 from test_copy_retry_browser import production_styles
 
@@ -75,6 +77,7 @@ def test_published_resync_keeps_focus_scroll_and_original_modal_owner(browser, o
     p.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function closeFlightBoardModal(')))
     start = shell.index('  function openFlightBoardLoading(')
     p.add_script_tag(content=shell[start:shell.index('  async function showFlightBoard(', start)])
+    install_freshness(p)
     for name in ('console-panel-reads.js', 'console-flight-board.js'):
         p.add_script_tag(content=Path('app/static/'+name).read_text())
     p.evaluate("""async()=>{
