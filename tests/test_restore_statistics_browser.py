@@ -375,6 +375,11 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
         'rgb(248, 113, 113)', 'rgb(251, 146, 60)', 'rgb(250, 204, 21)', 'rgb(129, 140, 248)']
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
     assert cards.last.inner_text() == 'Raiju 11'
+    assert cards.last.locator('.raiju-placeholder[aria-hidden=true] svg').count() == 4
+    assert cards.last.locator('.raiju-placeholder').evaluate_all(r"""rows=>rows.every(row=>{
+        const color=getComputedStyle(row.querySelector('svg')).color.match(/\d+/g);
+        return new Set(color).size===1 && getComputedStyle(row,'::after').filter.startsWith('blur(');
+    })""")
     idle_icon = cards.last.locator('.help')
     assert panel.locator('.idle .help').count() == 3
     assert idle_icon.evaluate("""el => {
@@ -436,8 +441,14 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert sources.bounding_box()['width'] > 4 * cards.last.bounding_box()['width']
     assert cards.locator('.raiju-source-id').evaluate_all("""ids=>ids.every(id=>
         Math.abs(id.getBoundingClientRect().y-id.parentElement.querySelector('.help').getBoundingClientRect().y)<3)""")
-    for width in (1470, 1024, 390):
+    for width in (1470, 1458, 1024, 390):
         page.set_viewport_size({'width':width,'height':900})
+        assert cards.evaluate_all("""cards=>{
+          const boxes=cards.map(card=>card.getBoundingClientRect());
+          const firstRow=boxes.filter(box=>box.y===boxes[0].y);
+          return boxes.every((box,i)=>box.width===boxes[0].width && box.height===boxes[0].height &&
+            box.x===firstRow[i%firstRow.length].x);
+        }"""), width
         assert sources.locator('li').count() == 12
         assert panel.evaluate("""p=>[p,...p.querySelectorAll('.raiju-sources,.raiju-card,li')].every(
           el=>el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1)""")

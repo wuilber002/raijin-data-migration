@@ -62,12 +62,20 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
     assert cards.last.locator(".activity-primary-unit").count() == 0
     for width in (1457, 1191, 1024, 691, 680, 511, 500, 385, 320):
         health.set_viewport_size({"width": width, "height": 1050})
-        assert cards.evaluate_all("""cards=>new Set(cards.map(card=>{
-          const value=card.querySelector('.activity-primary-value');
-          const style=getComputedStyle(value);
-          return [style.fontSize,style.fontWeight,Math.round(value.getBoundingClientRect().top-
-            card.getBoundingClientRect().top)].join(':');
-        })).size===1"""), width
+        health.evaluate("()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))")
+        assert cards.evaluate_all("""cards=>cards.every(card=>{
+          const box=card.getBoundingClientRect();
+          const value=card.querySelector('.activity-primary').getBoundingClientRect();
+          const top=card.querySelector('.with-help').getBoundingClientRect().bottom;
+          const bottom=card.querySelector('.activity-secondary,.transfer-history-trigger')?.getBoundingClientRect().top
+            ?? box.bottom-parseFloat(getComputedStyle(card).paddingBottom)-1;
+          return Math.abs(value.left+value.right-box.left-box.right)<3 &&
+            Math.abs(value.top+value.bottom-top-bottom)<3;
+        })"""), width
+        assert cards.nth(4).locator('.activity-primary .activity-hourly').inner_text().endswith(' /h')
+        if width == 1457:
+            assert cards.evaluate_all("""cards=>cards.slice(0,2).every(card=>
+                parseFloat(getComputedStyle(card.querySelector('.activity-primary-value')).fontSize)>=42)""")
         assert cards.evaluate_all("""cards=>cards.every(card=>{
           const box=card.getBoundingClientRect();
           const title=document.createRange();title.selectNodeContents(card.querySelector('.activity-title-label'));
@@ -226,6 +234,14 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert 'Versão 73' in status.get_attribute('data-popup-text')
     health.evaluate("showView('queue',{load:false})")
     health.wait_for_function("document.querySelector('#activity [data-activity-metric=transfer-live] .transfer-history-trigger')")
+    health.set_viewport_size({"width": 1458, "height": 900})
+    assert health.locator('.activity-toolbar').evaluate("""toolbar=>{
+      const center=el=>el.getBoundingClientRect().y+el.getBoundingClientRect().height/2;
+      return [...toolbar.querySelectorAll('h2,.activity-auto-refresh-toggle,.field span,select,button.secondary')]
+        .every(el=>Math.abs(center(el)-center(toolbar))<4) &&
+        toolbar.querySelector('select').offsetWidth<90 &&
+        toolbar.getBoundingClientRect().top >= document.querySelector('.app-banner').getBoundingClientRect().bottom;
+    }""")
     info = health.locator('#view-queue h2 [data-operations-freshness]')
     assert info.inner_text() == 'i'
     assert health.locator('#projection-info-operations').count() == 0

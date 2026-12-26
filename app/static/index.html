@@ -146,18 +146,22 @@
     #activity.activity-grid{grid-template-columns:minmax(0,.82fr) minmax(0,.92fr) minmax(0,1.19fr) minmax(0,1.29fr) minmax(0,1.19fr) minmax(0,1.05fr);gap:.6rem}
     #activity .activity-metric{min-width:0;min-height:142px;padding:.72rem .72rem;container-type:inline-size}
     #activity .activity-metric>.with-help{display:flex;justify-content:space-between;gap:.35rem;min-height:1.28em;align-items:center;line-height:1.28}
-    #activity .activity-title-label{white-space:nowrap;font-size:clamp(.78rem,7.2cqw,.9375rem)}
-    #activity .activity-primary{display:flex!important;align-items:baseline;align-content:flex-start;justify-content:center;flex-wrap:wrap;gap:.2rem .3rem;flex:1;min-height:0;margin:.35rem 0 .12rem!important;color:#f8fafc;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
-    #activity .activity-primary-value{min-width:0;font-size:clamp(1.4rem,2.05vw,1.9rem);font-weight:900;overflow-wrap:anywhere}
-    #activity .activity-primary-unit{color:#dbeafe;font-size:.88rem;font-weight:800;white-space:nowrap}
+    #activity .activity-title-label{white-space:nowrap;flex:none;font-size:clamp(.78rem,7.2cqw,.9375rem)}
+    #activity .activity-primary,#activity .activity-secondary{width:max-content;align-self:center;white-space:nowrap;overflow-wrap:normal}
+    #activity .activity-primary{display:flex!important;align-items:baseline;gap:.14em;margin:auto 0!important;color:#f8fafc;line-height:1;font-size:2.35rem;font-variant-numeric:tabular-nums}
+    #activity [data-usage-band] .activity-primary{font-size:3rem}
+    #activity .activity-primary-value{font-size:inherit;font-weight:900}
+    #activity .activity-primary-unit{color:#dbeafe;font-size:.39em;font-weight:800}
+    #activity [data-usage-band] .activity-primary-unit{font-size:.5em}
+    #activity .activity-hourly{margin-inline-start:.6em;color:#b7c6e0;font-size:.36em;font-weight:650}
+    #activity .activity-metric .transfer-history-trigger{margin:0;padding:.25rem 0 0}
     #activity [data-usage-band="normal"]{--activity-usage-color:#4ade80}
     #activity [data-usage-band="elevated"]{--activity-usage-color:#facc15}
     #activity [data-usage-band="high"]{--activity-usage-color:#fb923c}
     #activity [data-usage-band="critical"]{--activity-usage-color:#f87171}
     #activity .activity-metric[data-usage-band]:not([data-usage-band="unknown"]){border-color:var(--activity-usage-color)}
     #activity [data-usage-band] .activity-primary,#activity [data-usage-band] .activity-primary-unit{color:var(--activity-usage-color,#f8fafc)}
-    #activity .activity-secondary{display:block;min-height:1.25em;color:#b7c6e0;font-size:.78rem;font-weight:650;line-height:1.25;text-align:center;white-space:normal}
-    #activity .activity-secondary{overflow-wrap:anywhere}
+    #activity .activity-secondary{display:block;min-height:1.25em;color:#b7c6e0;font-size:.78rem;font-weight:650;line-height:1.25;text-align:center}
     @media(max-width:1190px){#activity.activity-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
     @media(max-width:690px){#activity.activity-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:510px){#activity.activity-grid{grid-template-columns:minmax(0,1fr)}}
@@ -5746,19 +5750,26 @@ async function saveAwsConnectionRegion(event){
   .raiju-sources ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.3rem 1rem;margin:0;padding:0;list-style:none}
   .raiju-sources li{display:flex;align-items:baseline;gap:.4rem}
   .raiju-sources strong{color:#67e8f9;font-variant-numeric:tabular-nums}
-  .raiju-card{flex:1 0 6.9rem;max-width:8rem}
+  .queue-lane-details .lane-dispatches>summary{padding:.2rem 0}
+  .raiju-card{flex:0 0 clamp(6.85rem,calc((100% - 6rem) / 11),7.25rem);height:7.2rem;align-self:flex-start;min-width:0;box-sizing:border-box}
   .raiju-card[data-priority="ELEVATED"]{border-color:#facc15}
   .raiju-card[data-priority="URGENT"]{border-color:#fb923c}
   .raiju-card[data-priority="CRITICAL"]{border-color:#f87171}
-  .raiju-card{display:grid;align-content:start;gap:.32rem;min-width:min-content;min-height:7rem;padding:.5rem .32rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
+  .raiju-card{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:.32rem;padding:.5rem .32rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
   .raiju-card b,.raiju-stat{display:flex;gap:.4rem;align-items:center}
   .raiju-stat{gap:.25rem;font-size:.69rem}
   .raiju-card b{font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
-  .raiju-source-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650}
+  .raiju-source-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650;min-width:0;text-overflow:ellipsis;overflow:hidden}
+  .raiju-card b:has(.raiju-source-id.long-id){font-size:.625rem;letter-spacing:-.04em}
+  .raiju-source-id.long-id{font-size:.56rem}
   .raiju-card .help{width:.8rem;height:.8rem;margin:0;flex:none;font-size:.62rem}
   .raiju-card .help::before{content:"i"}
   .raiju-card.idle .help{color:inherit!important;border-color:currentColor!important}
-  .raiju-stat svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+  .raiju-card svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+  .raiju-placeholder{display:flex;align-items:center;gap:.25rem}
+  .raiju-placeholder svg{color:#d4d4d4}
+  .raiju-placeholder::after{content:"•••• •••";font-size:.72rem;font-weight:900;line-height:1;letter-spacing:.08em;filter:blur(2px);opacity:.8}
+  .raiju-placeholder:last-child::after{content:"••••• •••••"}
   .raiju-priority{color:#b4baff}.raiju-copiedBytes{color:#2dd4bf}.raiju-fileSize{color:#bfdbfe}.raiju-speed{color:#22d3ee}
   .raiju-card.idle{border-color:#626262;background:#202020;color:#bdbdbd}
   .raiju-card.incomplete{border-style:dashed;color:#fcd34d}
@@ -5797,17 +5808,19 @@ async function saveAwsConnectionRegion(event){
         if(worker?.state==='TRANSFERRING'&&Number.isInteger(slot)&&slot>=1&&slot<=active)
           bySlot.set(slot,worker);
       });
-      const line=(key,value)=>`<span class="raiju-stat" aria-label="${laneCopy(key)}: ${value}">
-        <svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>${value}</span>`;
+      const icon=key=>`<svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>`;
+      const line=(key,value)=>`<span class="raiju-stat" aria-label="${laneCopy(key)}: ${value}">${icon(key)}${value}</span>`;
+      const placeholders=Object.keys(raijuSymbols).map(key=>
+        `<span class="raiju-placeholder" aria-hidden="true">${icon(key)}</span>`).join('');
       const cards=Array.from({length:capacity},(_,index)=>{
         const w=bySlot.get(index+1), name='Raiju '+fmt(index+1);
         if(!w&&index<active)return `<div class="raiju-card incomplete"><b>${name}</b>${laneCopy('missingCopy')}</div>`;
         const info=w?laneCopy('raijuInfo',{source:w.source_name||'—',id:w.wave_id??'—',wave:w.wave_name||'—',file:w.object_key||'—'})
           :laneCopy('idleInfo',{name});
         const sourceId=Number.isSafeInteger(w?.source_id)&&w.source_id>0
-          ? `<span class="raiju-source-id" data-popup-text="${laneCopy('sourceId',{id:w.source_id})}">#${w.source_id}</span>` : '';
+          ? `<span class="raiju-source-id${w.source_id>=1000?' long-id':''}" data-popup-text="${laneCopy('sourceId',{id:w.source_id})}">#${w.source_id}</span>` : '';
         const header=`<b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}"></span>${name}${sourceId}</b>`;
-        if(!w)return `<div class="raiju-card idle">${header}</div>`;
+        if(!w)return `<div class="raiju-card idle">${header}${placeholders}</div>`;
         const band=laneCopy('band.'+w.priority_band,{},w.priority_band||'—');
         return `<div class="raiju-card copying" data-priority="${escape(w.priority_band||'')}">${header}
           ${line('priority',band)}
@@ -5976,7 +5989,7 @@ async function saveAwsConnectionRegion(event){
           window.RaijinS3TierIcon.render(name,totals)).join('')+'</div>';
       };
       const markup=`<div class="queue-panel-heading"><div><h3>${laneCopy('heading')} ${laneHelp('heading')}</h3><p class="hint">${laneCopy('intro')}</p></div><span class="queue-panel-tag">Raiju</span></div><section class="lane-drain"><div class="lane-drain-header"><div><h3>${laneCopy('drain')} ${laneHelp('drain')}</h3><p class="hint"><span>${laneCopy('nominal',{size:bytes(lane.bytes||0),count:fmt(lane.items||0)})}</span><span>${rateBasisLabel}: <output class="lane-live-rate">${fmt(rate)} Mbps</output></span></p></div><div class="lane-drain-eta"><small class="lane-drain-eta-label">${laneCopy('eta')} ${laneHelp('eta')}</small><b>${eta}</b></div></div><div class="lane-drain-flow"><div class="lane-flow-step ready"><strong>${laneCopy('eligible')} ${laneHelp('eligible')}</strong><b>${bytes(readyBytes)}</b><small>${laneCopy('eligibleCount',{count:fmt(ready)})}</small>${tierFooter('available')}</div><div class="lane-flow-step leased"><strong><span class="lane-flow-title">${laneCopy('leased')}</span>${laneHelp('leased')}</strong><b>${bytes(leasedBytes)}</b><small>${laneCopy('leasedCount',{count:fmt(leased)})}</small>${tierFooter('leased')}</div><div class="lane-flow-step retry"><strong>${laneCopy('retry')} ${laneHelp('retry')}</strong><b>${bytes(retryBytes)}</b><small>${laneCopy('retryCount',{count:fmt(retry)})}</small>${retry?`<button type="button" class="transfer-retry-open" data-transfer-retry-open>${escape(t('transferRetry.open'))}</button>`:''}${tierFooter('retry')}</div><div class="lane-flow-step waiting"><strong>${laneCopy('waiting')} ${laneHelp('waiting')}</strong><b>${fmt(reserved)}</b><small>${laneCopy('reservedBytes',{size:bytes(reservedBytes)})}${reconciling?` · ${laneCopy('reconciling',{count:fmt(reconciling),size:bytes(reconcilingBytes)})}`:''}</small>${tierFooter('reserved')}</div><div class="lane-flow-step copying"><strong>${laneCopy('copying')} ${laneHelp('copying')}</strong><b>${fmt(active)} / ${fmt(capacity)}</b><small>${laneCopy('assignedBytes',{size:bytes(activeBytes)})} · ${betweenEfetivoDispatches?laneCopy('between',{count:fmt(latestTarget),time:latestAt}):autoscaleText}</small>${tierFooter('active')}</div></div><div class="lane-backlog-rail" aria-label="${laneCopy('rail')}">${readyBytes>0?`<span class="lane-backlog-ready" style="width:${pct(readyBytes)}%"></span>`:''}${leasedBytes>0?`<span class="lane-backlog-copying" style="width:${pct(leasedBytes)}%"></span>`:''}${retryBytes>0?`<span class="lane-backlog-retry" style="width:${pct(retryBytes)}%"></span>`:''}</div><div class="lane-decision ${decisionClass}">${nextText}</div></section>`;
-      const detailsMarkup=`<section class="queue-operation-panel queue-lane-details shin-operation"><div class="queue-panel-heading"><div><h3>${laneCopy('details')} ${laneHelp('details')}</h3><p class="hint">${laneCopy('detailsIntro')}</p></div><div class="queue-panel-role-tags"><span class="raikou-role-tag raikou-shin">Raikō::Shin <small>Controller</small></span></div></div><details class="lane-dispatches"${dispatchesOpen?' open':''}><summary>${laneCopy('decisions',{count:fmt((lane.recent_dispatches||[]).length)})}</summary><div class="queue-table-wrap"><table><thead><tr><th><span class="lane-table-heading">${laneCopy('time')} ${laneHelp('time')}</span></th><th><span class="lane-table-heading">${laneCopy('batch')} ${laneHelp('batch')}</span></th><th><span class="lane-table-heading">${laneCopy('target')} ${laneHelp('target')}</span></th><th><span class="lane-table-heading">${laneCopy('priority')} ${laneHelp('priority')}</span></th><th><span class="lane-table-heading">${laneCopy('state')} ${laneHelp('state')}</span></th><th><span class="lane-table-heading">${laneCopy('reason')} ${laneHelp('reason')}</span></th></tr></thead><tbody>${dispatchRows}</tbody></table></div></details>
+      const detailsMarkup=`<section class="queue-operation-panel queue-lane-details shin-operation"><div class="queue-panel-heading"><div><h3>${laneCopy('details')} ${laneHelp('details')}</h3></div><div class="queue-panel-role-tags"><span class="raikou-role-tag raikou-shin">Raikō::Shin <small>Controller</small></span></div></div><details class="lane-dispatches"${dispatchesOpen?' open':''}><summary>${laneCopy('decisions',{count:fmt((lane.recent_dispatches||[]).length)})}</summary><div class="queue-table-wrap"><table><thead><tr><th><span class="lane-table-heading">${laneCopy('time')} ${laneHelp('time')}</span></th><th><span class="lane-table-heading">${laneCopy('batch')} ${laneHelp('batch')}</span></th><th><span class="lane-table-heading">${laneCopy('target')} ${laneHelp('target')}</span></th><th><span class="lane-table-heading">${laneCopy('priority')} ${laneHelp('priority')}</span></th><th><span class="lane-table-heading">${laneCopy('state')} ${laneHelp('state')}</span></th><th><span class="lane-table-heading">${laneCopy('reason')} ${laneHelp('reason')}</span></th></tr></thead><tbody>${dispatchRows}</tbody></table></div></details>
         <div class="raiju-progress">${raijuProgress(lane,workers,active,capacity,free)}</div></section>`;
       const panel=target.querySelector('.lane-operation');
       if(panel){
@@ -7034,10 +7047,19 @@ async function saveAwsConnectionRegion(event){
      compact and neutral, while successful audits remain green. */
   .deep-audit-actions{display:inline-flex;align-items:center;gap:.55rem}.deep-audit-queue-toggle{min-height:32px;padding:.3rem .65rem;white-space:nowrap}.deep-audit-list{gap:.16rem}.audit-progress.audit-progress-active{border-color:#d97706;background:#3f2a08}.audit-progress.audit-progress-collapsible:not(.completed):not(.failed){border-color:#52627e;background:#0d1524}.audit-progress.audit-progress-collapsible:not([open]){padding:0}.audit-progress.audit-progress-collapsible:not([open])>.audit-progress-summary{height:32px;min-height:32px;padding:.12rem .55rem;font-size:.86rem;line-height:1}.audit-progress.audit-progress-collapsible:not([open])>.audit-progress-summary::before{margin-right:.36rem}.audit-progress.audit-progress-collapsible[open]>.audit-progress-summary{padding:.55rem .75rem}.audit-progress.audit-progress-collapsible.completed{border-color:#10b981;background:#073b2c}
   .console-presence-about{max-width:none}.console-presence-about>p:first-of-type{margin:.25rem 0 .65rem}.console-presence-about .console-presence-value{color:#67e8f9;font-size:1.25rem}
-  .activity-toolbar{display:flex!important;align-items:flex-end;gap:.65rem;margin-bottom:.9rem}.activity-heading{display:flex;align-items:center;gap:.65rem;min-width:0;margin-right:auto}.activity-heading h2{margin:0}.activity-actions{display:flex;align-items:flex-end;justify-content:flex-end;gap:.6rem;flex-wrap:wrap}.activity-actions .field{min-width:220px}.activity-actions .field span{min-height:20px}.activity-actions .activity-auto-refresh-toggle{margin:0}
-  @media(max-width:950px){.activity-toolbar{align-items:stretch;flex-wrap:wrap}.activity-heading{width:100%}.activity-actions{width:100%;justify-content:flex-start}.activity-actions .field{flex:1 1 220px}}
+  @media(min-width:951px){body:has(#view-queue.active){padding:5.25rem .55rem 5.25rem}}
+  #view-queue>.raikou-shin-domain{margin-top:0}
+  .activity-toolbar{display:flex!important;align-items:center;gap:.65rem;margin-bottom:.65rem;flex-wrap:wrap}
+  .activity-heading{display:flex;align-items:center;gap:.65rem;min-width:0;margin-right:auto;flex-wrap:wrap}
+  .activity-heading h2{margin:0}
+  .activity-actions{display:flex;align-items:center;justify-content:flex-end;gap:.6rem;flex-wrap:wrap}
+  .activity-actions .field{display:flex;flex-direction:row;align-items:center;gap:.5rem;min-width:0;width:auto}
+  .activity-actions .field span{min-height:0}
+  .activity-actions #activity-refresh-seconds{width:auto;min-width:0;padding-inline:.55rem}
+  .activity-actions .activity-auto-refresh-toggle{margin:0}
+  @media(max-width:950px){.activity-actions{width:100%;justify-content:flex-start}}
   @media(max-width:700px){.role-section-heading{align-items:flex-start}.raikou-role-tag small{display:none}.queue-panel-role-tags{justify-content:flex-start}}
-  @media(max-width:600px){.activity-heading{align-items:flex-start;flex-direction:column}.activity-actions{align-items:stretch;flex-direction:column}.activity-actions .field{width:100%}.activity-actions button,.activity-actions .activity-auto-refresh-toggle{width:100%}}
+  @media(max-width:600px){.activity-actions .field,.activity-actions button,.activity-actions .activity-auto-refresh-toggle{width:100%}.activity-actions #activity-refresh-seconds{flex:1}}
   /* Keep the three New source columns independent. The previous flex row
      allowed the create action to compress the region and priority controls. */
   .source-region-submit{display:grid;grid-template-columns:minmax(120px,.8fr) minmax(145px,1fr);gap:.7rem;align-items:end}
