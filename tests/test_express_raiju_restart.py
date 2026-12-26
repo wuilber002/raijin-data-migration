@@ -4,6 +4,7 @@ import os
 from dataclasses import replace
 from datetime import timedelta
 from multiprocessing import get_context
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,6 +19,7 @@ from app import console_read_models as rm, incremental_pipeline, restore_slack
 from app.express_pilot_scope import ApprovedBatch, inspect_batch
 from test_console_read_models import settle
 from test_restore_preparation import inventory as restore_inventory
+from test_restored_transfer_priority import queued
 
 
 PART_BYTES = 16 * 1024**2
@@ -143,6 +145,18 @@ def test_sei_restart_roundtrip_fences_raiju_until_restore_is_observed(restore_in
     assert worker.claim_continuous_transfer_batch(db, express_source, inv.settings, express_task) == [express_item]
 
 
+def _release_urgent_restore(sessions, now):
+    """Simulate a newly available restore from a different source."""
+    with sessions() as db:
+        _, wave, obj, item = queued(db, 'urgent-archive', restored=True)
+        obj.restored_at = item.available_at = now
+        obj.restore_expires_at = item.restore_expires_at = now + timedelta(minutes=2)
+        obj.planned_transfer_seconds = item.predicted_transfer_seconds = 10
+        assert worker.ensure_transfer_task(db, wave)
+        db.commit()
+        assert express_priority.risk_pending(db, main.runtime_settings(db), now)
+
+
 def _turn(schema, stage, modified, now, approval, sender):
     from app import transfer_execution as executor, transfer_timing
     url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
@@ -159,7 +173,11 @@ def _turn(schema, stage, modified, now, approval, sender):
     worker._raiju_host_capacity = lambda *_: worker.RaijuHostCapacity(8, 1, 'test', 8 << 30, 12 << 30)
     s3, dest = Mock(), Mock()
     dest.base_client.endpoint = 'https://oci.test'
-    worker.aws_clients = lambda *_: (s3, None, None)
+    archive = Mock()
+    archive.get_object.return_value = dict(Body=io.BytesIO(b'x'), ContentLength=1)
+    archive.get_object_tagging.return_value = {'TagSet': []}
+    worker.aws_clients = lambda _, region, source: (
+        archive if source.s3_bucket == 'urgent-archive' else s3, None, None)
     worker.read_oci_runtime_config = lambda: {}
     worker.oci.auth.signers.InstancePrincipalsSecurityTokenSigner = object
     worker.resolve_object_storage_namespace = lambda *_: ('test', None)
@@ -174,11 +192,18 @@ def _turn(schema, stage, modified, now, approval, sender):
     s3.get_object.side_effect = read
     dest.create_multipart_upload.return_value.data.upload_id = 'restart'
     dest.list_multipart_upload_parts.return_value = SimpleNamespace(headers={}, data=[
-        dict(partNumber=i, size=PART_BYTES, etag=str(i)) for i in range(1, 5)])
+        dict(partNumber=i, size=PART_BYTES if i <= 4 else 1, etag=str(i))
+        for i in range(1, 6 if stage == 'commit-only' else 5)])
+    in_flight = Barrier(4, timeout=15) if stage == 'arrival' else None
+
     def upload(ns, bucket, key, uid, number, payload, **kw):
         assert uid == 'restart' and 1 <= number <= 5
         assert len(payload) == (PART_BYTES if number <= 4 else 1)
         assert payload.count(bytes([number])) == len(payload)
+        if in_flight and number <= 4:
+            in_flight.wait()
+            if number == 1:
+                _release_urgent_restore(executor.SessionLocal, now)
         return SimpleNamespace(headers={'etag': str(number)})
     dest.upload_part.side_effect = upload
     def commit(ns, bucket, key, upload_id, details, **kwargs):
@@ -210,13 +235,41 @@ def _turn(schema, stage, modified, now, approval, sender):
                 worker.request_worker_shutdown()
             return run(numbers, size, cap, check, copy, save, digest, interrupt, **options)
         worker.raiju_multipart.run = stop_after_window
-    executor.run_once('raiju')
+    if stage == 'before-commit':
+        from app.express_window_reservation import DurableWindow, commit_intent
+        prepare = DurableWindow.prepare_commit
+
+        def after_intent(gate, *args, **kwargs):
+            deadline = prepare(gate, *args, **kwargs)
+            with executor.SessionLocal() as check:
+                assert check.scalar(select(commit_intent.c.upload_id)) == 'restart'
+            _release_urgent_restore(executor.SessionLocal, now)
+            return deadline
+
+        DurableWindow.prepare_commit = after_intent
+    handoff = executor.run_once('raiju')
+    if stage in ('arrival', 'before-commit'):
+        assert handoff and failures == [('ExpressMultipartWindowClosed', 'RESTORE_RISK')], failures
+    if stage == 'commit-only':
+        s3.get_object.assert_not_called()
+        dest.list_multipart_upload_parts.assert_called_once()
+    if stage == 'urgent':
+        assert not s3.mock_calls and not failures
+        archive.get_object.assert_called_once_with(Bucket='urgent-archive', Key='urgent-archive')
+        dest.put_object.assert_called_once()
+        assert dest.put_object.call_args.args[1:] == ('destination', 'urgent-archive', b'x')
+    else:
+        assert not archive.mock_calls
+        dest.put_object.assert_not_called()
     if stage in ('rollback', 'wrong-scope', 'pressure', 'idle'):
         assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
-    expected = {'stop': [(4, 4 * PART_BYTES)], 'resume': [(1, 1)]}
+    first = (4, 4 * PART_BYTES)
+    expected = {'stop': [first], 'arrival': [first], 'resume': [(1, 1)],
+                'before-commit': [first, (1, 1)]}
     with executor.SessionLocal() as db:
-        item = db.scalars(select(main.TransferQueueItem)).one()
+        item = db.scalars(select(main.TransferQueueItem).where(
+            main.TransferQueueItem.size_bytes == FILE_BYTES)).one()
         from app import express_decisions
         from app.express_window_reservation import reservation
         retained = db.execute(select(reservation.c.part_count, reservation.c.reserved_bytes)).all()
@@ -229,7 +282,8 @@ def _turn(schema, stage, modified, now, approval, sender):
     assert [(row['parallel_parts'], row['bytes']) for row in windows] == expected.get(stage, []), context
     assert not retained, context
     commits = [row['multipart_commit'] for row in telemetry if 'multipart_commit' in row]
-    assert [row['outcome'] for row in commits] == (['recorded'] if stage == 'resume' else []), context
+    assert [row['outcome'] for row in commits] == (
+        ['recorded'] if stage in ('resume', 'commit-only') else []), context
     if commits:
         assert 0 <= commits[0]['provider_ms'] <= commits[0]['elapsed_ms']
     if stage in expected:
@@ -310,6 +364,73 @@ def _process_turn(target, *args):
                 child.kill()
                 child.join(5)
         child.close()
+
+
+@pytest.mark.parametrize('arrival', ['arrival', 'before-commit'])
+def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, restart_lane, monkeypatch, arrival):
+    from app import express_decisions
+    from app.express_window_reservation import commit_intent, reservation
+
+    db = listing[0]
+    schema, modified, now, approval = restart_lane
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+
+    def refresh():
+        nonlocal now
+        now += timedelta(seconds=1)
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+        db.commit()
+        settle(db.bind, max_turns=200)
+
+    def turn(stage, expected):
+        assert _process_turn(_turn, schema, stage, modified, now, approval) == expected
+        db.expire_all()
+        assert not db.scalar(select(reservation.c.id))
+        assert not db.scalar(select(commit_intent.c.token))
+        assert not db.scalar(select(main.RestoreAttempt.id))
+        assert not db.scalar(select(main.Task.id).where(main.Task.state == 'FAILED'))
+        assert not db.scalar(select(main.TransferQueueItem.id).where(
+            main.TransferQueueItem.lease_token.is_not(None)))
+
+    refresh()
+    commit_only = arrival == 'before-commit'
+    sent = [1, 2, 3, 4, 5] if commit_only else [1, 2, 3, 4]
+    turn(arrival, (sent, 1, 0))
+    hot = db.scalars(select(main.TransferQueueItem).where(
+        main.TransferQueueItem.source_id == approval.source_id)).one()
+    cold = db.scalars(select(main.TransferQueueItem).where(
+        main.TransferQueueItem.source_id != approval.source_id)).one()
+    obj = db.get(main.ObjectRecord, hot.object_id)
+    archived = db.get(main.ObjectRecord, cold.object_id)
+    assert cold.state == 'READY' and cold.attempts == 0 and cold.retry_at is None
+    assert express_decisions.latest(db.connection(), [hot.wave_id])[hot.wave_id]['reason'] == 'RESTORE_RISK'
+
+    def parked():
+        assert hot.state == 'MULTIPART_RESUME' and hot.attempts == 0 and hot.retry_at is None
+        assert obj.multipart_upload_id == 'restart'
+        assert obj.transfer_progress_bytes == (FILE_BYTES if commit_only else 4 * PART_BYTES)
+        rows = db.execute(select(main.MultipartCheckpointPart.__table__).order_by(
+            main.MultipartCheckpointPart.part_number)).all()
+        assert [row.part_number for row in rows] == sent
+        return rows
+
+    saved = parked()
+    # The next turn must deliver the urgent restore without waiting for
+    # another observer sample or manually changing the parked task.
+    turn('urgent', ([], 0, 0))
+    assert parked() == saved
+    assert cold.state == 'TRANSFERRED' and cold.attempts == 1
+    assert archived.delivery_integrity_status == 'OCI_ACCEPTED'
+    assert archived.transferred_at < archived.restore_expires_at
+    refresh()
+    refresh()
+    turn('commit-only' if commit_only else 'resume', ([] if commit_only else [5], 0, 1))
+    assert hot.state == 'TRANSFERRED' and hot.attempts == 1
+    assert obj.delivery_integrity_status == 'OCI_ACCEPTED'
+    assert not db.scalar(select(main.MultipartCheckpointPart.part_number))
+    turn('idle', ([], 0, 0))
+    assert cold.attempts == hot.attempts == 1
 
 
 @pytest.mark.parametrize('restart_lane,pressure,recovery', [

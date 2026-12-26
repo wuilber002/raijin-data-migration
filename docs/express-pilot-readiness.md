@@ -33,6 +33,17 @@ next part nor commit. The fixture keeps the urgent item in retry backoff so
 the test covers the veto separately from dispatching that restored item.
 The tiny test payloads and simulated timings are not production guard values.
 
+For the eligible-restore handoff run
+`python3 -m pytest tests/test_express_raiju_restart.py -k 'urgent_restore and postgres' -rs`
+with the disposable PostgreSQL setup below. Require two passes. In one
+case the other source becomes urgent during four parallel parts. In the
+other it becomes urgent after commit intent is durable but **before**
+the SDK call. Both runs require a new Raiju process to serve the restored
+file on the next turn, keep every saved receipt, then resume the original
+upload and commit once. No live calls, worker shutdown signal or manual
+release is used to trigger this handoff. Never treat a commit that may
+have reached OCI as an unissued intent.
+
 Immediately before each Express UploadPart or CommitMultipartUpload,
 check restore pressure against the submissions accounted for by the
 grant. A new submission, urgent restore or inconclusive SQL check

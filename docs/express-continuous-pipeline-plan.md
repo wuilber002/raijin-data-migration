@@ -929,6 +929,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   lote, fases de leitura/escrita/checkpoint e tempos até liberação; isso não
   calibra a guarda em produção. Uma resposta de upload perdida tem cobertura
   separada e continua retendo a reserva, sem retransmissão automática.
+- [x] EXPRESS-02A.2b.1 (isolated) — a ready Deep Archive copy from a
+  second source interrupted a scoped STANDARD transfer at two boundaries:
+  four concurrent 16 MiB calls and the durable commit intent after the
+  final byte. In both PostgreSQL rehearsals, the next Raiju process
+  copied the urgent file before its simulated deadline, without another
+  capacity sample. The saved receipts were unchanged. After two fresh
+  measurements only the missing byte or just the commit was issued;
+  no extra retry, duplicate commit or restore attempt. The clock and
+  providers were simulated. This does not resolve an ambiguous response.
 - [x] EXPRESS-02A.2c — armazenar uma reserva global, ligada ao lease e a
   um token próprio, na revisão de schema 160. Duas conexões não podem gastar
   a mesma janela. O prazo limita novos lotes; não libera uma reserva não
