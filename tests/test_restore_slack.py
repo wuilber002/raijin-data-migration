@@ -205,6 +205,24 @@ def test_next_50gb_cost_age_and_recovery_after_pressure():
     assert slack.simulate(tick(0, ready, None), size, NOW) == 'OCCUPANCY_UNCERTAIN'
 
 
+def test_recovery_requires_two_measurements_strictly_after_failure():
+    def publish(offset, previous=None, *, measured=None):
+        at = NOW + timedelta(seconds=offset)
+        sample_at = at if measured is None else NOW + timedelta(seconds=measured)
+        return slack.stabilize(dict(reason='OBSERVED', schema=3, observed_at=at,
+                                    valid_until=sample_at+slack.TTL, sample_at=sample_at),
+                               previous, failed_at=NOW)
+
+    assert publish(1, measured=-1)['healthy_samples'] == 0
+    at_failure = publish(2, measured=0)
+    assert at_failure['healthy_samples'] == 0
+    assert publish(3, dict(at_failure, healthy_samples=2))['healthy_samples'] == 1
+    first = publish(4, at_failure)
+    duplicate = publish(5, first, measured=4)
+    assert first['healthy_samples'] == duplicate['healthy_samples'] == 1
+    assert publish(6, duplicate)['healthy_samples'] == 2
+
+
 @pytest.mark.parametrize('advance', [False, True])
 def test_corrected_overlap_requires_new_confirmation(advance):
     first = NOW - timedelta(seconds=20)

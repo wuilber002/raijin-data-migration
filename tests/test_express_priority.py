@@ -268,9 +268,10 @@ def test_republished_corrected_measurements_stay_in_recovery():
     assert restore_slack.simulate(republished, 50_000_000_000, at) == 'RECOVERING'
 
 
-def test_sample_revision_vetoes_actual_claim_until_measurement_advances(session, monkeypatch):
+@pytest.mark.parametrize('failed_publication', [False, True])
+def test_sample_revision_vetoes_actual_claim_until_measurement_advances(session, monkeypatch, failed_publication):
     from sqlalchemy.orm import sessionmaker
-    from app import console_read_models as rm, express_shadow, real_worker as worker
+    from app import console_read_models as rm, express_shadow, real_worker as worker, restore_slack
     from test_console_read_models import settle
 
     engine = session.bind
@@ -299,11 +300,25 @@ def test_sample_revision_vetoes_actual_claim_until_measurement_advances(session,
 
     advance()
     assert express_shadow.sample(engine)['state'] == 'STABLE'
+    if failed_publication:
+        now += timedelta(seconds=1)
+
+        def fail_prepare(*args):
+            raise ValueError('no estimate')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(restore_slack, 'prepare', fail_prepare)
+            with factory.begin() as writer:
+                latest = writer.scalars(select(main.RuntimeLaneMeasurement)
+                    .order_by(main.RuntimeLaneMeasurement.observed_at.desc()).limit(1)).one()
+                latest.aggregate_mbps = 850
+            settle(engine, max_turns=200)
+        assert express_shadow.sample(engine)['state'] == 'NO_CURRENT_POINT'
     with factory.begin() as writer:
         older = writer.scalars(select(main.RuntimeLaneMeasurement)
             .order_by(main.RuntimeLaneMeasurement.observed_at.desc()).offset(1).limit(1)).one()
         older.aggregate_mbps = 800
-    assert express_shadow.sample(engine)['state'] == 'NEW_INPUT'
+    assert express_shadow.sample(engine)['state'] == ('NO_CURRENT_POINT' if failed_publication else 'NEW_INPUT')
     now += timedelta(seconds=1)
     settle(engine, max_turns=200)
     assert express_shadow.sample(engine)['state'] == 'RECOVERING'
@@ -315,6 +330,10 @@ def test_sample_revision_vetoes_actual_claim_until_measurement_advances(session,
                 main.runtime_settings(dispatcher), dispatcher.get(main.Task, task_id))
             return [row.id for row in result]
 
+    if failed_publication:
+        assert claim() == []
+        advance()
+        assert express_shadow.sample(engine)['state'] == 'RECOVERING'
     assert claim() == []
     with factory() as reader:
         queued_item = reader.get(main.TransferQueueItem, item_id)

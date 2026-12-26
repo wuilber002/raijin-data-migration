@@ -256,8 +256,20 @@ def test_failed_budget_within_ttl_requires_new_observations(request, backend, mo
     assert express_shadow.sample(engine)['state'] == 'NO_CURRENT_POINT'
     with factory.begin() as db:
         db.get(main.ObjectRecord, oid).restore_expires_at = stamp + timedelta(hours=10)
+    # Recovery publication without new telemetry must not count the
+    # measurement from before the failure towards the two required inputs.
+    stamp += timedelta(seconds=1)
+    assert measure() == 'RECOVERING'
+    with factory() as db:
+        recovered = express_priority.published(db, claim=True)['payload']
+        assert recovered['healthy_samples'] == 0
+        assert restore_slack.simulate(recovered, 50_000_000_000, stamp) == 'RECOVERING'
     stamp += timedelta(seconds=2)
     assert measure(0) == 'RECOVERING'
+    with factory() as db:
+        first = express_priority.published(db, claim=True)['payload']
+        assert first['healthy_samples'] == 1
+        assert restore_slack.simulate(first, 50_000_000_000, stamp) == 'RECOVERING'
     stamp += timedelta(seconds=2)
     assert measure(0) == 'STABLE'
 

@@ -303,13 +303,18 @@ def attribute_critical_window(result, forecast, pending):
     return critical_wave_breakdown(breakdown, window['cumulative_bytes'])
 
 
-def stabilize(result, previous):
+def stabilize(result, previous, *, failed_at=None):
     """Risk vetoes immediately. Recovery needs two distinct fresh observations."""
     streak = 0
     if result['reason'] == 'OBSERVED':
+        # A queue change can rebuild the budget before the next physical
+        # measurement. Do not count pre-failure traffic as recovery.
+        if failed_at is not None and result['sample_at'] <= failed_at:
+            return dict(result, healthy_samples=0)
         streak = 1
         if (previous and previous.get('schema') == result['schema']
                 and previous.get('reason') == 'OBSERVED'
+                and (failed_at is None or timestamp(previous['sample_at']) > failed_at)
                 and previous.get('bandwidth_limit_mbps') == result.get('bandwidth_limit_mbps')
                 and timestamp(previous['observed_at']) <= result['observed_at'] < timestamp(previous['valid_until'])
                 and timestamp(previous['sample_at']) <= result['sample_at']):
@@ -569,10 +574,17 @@ def prepare(view, forecast, now, generation):
     if (breakdown := attribute_critical_window(result, forecast, pending)) is not None:
         result['critical_wave_breakdown'] = breakdown
     c = models.snapshots.c
-    raw = view.connection.scalar(select(func.substr(c.payload_json, 1, 262145)).where(
-        c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,
-        c.generation == generation, c.contract_version == models.CONTRACT_VERSION, not_superseded(c)))
-    previous = json.loads(raw) if raw and len(raw) <= 262144 else None
+    # Read both private keys together, even when the first budget failed
+    # and there is no previous successful publication in this generation.
+    points = {row.scope_type: row for row in view.connection.execute(select(
+        c.scope_type, c.version, c.computed_at, func.substr(c.payload_json, 1, 262145).label('raw'))
+        .where(c.tenant_id == view.tenant, c.scope_type.in_((SCOPE, FAILURE_SCOPE)), c.scope_id == 0,
+               c.generation == generation, c.contract_version == models.CONTRACT_VERSION))}
+    saved, failed = points.get(SCOPE), points.get(FAILURE_SCOPE)
+    previous = None
+    if saved and (not failed or saved.version > failed.version) and len(saved.raw) <= 262144:
+        previous = json.loads(saved.raw)
     return stabilize(dict(result, bandwidth_limit_mbps=limit, sample_basis=sample_basis(samples)
                           if result['reason'] in ('OBSERVED', 'AT_RISK') else None,
-                          occupancy=busy, observed_submissions=observed_submissions(view)), previous)
+                          occupancy=busy, observed_submissions=observed_submissions(view)), previous,
+                     failed_at=timestamp(failed.computed_at) if failed else None)

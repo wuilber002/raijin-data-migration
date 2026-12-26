@@ -398,6 +398,19 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       per check. No production measurements or provider actions.
       Reproduce with test_express_queue.py and test_express_dispatch_window.py
       using `-k 'failed_budget or budget-failure or sdk_boundary_reads'`.
+- [x] EXPRESS-01.3j (isolated) — a queue change after an observation
+      failure could count the old measurement again and make the first
+      new input appear stable. Read the private failure timestamp with
+      the previous budget. Require two distinct healthy measurements
+      strictly after that timestamp. Rebuilding with unchanged traffic
+      counts as zero; one new measurement still blocks a multipart claim
+      without consuming an attempt or changing its checkpoint. SQLite and
+      PostgreSQL passed both the recovery and worker claim checks. Local
+      PostgreSQL preparation P95: 36.38 ms over 40 runs with 100,000
+      historical cells, excluding publication and HTTP. Reproduce
+      with tests/test_express_queue.py, tests/test_express_priority.py and
+      tests/test_restore_slack.py using
+      `-k 'failed_budget or sample_revision_vetoes or strictly_after_failure'`.
 - [ ] EXPRESS-01.3b — medir cadência real, custos com histórico extenso e
       calibrar a política com evidências operacionais antes do piloto.
       PostgreSQL 16 local: 46,27 ms P95 em 40 preparações com mais 100 mil

@@ -143,11 +143,13 @@ in storage. A later failure marker in the same generation disqualifies
 that point even if its physical samples are unchanged. Expect
 `NO_CURRENT_POINT` in the observer, no new grant and a hold before the
 next provider write when the failure is visible to its final check.
-The first healthy publication after the failure starts a new streak.
-Repeated reads do not count as distinct measurements. Do not edit the
-marker, remove checkpoints or restart transfers. Check the consolidator
-for `Express observation failed: prepare` or `publish` and confirm a
-newer healthy publication followed by a distinct fresh measurement.
+Only physical measurements strictly newer than the failure count toward
+recovery. Rebuilding the budget with an earlier or same-time sample
+leaves the count at zero. The first new healthy measurement still means
+`RECOVERING`; another distinct healthy measurement within the validity
+window is required. Do not edit the marker, remove checkpoints or restart
+transfers. Check the consolidator for `Express observation failed: prepare`
+or `publish` and confirm that the measurement timestamps advanced twice.
 Neither a recovery nor a stable point authorizes pilot activation.
 
 An interrupted Sei task can still have issued a temporary restore.
