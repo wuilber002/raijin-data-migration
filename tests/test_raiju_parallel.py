@@ -59,10 +59,11 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
                         lambda *args, **spans: timings.append((args, spans)))
 
     def observe(_):
+        from express_test_window import set_slack
         stamp = main.utcnow()
-        return (dict(schema=3, mode="OBSERVE", reason="OBSERVED", observed_at=stamp,
+        return (set_slack(dict(schema=3, mode="OBSERVE", reason="OBSERVED", observed_at=stamp,
                      valid_until=stamp + timedelta(seconds=30), healthy_samples=2,
-                     conservative_mbps=8, minimum_slack_seconds=8, windows=[{"slack_seconds": 8}]),
+                     conservative_mbps=8), 8),
                 0, "AT_RISK" if at_risk.is_set() else None)
 
     class ObservedWindow(windows.DurableWindow):

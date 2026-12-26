@@ -15,6 +15,7 @@ from test_console_observability import wave
 from test_console_read_models_postgres import postgres
 from test_console_pipeline_statistics import pipeline_postgres
 from test_cost_pricing_reads_postgres import pricing_postgres
+from express_test_window import set_slack
 
 
 @pytest.mark.parametrize('database', ['fixture', 'pipeline_postgres'])
@@ -409,16 +410,13 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         assert 'budget_remaining_ms' not in stale
         assert stale['critical_window'] is None
         assert stale['observed_rates'] is None
-        recovering = queue.prepare(View(c, control['tenant_id'], db), dict(
-            reason='OBSERVED', healthy_samples=1, minimum_slack_seconds=120, observed_at=stamp, valid_until=expiry,
-            conservative_mbps=300, protected_mbps=100, free_mbps=200,
-            windows=[dict(slack_seconds=120)]), stamp)
+        observed = set_slack(dict(reason='OBSERVED', healthy_samples=1, observed_at=stamp, valid_until=expiry,
+                                  conservative_mbps=300, protected_mbps=100, free_mbps=200), 120)
+        recovering = queue.prepare(View(c, control['tenant_id'], db), observed, stamp)
         assert recovering['budget_reason'] == 'RECOVERING'
         assert 'observed_rates' not in recovering
-        bad = queue.prepare(View(c, control['tenant_id'], db), dict(
-            reason='OBSERVED', healthy_samples=2, minimum_slack_seconds=120, observed_at=stamp, valid_until=expiry,
-            conservative_mbps=300, protected_mbps=100, free_mbps=200,
-            windows=[dict(slack_seconds=10)]), stamp)
+        observed['windows'][0]['expires_at'] -= timedelta(minutes=5)
+        bad = queue.prepare(View(c, control['tenant_id'], db), dict(observed, healthy_samples=2), stamp)
         assert bad['state'] == 'READY' and bad['budget_reason'] == 'UNKNOWN_BUDGET'
         assert bad['minimum_slack_seconds'] is None and 'observed_rates' not in bad
 
@@ -449,6 +447,8 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
             windows=[dict(expires_at=stamp+timedelta(hours=1), remaining_bytes=100,
                           pending_restore_bytes=50, cumulative_bytes=100, slack_seconds=slack_seconds)],
             valid_until=stamp+timedelta(seconds=25), sample_basis=restore_slack.sample_basis(samples))
+        if not risk:
+            set_slack(budget, slack_seconds, size=100)
         payload = queue.prepare(View(c, control['tenant_id'], db), budget, stamp)
         extended = queue.prepare(View(c, control['tenant_id'], db),
             dict(budget, valid_until=stamp + restore_slack.TTL + timedelta(seconds=1)), stamp)
@@ -573,10 +573,12 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
                 stamp = rm.now()
                 started = perf_counter()
                 consistent = iteration % 2 == 0
-                report = queue.prepare(View(c, tenant, db), dict(reason='OBSERVED', healthy_samples=2,
+                budget = set_slack(dict(reason='OBSERVED', healthy_samples=2,
                     observed_at=stamp, valid_until=stamp+timedelta(seconds=30),
-                    minimum_slack_seconds=600, windows=[dict(slack_seconds=600 if consistent else 100)],
-                    conservative_mbps=800, protected_mbps=600, free_mbps=200), stamp)
+                    conservative_mbps=800, protected_mbps=600, free_mbps=200), 600)
+                if not consistent:
+                    budget['windows'][0]['slack_seconds'] = 100
+                report = queue.prepare(View(c, tenant, db), budget, stamp)
                 assert report['state'] == 'READY' and report['objects'] == 8000
                 assert report['bytes'] == 400_000_000_000_000 and report['confirmed_objects'] == 1600
                 assert report['budget_reason'] == ('OBSERVED' if consistent else 'UNKNOWN_BUDGET')

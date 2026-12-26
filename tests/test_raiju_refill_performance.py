@@ -66,6 +66,7 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, is
     if express:
         from app import express_priority as priority, express_window_reservation
         from test_express_priority import prepare, snapshot
+        from express_test_window import set_slack
         guest, wave, small, second, run, config = prepare(session)
         priority.freeze(session, wave, run, config, guest)
         small.size_bytes = 50_000_000_000
@@ -74,8 +75,8 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, is
         from express_test_grant import grant_dispatch
         grant_dispatch(monkeypatch)
         point = snapshot(main.utcnow())
-        point['payload'].update(conservative_mbps=80, minimum_slack_seconds=9000,
-                                windows=[dict(slack_seconds=9000)])
+        point['payload']['conservative_mbps'] = 80
+        set_slack(point['payload'], 9000)
         monkeypatch.setattr(priority, 'published', lambda *a, **kw: point)
         express_window_reservation.metadata.create_all(session.connection())
         session.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))

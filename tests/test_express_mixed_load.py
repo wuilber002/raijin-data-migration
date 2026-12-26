@@ -79,7 +79,7 @@ def test_mixed_lane_comparison(session, monkeypatch, mode):
         budget = restore_slack.observe(forecast, samples[:3], at, pending=pending, occupied_bytes=occupied)
         budget = restore_slack.stabilize(budget, point.get('payload'))
         batches = {str(i.id): i.dispatch_batch_id for i in items if i.state == 'LEASED'}
-        budget['occupancy'] = dict(batches=batches, leased_objects=len(batches))
+        budget['occupancy'].update(batches=batches, leased_objects=len(batches))
         point.update(payload=budget, computed_at=at, version=len(samples),
                      generation='comparison', availability='AVAILABLE')
         return rate

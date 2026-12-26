@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 from app import express_priority, incremental_pipeline as inc, main
 from app.express_pilot_scope import ApprovedBatch, inspect_batch as inspect_scope
 from test_express_dispatch_window import publish_test_budget, seed_boundary_load
+from express_test_window import set_slack
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
@@ -768,7 +769,7 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     budget = point['payload']
 
     def choose(slack):
-        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = slack
+        set_slack(budget, slack)
         return express_priority.candidate(db, {source.id}, stamp)
 
     # At 800 Mbps, the new upload needs 1 s plus 5 s for the checkpoint;
@@ -805,9 +806,9 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
         db.flush()
         assert choose(100) is None
         setattr(lane, field, original)
-    budget['occupancy'] = dict(leased_objects=1, batches={'11': 4})
+    budget['occupancy'].update(leased_objects=1, batches={'11': 4})
     assert choose(100) is None
-    budget['occupancy'] = dict(leased_objects=0, batches={})
+    budget['occupancy'].update(leased_objects=0, batches={})
     assert lane.approved_workers == lane.effective_worker_cap == 0
     lane.approved_workers = lane.effective_worker_cap = 3
     db.flush()
@@ -879,7 +880,7 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     db.commit()
     assert older.state == 'LEASED' and first.multipart_upload_id == 'checkpoint'
     # Even a lease already accounted in the snapshot cannot share the pilot.
-    budget['occupancy'] = dict(batches={str(older.id): older.dispatch_batch_id}, leased_objects=1)
+    budget['occupancy'].update(batches={str(older.id): older.dispatch_batch_id}, leased_objects=1)
     assert choose(100) is None
     assert newer.state == 'READY' and newer.attempts == 0
 
@@ -942,7 +943,7 @@ def test_scoped_fit_looks_past_full_parts_at_batch_cap(listing, monkeypatch):
     def choose(slack):
         probes.clear()
         db.flush()
-        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = slack
+        set_slack(budget, slack)
         return express_priority.candidate(db, {source.id}, stamp)
 
     assert choose(7) is None  # A progress counter is not a part receipt.
@@ -1016,7 +1017,7 @@ def _parked_batch(listing, monkeypatch):
     db.commit()
     monkeypatch.setattr(main, 'utcnow', lambda: stamp)
     point = snapshot(stamp)
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     monkeypatch.setattr(express_priority, 'published', lambda *_, **__: point)
     assert approval.matches(db)
@@ -1499,7 +1500,7 @@ def test_scoped_resume_screens_short_tail_and_commit_without_skipping_receipts(l
 
     def choose(slack):
         db.flush()
-        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = slack
+        set_slack(budget, slack)
         return express_priority.candidate(db, {source.id}, stamp)
 
     def receipt(number, size):

@@ -103,13 +103,14 @@ def _probe_after_restart(schema, point):
 
 
 def test_express_release_waits_for_capture_across_sessions(domain, monkeypatch):
+    from express_test_window import set_slack
     from app import express_priority as priority
     from test_express_priority import snapshot, prepare
     m.Base.metadata.create_all(domain)
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
     point = snapshot(m.utcnow())
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None, observed_submissions=[])
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0, observed_submissions=[])
     budget['occupancy']['additional_bytes'] = 0
     monkeypatch.setattr(priority, 'published', lambda *a, **kw: point)
     monkeypatch.setattr(m, 'global_restore_expiry_preflight',
@@ -143,9 +144,7 @@ def test_express_release_waits_for_capture_across_sessions(domain, monkeypatch):
         s.commit()
     assert release(domain) == 0
     budget['observed_submissions'] = [identity]
-    budget['windows'] = [dict(expires_at=m.utcnow()+timedelta(days=4),
-                              remaining_bytes=5*10**12, slack_seconds=290000)]
-    budget['minimum_slack_seconds'] = 290000
+    set_slack(budget, 4 * 86400 - 3600 - 50000, size=5*10**12)
     assert release(domain) == 1 and count(domain) == 2
 
 

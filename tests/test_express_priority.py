@@ -6,14 +6,14 @@ from sqlalchemy import select
 
 from app import express_priority as priority, main
 from test_restored_transfer_priority import queued, session
+from express_test_window import set_slack
 
 
 def snapshot(at):
     return dict(availability='AVAILABLE', generation='test', version=10, computed_at=at,
-        payload=dict(schema=3, mode='OBSERVE', reason='OBSERVED', observed_at=at,
+        payload=set_slack(dict(schema=3, mode='OBSERVE', reason='OBSERVED', observed_at=at,
             valid_until=at+timedelta(seconds=30), conservative_mbps=800,
-            healthy_samples=2, minimum_slack_seconds=600, windows=[dict(slack_seconds=600)],
-            occupancy=dict(batches={}, leased_objects=0)))
+            healthy_samples=2, occupancy=dict(batches={}, leased_objects=0)), 600))
 
 
 def test_global_capacity_excludes_known_leases_and_charges_new_work(session):
@@ -32,7 +32,7 @@ def test_global_capacity_excludes_known_leases_and_charges_new_work(session):
     report = snapshot(at)
     check = priority.shared_capacity
     assert check(session, report, second, at) == 'INSUFFICIENT_SLACK'
-    report['payload']['occupancy'] = dict(batches={str(first.id): batch.id}, leased_objects=1)
+    report['payload']['occupancy'].update(batches={str(first.id): batch.id}, leased_objects=1)
     assert check(session, report, second, at) == 'WOULD_FIT'
     assert check(session, report, second, at + timedelta(seconds=30)) == 'STALE_BUDGET'
     report['payload']['occupancy']['batches'][str(first.id)] += 1
@@ -273,7 +273,7 @@ def test_republished_corrected_measurements_stay_in_recovery():
     assert restore_slack.simulate(republished, 50_000_000_000, at) == 'RECOVERING'
 
 
-@pytest.mark.parametrize('mismatch', ['publication', 'rate'])
+@pytest.mark.parametrize('mismatch', ['publication', 'rate', 'window'])
 def test_unpaired_history_cannot_rearm_a_parked_lease(session, monkeypatch, mismatch):
     from sqlalchemy.orm import sessionmaker
     from app import console_read_models as rm, express_shadow, real_worker as worker, restore_slack
@@ -295,8 +295,8 @@ def test_unpaired_history_cannot_rearm_a_parked_lease(session, monkeypatch, mism
     rm.start_bootstrap(engine)
     settle(engine, max_turns=200)
     assert express_shadow.sample(engine)['state'] == 'RECOVERING'
-    # A fresh timestamp and unchanged physical samples alone cannot prove the rate.
-    if mismatch == 'rate':
+    # A fresh timestamp and unchanged samples alone cannot prove the rate or slack.
+    if mismatch != 'publication':
         now += timedelta(seconds=10)
         with factory.begin() as writer:
             writer.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
@@ -305,10 +305,17 @@ def test_unpaired_history_cannot_rearm_a_parked_lease(session, monkeypatch, mism
     snapshots = rm.snapshots
     with engine.begin() as conn:
         target = (snapshots.c.scope_type == restore_slack.SCOPE) & (snapshots.c.scope_id == 0)
-        if mismatch == 'rate':
+        if mismatch != 'publication':
             budget = json.loads(conn.scalar(select(snapshots.c.payload_json).where(target)))
             assert budget['conservative_mbps'] <= 810 and budget['healthy_samples'] == 2
-            budget['conservative_mbps'] = 900
+            if mismatch == 'rate':
+                budget['conservative_mbps'] = 900
+            else:
+                # The minimum agrees with the row but the deadline cannot cover 1 TB.
+                budget.update(minimum_slack_seconds=600, pending_restore_bytes=10**12, restored_bytes=0,
+                    windows=[dict(expires_at=(now + timedelta(hours=2)).isoformat(),
+                                  remaining_bytes=10**12, pending_restore_bytes=10**12,
+                                  cumulative_bytes=10**12, slack_seconds=600)])
             control = rm.state(conn)
             rm._store(conn, control, restore_slack.SCOPE, 0, control['version'], budget, computed_at=now)
         else:
@@ -449,7 +456,7 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     def publish(seconds):
         budget = snapshot(at)['payload']
         budget.update(sample_basis=basis, sample_at=at)
-        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = seconds
+        set_slack(budget, seconds)
         with engine.begin() as connection:
             control = rm.state(connection)
             rm._store(connection, control, restore_slack.SCOPE, 0, control['version'], budget, computed_at=at)
@@ -471,7 +478,7 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     from app import express_admission
     with factory() as scheduler, factory() as dispatcher:
         report = snapshot(at)['payload']
-        report.update(windows=[], minimum_slack_seconds=None, sample_basis=basis, sample_at=at)
+        report.update(windows=[], minimum_slack_seconds=None, restored_bytes=0, sample_basis=basis, sample_at=at)
         report['occupancy']['additional_bytes'] = 0
         with engine.begin() as connection:
             control = rm.state(connection)
@@ -559,7 +566,7 @@ def test_idle_hold_is_durable_without_claiming_or_committing_unrelated_changes(s
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
     task.state = 'READY'
     session.commit()
-    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 1
+    set_slack(point['payload'], 1)
     assert not main.select_global_transfer_lane_candidate(session, {source.id}, record_decision=False)
     assert not audit.latest(session.connection(), [wave.id])
     original = wave.name
@@ -571,7 +578,7 @@ def test_idle_hold_is_durable_without_claiming_or_committing_unrelated_changes(s
     assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
     held, = session.execute(select(audit.history)).all()
     assert held.reason == 'INSUFFICIENT_SLACK' and held.queue_item_id == item.id
-    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 600
+    set_slack(point['payload'], 600)
     assert worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'})).id == task.id
     assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
     session.rollback()
@@ -633,7 +640,7 @@ def test_live_bandwidth_change_holds_express_and_restore_admission(session, monk
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'new-archive')
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None, bandwidth_limit_mbps=settings.max_throughput_mbps)
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0, bandwidth_limit_mbps=settings.max_throughput_mbps)
     budget['occupancy']['additional_bytes'] = 0
     assert priority.candidate(session, {source.id}, main.utcnow()) == item
 
@@ -657,7 +664,7 @@ def test_buffer_increase_during_risk_read_defers_until_rechecked(session, monkey
 
     source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'buffer-race')
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     original = priority.risk_pending
     table = main.RuntimeSettings.__table__
@@ -765,7 +772,7 @@ def test_postgres_refill_cannot_hide_urgent_restore_during_risk_read(session, mo
     _, wave, restored, peer = queued(session, 'refill', restored=True)
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     restored.restore_expires_at = now + timedelta(hours=1)
     restored.planned_transfer_seconds = 300
@@ -971,7 +978,7 @@ def test_new_restore_preflight_waits_for_existing_submission_evidence(
     previous_attempt = main.RestoreAttempt(wave_id=prior.id, aws_region='us-east-1', job_id='durable-job')
     session.add_all([previous_task, previous_attempt])
     point['payload']['occupancy']['additional_bytes'] = 0
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     session.commit()
     if covered:
         point['payload']['observed_submissions'] = [previous_task.id]
@@ -1039,7 +1046,7 @@ def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session,
     source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'archive')
     archive.restore_days = 1
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     def admit():
         session.flush()
@@ -1115,7 +1122,7 @@ def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(se
     source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'archive')
     archive.restore_days = 1
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     def admit():
         return express_admission.preflight(session, archive, 8_250_000_000_000, False)
@@ -1170,7 +1177,7 @@ def test_restore_admission_rechecks_scoped_future_pressure(session, monkeypatch,
     _, archive, _, _ = queued(session, 'scope-pressure')
     obj.multipart_upload_marker, obj.multipart_part_size = 'confirmed', worker.DIRECT_SHA_LIMIT
     archive.restore_days = 1
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     session.execute(main.incremental_pipeline.batch_runs.insert().values(
         run_id=wave.pipeline_run_id, job_id=11, priority=0))
@@ -1202,7 +1209,7 @@ def test_restore_pressure_excludes_only_blocked_credential_context(session, monk
     healthy, _, _, healthy_item, _, _, point = pilot(session, monkeypatch, name='healthy-express')
     _, archive, _, _ = queued(session, 'ordinary-restore')
     archive.restore_days = 1
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     assert blocked.aws_region == healthy.aws_region
     assert blocked.aws_connection_id != healthy.aws_connection_id
@@ -1269,12 +1276,16 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     source, _, _, item, _, _, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'cold')
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None, reason='MISSING_SAMPLES',
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0, reason='MISSING_SAMPLES',
                   conservative_mbps=None, pending_restore_bytes=0, healthy_samples=0)
     budget['occupancy']['additional_bytes'] = 0
     def check():
         return admission.preflight(session, archive, 5*10**12, True, legacy_safe=True)
     assert check().reason == 'ORDINARY_COLD_START'
+    for invalid in (None, False, 1):
+        budget['restored_bytes'] = invalid
+        assert not check().allow
+    budget['restored_bytes'] = 0
     assert not priority.candidate(session, {source.id}, main.utcnow(), claim=True)
     assert not admission.preflight(session, archive, 5*10**12, True).allow
     assert not admission.preflight(session, archive, 5*10**12, False, legacy_safe=True).allow
@@ -1317,7 +1328,7 @@ def test_restore_admission_checks_capacity_after_demand_read(session, monkeypatc
     monkeypatch.setattr(main, 'utcnow', lambda: now)
     point.update(snapshot(now))
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None, pending_restore_bytes=0,
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0, pending_restore_bytes=0,
                   bandwidth_limit_mbps=settings.max_throughput_mbps)
     budget['occupancy']['additional_bytes'] = 0
     if change == 'cold_elapsed':
@@ -1379,7 +1390,7 @@ def test_restore_admission_respects_the_express_retry_horizon(session, monkeypat
     monkeypatch.setattr(main, 'utcnow', lambda: now)
     point.update(snapshot(now))
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None)
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     budget['occupancy']['additional_bytes'] = 0
     item.available_at = now
     if defer_column == 'retry_at':
@@ -1395,13 +1406,11 @@ def test_restore_admission_respects_the_express_retry_horizon(session, monkeypat
     assert admit().reason == 'WITHIN_CAPACITY'
     # The deferred 2 TB cannot affect the first deadline. At day two
     # the 7 + 7 + 2 TB fit, but 7 + 8 + 2 TB exceed the available 16.92 TB.
-    budget.update(windows=[dict(expires_at=deadline + timedelta(days=1),
-        remaining_bytes=7 * 10**12, slack_seconds=99200)], minimum_slack_seconds=99200)
+    set_slack(budget, 99200, size=7 * 10**12)
     assert admit().reason == 'WITHIN_CAPACITY'
-    budget['windows'][0].update(remaining_bytes=8 * 10**12, slack_seconds=89200)
-    budget['minimum_slack_seconds'] = 89200
+    set_slack(budget, 89200, size=8 * 10**12)
     assert admit().reason == 'EXPRESS_PRESSURE'
-    budget.update(windows=[], minimum_slack_seconds=None)
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     setattr(item, defer_column, deadline)
     session.commit()
     assert admit().reason == 'EXPRESS_PRESSURE'
@@ -1419,8 +1428,7 @@ def test_late_retry_does_not_spend_an_earlier_restore_window(session, monkeypatc
     point.update(snapshot(now))
     early = now + timedelta(days=1)
     budget = point['payload']
-    budget.update(windows=[dict(expires_at=early, remaining_bytes=8_250_000_000_000,
-                                slack_seconds=300)], minimum_slack_seconds=300)
+    set_slack(budget, 300, size=8_250_000_000_000)
     budget['occupancy']['additional_bytes'] = 0
     item.state = 'RETRY_WAIT'
     item.available_at = now
@@ -1442,7 +1450,7 @@ def test_retry_reaches_candidate_deadline_during_scope_check(session, monkeypatc
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
     point.update(snapshot(now))
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     item.retry_at = now + timedelta(days=1, seconds=1)
     item.state = 'RETRY_WAIT'
@@ -1508,7 +1516,7 @@ def reserve_reconciled_parts(session, monkeypatch):
     charge = dict(batch_id=batch.id, object_id=obj.id, source_id=source.id, wave_id=wave.id,
                   size_bytes=item.size_bytes, remaining_bytes=part)
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None, pending_restore_bytes=0,
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0, pending_restore_bytes=0,
                   occupancy=dict(leased_objects=1, batches={key: batch.id}, additional_bytes=part,
                                  standard_charges={key: charge}))
     grant = windows.reserve(session, item.id, item.lease_token, (part,) * 4,
@@ -1554,7 +1562,7 @@ def test_restore_admission_accounts_for_unsettled_parts_after_lease_recovery(ses
     monkeypatch.setattr(main, 'utcnow', lambda: now)
     point.update(snapshot(now))
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None, pending_restore_bytes=0)
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0, pending_restore_bytes=0)
     budget['occupancy']['additional_bytes'] = 0
     candidate_bytes = 8_279_600_000_000  # Four seconds remain after the 1 h safety margin.
     size = 256 * 1024**2
@@ -1595,7 +1603,7 @@ def test_measured_restore_admission_rechecks_urgent_work_after_publication(
 
     source, _, _, express_item, _, _, point = pilot(session, monkeypatch)
     _, candidate, _, _ = queued(session, 'measured-new-restore')
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     def admit():
         return express_admission.preflight(session, candidate, 5*10**12, continuity_due=True)
@@ -1640,7 +1648,7 @@ def test_earlier_object_deadline_protects_queued_restore(session, monkeypatch, s
     _, wave, obj, protected = queued(session, 'prior-restore', restored=True, expires=not missing)
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     protected.state = state
     protected.predicted_transfer_seconds = 3600
@@ -1681,7 +1689,7 @@ def test_urgent_lease_stays_protected_until_delivery(session, monkeypatch, state
     _, _, archive, peer = queued(session, 'running-restore', restored=True)
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     peer.predicted_transfer_seconds = 120
     deadline = now + timedelta(minutes=30)
@@ -1719,7 +1727,7 @@ def test_undated_temporary_restore_blocks_only_until_reconciled(session, monkeyp
     _, _, archive, peer = queued(session, 'undated', restored=True)
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     archive.storage_class = tier
     peer.state, peer.predicted_transfer_seconds = state, 120
@@ -1753,7 +1761,7 @@ def test_undated_restore_before_queue_insertion_protects_live_lane(session, monk
     other, _, archive, peer = queued(session, 'not-enqueued', restored=True)
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     archive.storage_class = tier
     if cancelled:
@@ -1799,7 +1807,7 @@ def test_prequeue_slack_matches_enqueued_restore(session, monkeypatch, cancelled
     _, wave, obj, peer = queued(session, 'before-refill', restored=True)
     now = main.utcnow()
     monkeypatch.setattr(main, 'utcnow', lambda: now)
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     if cancelled:
         peer.state = 'CANCELLED'
@@ -1886,7 +1894,7 @@ def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record
     source, wave, _, _, _, _, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'bulk')
     budget = point['payload']
-    budget.update(windows=[], minimum_slack_seconds=None)
+    budget.update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     budget['occupancy']['additional_bytes'] = 0
     ids = range(1000, 8999)
     size = 50_000_000_000
@@ -2070,7 +2078,7 @@ def test_smaller_express_file_can_use_slack_without_restarting_older_file(sessio
     source, wave, large, first, task, settings, point = pilot(session, monkeypatch)
     monkeypatch.setattr(priority, 'MAX_CANDIDATE_SCOPE_PROBES', 2)
     now = main.utcnow()
-    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 100
+    set_slack(point['payload'], 100)
     small = main.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key='approved/small',
         destination_object_key='approved/small', state='RESTORED', storage_class='STANDARD',
         size_bytes=5_000_000_000, restored_at=now)
@@ -2094,7 +2102,7 @@ def test_smaller_express_file_can_use_slack_without_restarting_older_file(sessio
     assert reasons == [(first.id, 'INSUFFICIENT_SLACK'), (second.id, 'RESERVED')]
     assert first.attempts == 0 and first.lease_token is None
     assert large.multipart_upload_id == 'checkpoint'
-    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 600
+    set_slack(point['payload'], 600)
     assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [first]
     assert large.multipart_upload_id == 'checkpoint'
 

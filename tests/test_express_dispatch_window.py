@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from app import express_priority as priority, express_window_reservation as windows
 from app import console_read_models as models, main, maintenance, real_worker as worker, restore_slack
 from test_express_priority import prepare, snapshot
+from express_test_window import set_slack
 from test_restored_transfer_priority import queued, session
 
 
@@ -486,8 +487,8 @@ def test_only_matching_standard_occupancy_covers_the_current_batch(dispatch):
                   wave_id=item.wave_id, size_bytes=item.size_bytes, remaining_bytes=item.size_bytes)
     busy = dict(batches={key: item.dispatch_batch_id}, leased_objects=1, additional_bytes=item.size_bytes)
     budget = point['payload']
-    budget.update(occupancy=busy, conservative_mbps=8, minimum_slack_seconds=6,
-                  windows=[dict(slack_seconds=6)])
+    budget.update(occupancy=busy, conservative_mbps=8)
+    set_slack(budget, 6)
 
     def blocked(reason='NO_PART_FITS'):
         with pytest.raises(windows.WindowUnavailable, match=reason):
@@ -681,7 +682,7 @@ def test_already_budgeted_lease_is_not_recharged_or_replaced(dispatch):
     gate.clock = lambda: start
     peer, batch = lease_ordinary_file(sessions, start, 50_000_000_000)
     accounted = {str(peer): batch}
-    point['payload']['occupancy'] = dict(leased_objects=1, batches=accounted)
+    point['payload']['occupancy'].update(leased_objects=1, batches=accounted)
     with gate.admit(()):
         assert gate.issue_hold((None, None, None)) is None
         with sessions.begin() as db:

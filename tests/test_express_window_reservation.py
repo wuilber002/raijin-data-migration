@@ -11,13 +11,13 @@ from sqlalchemy.orm import sessionmaker
 
 from app import express_window_reservation as windows, main
 from test_restored_transfer_priority import queued, session
+from express_test_window import set_slack
 
 
 def budget(now, reason='OBSERVED'):
-    return dict(schema=3, mode='OBSERVE', reason=reason, observed_at=now,
+    return set_slack(dict(schema=3, mode='OBSERVE', reason=reason, observed_at=now,
                 valid_until=now + timedelta(seconds=30), healthy_samples=2,
-                conservative_mbps=8, minimum_slack_seconds=9,
-                windows=[{'slack_seconds': 9}])
+                conservative_mbps=8), 9)
 
 
 def prepare(session):
@@ -57,8 +57,7 @@ def test_new_upload_shadow_agrees_with_durable_reservation(session):
         limit = min(size, windows.MAX_BATCH_PARTS * part)
         sizes = tuple(min(part, size - offset) for offset in range(0, limit, part))
         for slack in (None, 8):
-            point = dict(budget(now), conservative_mbps=part * 8 / 1e6, minimum_slack_seconds=slack,
-                         windows=[] if slack is None else [dict(slack_seconds=slack)])
+            point = set_slack(dict(budget(now), conservative_mbps=part * 8 / 1e6), slack)
             for age in (0, 1, 2, 20, 21, 22, 23, 23.999999, 24, 25):
                 at = now + timedelta(seconds=age)
                 predicted = express_shadow.candidate_parts(point, at, size, 64)
@@ -130,6 +129,11 @@ def test_republication_cannot_extend_part_or_commit_capacity(session):
         assert reserve(sizes).reason == 'UNKNOWN_BUDGET'
         assert session.scalar(select(windows.reservation.c.token)) is None
     point['conservative_mbps'] = original_rate
+    point['windows'][0]['expires_at'] -= timedelta(seconds=1)
+    for sizes in [(1_000_000,), ()]:
+        assert reserve(sizes).reason == 'UNKNOWN_BUDGET'
+        assert session.scalar(select(windows.reservation.c.token)) is None
+    point['windows'][0]['expires_at'] += timedelta(seconds=1)
     point.update(reason='WOULD_FIT', healthy_samples=0)
     assert reserve(()).reason == 'UNKNOWN_BUDGET'
     point.update(reason='OBSERVED', healthy_samples=2)

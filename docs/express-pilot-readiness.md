@@ -1244,6 +1244,14 @@ budget must reconcile to its stored inputs; older points cannot exceed
 the measured and configured ceilings. If those checks fail, wait for
 two healthy fresh observations. Do not edit or renew a stored point.
 
+After upgrading, the private observation must include the independent
+remaining volume of temporary restored copies (`restored_bytes`) and
+the pending restore total. A positive point from an older worker that
+lacks this evidence cannot grant capacity or contribute to recovery.
+Check that the consolidator and workers run the same revision if
+`INVALID_POINT` persists after fresh publications. Do not clear leases
+or checkpoints. A known risk still blocks admission immediately.
+
 ## Stop and reverse
 
 - Stop new Express discovery and admissions if measurements expire, the

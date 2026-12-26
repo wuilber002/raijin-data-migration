@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.express_multipart_shadow import Comparison, compare
+from express_test_window import set_slack
 
 
 NOW = datetime(2026, 12, 24, tzinfo=timezone.utc)
@@ -11,13 +12,11 @@ FILE = 50_000_000_000
 
 
 def point(*, slack=90, lifetime=30, healthy=2):
-    return {
+    return set_slack({
         'schema': 3, 'mode': 'OBSERVE', 'reason': 'OBSERVED',
         'observed_at': NOW, 'valid_until': NOW + timedelta(seconds=lifetime),
         'healthy_samples': healthy, 'conservative_mbps': 367.335,
-        'minimum_slack_seconds': slack,
-        'windows': [] if slack is None else [{'slack_seconds': slack}],
-    }
+    }, slack)
 
 
 def compare_file(budget, now=NOW, **changes):

@@ -127,6 +127,32 @@ def test_interrupted_receipts_require_bounded_and_consistent_evidence():
     assert uncertain([row({}, progress=' ' * store.MAX_JSON + safe.progress)])
 
 
+def test_every_restore_deadline_must_reconcile_before_spending_slack():
+    data = forecast((10, 45_000_000), (25, 27_000_000))
+    samples = [sample(0), sample(20), sample(40)]
+    pending = [(data['waves'][1]['expires_at'], 9_000_000)]
+    point = dict(slack.observe(data, samples, NOW, pending=pending, occupied_bytes=9_000_000),
+                 healthy_samples=2)
+    first, last = point['windows']
+    assert [first['slack_seconds'], last['slack_seconds']] == [4, 15]
+    assert slack.simulate(point, 1, NOW) == 'WOULD_FIT'
+    assert slack.simulate(point, 36_000_000, NOW) == 'INSUFFICIENT_SLACK'
+    restored_only = dict(slack.observe(data, samples, NOW), healthy_samples=2)
+    assert slack.simulate(restored_only, 1, NOW) == 'WOULD_FIT'
+    restored_only['windows'].pop()
+    assert slack.simulate(restored_only, 1, NOW) == 'UNKNOWN_BUDGET'
+    for change in (dict(margin_seconds=0), dict(occupancy={}), dict(occupancy=dict(additional_bytes=0)),
+                   dict(pending_restore_bytes=0), dict(restored_bytes=None), dict(windows=[first]),
+                   dict(windows=[last, first]),
+                   dict(minimum_slack_seconds=8, windows=[dict(first, slack_seconds=8), last]),
+                   dict(windows=[], minimum_slack_seconds=None, pending_restore_bytes=0)):
+        assert slack.simulate(dict(point, **change), 1, NOW) == 'UNKNOWN_BUDGET'
+    for invalid in (dict(slack_seconds=16), dict(expires_at=None), dict(expires_at='bad'),
+                    dict(remaining_bytes=-1), dict(cumulative_bytes=81_000_001),
+                    dict(cumulative_bytes=True), dict(pending_restore_bytes=45_000_000)):
+        assert slack.simulate(dict(point, windows=[first, dict(last, **invalid)]), 1, NOW) == 'UNKNOWN_BUDGET'
+
+
 def test_later_deadline_exposes_cumulative_shortfall():
     data = forecast((12, 45_000_000), (10, 72_000_000), (12, 9_000_000))
     result = slack.observe(data, [sample(0), sample(20), sample(40)], NOW)
@@ -233,6 +259,7 @@ def test_recovery_requires_two_measurements_strictly_after_failure():
         sample_at = at if measured is None else NOW + timedelta(seconds=measured)
         return slack.stabilize(dict(reason='OBSERVED', schema=3, mode='OBSERVE', observed_at=at,
                                     conservative_mbps=810, minimum_slack_seconds=None, windows=[],
+                                    occupancy=dict(additional_bytes=0), pending_restore_bytes=0, restored_bytes=0,
                                     valid_until=sample_at+slack.TTL, sample_at=sample_at),
                                previous, failed_at=NOW)
 
@@ -252,7 +279,8 @@ def test_corrected_overlap_requires_new_confirmation(advance):
     def evidence(at, basis, previous=None):
         return slack.stabilize(dict(reason='OBSERVED', schema=3, mode='OBSERVE', observed_at=at,
                                     conservative_mbps=min(row[2] for row in basis) * slack.RATE_SAFETY_FACTOR,
-                                    minimum_slack_seconds=None, windows=[],
+                                    minimum_slack_seconds=None, windows=[], occupancy=dict(additional_bytes=0),
+                                    pending_restore_bytes=0, restored_bytes=0,
                                     valid_until=at+slack.TTL, sample_at=at, sample_basis=basis), previous)
 
     old = [[3, first.isoformat(), 900], [2, 'older', 900], [1, 'oldest', 900]]

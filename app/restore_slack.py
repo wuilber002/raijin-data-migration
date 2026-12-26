@@ -13,7 +13,7 @@ from app.aws_restore_semantics import s3_restore_expiry
 from app.console_read_facts import timestamp
 from app.express_sample_contract import (
     TTL, SAMPLES, MAX_SAMPLE_GAP, CRITICAL_WAVE_LIMIT, RATE_SAFETY_FACTOR, critical_wave_breakdown,
-    limiting_rate_inputs,
+    limiting_rate_inputs, protected_load,
 )
 
 SCOPE = 'express/restore-slack'
@@ -236,6 +236,9 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=
         requested[expiry] += size
         deadlines[expiry] += size
     result['pending_restore_bytes'] = sum(requested.values())
+    # Keep the independent forecast total so truncating the last deadline
+    # cannot preserve a plausible earlier minimum while omitting its load.
+    result['restored_bytes'] = forecast['total_remaining_bytes']
     cumulative = 0
     for expiry, size in sorted(deadlines.items()):
         cumulative += size
@@ -244,6 +247,7 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=
                                       cumulative_bytes=cumulative))
     if occupied_bytes is None or occupied_bytes < 0:
         return dict(result, reason='OCCUPANCY_UNCERTAIN')
+    result['occupancy'] = dict(additional_bytes=occupied_bytes)
     if len(samples) != SAMPLES:
         return dict(result, reason='MISSING_SAMPLES')
     times = [timestamp(row.observed_at) for row in samples]
@@ -387,20 +391,58 @@ def observed_rate_valid(budget):
             and ('bandwidth_limit_mbps' not in budget or inputs['bandwidth_cap_mbps'] == (limit or None)))
 
 
+def no_protected_volume(budget):
+    """An empty list alone cannot prove that no restore bytes are protected."""
+    return all(type(budget.get(key)) is int and budget[key] == 0
+               for key in ('restored_bytes', 'pending_restore_bytes'))
+
+
 def observed_window_valid(budget):
-    """Check the minimum and its windows before using observed capacity."""
+    """Reconcile every deadline, not just the row containing the minimum."""
     windows = budget.get('windows')
     slack = budget.get('minimum_slack_seconds')
     if not observed_rate_valid(budget):
         return False
     if not isinstance(windows, list) or len(windows) > 2 * MAX_GROUPS:
         return False
-    if not windows:
-        return 'minimum_slack_seconds' in budget and slack is None
-    if type(slack) not in (int, float) or not isfinite(slack):
+    busy = budget.get('occupancy')
+    if (not isinstance(busy, dict) or type(busy.get('additional_bytes')) is not int
+            or busy['additional_bytes'] < 0):
         return False
-    values = [window.get('slack_seconds') if isinstance(window, dict) else None for window in windows]
-    return all(type(value) in (int, float) and isfinite(value) for value in values) and min(values) == slack
+    if not windows:
+        return (no_protected_volume(budget) and 'minimum_slack_seconds' in budget and slack is None
+                and budget.get('protected_mbps', 0) == 0)
+    pending = budget.get('pending_restore_bytes')
+    restored = budget.get('restored_bytes')
+    if type(pending) is not int or pending < 0 or type(restored) is not int or restored < 0:
+        return False
+    if type(slack) not in (int, float) or not slack > 0 or budget.get('margin_seconds') != MARGIN:
+        return False
+    previous = minimum = None
+    cumulative = requested = 0
+    try:
+        observed = timestamp(budget['observed_at'])
+        costs = dict(additional_occupied_bytes=busy['additional_bytes'],
+                     margin_seconds=budget['margin_seconds'])
+        for window in windows:
+            deadline = timestamp(window['expires_at'])
+            size, waiting = window['remaining_bytes'], window['pending_restore_bytes']
+            value = window['slack_seconds']
+            if (previous is not None and deadline <= previous
+                    or type(size) is not int or type(waiting) is not int or not 0 <= waiting <= size
+                    or type(window['cumulative_bytes']) is not int or type(value) not in (int, float)):
+                return False
+            cumulative += size
+            requested += waiting
+            if (window['cumulative_bytes'] != cumulative
+                    or protected_load(costs, cumulative, budget['conservative_mbps'],
+                                      (deadline - observed).total_seconds(), value) is None):
+                return False
+            previous = deadline
+            minimum = value if minimum is None else min(minimum, value)
+    except (ArithmeticError, KeyError, OSError, TypeError, ValueError):
+        return False
+    return minimum == slack and requested == pending and cumulative == restored + pending
 
 
 def remaining_file_slack(budget, size_bytes, now):

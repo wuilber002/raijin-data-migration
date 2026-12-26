@@ -56,6 +56,14 @@ def test_inflated_rate_cannot_fund_new_restore_even_at_continuity_deadline():
     assert not decision.allow and decision.reason == 'UNKNOWN_BUDGET'
 
 
+def test_unreconciled_window_blocks_even_a_due_restore():
+    budget = observation([(AT + timedelta(days=2), TB)])
+    assert check(budget, due=True).allow
+    budget['windows'][0]['cumulative_bytes'] -= 1
+    decision = check(budget, due=True)
+    assert not decision.allow and decision.reason == 'UNKNOWN_BUDGET'
+
+
 def test_deferred_pressure_is_cumulative_from_each_release():
     early, late = AT + timedelta(days=1), AT + timedelta(days=2)
     budget = observation([(late, 6*TB)])

@@ -10,6 +10,29 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Verify capacity at each restore deadline
+
+- EXPRESS-01.3l (isolated): SQLite and PostgreSQL 16 reproduced a Raiju
+  claiming a parked file on inconsistent evidence. The minimum and the
+  only row both reported 600 s of slack for 1 TB due in two hours at
+  810 Mbps or less. That backlog alone needs at least 9,877 s.
+- Reconcile sorted deadlines, per-window and cumulative bytes, pending
+  requests, occupancy, margin and copy cost against the independent
+  forecast total. Empty windows do not establish an idle lane. Old
+  incomplete points cannot grant work or count toward recovery.
+- The same local claim now waits for two fresh measurements and retains
+  the original multipart checkpoint. Tests cover deferred and due restores,
+  missing final windows, part and commit reservations, and projection.
+  For 150 local checks per case on decoded synthetic points, validation
+  P95 was 0.083 / 1.813 / 12.887 ms at 5 / 128 / 1,024 deadlines,
+  respectively. Queue preparation on disposable PostgreSQL 16 with
+  800 closed and 16 active batches took 77.84 ms P95 over 20 iterations
+  at 10 SQL commands each. No extra SQL for the deadline checks. These
+  are not production latency measurements.
+- No cloud or production activity. UI-ASYNC acceptance, exact handoff,
+  live capacity evidence, operational reversal and pilot authorization
+  are still pending.
+
 ### 2026-12-26 — Reconcile positive Express rates with their measurements
 
 - EXPRESS-01.3k (isolated): a stored rate raised from 810 to 900 Mbps

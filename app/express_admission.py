@@ -354,7 +354,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     # let the ordinary lane warm up only when there is no protected work.
     if (legacy_safe and continuity_due and not leases and not accounted and not extra
             and occupancy.get('additional_bytes') == 0 and budget.get('windows') == []
-            and budget.get('pending_restore_bytes') == 0
+            and restore_slack.no_protected_volume(budget)
             and budget.get('reason') in ('MISSING_SAMPLES', 'STALE_SAMPLES', 'NO_MEASURED_CAPACITY')
             and budget.get('schema') == 3 and budget.get('mode') == 'OBSERVE'
             and type(size_bytes) is int and size_bytes > 0

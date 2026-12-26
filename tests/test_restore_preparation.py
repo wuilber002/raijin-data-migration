@@ -397,7 +397,7 @@ def test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity(inven
     now = m.utcnow()
     monkeypatch.setattr(m, 'utcnow', lambda: now)
     point.update(snapshot(now))
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     point['payload']['occupancy']['additional_bytes'] = 0
     inv.wave.restore_days = 1
     db.execute(update(m.ObjectRecord).where(m.ObjectRecord.wave_id == inv.wave.id)
@@ -451,6 +451,7 @@ def test_sei_waits_for_uncovered_reconciled_parts_before_issuing_restore(invento
 
 @pytest.mark.parametrize('hold', ['EXPRESS_PRESSURE', 'UNKNOWN_BUDGET'])
 def test_sei_rechecks_deferred_express_pressure_before_new_restore(inventory, monkeypatch, hold):
+    from express_test_window import set_slack
     from test_express_priority import pilot, snapshot
 
     inv = inventory
@@ -461,8 +462,7 @@ def test_sei_rechecks_deferred_express_pressure_before_new_restore(inventory, mo
     monkeypatch.setattr(m, 'utcnow', lambda: now)
     point.update(snapshot(now))
     early = now + timedelta(days=1)
-    point['payload'].update(windows=[dict(expires_at=early, remaining_bytes=8_250_000_000_000,
-                                          slack_seconds=300)], minimum_slack_seconds=300)
+    set_slack(point['payload'], 300, size=8_250_000_000_000)
     point['payload']['occupancy']['additional_bytes'] = 0
     item.state, item.retry_at = 'RETRY_WAIT', early
     if hold == 'UNKNOWN_BUDGET':
@@ -568,8 +568,11 @@ def test_issuance_charges_only_frozen_temporary_membership(inventory, monkeypatc
     assert 'ExpirationInDays' not in inv.requests[1]['Operation']['S3InitiateRestoreObject']
 
 
-@pytest.mark.parametrize('expire_during_check', [False, True])
-def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inventory, monkeypatch, expire_during_check):
+@pytest.mark.parametrize('timing,reason', [
+    ('expired', 'STALE_BUDGET'), ('expires_during_check', 'STALE_BUDGET'),
+    ('inverted', 'UNKNOWN_BUDGET'),
+])
+def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inventory, monkeypatch, timing, reason):
     from app import express_admission as admission, restore_execution as execution
     from test_express_priority import pilot
 
@@ -578,9 +581,9 @@ def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inve
     scheduled_pilot(inv, monkeypatch)
     *_, point = pilot(inv.session, monkeypatch)
     point['payload']['occupancy']['additional_bytes'] = 0
-    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
     now = m.utcnow()
-    if expire_during_check:
+    if timing == 'expires_during_check':
         original = admission.demand_deadline
         monkeypatch.setattr(m, 'utcnow', lambda: now)
 
@@ -593,6 +596,8 @@ def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inve
 
         monkeypatch.setattr(admission, 'demand_deadline', delayed)
     else:
+        if timing == 'expired':
+            point['computed_at'] = point['payload']['observed_at'] = now - timedelta(seconds=31)
         point['payload']['valid_until'] = now - timedelta(seconds=1)
 
     @contextmanager
@@ -606,7 +611,7 @@ def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inve
     assert not inv.requests and inv.task.state == 'READY'
     assert inv.task.attempts == inv.task.failure_count == 0
     assert len(inv.uploads) == 1 and receipt(inv)['families']['GLACIER']['issue_started'] is False
-    assert inv.task.error == f'{admission.CAPACITY_HOLD_PREFIX}STALE_BUDGET'
+    assert inv.task.error == f'{admission.CAPACITY_HOLD_PREFIX}{reason}'
     assert not admission.awaiting_capture(inv.session, point['payload'])
     inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
     inv.session.commit()
