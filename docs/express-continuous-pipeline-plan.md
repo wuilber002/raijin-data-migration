@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Short-circuit restore risk
+
+- EXPRESS-03.35 (isolated): stop on the first veto without sorting the
+  queue. Both probes retain one snapshot. PostgreSQL 16 checked all
+  8,002 active items with no risk (26.525 ms in EXPLAIN ANALYZE);
+  with all 8,000 archive copies urgent it needed two indexed probes
+  (0.076 ms). The last-item, concurrent refill and 36 cost-boundary
+  comparisons passed. Seven distinct PostgreSQL checks passed; the
+  SQLite selection passed 54 with 24 skips.
+- No general latency improvement demonstrated. Mixed-deadline P95 was
+  140.60 ms before and 147.69 ms after; four-way full preflight P95
+  was 693.77 ms on the rerun. Clean queues still require all probes.
+  Keep the 250 ms per-statement limit and fail closed on timeout.
+  Neither production capacity nor the pilot is approved.
+
 ### 2026-12-26 — Incremental run ownership
 
 - EXPRESS-04.14p (isolated): reproduced acceptance of a frozen batch

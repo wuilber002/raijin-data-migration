@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 from datetime import timedelta
 import json
-from math import isfinite
 from sys import float_info
 
 from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select, true
@@ -317,6 +316,13 @@ def live_risk_settings(session):
                            .where(cfg.id == 1)).one_or_none()
 
 
+def _risk_horizon(settings, now):
+    # transfer_priority gives 70 + 25 (capped at 89) through six hours
+    # of viable slack, then 40 + 25. Apply the same maximum bonuses to
+    # the queue and the inventory during a concurrent refill.
+    return now + timedelta(hours=6, seconds=max(0, settings.continuous_transfer_min_buffer_seconds or 0))
+
+
 def risk_pending(session, settings, now):
     """Conservative global veto, including work beyond the dispatch page."""
     from app import main, restore_slack
@@ -350,37 +356,29 @@ def risk_pending(session, settings, now):
     earlier = observed.is_not(None) & (q.restore_expires_at.is_(None) | (observed < q.restore_expires_at))
     deadline = case((earlier, observed), else_=q.restore_expires_at)
     predicted = q.predicted_transfer_seconds
-    # Rank by each object's own remaining slack, never a synthetic pair of
-    # unrelated extrema. Retry and minimum copy costs mirror transfer_priority.
+    # This is a veto, not a dispatch ranking. Stop at the first risk and
+    # compare each deadline only with the costs of that same file.
     copy = case((predicted < 1, 1.0), else_=predicted)
     retry = case((predicted < 300, 60.0), else_=predicted * .20)
-    expiry = func.julianday(deadline) * 86400 if sqlite else func.extract('epoch', deadline)
+    horizon = _risk_horizon(settings, now)
+    if sqlite:
+        # julianday rounds to milliseconds; protect the exact boundary.
+        urgent = (func.julianday(deadline) - func.julianday(horizon)) * 86400 <= copy + retry + .001
+    else:
+        urgent = func.date_part('epoch', deadline - horizon) <= copy + retry
     # A missing deadline is normal for STANDARD and Intelligent-Tiering,
     # but neither an empty queue field nor a missing poll proves that a
-    # Glacier copy can wait. Rank unknown deadlines before known risks.
+    # Glacier copy can wait.
     invalid = or_(deadline.is_(None), predicted.is_(None), predicted <= 0, predicted > float_info.max)
-    queued = (select(deadline.label('deadline'), predicted.label('seconds'),
-                     q.id.label('item_id')).select_from(inputs)
-        .where(or_(deadline.is_not(None), timed),
+    queued = (select(q.id).select_from(inputs)
+        .where(or_(deadline.is_not(None), timed), or_(invalid, urgent),
                q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE', 'LEASED')),
-               (q.state != 'LEASED') | reconciled.is_not(True))
-        .order_by(invalid.desc(), expiry - copy - retry).limit(1)).subquery()
+               (q.state != 'LEASED') | reconciled.is_not(True)).exists())
     # A refill can commit between two READ COMMITTED statements, removing
     # an urgent file from inventory-only work just after the queue read.
     # Keep both probes in one snapshot, including when the queue is empty.
-    pending = _unqueued_risk_query(session, settings, now).subquery()
-    unqueued, deadline, seconds, item_id = session.execute(
-        select(pending, queued).select_from(pending.outerjoin(queued, true()))).one()
-    if unqueued:
-        return True
-    if item_id is not None:
-        if deadline is None or seconds is None or seconds <= 0 or not isfinite(seconds):
-            return True
-        # Include the maximum age and availability bonuses, even for stale scores.
-        if main.transfer_priority(deadline, seconds, settings, now, wave_available_ratio=1,
-                age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL'):
-            return True
-    return False
+    pending = _unqueued_risk_query(session, settings, now).scalar_subquery()
+    return session.scalar(select(or_(queued, pending))) is not False
 
 
 def unqueued_restore_risk(session, settings, now):
@@ -395,7 +393,7 @@ def _unqueued_risk_query(session, settings, now):
     obj, queue = main.ObjectRecord, main.TransferQueueItem
     # Use the same per-object prediction enqueue will copy to the queue.
     # The threshold is the furthest urgent band with maximum bonuses.
-    horizon = now + timedelta(hours=6, seconds=max(0, settings.continuous_transfer_min_buffer_seconds or 0))
+    horizon = _risk_horizon(settings, now)
     attached = select(queue.id).where(queue.wave_id == obj.wave_id, queue.object_id == obj.id,
                                       queue.state != 'CANCELLED').exists()
     wave = main.Wave

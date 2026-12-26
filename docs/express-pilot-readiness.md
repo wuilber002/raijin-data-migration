@@ -141,7 +141,7 @@ Rehearse locally with the isolated PostgreSQL fixture:
 ```sh
 python3 -m pytest tests/test_express_priority.py tests/test_express_dispatch_window.py \
   tests/test_express_raiju_restart.py \
-  -k 'earlier_object_deadline or urgent_lease or undated or prequeue or (not sqlite and (refill_cannot_hide or risk_with_mixed_deadlines or stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
+  -k 'queue_risk_veto_matches or earlier_object_deadline or urgent_lease or undated or prequeue or (not sqlite and (refill_cannot_hide or risk_with_mixed_deadlines or stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
 ```
 
 Require the independent polling transaction to block the claim and no
@@ -150,9 +150,11 @@ observed. Queue and prequeue checks must run in one SQL statement. In
 the refill race, a second connection moves an already urgent restore to
 the queue during the read. Neither an Express claim nor a new temporary
 restore may pass. This protects the handoff, not changes after the
-statement's snapshot. The live check uses one indexed object probe per waiting or
-leased item inside the existing risk statement. Its cost scales with
-queue depth; repeat with representative load before pilot approval.
+statement's snapshot. The live check stops at the first queue veto without
+sorting. Keep the horizon aligned with the maximum bonuses in
+`transfer_priority`. A clean queue can still require an indexed object
+probe for every waiting or leased item. Compare the clean and urgent
+plans separately and repeat with representative load before pilot approval.
 
 Changing the operating reserve affects the next live risk check, even
 when the dispatcher already has an older settings object in memory.

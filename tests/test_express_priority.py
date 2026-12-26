@@ -510,6 +510,26 @@ def test_idle_hold_is_durable_without_claiming_or_committing_unrelated_changes(s
     assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESERVED'
 
 
+def test_queue_risk_veto_matches_transfer_priority_at_each_cost_boundary(session):
+    _, _, obj, item = queued(session, 'cost-boundary', restored=True)
+    now = main.utcnow()
+    settings = main.runtime_settings(session)
+    obj.restore_expires_at = None
+    for buffer in (0, 10800):
+        settings.continuous_transfer_min_buffer_seconds = buffer
+        for predicted in (.5, 1, 299, 300, 302.5, 36000):
+            item.predicted_transfer_seconds = predicted
+            charge = max(1, predicted) + max(60, .2 * predicted)
+            for delta in (-.01, 0, .01):
+                deadline = now + timedelta(hours=6, seconds=buffer + charge + delta)
+                item.restore_expires_at = deadline
+                session.flush()
+                _, band, _, _ = main.transfer_priority(deadline, predicted, settings, now,
+                    wave_available_ratio=1, age_seconds=43200, source_business_priority=1)
+                assert priority.risk_pending(session, settings, now) == (band in ('URGENT', 'CRITICAL')), (
+                    buffer, predicted, delta, band)
+
+
 def test_risk_pairs_each_deadline_with_its_own_transfer(session, monkeypatch):
     source, _, _, item, _, settings, _ = pilot(session, monkeypatch)
     _, _, _, soon = queued(session, 'soon', restored=True, expires=True)

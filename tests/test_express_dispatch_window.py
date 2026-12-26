@@ -340,6 +340,15 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
             risk_sql, risk_params = queued_deadlines[0]
             risk_plan = connection.exec_driver_sql(
                 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + risk_sql, risk_params).scalar()[0]['Plan']
+            # Avoid relying on physical order: every archive item is now
+            # urgent. Roll back the synthetic deadlines on connection close.
+            connection.exec_driver_sql("""
+                UPDATE transfer_queue_items SET restore_expires_at = CURRENT_TIMESTAMP
+                WHERE object_id BETWEEN 1000 AND 8999
+            """)
+            assert connection.exec_driver_sql(risk_sql, risk_params).scalar_one() is True
+            urgent_plan = connection.exec_driver_sql(
+                'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + risk_sql, risk_params).scalar()[0]['Plan']
     assert len(statements) == 40 * 7
     for start in range(0, len(statements), 7):
         mode, limits, identity, samples, capture, risk, peers = statements[start:start+7]
@@ -350,6 +359,7 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         assert 'from runtime_lane_measurements' in samples and 'limit' in samples
         assert 'exists' in capture and 'from tasks' in capture
         assert 'from transfer_queue_items left outer join lateral' in risk and 'limit' in risk
+        assert 'order by' not in risk
         assert 'planned_transfer_seconds' in risk and 'ix_objects_express_slack' in risk
         assert 'from transfer_queue_items' in peers and 'limit' in peers
         assert 'from express_multipart_window_reservations' in identity
@@ -364,6 +374,7 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
             yield from nodes(child)
 
     objects = [node for node in nodes(risk_plan) if node.get('Relation Name') == 'objects']
+    assert not any(node['Node Type'] == 'Sort' for node in nodes(risk_plan))
     assert len(objects) == 2, objects
     paths = [node for node in objects if node.get('Index Name') == 'ix_objects_express_slack']
     assert len(paths) == 1, objects
@@ -373,6 +384,9 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
     assert 'object_id' in probes[0]['Index Cond']
     # 8,001 waiting records and the in-flight Express lease.
     assert probes[0]['Actual Rows'] <= 1 and probes[0]['Actual Loops'] == 8002
+    urgent_probes = [node for node in nodes(urgent_plan) if node.get('Relation Name') == 'objects'
+                     and 'object_id' in node.get('Index Cond', '')]
+    assert len(urgent_probes) == 1 and 1 <= urgent_probes[0]['Actual Loops'] <= 3
     for relation in ('transfer_queue_items', 'objects'):
         lookups = [node for node in nodes(identity_plan['Plan']) if node.get('Relation Name') == relation]
         assert len(lookups) == 1 and lookups[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
@@ -384,6 +398,8 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
     assert plan['Shared Hit Blocks'] + plan['Shared Read Blocks'] < 30
     print(f'Express SDK boundary: 100000 samples, 8000 restored queue items, 40 checks, '
           f'p95={sorted(timings)[37]:.2f}ms max={max(timings):.2f}ms; '
+          f'risk_ms={risk_plan["Actual Total Time"]:.3f} urgent_ms={urgent_plan["Actual Total Time"]:.3f} '
+          f'urgent_probes={urgent_probes[0]["Actual Loops"]} '
           f'identity_planning={identity_plan["Planning Time"]:.3f}ms '
           f'identity_execution={identity_plan["Execution Time"]:.3f}ms '
           f'sample_scan_rows={reads[0]["Actual Rows"]} '
