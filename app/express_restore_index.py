@@ -1,5 +1,5 @@
 """Sparse access path for temporary copies awaiting both expiry and queue evidence."""
-from sqlalchemy import Integer, select, text
+from sqlalchemy import Integer, case, func, select, text
 
 NAME = 'ix_objects_express_undated'
 # Literal conditions let even a generic prepared plan use the partial index.
@@ -25,12 +25,15 @@ READY = text("""
 """).columns(present=Integer).exists()
 
 
+def status_expression():
+    """Embed the catalog check in the same read as the authorization status."""
+    return case((READY, 'READY'), (func.to_regclass(NAME).is_not(None), 'INCOMPATIBLE'), else_='MISSING')
+
+
 def status(connection):
     if connection.dialect.name != 'postgresql':
         raise ValueError('This inspection requires PostgreSQL')
-    found, ready = connection.execute(select(text("to_regclass('ix_objects_express_undated') IS NOT NULL"),
-                                              READY)).one()
-    return 'READY' if ready else 'INCOMPATIBLE' if found else 'MISSING'
+    return connection.scalar(select(status_expression()))
 
 
 def prepare(engine, *, confirmed=False):

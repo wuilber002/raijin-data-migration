@@ -5,7 +5,7 @@ import re
 from fastapi import HTTPException
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, literal, select
 
-from app import express_priority as priority, maintenance, runtime_context
+from app import express_priority as priority, express_restore_index, maintenance, runtime_context
 from app.express_pilot_scope import ApprovedBatch, bound_pilot_reads
 
 TTL = timedelta(hours=1)
@@ -92,8 +92,11 @@ def status(session, source_id):
     # control has no row yet. A missing fence must not hide revocation.
     anchor = select(literal(1).label('id')).subquery()
     fence = maintenance.control.c
+    index = (express_restore_index.status_expression() if session.get_bind().dialect.name == 'postgresql'
+             else literal('NOT_REQUIRED'))
     info = session.execute(select(dispatch_control, fence.active,
         fence.generation.label('current_generation'),
+        index.label('restore_index'),
         grants.c.proposal.is_not(None).label('preparation_pending'))
         .select_from(anchor.outerjoin(dispatch_control, dispatch_control.c.id == anchor.c.id)
                            .outerjoin(maintenance.control, fence.id == anchor.c.id)
@@ -106,7 +109,7 @@ def status(session, source_id):
     elif state in ('OFF', 'REVOKED') and info.preparation_pending:
         state = 'PREPARATION_PENDING'
     return dict(state=state, job_id=batch.job_id, source_id=source_id, project_id=batch.project_id,
-                size_bytes=batch.max_bytes, revision=row.revision if row else 0,
+                size_bytes=batch.max_bytes, revision=row.revision if row else 0, restore_index=info.restore_index,
                 build=main.RAIJIN_BUILD_REVISION, boot=boot, generation=info.current_generation,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None)
 
@@ -128,7 +131,6 @@ def change(session, source_id, actor_id, payload, *, revoke):
         raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
     bound_pilot_reads(session)
     if not revoke:
-        from app import express_restore_index
         if session.get_bind().dialect.name == 'postgresql' and not session.scalar(select(express_restore_index.READY)):
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         fence = maintenance.locked_control(session.connection(), shared=True)

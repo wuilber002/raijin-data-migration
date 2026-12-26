@@ -10,6 +10,17 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Dispatch prerequisite visibility
+
+- EXPRESS-03.31 (isolated): the scoped admin panel shows missing or
+  incompatible restore protection separately from the authorization.
+  Existing grants remain revocable. No status query is added on the
+  observer release. Tested missing and incompatible indexes, explicit
+  preparation, risk checks and revocation on disposable PostgreSQL 16.
+  Targeted regression: 22 passed, three PostgreSQL-only SQLite variants
+  skipped. Five browser and catalog checks passed, including live language
+  switching. No real grant, DDL on a live installation or provider access.
+
 ### 2026-12-26 — Undated restores before queue insertion
 
 - EXPRESS-03.30 (isolated): reproduced missing protection in restore

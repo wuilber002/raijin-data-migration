@@ -699,6 +699,14 @@ The action does not perform discovery, check OCI or request a restore.
 It may let a queued worker start immediately. The first grant requires
 one unstarted multipart file with both matching fingerprints.
 
+On an approved transfer build the panel also checks the restore protection
+index in the same database read. If the index is missing, incompatible or
+unconfirmed, the panel withholds the checklist and authorization button.
+An existing grant is not automatically revoked. Its expiry and revocation
+action remain visible. Revoke it before remediation: restoring the index
+alone could otherwise let work resume under a still-valid grant. Refresh
+the list after remediation. No index operation runs from this panel.
+
 The one-hour limit is wall time. A changed boot, build or maintenance
 generation invalidates the grant. Revocation blocks new work at the
 next check; it cannot recall a request already sent or past its final

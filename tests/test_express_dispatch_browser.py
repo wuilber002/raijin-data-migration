@@ -14,7 +14,7 @@ def test_dispatch_panel(page):
     page.evaluate(r"""async catalogs=>{
       window.currentLocale='en-US';window.raijinLocale=()=>currentLocale;
       window.t=(key,values={})=>(catalogs[currentLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
-      window.grant={revision:0,state:'OFF',build:'a'.repeat(40),source_id:34,project_id:2,
+      window.grant={revision:0,state:'OFF',restore_index:'READY',build:'a'.repeat(40),source_id:34,project_id:2,
         size_bytes:50000000000,job_id:91,boot:'test',generation:3};
       window.ask=async()=>false;
       window.fetch=async(path,options={})=>{
@@ -33,6 +33,19 @@ def test_dispatch_panel(page):
     assert 'Job #91' in panel.inner_text()
     assert 'Transfer is not authorized' in panel.inner_text()
     authorize = panel.locator('[data-dispatch-copy="authorize"]')
+    for index, en, pt in [
+        ('MISSING', 'index is missing', 'está ausente'),
+        ('INCOMPATIBLE', 'invalid or incompatible', 'inválido ou incompatível'),
+        (None, 'Could not verify', 'Não foi possível verificar'),
+    ]:
+        page.evaluate("index=>{currentLocale='en-US';grant.restore_index=index;return loadWaveConfigurations()}", index)
+        assert en in panel.inner_text()
+        assert authorize.is_disabled() and not authorize.is_visible()
+        assert not panel.locator('fieldset').is_visible()
+        page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert pt in panel.inner_text()
+        assert page.evaluate('writes.length') == 0
+    page.evaluate("grant.restore_index='READY'")
     for state, en, pt in [
         ('PREPARATION_PENDING', 'Revoke the previous preparation', 'Revogue a autorização de preparação'),
         ('OTHER_BATCH', 'A different batch', 'Outro lote'),
@@ -56,8 +69,12 @@ def test_dispatch_panel(page):
     page.evaluate('window.ask=async()=>true')
     authorize.click()
     panel.get_by_text('Autorizada até', exact=False).wait_for()
+    page.evaluate("grant.restore_index='MISSING';loadWaveConfigurations()")
+    assert 'P0 bloqueado' in panel.inner_text() and 'Autorizada até' in panel.inner_text()
     panel.locator('[data-dispatch-copy="revoke"]').click()
     panel.get_by_text('Autorização revogada.', exact=False).wait_for()
+    assert not authorize.is_visible()
+    page.evaluate("grant.restore_index='READY';loadWaveConfigurations()")
     assert authorize.is_disabled()
     posts = page.evaluate('writes')
     assert [row['path'] for row in posts] == ['/api/express-dispatch/34/' + a for a in ('authorize','revoke')]

@@ -63,6 +63,7 @@
   const dispatchPanel=el('express-dispatch');
   const checks=[...dispatchPanel.querySelectorAll('input')];
   const dispatchText=(key,values={})=>window.t('expressDispatch.'+key,values);
+  const restoreIndexReady=value=>['READY','NOT_REQUIRED'].includes(value.restore_index);
   let dispatch=null,dispatchBusy=false,dispatchError=false;
   function resetDispatch(value){
     dispatch=value;dispatchError=false;
@@ -84,13 +85,19 @@
     state.textContent=dispatchText(dispatchError?'unknown':!listTrusted?'refresh':dispatch.state,
       {date:date(dispatch.expires_at)});
     const off=['OFF','REVOKED'].includes(dispatch.state);
+    const indexWarning=el('express-dispatch-index');
+    const ready=restoreIndexReady(dispatch);
+    indexWarning.classList.toggle('hidden',ready||dispatchError||!listTrusted);
+    indexWarning.textContent=ready?'':dispatchText(dispatch.restore_index==='MISSING'?'missingIndex':
+      dispatch.restore_index==='INCOMPATIBLE'?'incompatibleIndex':'unknownIndex');
+    const canAuthorize=off&&ready;
     const busy=dispatchBusy||!listTrusted||dispatchError||saving||Boolean(creationRequests);
     const authorize=dispatchPanel.querySelector('[data-dispatch-copy="authorize"]');
     const revoke=dispatchPanel.querySelector('[data-dispatch-copy="revoke"]');
-    dispatchPanel.querySelector('fieldset').classList.toggle('hidden',!off);
-    for(const input of checks)input.disabled=busy||!off;
-    authorize.classList.toggle('hidden',!off);
-    authorize.disabled=busy||!off||!canWrite()||!checks.every(input=>input.checked);
+    dispatchPanel.querySelector('fieldset').classList.toggle('hidden',!canAuthorize);
+    for(const input of checks)input.disabled=busy||!canAuthorize;
+    authorize.classList.toggle('hidden',!canAuthorize);
+    authorize.disabled=busy||!canAuthorize||!canWrite()||!checks.every(input=>input.checked);
     revoke.classList.toggle('hidden',off||blocked);
     revoke.disabled=busy||off||blocked;
   }
@@ -105,7 +112,7 @@
     const {revision,job_id,build,boot,generation}=snapshot;
     const payload={revision,job_id,build,confirm:true};
     if(authorize){
-      if(!canWrite()||!checks.every(input=>input.checked))return;
+      if(!restoreIndexReady(snapshot)||!canWrite()||!checks.every(input=>input.checked))return;
       Object.assign(payload,{boot,generation,gates_accepted:Object.fromEntries(checks.map(i=>[i.value,i.checked]))});
     }
     dispatchBusy=true;renderDispatch();
