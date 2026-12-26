@@ -275,6 +275,56 @@ References: [OCI multipart API](https://docs.oracle.com/en-us/iaas/Content/Objec
 | Isolation and baseline | No unresolved Express hold. Record normal-lane throughput, restore risk and the current backlog before starting. Start with one Express object at a time and require operator presence. Do not give the entire expected 400 TB an open-ended approval. |
 | Reversal and authorization | Rehearse blocking new work, draining and rolling back on the same schema in isolation. A separate operator approval is required for the live batch and its stop conditions. |
 
+### Check the proposed file before creating a batch
+
+Use the normal build with both approvals absent. On the VM, prepare a
+private UTF-8 JSON file (16 KiB maximum) from the approved handoff and
+the expected route. Keep it out of Git, diagnostic attachments and shell
+history. The following values are synthetic. Use the literal key, a
+URI-encoded prefix ending in /, exact decimal bytes, and a timestamp
+with timezone. Do not substitute a reference size or guess the ETag.
+
+```json
+{
+  "project_id": 7, "source_id": 12, "bucket": "example-source",
+  "prefix_uri": "s3://example-source/approved/",
+  "key": "approved/one.bin", "storage_class": "STANDARD",
+  "size_bytes": 50000000000, "etag": "example-only",
+  "last_modified": "2026-12-24T12:30:00Z",
+  "destination_bucket": "example-target", "destination_prefix": ""
+}
+```
+
+```sh
+sudo podman exec -i -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_first_file < candidate.json
+```
+
+This is a read-only PostgreSQL snapshot, not discovery. It uses the
+local connection, region and frozen endpoint, checks the expected S3
+and OCI route and looks up at most two inventory rows by exact key.
+It cannot verify that AWS has the file, that it is alone in the prefix,
+or that OCI has not already received it outside Raijin.
+
+- Exit 0: NEW (unknown locally) or AVAILABLE (matching inventory).
+  Store the redacted report locally. Repeat with
+  `--expected-fingerprint HEX` using the returned `candidate_fingerprint`
+  to detect changed input or local routing. Review any state change too.
+  The fingerprint identifies the proposed FirstBatch request, not a
+  materialized batch. Never use this report as `--candidate-scope`.
+- Exit 1: stop for local review. The first rehearsal conservatively
+  excludes occupied or draining sources, overlapping incremental
+  configurations (including a previously configured identical prefix),
+  and sources with more than 100 incremental configurations. Preserve
+  the existing jobs and receipts. Do not release a drain to force a pass.
+- Exit 2: malformed input or unavailable check, including query timeout.
+  There is no positive evidence. The PostgreSQL statement and lock
+  budgets are at most 250 ms and 100 ms respectively.
+
+No result grants preparation or transfer permission. If restore pressure
+has changed, use the same size for the next shadow observation. Check
+the actual frozen route and first-file identity separately before approval.
+
 ### Preparing the first file without authorizing dispatch
 
 The normal build has neither preparation nor transfer approval. The

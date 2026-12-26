@@ -1718,6 +1718,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       owner but with a creation marker was previously admitted in SQLite.
       Classify unowned transfer evidence as REVIEW_STATE and preserve it.
       Existing queue ownership and delivery checks retain precedence.
+- [x] EXPRESS-04.14e (isolated) — [check a proposed first file](express-pilot-readiness.md#check-the-proposed-file-before-creating-a-batch)
+      without listing or creating anything. Reuse the incremental route,
+      prior work and inventory classifiers and bind the observation to
+      the local FirstBatch route. SQLite and PostgreSQL covered route
+      conflicts, an occupied source, prior delivery and changed input.
+      PostgreSQL enforced a read-only snapshot and a bounded exact-key
+      lookup. No production candidate or authorization was supplied.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer
