@@ -57,6 +57,23 @@ def enabled(operator, monkeypatch):
     return operator
 
 
+@pytest.mark.parametrize('change', [
+    dict(last_modified='2026-12-22T14:00:00+00:60'),
+    dict(last_modified='2026-12-22T12:00:00-00:60'),
+    dict(etag='"private-etag'), dict(etag='""private-etag""'),
+])
+def test_malformed_identity_cannot_reuse_valid_preparation_fingerprint(enabled, change):
+    db, source, post, body, _ = enabled
+    proposal = json.dumps(json.loads(body['proposal']) | change)
+    with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
+        post('authorize', **(body | dict(proposal=proposal)))
+    db.rollback()
+    assert control.status(db, source.id)['state'] == 'OFF'
+    with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
+        post('review', proposal=proposal)
+    assert not db.scalar(select(control.grants.c.id))
+
+
 def test_destination_conflict_after_review_prevents_authorization(enabled):
     db, source, post, body, _ = enabled
     key = json.loads(body['proposal'])['key']

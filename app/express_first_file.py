@@ -11,7 +11,7 @@ from sqlalchemy import literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import defer
 
-from app.express_preparation import FirstBatch, destination_conflict, source_hold
+from app.express_preparation import FirstBatch, destination_conflict, source_etag, source_hold
 from app.express_sample_contract import unique_fields
 
 
@@ -35,14 +35,14 @@ def parse_candidate(raw, *, inventory_only=False):
         raise ValueError('Invalid storage class')
     timestamp = data['last_modified']
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
-                        r'(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})', timestamp):
+                        r'(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])', timestamp):
         raise ValueError('Expected a timestamp with a time zone')
     modified = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
     if modified.utcoffset() is None:
         raise ValueError('Missing time zone')
     data['last_modified'] = modified.astimezone(timezone.utc)
-    data['etag'] = data['etag'].strip('"')
-    if not data['etag'].strip() or len(data['etag']) > 128:
+    data['etag'] = source_etag(data['etag'])
+    if not data['etag']:
         raise ValueError('Invalid ETag')
     return SimpleNamespace(**data)
 
@@ -112,11 +112,12 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
         if len(matches) > 1:
             return report('REVIEW_REVISION')
         record = matches[0]
-        if (not record.last_modified or not record.etag or not record.etag.strip('"').strip()
+        tag = source_etag(record.etag)
+        if (not record.last_modified or not tag
                 or record.storage_class != 'STANDARD' or not record.is_current_revision):
             return report('REVIEW_REVISION')
         candidate = SimpleNamespace(**vars(candidate), size_bytes=record.size_bytes,
-            etag=record.etag.strip('"'), last_modified=main.utc_timestamp(record.last_modified).astimezone(timezone.utc))
+            etag=tag, last_modified=main.utc_timestamp(record.last_modified).astimezone(timezone.utc))
     try:
         scope = first_batch(source, candidate, prefix)
     except ValueError:

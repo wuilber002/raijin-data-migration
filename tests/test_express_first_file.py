@@ -11,6 +11,14 @@ from app import express_first_file as check, express_priority, incremental_pipel
 from test_incremental_pipeline import inventory, session
 
 
+def test_opaque_source_tags_keep_their_exact_identity():
+    from app.express_preparation import source_etag
+    for tag in ('AbC-17', 'opaque+/=', 'x' * 128):
+        assert source_etag(tag) == source_etag(f'"{tag}"') == tag
+    for invalid in (None, 5, '', '""', '"a', 'a"', '"a"b"', 'a b', 'a\n', 'a\x7f', 'é', 'x' * 129):
+        assert source_etag(invalid) is None
+
+
 @pytest.fixture
 def proposed(inventory, monkeypatch):
     db, source, _ = inventory
@@ -118,6 +126,9 @@ def test_prior_work_and_identity(proposed):
 
     result = inspect()
     fingerprint = result['candidate_fingerprint']
+    alternate = check.parse_candidate(json.dumps(record | dict(
+        last_modified='2026-12-22T10:00:00-03:00', etag='private-etag')).encode())
+    assert check.inspect_candidate(db, alternate, fingerprint) == result
     assert not result['pilot_authorized'] and not result['preparation_authorized']
     assert inspect(fingerprint) == result
     candidate.size_bytes += 1
@@ -128,6 +139,11 @@ def test_prior_work_and_identity(proposed):
         size_bytes=candidate.size_bytes, last_modified=candidate.last_modified)
     db.add(current)
     assert inspect(fingerprint)['reason'] == 'AVAILABLE'
+    current.etag = candidate.etag + '"'
+    assert inspect()['reason'] == 'REVIEW_REVISION'
+    locator = check.parse_candidate(json.dumps(inventory_locator(record)).encode(), inventory_only=True)
+    assert check.inspect_candidate(db, locator, inventory_only=True)['reason'] == 'REVIEW_REVISION'
+    current.etag = candidate.etag
     current.multipart_upload_marker = 'a'*32
     assert inspect()['reason'] == 'REVIEW_STATE'
     current.multipart_upload_marker = None
@@ -309,6 +325,8 @@ def test_preflight_cli_is_read_only_and_redacted(proposed, monkeypatch, capsys):
         assert code == 0 and verified['reason'] == 'AVAILABLE'
         assert express_shadow.checked_candidate(json.dumps(verified).encode()) == (size, tag)
         for invalid in [payload[:-1] + b',"key":"private"}', payload + b' ' * 16385,
+                        json.dumps(record | dict(last_modified='2026-12-22T14:00:00+00:60')).encode(),
+                        json.dumps(record | dict(etag='"private-etag')).encode(),
                         payload.replace(b'STANDARD', b'GLACIER'), payload.replace(b'00Z', b'00')]:
             with pytest.raises(SystemExit) as rejected:
                 cli(invalid)

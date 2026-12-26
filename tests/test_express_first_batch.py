@@ -259,13 +259,16 @@ def test_frozen_approval_rejects_changed_preparation_request(first_batch, prepar
     job.checkpoint_pages_completed = 1
     db.commit()
     obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.object_key == scope.key)).one()
+    options = asdict(prepared)
+    options.pop('expected_fingerprint')
+    obj.etag = '"' + scope.etag
+    db.commit()
+    assert inspect_batch(db, **options)['reason'] == 'LISTING_IDENTITY_MISMATCH'
     obj.etag = 'replacement'
     db.execute(inc.items.update().where(inc.items.c.job_id == job.id).values(etag='replacement'))
     db.commit()
     # Even with both local copies of the ETag changed, a fresh inspection
     # must not issue a fingerprint for this same-size replacement.
-    options = asdict(prepared)
-    options.pop('expected_fingerprint')
     rejected = inspect_batch(db, **options)
     assert rejected['reason'] == 'FIRST_FILE_IDENTITY_MISMATCH'
     assert 'scope_fingerprint' not in rejected
@@ -563,7 +566,8 @@ def test_prepared_multipart_refuses_ungated_worker_call(ready_batch, monkeypatch
     assert db.get(main.ObjectRecord, item.object_id).state == 'RESTORED'
 
 
-@pytest.mark.parametrize('change', ['extra', 'truncated', 'archive', 'wrong_size', 'wrong_key', 'changed_date'])
+@pytest.mark.parametrize('change', ['extra', 'truncated', 'archive', 'wrong_size', 'wrong_key', 'changed_date',
+                                    'malformed_etag'])
 def test_reject_unapproved_listing(first_batch, change):
     db, scope, sample, submit, step, _ = first_batch
     entry = sample['Contents'][0]
@@ -578,6 +582,8 @@ def test_reject_unapproved_listing(first_batch, change):
         entry['Size'] -= 1
     elif change == 'wrong_key':
         entry['Key'] += '.bak'
+    elif change == 'malformed_etag':
+        entry['ETag'] += '"'
     else:
         entry['LastModified'] += timedelta(seconds=1)
     job = step()

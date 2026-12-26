@@ -453,7 +453,13 @@ private UTF-8 JSON file (16 KiB maximum) from the approved handoff and
 the expected route. Keep it out of Git, diagnostic attachments and shell
 history. The following values are synthetic. Use the literal key, a
 URI-encoded prefix ending in /, exact decimal bytes, and a timestamp
-with timezone. Do not substitute a reference size or guess the ETag.
+with timezone. Use UTC (`Z`) or a valid numeric offset (for example,
+`-03:00`). The ETag may be bare or surrounded by one matching pair of
+double quotes. Preserve case and any multipart suffix. Raijin rejects
+unbalanced quotes, whitespace, non-printable or non-ASCII characters
+and tags over 128 characters. Do not substitute a reference size or
+guess the ETag. If the proposal is rejected, check the original metadata;
+do not trim, truncate or edit the tag to make it fit.
 
 ```json
 {

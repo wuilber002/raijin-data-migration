@@ -10,6 +10,19 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — First-file metadata validation
+
+- EXPRESS-04.14o (isolated): malformed offsets such as `+00:60` and
+  unbalanced ETag quotes could reuse a valid first-file fingerprint.
+  Six SQLite cases reproduced the issue across preparation, inventory
+  and simulated listing. Reject ambiguous inputs without rewriting the
+  observation. Valid UTC offsets and single-pair quoting retain their
+  original identity. The read-only CLI, admin actions, inventory review,
+  listing and frozen inspection passed nine PostgreSQL 16 checks.
+  The broader SQLite run passed 128 tests with five skips. A focused
+  rerun covered opaque tags and frozen scope (two passed). No listing
+  or authorization on a live installation.
+
 ### 2026-12-26 — Restore protection during queue refill
 
 - EXPRESS-03.34 (isolated): reproduced an Express claim and a new

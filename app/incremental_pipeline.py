@@ -9,7 +9,7 @@ from sqlalchemy import (BigInteger, Column, DateTime, ForeignKey, Integer, MetaD
                         String, Table, Text, UniqueConstraint, func, select)
 
 from app import express_priority, pipeline_prefixes, wave_configurations
-from app.express_preparation import DestinationConflict, destination_conflict
+from app.express_preparation import DestinationConflict, destination_conflict, source_etag
 
 MODE = 'incremental'
 WAITING = 'WAITING_FOR_FILES'
@@ -331,7 +331,7 @@ def _page(page, job_id, prefix, cursor):
     rows = []
     for entry in contents:
         key, size, storage = entry['Key'], entry['Size'], entry['StorageClass']
-        etag = entry['ETag'].strip('"')
+        etag = source_etag(entry['ETag'])
         if (not key.startswith(prefix) or len(key.encode()) > 1024 or not storage or not etag
                 or type(size) is not int or size < 0 or not isinstance(entry['LastModified'], datetime)):
             raise ValueError('Invalid S3 observation')
@@ -389,7 +389,7 @@ def _classify(m, source, row, obj, reserved, checkpointed):
     if obj is None:
         return 'NEW'
     if (not obj.is_current_revision or not obj.etag or not obj.last_modified
-            or obj.etag.strip('"') != row.etag or obj.size_bytes != row.size_bytes
+            or not row.etag or source_etag(obj.etag) != row.etag or obj.size_bytes != row.size_bytes
             or m.utc_timestamp(obj.last_modified) != m.utc_timestamp(row.last_modified)
             or obj.storage_class != 'STANDARD' or obj.archive_status is not None
             or obj.destination_object_key != m.resolve_destination_object_key(source, row.object_key)):

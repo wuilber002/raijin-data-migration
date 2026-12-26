@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
 from app.express_sample_contract import observation_tag
+from app.express_preparation import source_etag
 
 MAX_OBJECTS = 100
 SCOPE_FORMAT = 1
@@ -239,7 +240,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     for _, _, obj in rows:
         item = listed.get(obj.object_key)
         if (not item or item.state not in ('NEW', 'AVAILABLE') or not obj.etag or not obj.last_modified
-                or obj.etag.strip('"') != item.etag or obj.size_bytes != item.size_bytes
+                or not item.etag or source_etag(obj.etag) != item.etag or obj.size_bytes != item.size_bytes
                 or main.utc_timestamp(obj.last_modified) != main.utc_timestamp(item.last_modified)
                 or item.storage_class != 'STANDARD'):
             return result('LISTING_IDENTITY_MISMATCH')

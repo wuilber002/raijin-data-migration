@@ -13,6 +13,18 @@ class DestinationConflict(ValueError):
     """Another S3 key already owns the proposed OCI key in local inventory."""
 
 
+def source_etag(value):
+    """Accept a bare opaque tag or a single pair of surrounding quotes."""
+    if not isinstance(value, str):
+        return None
+    if value.startswith('"') and value.endswith('"'):
+        value = value[1:-1]
+    if (not value or len(value) > 128 or '"' in value
+            or any(not 33 <= ord(char) <= 126 for char in value)):
+        return None
+    return value
+
+
 def destination_conflict(source_id, key, destination):
     """Check immutable routes, including historical records, with exact index probes."""
     from app.main import ObjectRecord
