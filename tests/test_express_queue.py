@@ -318,13 +318,13 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         assert stale['critical_window'] is None
         assert stale['observed_rates'] is None
         recovering = queue.prepare(View(c, control['tenant_id'], db), dict(
-            reason='OBSERVED', healthy_samples=1, minimum_slack_seconds=120, valid_until=expiry,
+            reason='OBSERVED', healthy_samples=1, minimum_slack_seconds=120, observed_at=stamp, valid_until=expiry,
             conservative_mbps=300, protected_mbps=100, free_mbps=200,
             windows=[dict(slack_seconds=120)]), stamp)
         assert recovering['budget_reason'] == 'RECOVERING'
         assert 'observed_rates' not in recovering
         bad = queue.prepare(View(c, control['tenant_id'], db), dict(
-            reason='OBSERVED', healthy_samples=2, minimum_slack_seconds=120, valid_until=expiry,
+            reason='OBSERVED', healthy_samples=2, minimum_slack_seconds=120, observed_at=stamp, valid_until=expiry,
             conservative_mbps=300, protected_mbps=100, free_mbps=200,
             windows=[dict(slack_seconds=10)]), stamp)
         assert bad['state'] == 'READY' and bad['budget_reason'] == 'UNKNOWN_BUDGET'
@@ -342,7 +342,7 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
     monkeypatch.setattr(rm, 'now', lambda: stamp)
     with factory.begin() as db:
         db.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
-                    aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+                    aggregate_mbps=900, active_workers=2) for age in (40, 20, 5))
         db.flush()
         c = db.connection()
         control = rm.state(c)
@@ -351,16 +351,31 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         slack_seconds = -60 if risk else 600
         free = 0 if risk else 210
         budget = dict(
-            reason=reason, healthy_samples=2, minimum_slack_seconds=slack_seconds,
+            reason=reason, healthy_samples=2, minimum_slack_seconds=slack_seconds, observed_at=stamp,
             bandwidth_limit_mbps=1100,
             conservative_mbps=810, protected_mbps=810-free, free_mbps=free,
             windows=[dict(expires_at=stamp+timedelta(hours=1), remaining_bytes=100,
                           pending_restore_bytes=50, cumulative_bytes=100, slack_seconds=slack_seconds)],
-            valid_until=stamp+timedelta(seconds=30), sample_basis=restore_slack.sample_basis(samples))
+            valid_until=stamp+timedelta(seconds=25), sample_basis=restore_slack.sample_basis(samples))
         payload = queue.prepare(View(c, control['tenant_id'], db), budget, stamp)
+        extended = queue.prepare(View(c, control['tenant_id'], db),
+            dict(budget, valid_until=stamp + restore_slack.TTL + timedelta(seconds=1)), stamp)
+        if risk:
+            assert extended['budget_reason'] == 'AT_RISK'
+        else:
+            assert extended['budget_reason'] == 'UNKNOWN_BUDGET'
+            assert extended['minimum_slack_seconds'] is None and 'observed_rates' not in extended
         rm._store(c, control, restore_slack.SCOPE, 0, control['version'], jsonable_encoder(budget), computed_at=stamp)
-        rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(payload), computed_at=stamp)
         health = dict(generation=control['generation'], availability='AVAILABLE')
+        if not risk:
+            for reason_code in ('OBSERVED', 'RECOVERING'):
+                legacy = dict(payload, budget_reason=reason_code, budget_valid_until=stamp+restore_slack.TTL)
+                rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(legacy), computed_at=stamp)
+                invalid = queue.read(db, health)
+                assert invalid['budget_reason'] == 'UNKNOWN_BUDGET'
+                assert invalid['minimum_slack_seconds'] is invalid['observed_rates'] is None
+                assert invalid['pipelines'] == payload['pipelines']
+        rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(payload), computed_at=stamp)
         current = queue.read(db, health)
         assert current['observed_rates']['free'] == free and current['minimum_slack_seconds'] == slack_seconds
         assert not current.get('risk_recalculation_pending')
@@ -399,7 +414,7 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         if risk:
             assert waiting['risk_recalculation_pending']
             assert waiting['critical_window'] == current['critical_window']
-            assert waiting['budget_remaining_ms'] == 30000
+            assert waiting['budget_remaining_ms'] == 25000
         assert waiting['observed_rates'] is waiting['minimum_slack_seconds'] is None
         assert 'budget_sample_basis' not in waiting
 
@@ -453,6 +468,7 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
                 started = perf_counter()
                 consistent = iteration % 2 == 0
                 report = queue.prepare(View(c, tenant, db), dict(reason='OBSERVED', healthy_samples=2,
+                    observed_at=stamp, valid_until=stamp+timedelta(seconds=30),
                     minimum_slack_seconds=600, windows=[dict(slack_seconds=600 if consistent else 100)],
                     conservative_mbps=800, protected_mbps=600, free_mbps=200), stamp)
                 assert report['state'] == 'READY' and report['objects'] == 8000

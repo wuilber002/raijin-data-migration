@@ -110,6 +110,27 @@ def test_unarmed_commit_veto_never_releases_a_part_batch(session, replacement):
         assert db.scalar(select(windows.reservation.c.part_count)) == (1 if replacement else None)
 
 
+def test_republication_cannot_extend_part_or_commit_capacity(session):
+    now, (first, _) = prepare(session)
+    old = now - timedelta(seconds=25)
+    point = dict(budget(now), sample_at=old, sample_basis=[
+        [3-i, (old-timedelta(seconds=i*10)).isoformat(), 10] for i in range(3)])
+
+    def reserve(sizes):
+        return windows.reserve(session, *first, sizes, observe=lambda _: (point, 0, None),
+                               clock=lambda: now, checkpoint_guard_seconds=1)
+
+    for sizes in [(1_000_000,), ()]:
+        assert reserve(sizes).reason == 'UNKNOWN_BUDGET'
+        assert session.scalar(select(windows.reservation.c.token)) is None
+    point['valid_until'] = old + timedelta(seconds=30)
+    point.update(reason='WOULD_FIT', healthy_samples=0)
+    assert reserve(()).reason == 'UNKNOWN_BUDGET'
+    point.update(reason='OBSERVED', healthy_samples=2)
+    assert reserve((1_000_000,)).reason == 'RESERVED'
+    session.rollback()
+
+
 def test_invalid_risky_or_rolled_back_window_never_remains_reserved(session):
     now, (first, _) = prepare(session)
     sessions = sessionmaker(bind=session.bind)

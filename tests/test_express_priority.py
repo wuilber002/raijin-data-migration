@@ -365,18 +365,23 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     jobs = [pilot(session, monkeypatch, name=name, persisted=True) for name in ('first', 'second')]
     _, archive, _, _ = queued(session, 'next-restore')
     archive.status = 'RESTORE_SCHEDULED'
-    session.add_all(main.RuntimeLaneMeasurement(observed_at=main.utcnow()-timedelta(seconds=age),
+    session.commit()
+    rm.start_bootstrap(engine)
+    settle(engine, max_turns=200)
+    # Bootstrap may take longer than a physical sample's lifetime. This
+    # rehearsal tests competition on a fresh budget, not bootstrap speed.
+    at = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    monkeypatch.setattr(worker, 'utcnow', lambda: at)
+    session.add_all(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
         aggregate_mbps=900, active_workers=2) for age in (0, 20, 40))
     session.commit()
     with engine.connect() as connection:
         basis = restore_slack.sample_basis(restore_slack.recent_samples(connection))
-    rm.start_bootstrap(engine)
-    settle(engine, max_turns=200)
 
     def publish(seconds):
-        at = main.utcnow()
         budget = snapshot(at)['payload']
-        budget.update(sample_basis=basis)
+        budget.update(sample_basis=basis, sample_at=at)
         budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = seconds
         with engine.begin() as connection:
             control = rm.state(connection)
@@ -398,9 +403,8 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     # wait for the other or spend capacity not yet visible in its snapshot.
     from app import express_admission
     with factory() as scheduler, factory() as dispatcher:
-        at = main.utcnow()
         report = snapshot(at)['payload']
-        report.update(windows=[], minimum_slack_seconds=None, sample_basis=basis)
+        report.update(windows=[], minimum_slack_seconds=None, sample_basis=basis, sample_at=at)
         report['occupancy']['additional_bytes'] = 0
         with engine.begin() as connection:
             control = rm.state(connection)
@@ -1155,6 +1159,42 @@ def test_restore_pressure_excludes_only_blocked_credential_context(session, monk
     session.commit()
     assert admit().reason == 'RESTORE_RISK'
     assert blocked_item.state == 'LEASED' and healthy_item.state == 'CANCELLED'
+
+
+def test_restore_admission_rejects_mismatched_or_extended_publication(session, monkeypatch):
+    from app import express_admission as admission, restore_slack
+    _, _, obj, item, _, _, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'restore-lifetime')
+    at = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    samples = [main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
+               aggregate_mbps=900, active_workers=2) for age in (10, 20, 30)]
+    session.add_all(samples)
+    session.commit()
+    sample_rows = restore_slack.recent_samples(session.connection())
+    observed = restore_slack.observe(dict(waves=[], total_remaining_bytes=0, basis='test'), sample_rows, at)
+    budget = dict(observed, healthy_samples=2, sample_basis=restore_slack.sample_basis(sample_rows),
+                  occupancy=dict(leased_objects=0, batches={}, additional_bytes=0))
+    point.update(computed_at=at, payload=budget)
+
+    def check():
+        return admission.preflight(session, candidate, 5*10**12, True)
+
+    assert check().allow
+    point['computed_at'] = at - timedelta(seconds=1)
+    assert not check().allow
+    point['computed_at'] = at
+    expiry = budget['valid_until']
+    at = expiry
+    assert not check().allow
+    budget['valid_until'] = expiry + timedelta(seconds=1)
+    assert not check().allow
+    budget['sample_at'] = budget['observed_at']
+    assert not check().allow
+    budget['valid_until'] = at + restore_slack.TTL
+    assert not check().allow
+    assert obj.multipart_upload_id == 'checkpoint' and item.state != 'LEASED'
+    assert session.scalar(select(main.RestoreAttempt.id)) is None
 
 
 def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(session, monkeypatch):

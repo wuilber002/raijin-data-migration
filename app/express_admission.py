@@ -246,6 +246,12 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     if not session.scalar(lock):
         return Decision('CONTROLLER_UNAVAILABLE')
     budget = point['payload']
+    try:
+        published = timestamp(point.get('computed_at'))
+        if published is None or published != timestamp(budget.get('observed_at')):
+            return Decision('UNKNOWN_BUDGET')
+    except (ArithmeticError, AttributeError, OSError, TypeError, ValueError):
+        return Decision('UNKNOWN_BUDGET')
     if awaiting_capture(session, budget, issuing_task_id=issuing_task_id):
         return Decision('RESTORE_CAPTURE_PENDING')
     started = main.utcnow()
@@ -321,8 +327,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
             and budget.get('schema') == 3 and budget.get('mode') == 'OBSERVE'
             and type(size_bytes) is int and size_bytes > 0
             and type(wave.restore_days) is int and 1 <= wave.restore_days <= 30):
-        observed = timestamp(point.get('computed_at'))
-        if observed is not None and observed <= now < observed + restore_slack.TTL:
+        if published <= now < published + restore_slack.TTL:
             return Decision('ORDINARY_COLD_START', True)
         return Decision('STALE_BUDGET')
     return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,

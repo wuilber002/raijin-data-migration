@@ -407,7 +407,8 @@ def test_sei_waits_for_uncovered_reconciled_parts_before_issuing_restore(invento
     assert len(inv.uploads) == len(inv.requests) == len(inv.jobs) == 1
 
 
-def test_sei_rechecks_deferred_express_pressure_before_new_restore(inventory, monkeypatch):
+@pytest.mark.parametrize('hold', ['EXPRESS_PRESSURE', 'UNKNOWN_BUDGET'])
+def test_sei_rechecks_deferred_express_pressure_before_new_restore(inventory, monkeypatch, hold):
     from test_express_priority import pilot, snapshot
 
     inv = inventory
@@ -422,15 +423,19 @@ def test_sei_rechecks_deferred_express_pressure_before_new_restore(inventory, mo
                                           slack_seconds=300)], minimum_slack_seconds=300)
     point['payload']['occupancy']['additional_bytes'] = 0
     item.state, item.retry_at = 'RETRY_WAIT', early
+    if hold == 'UNKNOWN_BUDGET':
+        item.retry_at = early + timedelta(seconds=1)
+        point['payload']['sample_at'] = now - timedelta(seconds=5)
     inv.session.commit()
 
-    with pytest.raises(prep.ExpressCapacityHeld, match='EXPRESS_PRESSURE') as held:
+    with pytest.raises(prep.ExpressCapacityHeld, match=hold) as held:
         run(inv)
     assert not inv.requests and not receipt(inv)['families']['GLACIER']['issue_started']
     prep.release_submission_held(inv.session, inv.task, w, held.value)
     assert (inv.task.state, inv.task.attempts, inv.task.failure_count) == ('READY', 0, 0)
-    # A future retry no longer competes for the first window. The same
-    # preparation can proceed without uploading a second manifest.
+    # A later retry and a fresh measurement allow the same preparation
+    # to proceed without uploading a second manifest.
+    point['payload']['sample_at'] = now
     item.retry_at = early + timedelta(seconds=1)
     inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
     inv.session.commit()

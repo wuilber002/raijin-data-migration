@@ -73,6 +73,12 @@ def read(session, health):
         # or the worker allocation from an unconfirmed publication.
         payload.update(state='STALE', risk_recalculation_pending=True,
                        minimum_slack_seconds=None, observed_rates=None)
+    if reason in ('OBSERVED', 'RECOVERING') and not restore_slack.valid_observation_lifetime(
+            dict(observed_at=payload.get('observed_at'), valid_until=expiry, sample_basis=basis),
+            published_at=published):
+        # A previously stored projection may outlive its physical input.
+        return dict(payload, minimum_slack_seconds=None, budget_reason='UNKNOWN_BUDGET',
+                    observed_rates=None)
     if rate is None:
         rate = (payload.get('observed_rates') or {}).get('conservative')
     basis_limit['conservative_mbps'] = rate
@@ -125,7 +131,9 @@ def prepare(view, budget, stamp):
                     minimum_slack_seconds=budget['minimum_slack_seconds'],
                     budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
                                    and budget['healthy_samples'] < 2 else budget['reason']))
-    if budget['reason'] == 'OBSERVED' and not restore_slack.observed_window_valid(budget):
+    if budget['reason'] == 'OBSERVED' and (
+            not restore_slack.valid_observation_lifetime(budget, published_at=stamp)
+            or not restore_slack.observed_window_valid(budget)):
         capacity.update(minimum_slack_seconds=None, budget_reason='UNKNOWN_BUDGET')
     if capacity['budget_reason'] in ('OBSERVED', 'RECOVERING', 'AT_RISK') and budget.get('sample_basis'):
         capacity['budget_sample_basis'] = budget.get('sample_basis')

@@ -10,6 +10,30 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Physical measurement lifetime
+
+- EXPRESS-03.36 (isolated): reproduced a restore allowance with a
+  one-second mismatch between publication and observation. Reject that
+  mismatch and prevent a new publication from extending the 30-second
+  lifetime of the newest lane measurement. A simulation result is not
+  an observed capacity grant. Cover restore admission, part and commit
+  reservations, and both new and previously stored Queue projections.
+  Keep batch data and existing risk warnings visible.
+- PostgreSQL bootstrap exposed a test that republished an expired sample;
+  the competition test now measures after bootstrap. Ten PostgreSQL
+  checks passed. Both database backends verified the part/commit veto
+  and recovery. Four Sei checks passed: hold without spending retries,
+  reuse the manifest after recovery, issue one simulated request. The
+  final local Queue, lifetime and reservation selection passed 23 checks.
+  No live restore, pilot activation or UI-ASYNC acceptance.
+- Eight local readers, 40 requests: PostgreSQL direct / authenticated
+  ASGI P95 was 200.22 / 518.47 ms first (HTTP target missed), then
+  183.29 / 332.00 ms in isolation. Both runs kept one measurement query
+  per read and no object scan. A failed partial publication hid the
+  rates and retained risk until expiry (HTTP P95 306.75 ms, no lane
+  measurement query). All three rerun checks passed. The rerun does
+  not establish a production latency guarantee.
+
 ### 2026-12-26 — Scoped worker reads
 
 - EXPRESS-04.14q (isolated): read the 15 persisted identity fields

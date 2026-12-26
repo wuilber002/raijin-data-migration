@@ -403,10 +403,36 @@ def bandwidth_limit_changed(budget, limit_mbps):
             and limit_mbps > 0 and rate > limit_mbps * RATE_SAFETY_FACTOR)
 
 
+def valid_observation_lifetime(budget, *, published_at=None):
+    """Publication can shorten, but never renew, the newest physical sample."""
+    try:
+        observed = timestamp(budget['observed_at'])
+        expiry = timestamp(budget['valid_until'])
+        if published_at is not None and observed != timestamp(published_at):
+            return False
+        if not observed < expiry <= observed + TTL:
+            return False
+        sample = timestamp(budget.get('sample_at'))
+        basis = budget.get('sample_basis')
+        if basis is not None:
+            latest = timestamp(basis[0][1])
+            if latest is None or (sample is not None and sample != latest):
+                return False
+            sample = latest
+        return sample is None or (sample <= observed and expiry <= sample + TTL)
+    except (ArithmeticError, IndexError, KeyError, OSError, TypeError, ValueError):
+        return False
+
+
 def simulate(budget, size_bytes, now):
     """Whole-object shadow cost on the shared lane; never grants a lease."""
     now = timestamp(now)
     if not budget or budget.get('schema') != 3 or budget.get('mode') != 'OBSERVE':
+        return 'UNKNOWN_BUDGET'
+    if budget.get('reason') in ('WOULD_FIT', 'INSUFFICIENT_SLACK'):
+        # Simulation outcomes are never valid observation reasons.
+        return 'UNKNOWN_BUDGET'
+    if budget.get('reason') == 'OBSERVED' and not valid_observation_lifetime(budget):
         return 'UNKNOWN_BUDGET'
     if not timestamp(budget['observed_at']) <= now < timestamp(budget['valid_until']):
         return 'STALE_BUDGET'

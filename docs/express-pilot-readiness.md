@@ -8,6 +8,17 @@ That wiring is not approval to flip the flag.
 
 ## Dispatcher contract and remaining validation
 
+An observation is not a renewable lease. For measured capacity the
+publication timestamp must match the observation. Expiry cannot exceed
+either that observation plus 30 seconds or the newest physical sample
+plus 30 seconds. If the sample timestamp and the recorded input disagree,
+do not start a new restore on this estimate, reserve a part or commit.
+Wait for a new consistent publication. The ordinary cold-start exception
+for missing measurements does not grant Express work. Rehearse using
+`test_restore_admission_rejects_mismatched_or_extended_publication`,
+`test_republication_cannot_extend_part_or_commit_capacity` and
+`test_sei_rechecks_deferred_express_pressure_before_new_restore`.
+
 1. Pass the exact queue item and lease token from the live P0 dispatch path to
    the durable window adapter. Scope it to eligible STANDARD multipart
    objects. Cover both anchor and borrowed slots, and never route ordinary
