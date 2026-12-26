@@ -1270,6 +1270,43 @@ def test_contradictory_express_queue_expiry_is_not_future_copy_demand(listing, m
     assert not item.lease_token and not item.attempts and item.restore_expires_at is not None
 
 
+@pytest.mark.parametrize('field', [
+    'queue_timestamp', 'transferred_at', 'delivery_integrity_verified_at', 'delivery_integrity_status',
+    'delivery_integrity_algorithm', 'delivery_integrity_checksum',
+])
+def test_express_delivery_fragment_blocks_a_stale_resume_but_not_its_lease_charge(listing, monkeypatch, field):
+    from datetime import timedelta
+    from app import express_admission, real_worker as worker
+
+    db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)
+    item, obj = items[-1], objects[-1]
+    item.state = 'MULTIPART_RESUME'
+    obj.multipart_upload_id, obj.multipart_upload_marker = 'saved', 'marker'
+    obj.multipart_part_size = worker.DIRECT_SHA_LIMIT
+    db.commit()
+    assert express_priority.candidate(db, {source.id}, stamp) is item
+    if field == 'queue_timestamp':
+        item.transferred_at = stamp
+    else:
+        setattr(obj, field, {'delivery_integrity_status': 'OCI_ACCEPTED',
+                             'delivery_integrity_algorithm': 'SHA256_MULTIPART',
+                             'delivery_integrity_checksum': 'prior-receipt'}.get(field, stamp))
+    db.commit()
+    assert express_priority.candidate(db, {source.id}, stamp, claim=True) is None
+    assert not worker._continuous_global_ready_item_count(db, stamp)
+    assert not worker.ensure_transfer_task(db, db.get(main.Wave, item.wave_id))
+
+    def pressure():
+        return express_admission.preflight(db, main.Wave(restore_days=1), 8_279_900_000_000, False).reason
+
+    assert pressure() == 'NO_EXPRESS'
+    assert obj.multipart_upload_id == 'saved' and item.state == 'MULTIPART_RESUME'
+    assert not item.lease_token and not item.attempts
+    item.state, item.lease_token, item.lease_expires_at = 'LEASED', 'active', stamp + timedelta(minutes=1)
+    db.commit()
+    assert pressure() == 'RESTORE_RISK'
+
+
 def test_stale_resume_after_delivery_does_not_defer_new_restores(listing, monkeypatch):
     from app import express_admission, real_worker as worker
 

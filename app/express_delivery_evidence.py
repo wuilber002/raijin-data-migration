@@ -278,7 +278,7 @@ def measure_dispatches(engine, start, end):
 BACKLOG = f"""
 WITH pending AS (
     SELECT id, source_id, project_id, wave_id, object_id, state, size_bytes, created_at,
-           available_at, retry_at, restore_expires_at, last_dispatched_at, lease_expires_at,
+           available_at, retry_at, restore_expires_at, last_dispatched_at, lease_expires_at, transferred_at,
            nullif(lease_token, '') IS NOT NULL AS has_lease
       FROM transfer_queue_items
      WHERE state IN ('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME', 'LEASED')
@@ -299,6 +299,7 @@ WITH pending AS (
              WHEN o.source_id IS DISTINCT FROM q.source_id OR o.wave_id IS DISTINCT FROM q.wave_id
                OR w.source_id IS DISTINCT FROM q.source_id OR q.size_bytes <> o.size_bytes
                OR q.size_bytes < 0 OR NOT o.is_current_revision OR o.transferred_at IS NOT NULL
+               OR (p.priority = 0 AND (q.transferred_at IS NOT NULL OR o.has_delivery_receipt))
                OR (q.project_id IS NOT NULL AND q.project_id IS DISTINCT FROM s.migration_project_id)
                THEN 'UNMATCHED_QUEUE'
              WHEN o.multipart_upload_id IS NOT NULL OR o.multipart_upload_marker IS NOT NULL
@@ -333,6 +334,9 @@ WITH pending AS (
                           WHERE queue_item_id = q.id LIMIT 1) seg ON true
       LEFT JOIN LATERAL (
           SELECT id, source_id, wave_id, size_bytes, is_current_revision, transferred_at,
+                 (delivery_integrity_status IS NOT NULL OR delivery_integrity_verified_at IS NOT NULL
+                  OR delivery_integrity_algorithm IS NOT NULL OR delivery_integrity_checksum IS NOT NULL)
+                     AS has_delivery_receipt,
                  multipart_upload_id, multipart_upload_marker, transfer_progress_bytes,
                  storage_class, archive_status, restore_requested_at, restore_attempt_id,
                  restore_expires_at, state

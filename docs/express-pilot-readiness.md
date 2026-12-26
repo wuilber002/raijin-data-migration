@@ -437,6 +437,17 @@ An expired lease does not reopen a delivered object during the dispatcher's
 the lease on a later pass using the original transfer timestamp. A stale
 resume row for a delivered file does not count as future Express demand.
 Neither the grace period nor lease expiry establishes a missing receipt.
+
+If an Express row looks runnable but the queue or object has a transfer
+timestamp, or the object has any final delivery field (status, verification
+time, algorithm or checksum), do not retry it or infer success. Reconcile
+the conflicting records first. Per-part checksums alone are not final
+delivery evidence. An inconsistent first-dispatch row is excluded as
+`UNMATCHED_QUEUE`, not measured as waiting. Live leases and unresolved
+reservations still count under the existing capacity rules. A conflict
+detected after sending a commit preserves its intent and checkpoints;
+assisted recovery cannot overwrite the conflicting receipt.
+
 If the dispatcher survives a lost database acknowledgment, only the same
 lease and a matching object, size, timestamp, and accepted multipart
 checksum allow it to record success. An OCI timeout is not this case:

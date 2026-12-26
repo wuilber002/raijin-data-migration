@@ -5,7 +5,7 @@ import json
 import re
 from sys import float_info
 
-from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select, true
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, and_, case, func, or_, select, true
 from sqlalchemy.exc import NoResultFound
 
 # Both gates must be supplied in a separately approved pilot artifact. The
@@ -223,6 +223,25 @@ def multipart_ready(obj):
     return fresh | resume
 
 
+def delivery_fields(obj):
+    # Only final delivery writes these fields. Per-part receipts belong to
+    # the resumable checkpoint and must not be treated as a completed copy.
+    return (obj.transferred_at, obj.delivery_integrity_status, obj.delivery_integrity_verified_at,
+            obj.delivery_integrity_algorithm, obj.delivery_integrity_checksum)
+
+
+def has_delivery_evidence(obj):
+    return any(field is not None for field in delivery_fields(obj))
+
+
+def no_delivery_evidence(obj, queue=None):
+    """SQL fence: even a partial receipt requires reconciliation, not a replay."""
+    fields = delivery_fields(obj)
+    if queue is not None:
+        fields += (queue.transferred_at,)
+    return and_(*(field.is_(None) for field in fields))
+
+
 def scoped_multipart(queue):
     """Check the referenced object only. This does not verify scope or authorize I/O."""
     from app.main import ObjectRecord as obj
@@ -232,7 +251,8 @@ def scoped_multipart(queue):
         obj.size_bytes == queue.size_bytes, obj.state == 'RESTORED', obj.is_current_revision.is_(True),
         obj.storage_class == 'STANDARD', or_(obj.archive_status.is_(None), obj.archive_status == ''),
         obj.restore_attempt_id.is_(None),
-        obj.restore_requested_at.is_(None), obj.restore_expires_at.is_(None), multipart_ready(obj)).exists()
+        obj.restore_requested_at.is_(None), obj.restore_expires_at.is_(None),
+        no_delivery_evidence(obj, queue), multipart_ready(obj)).exists()
 
 
 def release_time(queue):
@@ -591,7 +611,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                q.state.in_(('READY', 'RETRY_WAIT', 'MULTIPART_RESUME')),
                q.restore_expires_at.is_(None), q.available_at <= now,
                or_(q.retry_at.is_(None), q.retry_at <= now),
-               o.state == 'RESTORED', o.wave_id == w.id, o.size_bytes == q.size_bytes,
+               o.state == 'RESTORED', o.wave_id == w.id, o.size_bytes == q.size_bytes, no_delivery_evidence(o, q),
                o.is_current_revision.is_(True), o.storage_class == 'STANDARD',
                or_(o.multipart_upload_marker.is_(None), o.multipart_upload_id.is_not(None)))
         .order_by(q.available_at, q.id).limit(1))

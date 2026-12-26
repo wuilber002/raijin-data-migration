@@ -290,6 +290,7 @@ def test_mixed_part_and_commit_evidence_never_releases(candidate, monkeypatch, c
     ('lease', 'QUEUE_ITEM_NOT_PARKED'),
     ('worker', 'WORKER_OR_LANE_CHANGED'),
     ('route', 'LOCAL_IDENTITY_CHANGED'),
+    ('delivery', 'LOCAL_IDENTITY_CHANGED'),
 ])
 def test_uncertain_or_changed_state_is_never_released(candidate, condition, reason):
     dbs, item_id, object_id, run, client = candidate
@@ -326,7 +327,7 @@ def test_uncertain_or_changed_state_is_never_released(candidate, condition, reas
                 assert base64.b64decode(part.checksum_sha256) == base64.b64decode(encoded)
             else:
                 part.size_bytes = 2
-    if condition in ('worker', 'route', 'checkpoint-changed'):
+    if condition in ('worker', 'route', 'checkpoint-changed', 'delivery'):
         def head(*args, **kwargs):
             with dbs.begin() as db:
                 if condition == 'worker':
@@ -334,6 +335,8 @@ def test_uncertain_or_changed_state_is_never_released(candidate, condition, reas
                         maintenance.participants.c.component == 'raiju').values(process_id='replacement'))
                 elif condition == 'route':
                     db.get(main.ObjectRecord, object_id).destination_object_key = 'changed-during-probe'
+                elif condition == 'delivery':
+                    db.get(main.ObjectRecord, object_id).delivery_integrity_status = 'OCI_PREEXISTING'
                 else:
                     db.get(main.MultipartCheckpointPart, (object_id, 2)).checksum_sha256 = '%' * 44
             return client.head_object.return_value

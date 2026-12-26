@@ -10,6 +10,24 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Hold conflicting Express delivery evidence
+
+- EXPRESS-06.36 (isolated): reproduced selection of a restored object
+  with a resumable upload and an existing queue transfer timestamp.
+  [Delivery checks](express-pilot-readiness.md) now hold even partial
+  final receipts at reauthorization, scheduling, claim, window admission,
+  OCI call boundaries, settlement and assisted recovery. Never infer
+  success from a fragment or discard the conflicting receipt.
+- Held files do not consume future Express capacity or enter first-dispatch
+  wait measurements. Existing leases and reservations remain protected.
+  A healthy multipart checkpoint can still resume.
+- 82 distinct focused cases passed across SQLite and disposable PostgreSQL
+  16, including conflicting writes during source reads, commit and recovery,
+  and a bounded worker read against a long measurement history. Ten
+  PostgreSQL-only cases skipped SQLite. Provider calls were simulated.
+- No production activation, cloud operation or change to the UI-ASYNC,
+  scope, rollback and explicit pilot approval requirements.
+
 ### 2026-12-26 — Collect aligned scenarios without manual pairing
 
 - EXPRESS-06.35 (isolated): [one capture per scenario](express-pilot-readiness.md#one-capture-per-scenario)
