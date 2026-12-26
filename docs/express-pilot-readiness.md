@@ -118,9 +118,16 @@ index with `python3 -m app.express_restore_index check` inside raijin-app.
 Fresh installations include it. MISSING or INCOMPATIBLE blocks dispatch,
 not revocation. For MISSING only, during a separately approved window with
 adequate disk and I/O capacity, run `python3 -m app.express_restore_index prepare --confirm`.
-This reads the inventory once to build a concurrent partial index; it is
-not part of automatic updates. Recheck for READY. Investigate interrupted
+Building the partial index concurrently scans the inventory and can consume
+substantial I/O. It is not part of automatic updates. Recheck for READY. Investigate interrupted
 or incompatible builds separately; never drop an index automatically.
+
+The diagnostic bundle records `express_restore_index` in `runtime.json`.
+The offline review reports `bundle_restore_index` and flags
+`operational_checklist.restore_protection_index` unless the index was READY
+on the matching revision and boot. Older bundles or failed catalog reads
+are UNCONFIRMED. A runtime mismatch is RUNTIME_NOT_MATCHED. This is a
+point-in-time observation, not authorization. Recheck before dispatch.
 
 Rehearse locally with the isolated PostgreSQL fixture:
 

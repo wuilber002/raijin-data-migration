@@ -125,6 +125,32 @@ def test_production_baseline_is_explicit_and_idempotent():
     assert migrate(engine, metadata) == PRODUCTION_SCHEMA_VERSION
 
 
+def test_observer_upgrade_never_rebuilds_optional_dispatch_index(timeline_database):
+    from app import express_restore_index as sparse
+    from app.express_dispatch_control import dispatch_control
+    engine = timeline_database
+    with engine.begin() as connection:
+        if engine.dialect.name == 'postgresql':
+            assert sparse.status(connection) == 'READY'
+        connection.exec_driver_sql(f'DROP INDEX {sparse.NAME}')
+        connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 171"))
+        dispatch_control.drop(connection)
+    statements = []
+    def record(_connection, _cursor, statement, *_args):
+        if sparse.NAME in statement.lower():
+            statements.append(statement)
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        for _ in range(2):
+            assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    assert not statements
+    with engine.connect() as connection:
+        assert sparse.NAME not in {index['name'] for index in inspect(connection).get_indexes('objects')}
+        assert connection.execute(select(dispatch_control)).first() is None
+
+
 def test_dispatch_control_upgrade_never_seeds_authority(timeline_database):
     from app.express_dispatch_control import dispatch_control
     with timeline_database.begin() as connection:

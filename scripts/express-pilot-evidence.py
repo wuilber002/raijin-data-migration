@@ -708,6 +708,14 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
                                       ui_deferred=express_only)
     binding['bundle_express_grants'] = grant_snapshot(runtime.get('express_grants'))
     checklist.update(grant_gaps(observer['express_grants'], binding['bundle_express_grants']))
+    index = runtime.get('express_restore_index')
+    if index not in ('READY', 'MISSING', 'INCOMPATIBLE'):
+        index = 'UNCONFIRMED'
+    binding['bundle_restore_index'] = index
+    if runtime_gaps:
+        checklist['restore_protection_index'] = ['RUNTIME_NOT_MATCHED']
+    elif index != 'READY':
+        checklist['restore_protection_index'] = [index]
     for gate in ('pilot', 'preparation'):
         enabled = runtime.get(f'express_{gate}_enabled')
         mode = 'DISABLED' if enabled is False else 'ENABLED' if enabled is True else 'UNCONFIRMED'

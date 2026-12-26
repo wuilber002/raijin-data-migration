@@ -1,5 +1,6 @@
 """Sparse access path for temporary copies awaiting both expiry and queue evidence."""
 from sqlalchemy import Integer, case, func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 NAME = 'ix_objects_express_undated'
 # Literal conditions let even a generic prepared plan use the partial index.
@@ -34,6 +35,20 @@ def status(connection):
     if connection.dialect.name != 'postgresql':
         raise ValueError('This inspection requires PostgreSQL')
     return connection.scalar(select(status_expression()))
+
+
+def bundle_status(session):
+    """Read the catalog only, under the diagnostic collector's timeouts."""
+    if session is not None:
+        try:
+            connection = session.connection()
+            if connection.dialect.name == 'postgresql':
+                with connection.begin_nested():
+                    return status(connection)
+        except SQLAlchemyError:
+            # A busy catalog must not cost the operator the rest of runtime.json.
+            pass
+    return 'UNCONFIRMED'
 
 
 def prepare(engine, *, confirmed=False):

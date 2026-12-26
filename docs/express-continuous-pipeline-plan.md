@@ -10,6 +10,19 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Offline restore protection check
+
+- EXPRESS-03.32 (isolated): diagnostic bundles include the catalog status
+  of the sparse restore index. Offline review requires a matching build
+  and boot before using that status. Missing evidence, catalog errors and
+  unknown values do not confirm readiness. Tested diagnostic isolation,
+  redaction and all six offline status cases. No index build, authorization
+  or provider call is performed by this check.
+- Five migration checks passed on SQLite and disposable PostgreSQL 16,
+  including upgrade and reapplication without creating the optional index
+  or seeding dispatch authority. The broader local Express run passed 506
+  tests with 449 skips. This does not qualify a production runtime.
+
 ### 2026-12-26 — Dispatch prerequisite visibility
 
 - EXPRESS-03.31 (isolated): the scoped admin panel shows missing or

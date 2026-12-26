@@ -86,6 +86,7 @@ def test_missing_restore_index_blocks_grant_but_not_revocation(pilot):
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('PostgreSQL online index check')
     assert control.status(db, batch.source_id)['restore_index'] == 'READY'
+    assert sparse.bundle_status(db) == 'READY'
     assert post('authorize')['state'] == 'AUTHORIZED'
     db.connection().exec_driver_sql(f'ALTER INDEX {sparse.NAME} RENAME TO parked_index')
     pending = control.status(db, batch.source_id)
@@ -95,6 +96,7 @@ def test_missing_restore_index_blocks_grant_but_not_revocation(pilot):
     db.connection().exec_driver_sql(f'CREATE INDEX {sparse.NAME} ON objects (wave_id, id, source_id)')
     assert not db.scalar(select(sparse.READY))
     assert control.status(db, batch.source_id)['restore_index'] == 'INCOMPATIBLE'
+    assert sparse.bundle_status(db) == 'INCOMPATIBLE'
     with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
         post('authorize', 2)
     db.rollback()

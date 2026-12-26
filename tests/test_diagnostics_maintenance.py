@@ -176,6 +176,7 @@ def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runti
         runtime = json.loads(archive.read('runtime.json'))
         assert runtime['boot_id'] == boot_id
         assert runtime['express_pilot_enabled'] is False
+        assert runtime['express_restore_index'] == 'UNCONFIRMED'
         absent = dict(state='ABSENT', revision=0)
         assert runtime['express_grants'] == dict(preparation=absent, dispatch=absent)
         assert runtime['express_preparation_enabled'] is preparation
@@ -250,6 +251,22 @@ def test_exception_is_exact_not_an_admin_prefix_bypass():
     for path in ['/api/admin/diagnostic-bundle/extra', '/api/admin/application-logs-extra',
                  '/api/admin/users', '/api/sources', '/api/admin/diagnostic-bundle/par']:
         assert m.request_requires_admission(path, 'POST')
+
+
+def test_index_lookup_error_preserves_runtime_and_other_evidence(postgres, monkeypatch):
+    from app import express_restore_index
+
+    def lookup_failure(connection):
+        connection.exec_driver_sql("SELECT 1/0")
+
+    with Session(postgres) as session:
+        assert express_restore_index.bundle_status(session) == 'MISSING'
+        monkeypatch.setattr(express_restore_index, 'status', lookup_failure)
+        capture = Collector(session)
+        result = capture.get('runtime.json', lambda: dict(
+            index=express_restore_index.bundle_status(session), other=session.scalar(select(1))))
+        assert result == dict(index='UNCONFIRMED', other=1)
+        assert not capture.errors
 
 
 def test_locked_grant_table_preserves_runtime_and_other_evidence(postgres):

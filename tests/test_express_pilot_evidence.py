@@ -42,6 +42,29 @@ def test_review_validates_occupancy_reason_counts(tmp_path, reason, count, accep
         assert process.returncode == 2 and not process.stdout
 
 
+@pytest.mark.parametrize('status,matched,gap', [
+    ('READY', True, None), ('READY', False, 'RUNTIME_NOT_MATCHED'),
+    ('INCOMPATIBLE', True, 'INCOMPATIBLE'), ('MISSING', True, 'MISSING'),
+    (None, True, 'UNCONFIRMED'), ({'private': 'unknown'}, True, 'UNCONFIRMED'),
+])
+def test_restore_index_evidence_is_redacted_and_bound_to_runtime(tmp_path, status, matched, gap):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    runtime = dict(build_revision=('a' if matched else 'b')*40, boot_id=BOOT_ID)
+    if status is not None:
+        runtime['express_restore_index'] = status
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(runtime))
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
+        build_revision='a'*40, boot_id=BOOT_ID)))
+    result = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+        str(observer), str(bundle), '--express-only'], capture_output=True, text=True, check=True)
+    report = json.loads(result.stdout)
+    assert not report['pilot_authorized'] and 'private' not in result.stdout
+    assert report['bundle_restore_index'] == ('UNCONFIRMED' if gap == 'UNCONFIRMED' else status)
+    assert report['operational_checklist'].get('restore_protection_index') == ([gap] if gap else None)
+
+
 @pytest.mark.parametrize('binding', ['same', 'different_revision', 'different_boot', 'missing_boot'])
 def test_standalone_cadence_review_requires_matching_runtime(tmp_path, binding):
     bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
