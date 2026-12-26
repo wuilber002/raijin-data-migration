@@ -509,6 +509,41 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     assert report['rollback_capture_pairing'] == 'INCONSISTENT_MAINTENANCE_EVIDENCE'
 
 
+@pytest.mark.parametrize('extra,margin,slack,valid', [
+    (18_000_000, 3600, 0, True), (0, 3602, 0, True),
+    (18_000_000, 3602, -2, True),
+    (18_000_001, 3600, -1, True), (18_000_000, 3600, -1, False),
+    (True, 3602, -1, False), (0, -1, 0, False), (None, 3602, 0, False),
+])
+def test_review_reconciles_protected_load_at_publication(tmp_path, extra, margin, slack, valid):
+    observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
+    bundle_file(bundle)
+    published = STAMP - timedelta(seconds=3)
+    window = dict(checked_at=STAMP.isoformat(), published_at=published.isoformat(),
+        valid_until=(published+timedelta(seconds=30)).isoformat(),
+        window_expires_at=(published+timedelta(seconds=3610)).isoformat(),
+        cumulative_bytes=72_000_000, slack_seconds=slack, conservative_mbps=72,
+        cost_inputs=dict(additional_occupied_bytes=extra, margin_seconds=margin))
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK': 121},
+        build_revision='a'*40, boot_id=BOOT_ID, diagnostics=dict(worst_at_risk_window=window))))
+    result = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+        str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if not valid:
+        assert result.returncode == 2 and not result.stdout
+        return
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)['observer']
+    assert 'RESTORE_RISK_OBSERVED' in report['gaps']
+    critical = report['critical_window']
+    assert critical['backlog_only']['seconds_to_deadline'] == 3607
+    cost = critical['protected_load']
+    assert cost['charged_bytes'] == 72_000_000 + extra
+    assert cost['copy_seconds'] == 3610 - margin - slack
+    assert cost['slack_without_occupancy_seconds'] == 3610 - margin - 8
+    assert cost['occupancy_tipped_window'] is (3610 - margin > 8)
+
+
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
     samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
                     reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)
@@ -711,6 +746,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['route_verification_unconfirmed'] == []
     if scenario == 'risk':
         assert report['observer']['critical_window']['slack_seconds'] == -60
+        assert 'protected_load' not in report['observer']['critical_window']
         backlog = report['observer']['critical_window']['backlog_only']
         assert backlog == dict(seconds_to_deadline=7200, copy_seconds_at_observed_rate=8_000_000/300,
                                minimum_mbps_before_deadline=8_000_000/7200)

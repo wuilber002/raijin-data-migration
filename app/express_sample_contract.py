@@ -1,6 +1,6 @@
 """Shared physical measurement requirements for Express and offline review."""
 from datetime import timedelta
-from math import isclose, isfinite
+from math import ceil, isclose, isfinite
 
 TTL = timedelta(seconds=30)
 SAMPLES = 3
@@ -34,6 +34,29 @@ def limiting_rate_inputs(inputs, conservative_mbps):
     if any(type(value) not in (float, int) or not 0 < value <= 1_000_000 or not isfinite(value) for value in rates):
         return None
     return inputs if isclose(min(rates) * RATE_SAFETY_FACTOR, conservative_mbps, rel_tol=1e-9) else None
+
+
+def protected_load(inputs, cumulative_bytes, rate, seconds_to_deadline, slack):
+    """Explain only a cost that reproduces the published critical window."""
+    if not isinstance(inputs, dict) or set(inputs) != {'additional_occupied_bytes', 'margin_seconds'}:
+        return None
+    extra, margin = inputs['additional_occupied_bytes'], inputs['margin_seconds']
+    if any(type(value) is not int or value < 0 for value in (extra, margin)):
+        return None
+    try:
+        # Match observe(): round the combined charge once, not each component.
+        charged = cumulative_bytes + extra
+        available = seconds_to_deadline - margin
+        cost = ceil(charged * 8 / 1_000_000 / rate)
+        without = available - ceil(cumulative_bytes * 8 / 1_000_000 / rate)
+        if available - cost != slack:
+            return None
+    except ArithmeticError:
+        return None
+    return dict(additional_occupied_bytes=extra, margin_seconds=margin,
+                charged_bytes=charged, copy_seconds=cost,
+                slack_without_occupancy_seconds=without,
+                occupancy_tipped_window=without > 0 >= slack)
 
 
 def critical_wave_breakdown(data, cumulative_bytes):

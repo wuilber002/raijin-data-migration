@@ -14,7 +14,7 @@ from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
-    critical_wave_breakdown, limiting_rate_inputs,
+    critical_wave_breakdown, limiting_rate_inputs, protected_load,
 )
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
@@ -54,6 +54,12 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
         evidence['wave_breakdown'] = details
     if (inputs := limiting_rate_inputs(budget.get('rate_inputs'), rate)) is not None:
         evidence['rate_inputs'] = inputs
+    busy = budget.get('occupancy')
+    if isinstance(busy, dict):
+        costs = dict(additional_occupied_bytes=busy.get('additional_bytes'),
+                     margin_seconds=budget.get('margin_seconds'))
+        if protected_load(costs, cumulative, rate, (deadline - stamp).total_seconds(), seconds):
+            evidence['cost_inputs'] = costs
     return evidence
 
 

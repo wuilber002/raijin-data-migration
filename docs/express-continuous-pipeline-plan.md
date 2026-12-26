@@ -506,6 +506,14 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       significam folga disponível. `AT_RISK` exige atenção aos vencimentos.
       Testes: tests/test_express_shadow.py em SQLite e PostgreSQL 16.
 
+- [x] EXPRESS-01.3f.costs — reconcile the critical window's cumulative
+      restore demand, additional occupied bytes and safety margin at publication.
+      The observer discloses only aggregate inputs; the offline review checks
+      the published slack and distinguishes occupancy tipping a positive
+      margin from an already unsafe restore backlog. Missing historical inputs
+      remain unknown. No change to admissions or the pilot switch.
+      Tests: tests/test_express_shadow.py and tests/test_express_pilot_evidence.py.
+
 - [ ] EXPRESS-01.3f — identificar a janela que limita a admissão, sem habilitar
       o piloto. A coleta de 24/12/2026 (03:14–03:24 UTC) teve 121 leituras:
       89 `AT_RISK`, 21 `EXPIRED`, 11 `NO_ESTIMATE` e nenhuma `STABLE`.

@@ -313,6 +313,17 @@ its cumulative deadline volume with the observed conservative rate and the
 remaining wall time. Its minimum Mbps is a lower bound: no Express traffic,
 in-flight occupancy, retry time or safety allowance is added. It is not a
 bandwidth setting or an admission recommendation.
+
+When the observer can reproduce the reported slack, it includes
+`cost_inputs`. The offline review independently checks the calculation
+at publication time (not at the later poll) and reports
+`critical_window.protected_load`. Only occupied bytes outside the protected
+restore forecast are added. Copy time is rounded up once for the combined
+volume, and the safety margin is deducted once. `occupancy_tipped_window`
+means the same backlog at the same rate had positive slack without that
+additional load, but none with it. This is not a recommendation to stop
+copies. Missing inputs on older captures are unknown, not zero.
+
 When present, `critical_window.rate_inputs` identifies the three physical
 rates, configured bandwidth cap and active aggregate forecast used for that
 point. The budget still uses 90% of the lowest applicable rate. The field is

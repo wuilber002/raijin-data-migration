@@ -19,7 +19,7 @@ from app.raiju_multipart import DIRECT_SHA_LIMIT, MIB, effective_multipart_part_
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
-    critical_wave_breakdown, limiting_rate_inputs,
+    critical_wave_breakdown, limiting_rate_inputs, protected_load,
 )
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -414,6 +414,14 @@ def observer_evidence(path):
                 copy_seconds_at_observed_rate=megabits / rate,
                 minimum_mbps_before_deadline=megabits / seconds_left if seconds_left > 0 else None,
             )
+            if 'cost_inputs' in window:
+                # The budget was computed at publication, not when the
+                # observer first saw it. Keep backlog_only at read time.
+                load = protected_load(window['cost_inputs'], size, rate,
+                                      (deadline - published).total_seconds(), slack)
+                if load is None:
+                    raise ValueError('Inconsistent critical-window cost evidence')
+                limiting['protected_load'] = load
             if 'wave_breakdown' in window:
                 details = critical_wave_breakdown(window['wave_breakdown'], size)
                 if details is None:

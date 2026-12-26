@@ -11,6 +11,28 @@ from test_console_pipeline_statistics import pipeline_postgres
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+def test_critical_window_reports_only_reconciled_aggregate_costs():
+    from test_restore_slack import NOW, forecast, sample
+
+    # 72 Mbps after the safety factor: backlog fits in 8s, but the
+    # additional 18 MB uses the last 2s. Equality is already at risk.
+    budget = shadow.slack.observe(forecast((10, 72_000_000)), [sample(0), sample(20), sample(40)],
+                                  NOW, occupied_bytes=18_000_000)
+    budget['occupancy'] = dict(additional_bytes=18_000_000, batches={'private': 42})
+
+    def read():
+        return shadow.critical_window(budget, NOW, NOW, budget['valid_until'], NOW + timedelta(seconds=3))
+
+    assert budget['reason'] == 'AT_RISK'
+    window = read()
+    assert window['cost_inputs'] == dict(additional_occupied_bytes=18_000_000, margin_seconds=3600)
+    assert 'private' not in json.dumps(window)
+    for missing in (None, {}, dict(additional_bytes=True), dict(additional_bytes=0)):
+        budget['occupancy'] = missing
+        assert 'cost_inputs' not in read()
+        assert read()['slack_seconds'] == 0
+
+
 def test_partial_window_is_counted_only_on_stable_polls_without_summing_bytes():
     from test_express_multipart_shadow import point, NOW, FILE
     assert shadow.candidate_parts(point(), NOW, FILE, 64) == 4
