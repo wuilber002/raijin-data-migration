@@ -772,8 +772,9 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
                                        'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
-                                       'NEW_INPUT', 'guard', 'SCOPE_CHANGED'])
-def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
+                                       'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced',
+                                       'intent-replaced-pause', 'intent-removed', 'mixed-evidence'])
+def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
         pytest.skip('The part executor uses independent database sessions')
@@ -805,7 +806,19 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
         deadline = prepare_commit(*args, **kwargs)
         with sessions() as db:
             assert db.scalar(select(windows.commit_intent.c.token))
-        if stop_reason == 'DISPATCH_PAUSED':
+        if stop_reason.startswith('intent-replaced'):
+            with sessions.begin() as db:
+                db.execute(windows.commit_intent.update().values(upload_id='replacement'))
+            stop = stop_reason == 'intent-replaced-pause'
+        elif stop_reason == 'intent-removed':
+            with sessions.begin() as db:
+                db.execute(windows.commit_intent.delete())
+        elif stop_reason == 'mixed-evidence':
+            with sessions.begin() as db:
+                token = db.scalar(select(windows.commit_intent.c.token))
+                db.execute(windows.part_requests.insert().values(token=token, part_number=1,
+                    client_request_id='unresolved', upload_id='parked-upload', size_bytes=4))
+        elif stop_reason == 'DISPATCH_PAUSED':
             stop = True
         elif stop_reason in ('RESTORE_RISK', 'RESTORE_CAPTURE_PENDING'):
             add_restore_pressure(sessions, now, 'retry-risk' if stop_reason == 'RESTORE_RISK' else 'pending-capture')
@@ -848,14 +861,26 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
     expected = 'STALE_BUDGET' if stop_reason == 'guard' else stop_reason
+    conflict = stop_reason.startswith('intent-') or stop_reason == 'mixed-evidence'
+    if conflict:
+        expected = 'COMMIT_IDENTITY_CHANGED'
     with pytest.raises(worker.ExpressMultipartWindowClosed, match=expected):
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
                                item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
     assert dest.upload_part.call_count == 2
     dest.commit_multipart_upload.assert_not_called()
     with sessions() as db:
-        assert db.scalar(select(windows.reservation.c.id)) is None
-        assert db.scalar(select(windows.commit_intent.c.token)) is None
+        token = db.scalar(select(windows.reservation.c.token))
+        assert bool(token) == conflict
+        intent = db.execute(select(windows.commit_intent)).one_or_none()
+        if conflict and stop_reason != 'intent-removed':
+            assert intent.token == token
+            assert intent.upload_id == ('parked-upload' if stop_reason == 'mixed-evidence' else 'replacement')
+        else:
+            assert intent is None
+        if stop_reason == 'mixed-evidence':
+            request = db.execute(select(windows.part_requests)).one()
+            assert request.token == token and request.client_request_id == 'unresolved'
         assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'parked-upload'
         assert sorted(db.scalars(select(main.MultipartCheckpointPart.part_number))) == [1, 2]
 

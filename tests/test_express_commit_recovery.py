@@ -56,6 +56,16 @@ def candidate(session):
     return sessionmaker(bind=session.bind), item.id, obj.id, run, client
 
 
+def test_drained_batch_settlement_cannot_release_an_armed_commit(candidate):
+    dbs, item_id, _, _, _ = candidate
+    with dbs.begin() as db:
+        grant = db.execute(select(windows.reservation)).one()
+        assert not windows.settle(db, item_id, grant.lease_token, grant.token)
+    with dbs() as db:
+        assert db.scalar(select(windows.reservation.c.token)) == grant.token
+        assert db.scalar(select(windows.commit_intent.c.token)) == grant.token
+
+
 @pytest.mark.parametrize('suffix', ['', '-2'])
 def test_verified_commit_only_settles_on_apply(candidate, suffix):
     dbs, item_id, object_id, run, client = candidate

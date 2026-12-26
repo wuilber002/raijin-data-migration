@@ -196,24 +196,26 @@ def commit_only():
     return (reservation.c.part_count == 0) & (reservation.c.reserved_bytes == 0) & ~requests.exists()
 
 
-def retire_commit(session, item_id, lease_token, intent):
-    """Stage exact delivery settlement. The caller must roll back on failure."""
-    if session.execute(delete(commit_intent).filter_by(**intent)).rowcount != 1:
+def retire_commit(session, item_id, lease_token, token, intent):
+    """Retire only the expected commit state. The caller must roll back on failure."""
+    if intent is not None and (intent['token'] != token or
+            session.execute(delete(commit_intent).filter_by(**intent)).rowcount != 1):
         raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
     released = session.execute(delete(reservation).where(
         reservation.c.id == 1, reservation.c.item_id == item_id,
-        reservation.c.lease_token == lease_token, reservation.c.token == intent['token'], commit_only()))
+        reservation.c.lease_token == lease_token, reservation.c.token == token, commit_only(),
+        ~select(commit_intent.c.token).where(commit_intent.c.token == token).exists()))
     if released.rowcount != 1:
         raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
 
 
 def settle(session, item_id, lease_token, token):
-    """Release only the exact drained grant. Never sweep it by time alone."""
+    """Release drained parts or an unarmed commit, never an armed intent."""
     released = session.execute(delete(reservation).where(reservation.c.id == 1,
         reservation.c.item_id == item_id, reservation.c.lease_token == lease_token,
-        reservation.c.token == token)).rowcount == 1
+        reservation.c.token == token, (reservation.c.part_count > 0) | commit_only(),
+        ~select(commit_intent.c.token).where(commit_intent.c.token == token).exists())).rowcount == 1
     if released:
-        session.execute(delete(commit_intent).where(commit_intent.c.token == token))
         session.execute(delete(part_requests).where(part_requests.c.token == token))
     return released
 
@@ -243,7 +245,7 @@ class DurableWindow:
             return None
         if self._active_grant is None:
             return 'STALE_BUDGET'
-        return self._issue_hold(upload, self._active_grant)
+        return self._issue_hold(upload, self._active_grant, self._intent)
 
     def before_part_call(self, issuance, upload, number, request_id):
         issuance.begin(self.clock, number, request_id, veto=self.issue_hold(upload))
@@ -314,7 +316,10 @@ class DurableWindow:
                 raise WindowUnavailable('EXPRESS_OUTCOME_UNCONFIRMED')
         except CommitNotStarted:
             if not sizes:
-                self._settle(grant.token)
+                # A veto proves only that this worker did not issue its
+                # own intent. A replacement must remain fenced.
+                with self.sessions.begin() as session:
+                    retire_commit(session, self.item_id, self.lease_token, grant.token, self._intent)
             raise
         except Exception:
             if issuance is not None and not issuance.close():
@@ -346,7 +351,7 @@ class DurableWindow:
         grant = session.execute(select(reservation.c.token, reservation.c.valid_until, queue.c.lease_expires_at)
             .join(queue, queue.c.id == reservation.c.item_id)
             .where(reservation.c.id == 1, reservation.c.item_id == self.item_id,
-                   reservation.c.lease_token == self.lease_token, reservation.c.part_count == 0,
+                   reservation.c.lease_token == self.lease_token, commit_only(),
                    queue.c.object_id == obj.id, queue.c.lease_token == self.lease_token,
                    queue.c.state == 'LEASED')).one_or_none()
         if (not grant or not grant.lease_expires_at or not endpoint or not self._active_grant
@@ -393,14 +398,14 @@ class DurableWindow:
             .with_for_update()).one_or_none()
         if not owner:
             raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
-        retire_commit(session, self.item_id, self.lease_token, intent)
+        retire_commit(session, self.item_id, self.lease_token, grant.token, intent)
         self._active_grant = None
 
     def before_commit_call(self, deadline, upload):
         """Check the persisted grant again at the SDK boundary."""
         if reason := self.issue_hold(upload):
             raise CommitNotStarted(reason)
-        if deadline is None:
+        if deadline is None or self._intent is None:
             raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
         if restore_slack.timestamp(self.clock()) >= deadline:
             raise CommitNotStarted('STALE_BUDGET')
@@ -453,15 +458,15 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return None
         return priority.unobserved_bytes(leases, accounted, stamp)
 
-    def issue_hold(upload, grant):
+    def issue_hold(upload, grant, intent):
         try:
-            return read_issue_hold(upload, grant)
+            return read_issue_hold(upload, grant, intent)
         except SQLAlchemyError:
             # No call has started. An inconclusive check is a cooperative
             # hold, not an ambiguous remote write or a consumed retry.
             return 'CONTROLLER_UNAVAILABLE'
 
-    def read_issue_hold(upload, grant):
+    def read_issue_hold(upload, grant, intent):
         # Bounded reads per Express write, after any slow source read.
         # Do not hold an SQL transaction or lock while calling the provider.
         if not priority.PILOT_ENABLED or pause_requested():
@@ -486,7 +491,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 reservation.c.id == 1, reservation.c.item_id == item_id,
                 reservation.c.lease_token == lease_token, reservation.c.token == grant.token,
                 reservation.c.part_count == grant.part_count,
-                reservation.c.reserved_bytes == grant.reserved_bytes).exists()
+                reservation.c.reserved_bytes == grant.reserved_bytes)
+            if intent is not None:
+                reserved = reserved.where(commit_only(),
+                    select(commit_intent.c.token).filter_by(**intent).exists())
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
                 settings.continuous_transfer_drain_requested,
@@ -511,7 +519,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                            & (policy.pipeline_run_id == w.pipeline_run_id)
                            & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
-                .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED', reserved)).first()
+                .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED', reserved.exists())).first()
             if row and not row.budget_current:
                 return 'NEW_INPUT'
             # The lease token alone does not prove that the item still

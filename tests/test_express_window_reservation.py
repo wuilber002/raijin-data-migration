@@ -93,6 +93,23 @@ def test_exact_grant_survives_close_expiry_and_fences_stale_settlement(session):
         assert windows.settle(db, *second, commit.token)
 
 
+@pytest.mark.parametrize('replacement', [False, True])
+def test_unarmed_commit_veto_never_releases_a_part_batch(session, replacement):
+    now, (item, _) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    gate = windows.DurableWindow(sessions, *item, observe=lambda _: (budget(now), 0, None),
+                                 clock=lambda: now, checkpoint_guard_seconds=4)
+    reason = 'COMMIT_IDENTITY_CHANGED' if replacement else 'DISPATCH_PAUSED'
+    with pytest.raises(windows.WindowUnavailable, match=reason):
+        with gate.admit(()):
+            if replacement:
+                with sessions.begin() as db:
+                    db.execute(windows.reservation.update().values(part_count=1, reserved_bytes=1))
+            raise windows.CommitNotStarted('DISPATCH_PAUSED')
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.part_count)) == (1 if replacement else None)
+
+
 def test_invalid_risky_or_rolled_back_window_never_remains_reserved(session):
     now, (first, _) = prepare(session)
     sessions = sessionmaker(bind=session.bind)
@@ -221,7 +238,8 @@ def test_sibling_veto_fences_old_positive_read_but_accepts_inflight_checkpoint(s
     session.commit()
     started, release = Event(), Event()
 
-    def check(upload, _grant):
+    def check(upload, _grant, intent):
+        assert intent is None
         if upload == 'earlier-read':
             started.set()
             assert release.wait(5)

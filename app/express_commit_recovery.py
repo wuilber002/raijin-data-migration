@@ -153,7 +153,7 @@ def reconcile(sessions, item_id, execution_id, *, client_factory, apply=False, w
         item.decision_reason = 'OCI multipart commit independently verified by operator'
         grant = snapshot[0]
         try:
-            windows.retire_commit(db, item.id, grant['lease_token'], snapshot[1])
+            windows.retire_commit(db, item.id, grant['lease_token'], grant['token'], snapshot[1])
         except windows.WindowUnavailable as error:
             raise RecoveryBlocked('COMMIT_RESERVATION_CHANGED') from error
         record_event(db, 'EXPRESS_MULTIPART_COMMIT_RECONCILED',

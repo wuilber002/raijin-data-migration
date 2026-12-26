@@ -56,6 +56,11 @@ PostgreSQL uses a read-only repeatable-read transaction, closed before
 provider I/O, with at most 250 ms per statement and 100 ms per lock wait
 (or tighter existing limits). A simulated timeout after saving commit
 intent prevented the commit and retired the unissued intent.
+The same identity query checks every field of the saved commit intent.
+Before issuance, cancellation can retire only that exact intent, or
+an empty commit grant if no intent was written. Missing, replaced or
+mixed evidence stays fenced; generic batch settlement cannot clear an
+armed commit. No transaction spans a call to the provider.
 
 The same snapshot checks the durable reservation token and bytes, plus
 a bounded read of the other leased queue items. Charge the entire batch

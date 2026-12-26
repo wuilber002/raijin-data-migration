@@ -1296,6 +1296,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   conflicts at all three boundaries and checks the parked item, intent,
   upload, checkpoints and absence of a delivery event. This does not
   establish that orphaned requests have stopped at the provider.
+- [x] EXPRESS-02A.4j (isolated) — Recheck the full durable intent and
+  absence of part traces in the last read-only dispatch snapshot. In
+  PostgreSQL the simulated SDK previously received one commit after
+  replacement, removal or mixed evidence. A pause could discard the
+  replacement. All four cases now preserve the hold and both checkpoints
+  with no commit call. A clean pre-call veto can still release its own
+  unchanged intent. Changes after that snapshot require receipt checks.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de
