@@ -13,13 +13,14 @@ from test_incremental_pipeline import inventory, page, request_body, session
 
 
 @pytest.fixture
-def first_batch(inventory, monkeypatch):
+def first_batch(inventory, monkeypatch, request):
     from app.express_preparation import FirstBatch
     db, source, _ = inventory
     source.migration_project = main.MigrationProject(name='first-batch')
     db.commit()
     sample = page('approved/first')
     entry = sample['Contents'][0]
+    entry['Size'] = getattr(request, 'param', entry['Size'])
     entry['LastModified'] -= timedelta(days=1)
     scope = FirstBatch(
         source_id=source.id, project_id=source.migration_project_id, bucket=source.s3_bucket,

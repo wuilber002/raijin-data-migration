@@ -2117,6 +2117,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       restart tests, including three PostgreSQL-only checks skipped on
       SQLite. Storage, schema receipt and revision changes were simulated;
       this did not install an artifact or exercise a production service.
+- [x] EXPRESS-06.16 (isolated) — two PostgreSQL process rehearsals now
+      start at manual first-file preparation with transfer off. Keep the
+      original fingerprint through scheduling, STANDARD preparation, four
+      confirmed 16 MiB parts, rollback, incorrect approval, pressure and
+      resumption. At both 900 Mbps and 6 Mbps only the final byte was
+      uploaded on resume; one commit and no work on the idle turn.
+      No restore request or real cloud I/O. These synthetic rates are
+      not calibration data for the pilot.
 - [x] EXPRESS-06.15 (isolated) — simulate a lost reply for part 2 of 4.
       The worker retains all four request identities and the full 64 MiB
       reservation, but records only parts 1, 3 and 4 (48 MiB). The paired

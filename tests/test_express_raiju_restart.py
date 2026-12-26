@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import express_priority, main, real_worker as worker, restore_submission
 from test_incremental_pipeline import inventory, listing, listed_batch, page, scope, session
+from test_express_first_batch import first_batch, prepared, ready_batch
 from app import console_read_models as rm, incremental_pipeline, restore_slack
 from app.express_pilot_scope import ApprovedBatch, inspect_batch
 from test_console_read_models import settle
@@ -344,13 +345,10 @@ def _turn(schema, stage, modified, now, approval, sender):
 
 
 @pytest.fixture
-def restart_lane(listing, monkeypatch, request):
-    from app import express_window_reservation
-
+def restart_lane(listing, monkeypatch):
     db, source, _, _ = listing
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Process restart requires shared PostgreSQL')
-    schema = db.scalar(text('SELECT current_schema()'))
     data = page('approved/restart')
     entry = data['Contents'][0]
     entry['Size'] = FILE_BYTES
@@ -364,19 +362,26 @@ def restart_lane(listing, monkeypatch, request):
     run = db.scalars(select(main.DynamicPipelineRun)).one()
     wave = db.scalars(select(main.Wave)).one()
     assert main._prepare_standard_waves(db, run, [wave], 2, main.utcnow()) == {wave.id}
-    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
-    main.runtime_settings(db).raiju_transfer_timing_enabled = True
-    main.runtime_settings(db).multipart_part_size_mib = PART_BYTES // 1024**2
     db.commit()
     task = worker.claim_task(db, 300, worker.RAIKOU_RESTORE_TASK_KINDS)
     restore_submission.submit(db, task, main.runtime_settings(db), worker)
+    return _restart_budget(db, source, entry['LastModified'], approval, monkeypatch)
+
+
+def _restart_budget(db, source, modified, approval, monkeypatch, protected_bytes=10**12):
+    from app import express_window_reservation
+
+    schema = db.scalar(text('SELECT current_schema()'))
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    main.runtime_settings(db).raiju_transfer_timing_enabled = True
+    main.runtime_settings(db).multipart_part_size_mib = PART_BYTES // 1024**2
     at = main.utcnow() + timedelta(seconds=1)
     protected = main.Wave(source_id=source.id, name='protected', max_bytes=10**12,
                           restore_days=3, restore_tier='BULK', status='RESTORING')
     db.add(protected)
     db.flush()
     db.add(main.ObjectRecord(source_id=source.id, wave_id=protected.id, object_key='archive/pending',
-        storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=getattr(request, 'param', 10**12),
+        storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=protected_bytes,
         restore_requested_at=at-timedelta(days=3)+timedelta(hours=6)))
     db.add_all(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
         aggregate_mbps=900, active_workers=2) for age in (0,20,40))
@@ -389,7 +394,7 @@ def restart_lane(listing, monkeypatch, request):
         rm.install(connection)
     rm.start_bootstrap(db.bind)
     settle(db.bind, max_turns=200)
-    return schema, entry['LastModified'], at, approval
+    return schema, modified, at, approval
 
 
 def _process_turn(target, *args, on_upload=None):
@@ -614,16 +619,20 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(listing, resta
     assert cold.attempts == hot.attempts == 1
 
 
-@pytest.mark.parametrize('restart_lane,pressure,recovery', [
+@pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])
+@pytest.mark.parametrize('protected_bytes,pressure,recovery', [
     (10**12, 10, 900),
     (10**10, 1, 6),
-], indirect=['restart_lane'], ids=['full-window', 'tail-only'])
+], ids=['full-window', 'tail-only'])
 def test_restart_raiju_with_pressure_then_resume_once(
-        listing, restart_lane, monkeypatch, pressure, recovery):
-    db = listing[0]
-    schema, modified, now, approval = restart_lane
-    protected_bytes = db.scalar(select(main.ObjectRecord.size_bytes).where(
-        main.ObjectRecord.object_key == 'archive/pending'))
+        first_batch, prepared, ready_batch, monkeypatch, protected_bytes, pressure, recovery):
+    db, source, ready = ready_batch
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Process restart requires shared PostgreSQL')
+    scope = first_batch[1]
+    assert ready.size_bytes == FILE_BYTES and prepared.matches_item(db, ready)
+    schema, modified, now, approval = _restart_budget(
+        db, source, scope.modified, prepared, monkeypatch, protected_bytes)
     monkeypatch.setattr(main, 'utcnow', lambda: now)
     monkeypatch.setattr(rm, 'now', lambda: now)
 
@@ -664,6 +673,8 @@ def test_restart_raiju_with_pressure_then_resume_once(
         db.expire_all()
         item = db.scalars(select(main.TransferQueueItem)).one()
         obj = db.get(main.ObjectRecord, item.object_id)
+        assert item.id == ready.id and obj.object_key == scope.key
+        assert prepared.matches_item(db, item)
         assert result == expected, (stage, item.state, item.decision_reason,
             list(db.execute(select(main.Task.state, main.Task.error))))
         assert not item.lease_token and not db.scalar(select(main.RestoreAttempt.id))

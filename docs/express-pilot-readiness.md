@@ -270,6 +270,16 @@ both kinds of approval disables both modes.
    copying is authorized by the preparation. The inspection below and
    all other approval gates still apply before a separate transfer build.
 
+Rehearse the handoff on disposable PostgreSQL with
+`python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and restart_raiju_with_pressure' -rs`.
+Require both passes. Starting with transfer disabled, each case prepares
+one file, applies a separate simulated approval and runs the scheduler.
+New Raiju processes must preserve the same item and approval through a
+stop, disabled build, mismatched approval, restore pressure and recovery.
+The narrow recovery window fits the final byte but not a full part.
+Providers, clocks and rates are simulated; this is not an operational
+reversal or evidence of capacity on the host.
+
 ### Inspecting the frozen batch
 
 For an already materialized candidate batch, run the following from the
