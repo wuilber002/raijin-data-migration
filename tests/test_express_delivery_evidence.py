@@ -113,6 +113,89 @@ def test_delivery_classes_and_coverage(session, monkeypatch, capsys):
             evidence.measure(engine, left, right)
 
 
+def test_dispatch_window_includes_unfinished_files_and_clips_intervals(session, monkeypatch, capsys):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires PostgreSQL read-only snapshots')
+    end = main.utcnow() - timedelta(minutes=1)
+    start = end - timedelta(seconds=100)
+    source, wave, _, hot, run, config = prepare(session, 'private-hot')
+    express_priority.freeze(session, wave, run, config, source)
+    session.execute(incremental_pipeline.batch_runs.insert().values(run_id=run.id, job_id=1, priority=0))
+    hot.state = 'MULTIPART_RESUME'
+    _, _, _, cold = queued(session, 'private-cold', restored=True)
+    _, _, _, peer = queued(session, 'private-peer')
+
+    def segment(row, left, right, reason=None):
+        row.created_at = start - timedelta(seconds=100)
+        entry = main.TransferLaneSegment(queue_item_id=row.id, source_id=row.source_id, wave_id=row.wave_id,
+            started_at=start + timedelta(seconds=left), exit_reason=reason,
+            completed_at=None if right is None else start + timedelta(seconds=right))
+        session.add(entry)
+        return entry
+
+    segment(hot, -60, -30)
+    segment(hot, 0, 20, 'Express multipart window closed; delivery evidence preserved')
+    segment(hot, 30, 100, 'transient transfer error; returned to retry queue')
+    segment(cold, -10, 120)
+    segment(peer, 1, 12, 'OCI 401: automatic copy retry 1/3 in 60s; no new restore')
+    segment(peer, 100, 105)
+    session.commit()
+    monkeypatch.setattr(main, 'engine', session.bind)
+    monkeypatch.setattr(sys, 'argv', ['measure', '--dispatches', '--start', start.isoformat(),
+                                     '--end', end.isoformat()])
+    assert evidence.run() == 0
+    output = capsys.readouterr().out
+    assert 'private-' not in output and 'approved/' not in output
+    report = json.loads(output)
+    assert report['status'] == 'OBSERVED' and not report['pilot_authorized']
+    assert report['measurement'] == 'LOCAL_DISPATCH_INTERVALS'
+    lanes = report['lanes']
+    assert lanes['EXPRESS']['dispatches'] == lanes['EXPRESS']['redispatches'] == 2
+    assert lanes['EXPRESS']['checkpoint_holds'] == 1
+    assert lanes['EXPRESS']['retry_returns'] == 0  # exit at end belongs to the next window
+    assert lanes['EXPRESS']['busy_seconds'] == 90
+    assert lanes['RESTORED']['mean_busy_workers'] == 1
+    assert lanes['RESTORED']['dispatches'] == 0 and lanes['RESTORED']['p95_wait_s'] is None
+    assert lanes['ORDINARY']['p95_wait_s'] == 101 and lanes['ORDINARY']['first_dispatches'] == 1
+    assert lanes['ORDINARY']['retry_returns'] == 1 and lanes['ORDINARY']['busy_seconds'] == 11
+
+    def read(left=start, right=end):
+        session.commit()
+        return evidence.measure_dispatches(session.bind, left, right)
+
+    following = read(end, end + timedelta(seconds=30))['lanes']
+    assert following['EXPRESS']['retry_returns'] == 1 and following['EXPRESS']['busy_seconds'] == 0
+    assert following['ORDINARY']['redispatches'] == 1
+    assert following['RESTORED']['busy_seconds'] == 20
+    peer.created_at = start + timedelta(seconds=3)
+    invalid = read()['lanes']['ORDINARY']
+    assert invalid['first_dispatches'] == 1 and not invalid['redispatches']
+    assert not invalid['wait_samples'] and invalid['p95_wait_s'] is None
+    peer.created_at = start - timedelta(seconds=100)
+    assert read(start - timedelta(hours=1), start - timedelta(minutes=10))['status'] == 'EMPTY'
+    with monkeypatch.context() as limits:
+        limits.setattr(evidence, 'MAX_SEGMENTS', 3)
+        capped = read()
+        assert capped['status'] == 'SEGMENT_LIMIT' and not capped['lanes']
+
+    pending = segment(peer, 35, None)
+    partial = read()
+    assert partial['status'] == 'PARTIAL'
+    assert partial['lanes']['ORDINARY']['open_segments'] == 1
+    assert partial['lanes']['ORDINARY']['mean_busy_workers'] is None
+    pending.completed_at = start + timedelta(seconds=50)
+    pending.source_id = source.id
+    assert read()['excluded'] == {'UNMATCHED_QUEUE': 1}
+    pending.source_id = peer.source_id
+    pending.started_at = start + timedelta(seconds=10)
+    assert read()['lanes']['ORDINARY']['busy_seconds'] is None
+    pending.started_at = start + timedelta(seconds=35)
+    pending.exit_reason = 'reconciled after Raiju interruption; queue item is READY'
+    assert read()['status'] == 'PARTIAL'
+    session.execute(incremental_pipeline.batch_runs.delete())
+    assert read()['excluded'] == {'CONFLICTING_P0': 2}
+
+
 def test_delivery_window_with_older_history(session):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
@@ -123,7 +206,7 @@ def test_delivery_window_with_older_history(session):
     def seed(table, **values):
         session.execute(table.insert().from_select(list(values), select(*values.values())))
 
-    for first, last, stamp in [(100, 20099, start - timedelta(days=1)), (20100, 21099, start)]:
+    for first, last, stamp in [(100, 20099, start - timedelta(days=1)), (20100, 21099, start + timedelta(seconds=15))]:
         i = func.generate_series(first, last).column_valued('i')
         common = dict(source_id=literal(source.id), wave_id=literal(wave.id))
         done = dict(**common, size_bytes=literal(1024), state=literal('TRANSFERRED'),
@@ -143,3 +226,8 @@ def test_delivery_window_with_older_history(session):
     assert result['lanes']['ORDINARY']['files'] == 1000
     assert result['lanes']['ORDINARY']['bytes'] == 1024000
     assert result['lanes']['ORDINARY']['p95_wait_s'] == 8
+    intervals = evidence.measure_dispatches(session.bind, start, end)
+    assert intervals['status'] == 'OBSERVED'
+    active = intervals['lanes']['ORDINARY']
+    assert active['first_dispatches'] == 1000 and active['p95_wait_s'] == 8
+    assert active['busy_seconds'] == 12000 and active['mean_busy_workers'] == 20

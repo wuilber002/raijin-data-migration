@@ -739,7 +739,7 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
     turn('idle', ([], 0, 0))
     assert cold.attempts == hot.attempts == 1
     if arrival == 'arrival':
-        from app.express_delivery_evidence import measure
+        from app.express_delivery_evidence import measure, measure_dispatches
 
         db.commit()
         end = db.scalar(text('SELECT statement_timestamp()'))
@@ -748,6 +748,12 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
         assert report['lanes']['EXPRESS']['bytes'] == FILE_BYTES
         assert report['lanes']['EXPRESS']['redispatched_files'] == 1
         assert report['lanes']['RESTORED']['bytes'] == 1
+        intervals = measure_dispatches(db.bind, end - timedelta(minutes=15), end)
+        assert intervals['status'] == 'OBSERVED', json.dumps(intervals)
+        hot_work = intervals['lanes']['EXPRESS']
+        assert hot_work['first_dispatches'] == hot_work['redispatches'] == 1
+        assert hot_work['checkpoint_holds'] == 1 and not hot_work['retry_returns']
+        assert intervals['lanes']['RESTORED']['first_dispatches'] == 1
 
 
 @pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])

@@ -1538,7 +1538,8 @@ even if it names the correct revision.
 5. **Review before expanding.** Compare ordinary throughput, restore
    deadline risk, waits, retries, occupancy and panel P95 against baseline.
    Use the [delivery window report](#delivery-window-report) for the
-   completed cohort, alongside independent live queue measurements.
+   completed cohort and the [dispatch window report](#dispatch-window-report)
+   for intervals of work, alongside independent live queue measurements.
    Check that the OCI receipts, object counts and durable checkpoints show
    no duplicate delivery, lost work or Express restore. If a part has an
    uncertain result, stop and retain the reservation. Automatic orphan
@@ -1582,3 +1583,38 @@ windows, sum bytes and divide by total elapsed time; do not average P95s.
   evidence or inconsistent byte credits. Review those cases and repeat the
   same window after local finalization. Empty or capped reports are not
   evidence of zero throughput. No result grants admission or pilot approval.
+
+### Dispatch window report
+
+Run the same command with `--dispatches` and the same finished window to
+include files that have not completed, even if there were no deliveries:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_delivery_evidence --start "$start" --end "$end" --dispatches
+```
+
+This is a separate read-only snapshot. Compare `captured_at` and the
+measurement type. The same interval, timeout and classification rules
+apply, with a limit of 20,000 dispatch segments, not a receipt limit.
+
+- Starts and exits use separate clocks in `[start, end)`. A dispatch
+  ending exactly at the start may contribute an exit event but no time.
+  A file spanning the entire window contributes time but no new dispatch.
+- `busy_seconds` sums the portions of worker intervals inside the window.
+  Divide by elapsed seconds to get `mean_busy_workers` (two simultaneous
+  files for the entire window means 2, not 2%). This is recorded work,
+  not link utilization, provisioned capacity or proof of bytes delivered.
+- Wait is queue creation to first recorded dispatch for initial starts in
+  this window, including holds. A prior dispatch outside the window still
+  makes a later start a redispatch. Neither report covers never-started
+  work. Inspect the live backlog separately before ruling out starvation.
+- `retry_returns` counts recorded transient and automatic OCI 401 returns
+  to the queue, not SDK attempts. `checkpoint_holds` counts cooperative
+  stops and recorded Express window closures, not all redispatches.
+- Open, reconciled, overlapping intervals for the same file or inconsistent
+  clocks make the affected lane's occupancy unknown and the report
+  `PARTIAL`. Wait for finalization and repeat the same window. Unmatched
+  records are reported separately. A cap, timeout or missing sample is
+  not evidence of idle workers. No result changes admission or authorizes
+  a pilot.

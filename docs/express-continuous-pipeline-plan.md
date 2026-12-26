@@ -10,6 +10,25 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Measure work that crosses delivery windows
+
+- EXPRESS-06.28 (isolated): the completion cohort alone missed ongoing
+  copies. Use [dispatch intervals](express-pilot-readiness.md#dispatch-window-report)
+  alongside completions to measure first-dispatch waits, repeat dispatches,
+  checkpoint stops, automatic retry returns and mean busy workers per
+  lane. The read-only command uses the same frozen classification, time
+  bounds and SQL timeouts as delivery evidence. No queue mutation.
+- PostgreSQL 16: adjacent windows split a spanning transfer without
+  double-counting exits. Missing finalization, reconstructed segments,
+  inconsistent clocks and overlaps cannot prove occupancy. With 20,000
+  older segments and 1,000 in the sample, the 600-second window counted
+  12,000 worker-seconds and an eight-second P95 first-dispatch wait.
+  The Raiju process rehearsal reported one P0 checkpoint stop, one
+  restored dispatch and one P0 redispatch without a retry return.
+- Local fixtures and simulated providers only. Never-dispatched backlog,
+  real worker capacity, production latency, rollback and live pilot
+  acceptance require separate evidence. No switch or grant changes.
+
 ### 2026-12-26 — Screen changed routes before paging P0 work
 
 - EXPRESS-02.21 (isolated): reproduced two scheduling failures despite
