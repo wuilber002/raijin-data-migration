@@ -172,6 +172,53 @@ def test_expired_commit_reservation_blocks_preparation_not_revocation(enabled, a
     assert db.scalar(select(reservation.c.token)) == 'private'
 
 
+def test_configuration_page_reads_one_preparation_snapshot(enabled, monkeypatch):
+    from sqlalchemy import event
+
+    db, source, post, body, principal = enabled
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
+    post('authorize', **body)
+    main.create_incremental_pipeline(source.id, request_body(
+        prefix_uri=json.loads(body['proposal'])['prefix_uri']), db)
+    statements = []
+
+    def record(conn, cursor, statement, *args):
+        if 'express_preparation_control' in statement:
+            statements.append(statement)
+
+    def page(role, reads):
+        principal['role'] = role
+        statements.clear()
+        event.listen(db.bind, 'before_cursor_execute', record)
+        try:
+            result = main.list_wave_configurations(source.id, None, 50, db, persisted_only=True,
+                                                    defer_editability=True, request=request)
+        finally:
+            event.remove(db.bind, 'before_cursor_execute', record)
+        assert len(statements) == reads
+        assert ('express_control' in result) == (role == 'ADMIN')
+        assert 'private-etag' not in str(result) and body['fingerprint'] not in str(result)
+        return result
+
+    for role in ('ADMIN', 'OPERATOR', 'VIEWER'):
+        result = page(role, 1)
+        assert result['incremental_enabled'] and result['items'][0]['preparation_mode'] == 'SINGLE_USE'
+    from app.express_window_reservation import reservation
+    db.execute(reservation.insert().values(id=1, item_id=123, token='private-token', lease_token='lease',
+        part_count=0, reserved_bytes=0, valid_until=main.utcnow()))
+    held = page('ADMIN', 1)
+    assert held['express_control']['state'] == 'MULTIPART_HELD'
+    assert not held['incremental_enabled'] and 'preparation_mode' not in held['items'][0]
+    assert 'private-token' not in str(held)
+    db.rollback()
+    post('revoke', revision=1, build=body['build'], confirm=True)
+    result = page('ADMIN', 1)
+    assert result['express_control']['state'] == 'OFF'
+    assert not result['incremental_enabled'] and 'preparation_mode' not in result['items'][0]
+    monkeypatch.setattr(priority, 'OPERATIONAL_PREPARATION', False)
+    assert not page('ADMIN', 0)['express_control']['enabled']
+
+
 def test_postgres_competing_authorization_preserves_revocation(enabled):
     from sqlalchemy.orm import Session
 

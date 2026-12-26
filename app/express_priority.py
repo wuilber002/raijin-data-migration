@@ -75,7 +75,10 @@ def preparation_scope(session=None, *, lock=False):
 
 def incremental_discovery_enabled(source=None, session=None):
     """A frozen transfer approval never grants permission to discover more files."""
-    scope = preparation_scope(session)
+    return discovery_in_scope(source, preparation_scope(session))
+
+
+def discovery_in_scope(source, scope):
     if scope is not None:
         return source is not None and scope.matches_source(source)
     return (not OPERATIONAL_PREPARATION and PILOT_ENABLED and APPROVED_BATCH is None and PREPARATION_SCOPE is None

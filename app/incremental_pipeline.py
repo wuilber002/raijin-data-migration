@@ -210,7 +210,7 @@ def enqueue(session, source_id, configuration_id, payload):
     return dict(job_id=job.id, state='LISTING')
 
 
-def summaries_for_page(session, configurations):
+def summaries_for_page(session, configurations, *, scope):
     """One indexed lookup per configuration page; never scan objects or staged keys."""
     from app import main as m
     ids = [config.id for config in configurations if config.mode == MODE]
@@ -238,7 +238,6 @@ def summaries_for_page(session, configurations):
             batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
         ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
         ).where(summaries.c.configuration_id.in_(ids))
-    scope = express_priority.preparation_scope(session)
     if scope is not None:
         # Do not expose the candidate fingerprint or read staged keys.
         query = query.add_columns((batches.c.request_id == scope.request_id).label('current_preparation'))

@@ -10,6 +10,18 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — One preparation decision per configuration page
+
+- EXPRESS-05 (isolated): an admin opening an incremental configuration
+  issued four preparation reads. Reuse one grant snapshot for the panel,
+  discovery availability, summary and row actions; no cross-request cache.
+  A standard observer build still issues zero grant reads on this path.
+  Actions and workers recheck independently. Do not send the proposal
+  or fingerprint to the browser.
+- Two runs of 14 focused tests on SQLite and PostgreSQL 16 passed,
+  including the query budget, held and revoked states, role restrictions,
+  frozen scope and pagination. This does not measure production HTTP P95.
+
 ### 2026-12-26 — Enforce the reservation hold during authorization
 
 - EXPRESS-02A.3d.29 (isolated): reproduced three gaps with an expired

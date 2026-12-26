@@ -5,7 +5,7 @@ import re
 
 from fastapi import HTTPException
 from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData,
-                        String, Table, Text, func, literal, select)
+                        String, Table, Text, case, func, literal, select)
 
 from app import express_priority, pipeline_prefixes
 from app.express_first_file import first_batch, inspect_candidate, parse_candidate
@@ -31,10 +31,8 @@ def _read(session, *, lock=False):
     return session.execute(query).first()
 
 
-def _state(row):
+def _grant_state(row):
     from app import main
-    if not row or not row.proposal:
-        return 'OFF'
     if row.build != main.RAIJIN_BUILD_REVISION:
         return 'BUILD_CHANGED'
     if main.utc_timestamp(row.expires_at) <= main.utcnow():
@@ -48,9 +46,12 @@ def active_scope(session, *, lock=False):
     if not express_priority.operational_build():
         return None
     row = _read(session, lock=lock)
-    if _state(row) != 'AUTHORIZED':
+    if not row or not row.proposal or _grant_state(row) != 'AUTHORIZED':
         return None
-    source = session.get(main.Source, row.source_id)
+    return _scope_from_grant(session.get(main.Source, row.source_id), row)
+
+
+def _scope_from_grant(source, row):
     if not source:
         return None
     try:
@@ -64,35 +65,55 @@ def active_scope(session, *, lock=False):
         return scope
 
 
-def status(session, source_id):
-    """Public control metadata for a single source; never expose the proposal."""
-    from app import main
-    if not (express_priority.observer_build() or express_priority.operational_build()):
-        return None
-    enabled = express_priority.operational_build()
-    if not enabled:
-        return dict(state='OFF', enabled=False, revision=0, expires_at=None,
-                    build=main.RAIJIN_BUILD_REVISION)
+def _panel_row(session, source_id, *, include_scope=False):
     from app.express_dispatch_control import dispatch_control
-    # Keep this one read on preparation builds. Do not load the private proposal.
     p, d = grants.c, dispatch_control.c
+    # Status-only reads never fetch the proposal. The configuration page
+    # needs the private identity only to reconstruct this source's scope.
+    fields = [p.proposal.is_not(None).label('has_proposal')]
+    if include_scope:
+        fields.extend([case((p.source_id == source_id, field)).label(field.name)
+                       for field in (p.proposal, p.fingerprint)])
     anchor = select(literal(1).label('id')).subquery()
-    row = session.execute(select(p.source_id, p.build, p.revision, p.expires_at,
-        p.proposal.is_not(None).label('proposal'),
+    return session.execute(select(p.source_id, p.build, p.revision, p.expires_at, *fields,
         multipart_reserved().label('reserved'),
         (d.id.is_not(None) & d.revoked_at.is_(None)).label('dispatch_pending'))
         .select_from(anchor.outerjoin(grants, p.id == anchor.c.id)
                            .outerjoin(dispatch_control, d.id == anchor.c.id))).one()
-    state = _state(row)
+
+
+def _panel_status(row, source_id):
+    from app import main
+    state = _grant_state(row) if row.has_proposal else 'OFF'
     if state != 'OFF' and row.source_id != source_id:
         state = 'OTHER_SOURCE'
     elif state == 'OFF' and row.dispatch_pending:
         state = 'DISPATCH_PENDING'
     elif row.reserved and state in ('OFF', 'AUTHORIZED'):
         state = 'MULTIPART_PENDING' if state == 'OFF' else 'MULTIPART_HELD'
-    return dict(state=state, enabled=enabled, revision=row.revision or 0,
+    return dict(state=state, enabled=True, revision=row.revision or 0,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None,
                 build=main.RAIJIN_BUILD_REVISION)
+
+
+def status(session, source_id):
+    """Public control metadata for a single source; never expose the proposal."""
+    from app import main
+    if express_priority.operational_build():
+        return _panel_status(_panel_row(session, source_id), source_id)
+    if express_priority.observer_build():
+        return dict(state='OFF', enabled=False, revision=0, expires_at=None,
+                    build=main.RAIJIN_BUILD_REVISION)
+
+
+def configuration_snapshot(session, source):
+    """Display only. Mutations and workers must independently lock and recheck."""
+    if not express_priority.operational_build():
+        return express_priority.preparation_scope(session), status(session, source.id)
+    row = _panel_row(session, source.id, include_scope=True)
+    panel = _panel_status(row, source.id)
+    scope = _scope_from_grant(source, row) if panel['state'] == 'AUTHORIZED' else None
+    return scope, panel
 
 
 def _checkpoint(session, scope):

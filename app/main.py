@@ -19571,12 +19571,12 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     wave_counts = wave_configurations.page_wave_counts(session, rows[:limit], runs=runs)
     totals = (wave_configurations.data_totals.persisted_for_page(rows[:limit]) if persisted_only
               else wave_configurations.data_totals.for_page(session, rows[:limit]))
-    summaries = incremental_pipeline.summaries_for_page(session, rows[:limit])
+    preparation, preparation_status = express_authorization.configuration_snapshot(session, source)
+    summaries = incremental_pipeline.summaries_for_page(session, rows[:limit], scope=preparation)
     holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
-    preparation = express_priority.preparation_scope(session)
     principal = getattr(request.state, "console_principal", None) if request else None
-    return {"source_id": source_id, "incremental_enabled": express_priority.incremental_discovery_enabled(source, session),
-            **({"express_control": express_authorization.status(session, source_id),
+    return {"source_id": source_id, "incremental_enabled": express_priority.discovery_in_scope(source, preparation),
+            **({"express_control": preparation_status,
                 "express_dispatch": express_dispatch_control.status(session, source_id)}
                if principal and principal["role"] == ConsoleRole.ADMIN else {}),
             "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
