@@ -1015,6 +1015,71 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     assert not check().allow
 
 
+@pytest.mark.parametrize('change,reason', [
+    ('elapsed', 'STALE_BUDGET'), ('cold_elapsed', 'STALE_BUDGET'),
+    ('corrected', 'UNKNOWN_BUDGET'), ('new_sample', 'UNKNOWN_BUDGET'),
+    ('limit', 'BANDWIDTH_LIMIT_CHANGED'), ('lease_elapsed', 'OCCUPANCY_UNCERTAIN'),
+])
+def test_restore_admission_checks_capacity_after_demand_read(session, monkeypatch, change, reason):
+    from sqlalchemy.orm import Session
+    from app import express_admission as admission, restore_slack
+
+    _, _, obj, item, _, settings, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'next-archive')
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None, pending_restore_bytes=0,
+                  bandwidth_limit_mbps=settings.max_throughput_mbps)
+    budget['occupancy']['additional_bytes'] = 0
+    if change == 'cold_elapsed':
+        budget.update(reason='MISSING_SAMPLES', healthy_samples=0, conservative_mbps=None)
+    else:
+        measurements = [main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+            aggregate_mbps=900, active_workers=2) for age in (0, 10, 20)]
+        session.add_all(measurements)
+        session.flush()
+        budget['sample_basis'] = restore_slack.sample_basis(restore_slack.recent_samples(session.connection()))
+    if change == 'lease_elapsed':
+        item.state, item.lease_token, item.lease_expires_at = 'LEASED', 'busy', now + timedelta(seconds=1)
+    session.commit()
+    before = item.state, item.attempts, item.lease_token, obj.multipart_upload_id
+
+    def admit():
+        return admission.preflight(session, candidate, 5*10**12, True, legacy_safe=True)
+
+    assert admit().allow
+    session.commit()
+    deadline = admission.demand_deadline
+
+    def during_preflight(*args):
+        nonlocal now
+        result = deadline(*args)
+        now += timedelta(seconds=30 if change in ('elapsed', 'cold_elapsed') else 1)
+        if change in ('limit', 'corrected', 'new_sample'):
+            def change_input(db):
+                if change == 'limit':
+                    db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
+                elif change == 'corrected':
+                    db.get(main.RuntimeLaneMeasurement, measurements[1].id).aggregate_mbps = 10
+                else:
+                    db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=10, active_workers=2))
+                db.flush()
+            if session.bind.dialect.name == 'postgresql':
+                with Session(session.bind) as writer, writer.begin():
+                    change_input(writer)
+            else:
+                change_input(session)
+        return result
+
+    monkeypatch.setattr(admission, 'demand_deadline', during_preflight)
+    decision = admit()
+    assert not decision.allow and decision.reason == reason
+    assert (item.state, item.attempts, item.lease_token, obj.multipart_upload_id) == before
+    assert session.scalar(select(main.RestoreAttempt.id)) is None
+
+
 @pytest.mark.parametrize('defer_column', ['available_at', 'retry_at'])
 def test_restore_admission_respects_the_express_retry_horizon(session, monkeypatch, defer_column):
     from app import express_admission as admission
@@ -1170,7 +1235,7 @@ def test_postgres_risk_with_mixed_deadlines(session, record_property):
 
 def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record_property):
     from time import perf_counter
-    from app import express_admission as admission
+    from app import express_admission as admission, restore_slack
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('PostgreSQL admission cost')
     source, wave, _, _, _, _, point = pilot(session, monkeypatch)
@@ -1197,6 +1262,10 @@ def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record
         at += timedelta(seconds=20)
         point['computed_at'] = budget['observed_at'] = at
         budget['valid_until'] = at + timedelta(seconds=30)
+        session.add_all(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
+            aggregate_mbps=900, active_workers=2) for age in ((40, 20, 0) if not tick else (0,)))
+        session.flush()
+        budget['sample_basis'] = restore_slack.sample_basis(restore_slack.recent_samples(session.connection()))
         start = perf_counter()
         decision = admission.preflight(session, archive, 5*10**12, tick == 59)
         timings.append(1000 * (perf_counter()-start))

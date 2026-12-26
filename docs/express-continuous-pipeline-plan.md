@@ -1397,6 +1397,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       sem esse campo ainda são vetados se excederem o teto atual.
       O último alerta de risco permanece até nova consolidação.
 
+- [x] EXPRESS-03.19 (isolated) — recheck physical samples, bandwidth,
+      live risk, lease expiry and the budget clock after inspecting scope
+      and aggregating P0 demand. Six stale-input cases previously admitted
+      a new restore. SQLite and PostgreSQL now reject them, including
+      changes committed by an independent PostgreSQL writer. Sei parked
+      the simulated request without a retry and reused one manifest for
+      one submission on a fresh budget. The 400 TB rehearsal (8,000 queued
+      files, 60 decisions) measured local preflight P95 114.67 ms with
+      synthetic publications; not a production latency or pilot approval.
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
       Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.

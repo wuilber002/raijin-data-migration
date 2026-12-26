@@ -460,7 +460,8 @@ def test_issuance_charges_only_frozen_temporary_membership(inventory, monkeypatc
     assert 'ExpirationInDays' not in inv.requests[1]['Operation']['S3InitiateRestoreObject']
 
 
-def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inventory, monkeypatch):
+@pytest.mark.parametrize('expire_during_check', [False, True])
+def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inventory, monkeypatch, expire_during_check):
     from app import express_admission as admission, restore_execution as execution
     from test_express_priority import pilot
 
@@ -471,7 +472,20 @@ def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inve
     point['payload']['occupancy']['additional_bytes'] = 0
     point['payload'].update(windows=[], minimum_slack_seconds=None)
     now = m.utcnow()
-    point['payload']['valid_until'] = now - timedelta(seconds=1)
+    if expire_during_check:
+        original = admission.demand_deadline
+        monkeypatch.setattr(m, 'utcnow', lambda: now)
+
+        def delayed(*args):
+            nonlocal now
+            result = original(*args)
+            now = point['payload']['valid_until']
+            monkeypatch.setattr(admission, 'demand_deadline', original)
+            return result
+
+        monkeypatch.setattr(admission, 'demand_deadline', delayed)
+    else:
+        point['payload']['valid_until'] = now - timedelta(seconds=1)
 
     @contextmanager
     def factory():
@@ -482,12 +496,15 @@ def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inve
     monkeypatch.setattr(execution, 'claim_task', lambda *_a: inv.task)
     execution.run_once.__wrapped__()
     assert not inv.requests and inv.task.state == 'READY'
+    assert inv.task.attempts == inv.task.failure_count == 0
+    assert len(inv.uploads) == 1 and receipt(inv)['families']['GLACIER']['issue_started'] is False
     assert inv.task.error == f'{admission.CAPACITY_HOLD_PREFIX}STALE_BUDGET'
     assert not admission.awaiting_capture(inv.session, point['payload'])
     inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
     inv.session.commit()
     assert admission.awaiting_capture(inv.session, point['payload'])
-    point['payload']['valid_until'] = m.utcnow() + timedelta(seconds=30)
+    point['computed_at'] = point['payload']['observed_at'] = m.utcnow()
+    point['payload']['valid_until'] = point['computed_at'] + timedelta(seconds=30)
     clients = w.aws_clients(inv.settings, inv.source.aws_region, inv.source)
     task_id = inv.task.id
 

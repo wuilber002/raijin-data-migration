@@ -204,19 +204,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     budget = point['payload']
     if awaiting_capture(session, budget, issuing_task_id=issuing_task_id):
         return Decision('RESTORE_CAPTURE_PENDING')
-    now = main.utcnow()
-    # A restore can become urgent between publication and admission,
-    # including with a healthy measured rate. Consult the same live
-    # protection used by P0 dispatch while holding the lane barrier.
-    settings = session.get(main.RuntimeSettings, 1)
-    if settings is None:
-        return Decision('NO_SETTINGS')
-    limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
-                           .where(main.RuntimeSettings.id == 1))
-    if restore_slack.bandwidth_limit_changed(budget, limit):
-        return Decision('BANDWIDTH_LIMIT_CHANGED')
-    if priority.risk_pending(session, settings, now):
-        return Decision('RESTORE_RISK')
+    started = main.utcnow()
     leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at, q.lease_token)
         .where(q.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
     occupancy = budget.get('occupancy') or {}
@@ -224,24 +212,22 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     if (not isinstance(accounted, dict) or occupancy.get('leased_objects') != len(accounted)
             or max(len(leases), len(accounted)) > restore_slack.MAX_ACTIVE):
         return Decision('OCCUPANCY_UNCERTAIN')
-    extra = priority.unobserved_bytes(leases, accounted, now)
-    if extra is None:
-        return Decision('OCCUPANCY_UNCERTAIN')
     # Recovering a dead worker returns the queue item but does not prove
     # that OCI stopped processing the reserved parts. Keep charging the
     # batch until it settles; charge it only once for the exact live lease.
     grant = session.execute(select(reservation.c.item_id, reservation.c.lease_token,
         reservation.c.reserved_bytes).where(reservation.c.id == 1)).first()
     future_bytes = q.size_bytes
+    held_bytes = 0
     if grant and not any(row.id == grant.item_id and row.lease_token == grant.lease_token
                          and row.size_bytes >= grant.reserved_bytes for row in leases):
-        extra += grant.reserved_bytes
-        if grant.reserved_bytes:
+        held_bytes = grant.reserved_bytes
+        if held_bytes:
             # Move the parked item's reserved portion from future work into
             # non-preemptible occupancy, in the same demand query.
-            remaining = case((q.size_bytes >= grant.reserved_bytes, q.size_bytes - grant.reserved_bytes), else_=0)
+            remaining = case((q.size_bytes >= held_bytes, q.size_bytes - held_bytes), else_=0)
             future_bytes = case((q.id == grant.item_id, remaining), else_=q.size_bytes)
-    deadline = demand_deadline(budget, now, wave.restore_days)
+    deadline = demand_deadline(budget, started, wave.restore_days)
     demand_query = select(func.coalesce(func.sum(future_bytes), 0)).where(queued)
     if deadline is not None:
         demand_query = demand_query.where(q.available_at <= deadline,
@@ -252,6 +238,29 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     if scope is None:
         return Decision('PILOT_SCOPE_UNVERIFIED')
     volume = session.scalar(demand_query) if scope else 0
+    # Scope verification and the demand aggregate can outlive the original
+    # measurement. Check live risk, cap and the three indexed samples after
+    # that work, while the lane and publication are still locked.
+    settings = session.get(main.RuntimeSettings, 1)
+    if settings is None:
+        return Decision('NO_SETTINGS')
+    if priority.risk_pending(session, settings, main.utcnow()):
+        return Decision('RESTORE_RISK')
+    limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
+                           .where(main.RuntimeSettings.id == 1))
+    if restore_slack.bandwidth_limit_changed(budget, limit):
+        return Decision('BANDWIDTH_LIMIT_CHANGED')
+    if budget.get('sample_basis') is not None:
+        samples = restore_slack.recent_samples(session.connection())
+        if len(samples) != restore_slack.SAMPLES or restore_slack.sample_basis(samples) != budget['sample_basis']:
+            return Decision('UNKNOWN_BUDGET')
+    now = main.utcnow()
+    if now < started:
+        return Decision('STALE_BUDGET')
+    extra = priority.unobserved_bytes(leases, accounted, now)
+    if extra is None:
+        return Decision('OCCUPANCY_UNCERTAIN')
+    extra += held_bytes
     # Without a positive transfer sample, P0 cannot start. At cold start
     # let the ordinary lane warm up only when there is no protected work.
     if (legacy_safe and continuity_due and not leases and not accounted and not extra
@@ -264,5 +273,6 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
         observed = timestamp(point.get('computed_at'))
         if observed is not None and observed <= now < observed + restore_slack.TTL:
             return Decision('ORDINARY_COLD_START', True)
+        return Decision('STALE_BUDGET')
     return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
                     queued_express_bytes=int(volume), unobserved_bytes=extra, continuity_due=continuity_due)
