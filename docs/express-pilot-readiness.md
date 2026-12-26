@@ -136,6 +136,15 @@ an empty commit grant if no intent was written. Missing, replaced or
 mixed evidence stays fenced; generic batch settlement cannot clear an
 armed commit. No transaction spans a call to the provider.
 
+After OCI returns success, the live worker checks the pinned project,
+source, wave, dispatch batch, route and object revision in the transaction
+that records delivery. A pause alone does not invalidate the receipt.
+On `COMMIT_IDENTITY_CHANGED`, do not retry the commit or clear the
+reservation. Preserve the intent and checkpoints for review. The live
+worker's in-memory snapshot is not available after restart: assisted
+recovery can only verify persisted evidence. Do not apply recovery if
+the original source identity or route is disputed.
+
 The same snapshot checks the durable reservation token and bytes, plus
 a bounded read of the other leased queue items. Charge the entire batch
 and any peer bytes missing from the original observation. Do not charge an

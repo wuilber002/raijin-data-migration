@@ -288,7 +288,7 @@ class DurableWindow:
     """
 
     def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
-                 barrier=None, issue_hold=None):
+                 barrier=None, issue_hold=None, delivery_guard=None):
         self.sessions = sessions
         self.item_id = item_id
         self.lease_token = lease_token
@@ -297,6 +297,7 @@ class DurableWindow:
         self.guard = checkpoint_guard_seconds
         self.barrier = barrier
         self._issue_hold = issue_hold
+        self._delivery_guard = delivery_guard
         self._active_grant = None
         self._intent = None
 
@@ -454,7 +455,7 @@ class DurableWindow:
                 or intent['object_id'] != object_id or intent['checksum'] != checksum):
             raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
         queue, obj = TransferQueueItem.__table__, ObjectRecord.__table__
-        owner = session.execute(select(reservation.c.id)
+        statement = (select(reservation.c.id)
             .join(queue, queue.c.id == reservation.c.item_id)
             .join(obj, obj.c.id == queue.c.object_id)
             .where(reservation.c.id == 1, reservation.c.token == grant.token, commit_only(),
@@ -463,8 +464,10 @@ class DurableWindow:
                    obj.c.id == object_id, obj.c.multipart_upload_id == intent['upload_id'],
                    obj.c.multipart_upload_marker == intent['upload_marker'],
                    obj.c.etag == intent['source_etag'], obj.c.version_id == intent['source_version'],
-                   obj.c.size_bytes == intent['size_bytes'])
-            .with_for_update()).one_or_none()
+                   obj.c.size_bytes == intent['size_bytes']))
+        if self._delivery_guard is not None:
+            statement = self._delivery_guard(statement, intent)
+        owner = session.execute(statement.with_for_update()).one_or_none()
         if not owner:
             raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
         retire_commit(session, self.item_id, self.lease_token, grant.token, intent)
@@ -489,6 +492,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     pinned_object = None
     pinned_route = None
+    pinned_scope = None
     pinned_batch = None
     admitted_state = None
     admitted_limit = None
@@ -509,6 +513,28 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     def route_identity(source):
         return tuple(getattr(source, name) for name in route_fields)
+
+    def delivery_guard(statement, intent):
+        # A pause or a new budget cannot undo a successful remote commit.
+        # Lock only the identity rows, after OCI returns, in the same query
+        # that checks ownership before retiring the durable intent.
+        if pinned_scope is None:
+            raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+        q, o = main.TransferQueueItem.__table__.c, main.ObjectRecord.__table__.c
+        source, wave = main.Source.__table__, main.Wave.__table__
+        project_id, source_id, wave_id = pinned_scope
+        identity = dict(zip(object_fields, pinned_object))
+        if (identity['destination_object_key'] or identity['object_key']) != intent['object_key']:
+            raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+        return (statement.join(source, source.c.id == q.source_id).join(wave, wave.c.id == q.wave_id)
+            .where(q.project_id == project_id, q.source_id == source_id, q.wave_id == wave_id,
+                   q.dispatch_batch_id == pinned_batch, q.size_bytes == o.size_bytes,
+                   source.c.migration_project_id == project_id, wave.c.source_id == source_id,
+                   source.c.destination_bucket == intent['bucket'],
+                   o.source_id == source_id, o.wave_id == wave_id, o.state == admitted_state,
+                   o.is_current_revision.is_(True), o.transferred_at.is_(None),
+                   *(o[name] == value for name, value in identity.items()),
+                   *(source.c[name] == value for name, value in zip(route_fields, pinned_route))))
 
     def barrier(session):
         if not priority.PILOT_ENABLED or pause_requested():
@@ -606,7 +632,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 return 'NEW_INPUT'
             # The lease token alone does not prove that the item still
             # represents the same in-flight, restore-free copy.
-            if row and (row.dispatch.dispatch_batch_id != pinned_batch
+            if row and ((row.scope_item.project_id, row.scope_item.source_id, row.scope_item.wave_id) != pinned_scope
+                        or row.dispatch.dispatch_batch_id != pinned_batch
                         or row.dispatch.size_bytes != row.identity.size_bytes
                         or row.dispatch.restore_expires_at is not None
                         or row.dispatch.state != admitted_state):
@@ -671,7 +698,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         return None
 
     def observe(session):
-        nonlocal pinned_object, pinned_route, pinned_batch, admitted_state, admitted_limit, admitted_auth_key
+        nonlocal pinned_object, pinned_route, pinned_batch, pinned_scope, admitted_state, admitted_limit, admitted_auth_key
         nonlocal admitted_sample_basis, admitted_lease_until, admitted_submissions
         nonlocal admitted_batches, admitted_budget, admitted_extra, admitted_publication
         item = session.get(main.TransferQueueItem, item_id)
@@ -699,9 +726,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if not eligible:
             return hold('SCOPE_CHANGED')
         identity, route = object_identity(obj), route_identity(source)
-        if pinned_object is not None and (pinned_object != identity or pinned_route != route
+        scope = (item.project_id, item.source_id, item.wave_id)
+        if pinned_object is not None and (pinned_object != identity or pinned_route != route or pinned_scope != scope
                                           or pinned_batch != item.dispatch_batch_id):
             return hold('SCOPE_CHANGED')
+        pinned_scope = scope
         pinned_object, pinned_route, pinned_batch = identity, route, item.dispatch_batch_id
         admitted_state = obj.state
         project = session.get(main.MigrationProject, item.project_id)
@@ -761,7 +790,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
                          checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier,
-                         issue_hold=issue_hold)
+                         issue_hold=issue_hold, delivery_guard=delivery_guard)
 
 
 def recover_orphan(session, item_id, lease_token, token, *, evidence):

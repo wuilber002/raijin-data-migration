@@ -1010,21 +1010,7 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
         assert part.etag == 'preserved'
 
 
-@pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
-                                       'MAINTENANCE_ACTIVE', 'paused_source',
-                                       'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
-                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
-                                       'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced',
-                                       'intent-replaced-pause', 'intent-removed', 'mixed-evidence'])
-def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
-    sessions, source, item, gate, point = dispatch
-    if sessions.kw['bind'].dialect.name != 'postgresql':
-        pytest.skip('The part executor uses independent database sessions')
-    now = point['computed_at']
-    stop = False
-    monkeypatch.setattr(worker, 'utcnow', lambda: now)
-    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: stop)
-    gate.clock = lambda: now
+def multipart_clients(sessions, item, monkeypatch):
     payload = b'12345'
     with sessions.begin() as db:
         obj = db.get(main.ObjectRecord, item.object_id)
@@ -1042,6 +1028,85 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
                     ContentLength=hi - lo + 1, Body=io.BytesIO(payload[lo:hi+1]))
 
     s3.get_object.side_effect = read
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    # Keep the multipart module's minimum consistent with this five-byte fixture.
+    monkeypatch.setattr(worker.raiju_multipart, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    return s3, dest
+
+
+@pytest.mark.parametrize('change', ['destination_key', 'source_key', 'route', 'revision', 'queue_size', 'pause'])
+def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch, change):
+    sessions, source, item, gate, point = dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('The part executor uses independent database sessions')
+    monkeypatch.setattr(worker, 'utcnow', lambda: point['computed_at'])
+    gate.clock = worker.utcnow
+    s3, dest = multipart_clients(sessions, item, monkeypatch)
+
+    def during_commit(*args, **kwargs):
+        with sessions.begin() as db:
+            db.execute(text("SET LOCAL lock_timeout = '1s'"))
+            obj = db.get(main.ObjectRecord, item.object_id)
+            if change == 'destination_key':
+                obj.destination_object_key = 'different-destination'
+            elif change == 'source_key':
+                obj.object_key = 'different-source'
+            elif change == 'route':
+                db.get(main.Source, source.id).destination_bucket = 'new-bucket'
+            elif change == 'revision':
+                obj.is_current_revision = False
+            elif change == 'queue_size':
+                db.get(main.TransferQueueItem, item.id).size_bytes += 1
+            else:
+                db.get(main.Source, source.id).status = 'PAUSED'
+
+    dest.commit_multipart_upload.side_effect = during_commit
+
+    def transfer():
+        return worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                                      item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
+
+    if change == 'pause':
+        transfer()
+    else:
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match='COMMIT_IDENTITY_CHANGED'):
+            transfer()
+    dest.commit_multipart_upload.assert_called_once()
+    assert dest.upload_part.call_count == 2
+    with sessions() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        token = db.scalar(select(windows.reservation.c.token))
+        intent = db.execute(select(windows.commit_intent)).one_or_none()
+        parts = sorted(db.scalars(select(main.MultipartCheckpointPart.part_number)))
+        if change == 'pause':
+            assert obj.state == 'TRANSFERRED' and obj.transferred_at
+            assert not token and not intent and not parts and not obj.multipart_upload_id
+        else:
+            assert obj.state != 'TRANSFERRED' and not obj.transferred_at
+            assert token and intent.token == token
+            assert intent.upload_id == obj.multipart_upload_id == 'parked-upload'
+            assert parts == [1, 2]
+
+
+@pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
+                                       'MAINTENANCE_ACTIVE', 'paused_source',
+                                       'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
+                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
+                                       'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced',
+                                       'intent-replaced-pause', 'intent-removed', 'mixed-evidence'])
+def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
+    sessions, source, item, gate, point = dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('The part executor uses independent database sessions')
+    now = point['computed_at']
+    stop = False
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: stop)
+    gate.clock = lambda: now
+    s3, dest = multipart_clients(sessions, item, monkeypatch)
     prepare_commit = gate.prepare_commit
 
     def after_intent(*args, **kwargs):
@@ -1103,12 +1168,6 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
         return deadline
 
     monkeypatch.setattr(gate, 'prepare_commit', after_intent)
-    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
-    # Keep the multipart module's minimum consistent with this five-byte fixture.
-    monkeypatch.setattr(worker.raiju_multipart, 'DIRECT_SHA_LIMIT', 4)
-    monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
-    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
-    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
     expected = {'guard': 'STALE_BUDGET', 'paused_source': 'DISPATCH_PAUSED'}.get(stop_reason, stop_reason)
     conflict = stop_reason.startswith('intent-') or stop_reason == 'mixed-evidence'
     if conflict:

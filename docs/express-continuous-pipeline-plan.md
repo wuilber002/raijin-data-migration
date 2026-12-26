@@ -1399,6 +1399,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   No further provider calls on the idle turn. See
   `test_lost_commit_fences_restart_until_assisted_delivery`; this does not
   certify an unsettled remote request or production recovery times.
+- [x] EXPRESS-02A.4l (isolated) — Recheck the dispatched identity when
+  the commit response arrives. Before the fix a concurrent change to the
+  destination key allowed the worker to mark the wrong destination copied.
+  In PostgreSQL 16 with simulated providers, changing either key, the
+  destination bucket, current revision flag or queued size during commit
+  preserved the grant, intent, upload and two checkpoints without a receipt.
+  A source pause alone preserved the successful delivery. One commit per
+  case; see `test_commit_response_only_confirms_the_dispatched_file`.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de
