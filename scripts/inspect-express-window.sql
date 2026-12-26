@@ -40,7 +40,8 @@ SELECT r.item_id AS queue_item_id,
            WHEN t.n < r.part_count THEN 'MISSING_REQUESTS'
            WHEN t.n > r.part_count THEN 'EXTRA_REQUESTS'
            WHEN t.distinct_ids <> t.n OR t.bytes IS DISTINCT FROM r.reserved_bytes
-               OR NOT t.same_upload OR t.invalid_checkpoint THEN 'LOCAL_CONFLICT'
+               OR (q.source_id, q.wave_id, q.size_bytes) IS DISTINCT FROM (o.source_id, o.wave_id, o.size_bytes)
+               OR t.matching_parts IS NOT TRUE OR t.invalid_checkpoint THEN 'LOCAL_CONFLICT'
            ELSE 'LOCAL_SHAPE_MATCH'
        END AS part_trace_state,
        t.n AS sampled_requests,
@@ -53,12 +54,17 @@ LEFT JOIN transfer_queue_items q ON q.id = r.item_id
 LEFT JOIN objects o ON o.id = q.object_id
 CROSS JOIN LATERAL (
     SELECT count(*) AS n, sum(p.size_bytes) AS bytes,
-           count(DISTINCT nullif(trim(p.client_request_id), '')) AS distinct_ids,
+           count(DISTINCT nullif(btrim(p.client_request_id, E' \t\r\n'), '')) AS distinct_ids,
            bool_and(o.multipart_upload_id IS NOT NULL AND p.upload_id = o.multipart_upload_id
-                    AND trim(p.upload_id) <> '') AS same_upload,
+                    AND btrim(p.upload_id, E' \t\r\n') <> ''
+                    AND o.multipart_part_size IS NOT NULL AND o.multipart_part_size > 0
+                    AND p.size_bytes = least(o.multipart_part_size,
+                        o.size_bytes - (p.part_number - 1) * o.multipart_part_size::bigint)) AS matching_parts,
            count(k.part_number) AS checkpoints,
            bool_or(k.part_number IS NOT NULL AND (k.size_bytes <> p.size_bytes
-                   OR trim(k.etag) = '' OR trim(k.checksum_sha256) = '')) AS invalid_checkpoint,
+                   OR btrim(k.etag, E' \t\r\n') = ''
+                   OR length(k.checksum_sha256) <> 44
+                   OR k.checksum_sha256 !~ '^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')) AS invalid_checkpoint,
            array_agg(p.part_number ORDER BY p.part_number) FILTER (WHERE k.part_number IS NULL) AS missing
     FROM (SELECT part_number, size_bytes, upload_id, client_request_id
           FROM express_multipart_part_requests WHERE token = r.token
@@ -99,6 +105,14 @@ SELECT q.id AS queue_item_id, q.wave_id, q.state AS queue_state,
        CASE WHEN o.id IS NULL THEN 'OBJECT_NOT_FOUND'
             WHEN (q.source_id, q.wave_id, q.size_bytes) IS DISTINCT FROM
                  (o.source_id, o.wave_id, o.size_bytes) THEN 'QUEUE_OBJECT_MISMATCH'
+            -- Completed multipart copies retain the part width and audit JSON.
+            WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
+                 AND q.state = 'TRANSFERRED' AND o.state IN ('TRANSFERRED', 'VERIFIED')
+                 AND q.transferred_at IS NOT NULL AND o.transferred_at IS NOT NULL
+                 AND o.delivery_integrity_algorithm = 'SHA256_MULTIPART'
+                 AND o.delivery_integrity_status = 'OCI_ACCEPTED'
+                 AND NOT EXISTS (SELECT 1 FROM multipart_checkpoint_parts k WHERE k.object_id = o.id)
+                THEN 'LOCAL_DELIVERY_RECORDED'
             WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
                  AND (o.multipart_part_size IS NOT NULL OR o.multipart_parts_json IS DISTINCT FROM '{}'
                       OR EXISTS (SELECT 1 FROM multipart_checkpoint_parts k WHERE k.object_id = o.id))

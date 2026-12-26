@@ -1748,6 +1748,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   checkpoints. The default output omitted private identifiers, the explicit
   support option revealed only synthetic IDs during testing, and both
   reported no proof of remote settlement. Schema fallback also tested.
+- [x] EXPRESS-02A.3e.2 (isolated) — reproduced two false classifications
+  in read-only PostgreSQL inspection: malformed local checksums matched,
+  and historical audit data on completed transfers appeared orphaned.
+  Recheck part widths, short tails, blank identifiers and receipt shape;
+  distinguish local delivery from remaining working checkpoints. Two
+  PostgreSQL cases passed, including redaction and the five-row limit.
+  Local delivery is not confirmation of remote settlement.
 - [x] EXPRESS-02A.4a — sumarizar telemetria sem chamadas ao provedor:
   executar python3 -m app.express_window_calibration bundle.zip.
   Bundle 20261224T123048Z-dc34cf1df97f: 64 lotes concluídos, 1.537
