@@ -160,7 +160,7 @@ def test_expired_commit_reservation_blocks_preparation_not_revocation(enabled, a
     if authorized:
         assert priority.preparation_scope(db, lock=True) is None
         assert control.status(db, source.id)['state'] == 'MULTIPART_HELD'
-        assert post('revoke', revision=1, build=body['build'], confirm=True)['state'] == 'MULTIPART_PENDING'
+        assert post('revoke', revision=1, build=body['build'], confirm=True)['state'] == 'OFF'
         body = body | dict(revision=2)
     with pytest.raises(HTTPException, match='EXPRESS_MULTIPART_PENDING') as error:
         post('authorize', **body)
@@ -234,6 +234,19 @@ def test_postgres_competing_authorization_preserves_revocation(enabled):
         assert post('authorize', **body)['state'] == 'AUTHORIZED'
         control.lock_grant_issuance(other)
         assert post('revoke', revision=1, build=body['build'], confirm=True)['state'] == 'OFF'
+
+
+def test_revoke_preparation_does_not_wait_for_reservation_metadata(enabled):
+    db, source, post, body, _ = enabled
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL table locks')
+    post('authorize', **body)
+    with db.bind.connect() as blocker:
+        blocker.exec_driver_sql('LOCK express_multipart_window_reservations IN ACCESS EXCLUSIVE MODE')
+        receipt = post('revoke', revision=1, build=body['build'], confirm=True)
+        assert receipt['state'] == 'OFF' and receipt['revision'] == 2
+        assert blocker.scalar(select(control.grants.c.proposal)) is None
+    assert control.status(db, source.id)['state'] == 'OFF'
 
 
 def test_postgres_revocation_serializes_with_preparation(enabled):

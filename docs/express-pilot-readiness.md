@@ -836,6 +836,22 @@ that leases have drained and all uncertain reservations are resolved
 before considering a new, independently reviewed grant. Keep the
 existing job and checkpoints. Do not delete a reservation to unblock
 authorization. No automatic renewal or expansion to another file.
+
+Revocation acknowledges only the decision and revision. The subsequent
+configuration refresh reads checkpoint and reservation status separately,
+so a lock on either table cannot roll back the revocation. For the same
+revoked one-file artifact, check:
+
+- `CHECKPOINT_HELD`: inspect the exact item read-only. Missing upload
+  identity, a creation marker without a reply, orphaned parts or invalid
+  part geometry can all prevent a new grant. Do not start a second upload.
+- `DELIVERY_RECORDED`: both the queue and object record a completed
+  delivery. Retained audit history is expected. This is local evidence,
+  not a new check at OCI; no new grant should be issued.
+
+Neither the panel nor a successful structural check replaces the
+independent batch, part receipt, lease and restore-capacity checks.
+
 If the earlier dispatcher drained, allow a normal controller cycle to
 release the existing queue item after reauthorization. Do not recreate
 the discovery, wave or transfer task by hand.

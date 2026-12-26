@@ -249,6 +249,58 @@ def test_new_authorization_cannot_revive_an_old_dispatcher(leased):
         gate.before_create_call('marker', 100)
 
 
+@pytest.mark.parametrize('invalid', ['lost_create', 'missing_marker', 'missing_width', 'orphaned_parts'])
+def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
+    db, post, _, _ = leased
+    batch = control.artifact()
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    obj = db.get(main.ObjectRecord, item.object_id)
+    item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
+    if invalid in ('lost_create', 'orphaned_parts'):
+        obj.multipart_upload_id = obj.multipart_part_size = None
+    if invalid in ('missing_marker', 'orphaned_parts'):
+        obj.multipart_upload_marker = None
+    if invalid == 'missing_width':
+        obj.multipart_part_size = None
+    if invalid == 'orphaned_parts':
+        obj.multipart_parts_json = '{"1": "private"}'
+    db.commit()
+    checkpoint = (obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size,
+                  obj.multipart_parts_json)
+    post('revoke', 3)
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 4)
+    db.rollback()
+    panel = control.status(db, batch.source_id)
+    assert panel['state'] == 'CHECKPOINT_HELD' and panel['revision'] == 4
+    assert 'private' not in str(panel) and not priority.dispatch_permitted(db)
+    assert (obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size,
+            obj.multipart_parts_json) == checkpoint
+
+
+def test_reauthorization_distinguishes_completed_delivery_from_orphaned_parts(leased):
+    db, post, _, _ = leased
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    obj = db.get(main.ObjectRecord, item.object_id)
+    obj.multipart_upload_id = obj.multipart_upload_marker = None
+    obj.multipart_parts_json = '{"1":"retained-audit-history"}'
+    obj.state, item.state = 'VERIFIED', 'TRANSFERRED'
+    obj.transferred_at = item.transferred_at = main.utcnow()
+    obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
+    item.lease_token = item.lease_expires_at = None
+    db.commit()
+    assert post('revoke', 3)['state'] == 'REVOKED'
+    assert control.status(db, item.source_id)['state'] == 'DELIVERY_RECORDED'
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 4)
+    db.rollback()
+    assert 'retained-audit-history' in obj.multipart_parts_json
+    assert not priority.dispatch_permitted(db)
+    item.transferred_at = None
+    db.flush()
+    assert control.status(db, item.source_id)['state'] == 'CHECKPOINT_HELD'
+
+
 def test_first_authorization_rejects_prior_copy(pilot):
     db, batch, _, post = pilot
     db.scalars(select(main.Wave)).one().status = 'TRANSFER_DRAINING'
@@ -325,6 +377,19 @@ def test_postgres_competing_grants_before_first_row(pilot):
         assert not db.scalar(select(control.dispatch_control.c.id))
         other.rollback()
     assert post('authorize')['state'] == 'AUTHORIZED'
+
+
+def test_revoke_dispatch_does_not_wait_for_checkpoint_metadata(pilot):
+    db, batch, _, post = pilot
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL table locks')
+    post('authorize')
+    with db.bind.connect() as blocker:
+        blocker.exec_driver_sql('LOCK multipart_checkpoint_parts IN ACCESS EXCLUSIVE MODE')
+        receipt = post('revoke', 1)
+        assert receipt['state'] == 'REVOKED' and receipt['revision'] == 2
+        assert blocker.scalar(select(control.dispatch_control.c.revoked_at)) is not None
+    assert control.status(db, batch.source_id)['state'] == 'REVOKED'
 
 
 def test_postgres_dispatch_lock_serializes_revocation(pilot):

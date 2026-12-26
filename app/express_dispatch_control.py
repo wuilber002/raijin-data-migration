@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import re
 
 from fastapi import HTTPException
-from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, literal, select
+from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, case, func, literal, select
 
 from app import express_priority as priority, express_restore_index, maintenance, runtime_context
 from app.express_pilot_scope import ApprovedBatch, bound_pilot_reads
@@ -82,6 +82,34 @@ def active_revision(session, *, lock=False, bounded=False):
         return row.revision
 
 
+def _checkpoint_state(batch):
+    """Probe only the singleton's local checkpoint, never the whole inventory."""
+    from app import incremental_pipeline as inc, main
+    member, obj = main.ImportPipelineItem, main.ObjectRecord
+    queue, part = main.TransferQueueItem, main.MultipartCheckpointPart
+
+    def singleton(column, condition):
+        ids = select(column.label('id')).where(condition).limit(2).subquery()
+        return select(case((func.count() == 1, func.min(ids.c.id)))).scalar_subquery()
+
+    run_id = singleton(inc.batch_runs.c.run_id, inc.batch_runs.c.job_id == batch.job_id)
+    only_id = singleton(member.object_id, member.pipeline_run_id == run_id)
+    # Completed copies keep their audit JSON and part width. Do not mistake
+    # that history for a damaged checkpoint or infer remote settlement here.
+    delivered = (obj.state.in_(('TRANSFERRED', 'VERIFIED')) & obj.transferred_at.is_not(None)
+        & (obj.delivery_integrity_algorithm == 'SHA256_MULTIPART')
+        & (obj.delivery_integrity_status == 'OCI_ACCEPTED')
+        & obj.multipart_upload_id.is_(None) & obj.multipart_upload_marker.is_(None)
+        & ~select(part.object_id).where(part.object_id == obj.id).exists()
+        & select(queue.id).where(queue.object_id == obj.id, queue.source_id == obj.source_id,
+            queue.wave_id == obj.wave_id, queue.size_bytes == obj.size_bytes,
+            queue.state == 'TRANSFERRED', queue.transferred_at.is_not(None)).exists())
+    ready = (obj.transferred_at.is_(None) & ~obj.state.in_(('TRANSFERRED', 'VERIFIED'))
+             & priority.multipart_ready(obj))
+    return select(case((delivered, 'DELIVERY_RECORDED'), (ready, 'READY'), else_='CHECKPOINT_HELD')
+        ).where(obj.id == only_id, obj.source_id == batch.source_id).scalar_subquery()
+
+
 def status(session, source_id):
     """Admin-only, constant-size metadata. Never return approval fingerprints or keys."""
     from app import main
@@ -99,6 +127,7 @@ def status(session, source_id):
         fence.generation.label('current_generation'),
         index.label('restore_index'),
         multipart_reserved().label('reserved'),
+        _checkpoint_state(batch).label('checkpoint_state'),
         grants.c.proposal.is_not(None).label('preparation_pending'))
         .select_from(anchor.outerjoin(dispatch_control, dispatch_control.c.id == anchor.c.id)
                            .outerjoin(maintenance.control, fence.id == anchor.c.id)
@@ -112,6 +141,8 @@ def status(session, source_id):
         state = 'PREPARATION_PENDING'
     elif state in ('OFF', 'REVOKED') and info.reserved:
         state = 'MULTIPART_PENDING'
+    elif state == 'REVOKED' and _matches(row, batch) and info.checkpoint_state != 'READY':
+        state = info.checkpoint_state or 'CHECKPOINT_HELD'
     return dict(state=state, job_id=batch.job_id, source_id=source_id, project_id=batch.project_id,
                 size_bytes=batch.max_bytes, revision=row.revision if row else 0, restore_index=info.restore_index,
                 build=main.RAIJIN_BUILD_REVISION, boot=boot, generation=info.current_generation,
@@ -165,7 +196,10 @@ def change(session, source_id, actor_id, payload, *, revoke):
         if session.scalar(select(queue.id).where(queue.source_id == source_id,
                 queue.state == 'LEASED', ~priority.ordinary(queue.wave_id)).limit(1)):
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
-        if not batch.matches(session, first_dispatch=not row or not _matches(row, batch)):
+        reissue = row is not None and _matches(row, batch)
+        if reissue and session.scalar(select(_checkpoint_state(batch))) != 'READY':
+            raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
+        if not batch.matches(session, first_dispatch=not reissue):
             raise HTTPException(409, 'EXPRESS_DISPATCH_SCOPE_CHANGED')
         now = _now()
         event = 'EXPRESS_DISPATCH_AUTHORIZED'
@@ -180,4 +214,9 @@ def change(session, source_id, actor_id, payload, *, revoke):
     main.auth_audit(session, event, actor_user_id=actor_id, target=f'source:{source_id}',
                     detail=dict(revision=revision, job_id=batch.job_id, build=main.RAIJIN_BUILD_REVISION,
                                 gates=sorted(GATES) if not revoke else []))
+    # A locked checkpoint or reservation must not roll back a revocation.
+    # Acknowledge the decision only. The panel refreshes in a new transaction.
+    if revoke:
+        return dict(state='REVOKED', revision=revision, source_id=source_id, job_id=batch.job_id,
+                    build=main.RAIJIN_BUILD_REVISION, expires_at=None)
     return status(session, source_id)

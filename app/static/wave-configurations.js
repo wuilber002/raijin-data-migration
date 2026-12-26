@@ -80,7 +80,8 @@
     el('express-dispatch-scope').textContent=dispatchText('scope',{project:dispatch.project_id,source:context,
       job:dispatch.job_id,size:bytes(dispatch.size_bytes),build:dispatch.build});
     const state=el('express-dispatch-state');
-    const blocked=['PREPARATION_PENDING','OTHER_BATCH','MULTIPART_PENDING'].includes(dispatch.state);
+    const blocked=['PREPARATION_PENDING','OTHER_BATCH','MULTIPART_PENDING','CHECKPOINT_HELD'].includes(dispatch.state);
+    const delivered=dispatch.state==='DELIVERY_RECORDED';
     state.className=dispatchError||!listTrusted||blocked?'warning':'hint';
     state.textContent=dispatchText(dispatchError?'unknown':!listTrusted?'refresh':dispatch.state,
       {date:date(dispatch.expires_at)});
@@ -98,8 +99,8 @@
     for(const input of checks)input.disabled=busy||!canAuthorize;
     authorize.classList.toggle('hidden',!canAuthorize);
     authorize.disabled=busy||!canAuthorize||!canWrite()||!checks.every(input=>input.checked);
-    revoke.classList.toggle('hidden',off||blocked);
-    revoke.disabled=busy||off||blocked;
+    revoke.classList.toggle('hidden',off||blocked||delivered);
+    revoke.disabled=busy||off||blocked||delivered;
   }
   dispatchPanel.addEventListener('change',renderDispatch);
   dispatchPanel.addEventListener('click',async event=>{

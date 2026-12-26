@@ -239,4 +239,7 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
         session.execute(grants.insert().values(id=1, **values))
     main.auth_audit(session, event, actor_user_id=actor_id, target=f'source:{source_id}',
                     detail=dict(revision=revision + 1, build=build, job_id=resume_job))
+    # Keep a revocation independent of reads of the lane and dispatch tables.
+    if revoke:
+        return dict(state='OFF', revision=revision + 1, enabled=True, build=build, expires_at=None)
     return status(session, source_id)

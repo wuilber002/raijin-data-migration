@@ -10,6 +10,25 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Block unsafe reauthorization without obstructing revocation
+
+- EXPRESS-02A.3d.30 (isolated): reproduced acceptance of a second grant
+  with a creation marker but no upload ID. For the same revoked singleton
+  batch, check the indexed local member and multipart geometry again.
+  Block an uncertain checkpoint and distinguish retained delivery history.
+  Revocations acknowledge the decision without querying checkpoint tables.
+- 26 targeted dispatch cases passed on SQLite and PostgreSQL; the final
+  serial regression passed 10 cases (one skip), including both locked-table
+  revocations and the worker restart. A concurrent suite had returned
+  EXPRESS_REFRESH_REQUIRED during setup; the case passed in isolation.
+  Chromium verified both languages. No real provider calls.
+- In the PostgreSQL process exercise, revoke during four simulated
+  part calls, retain four receipts, allow the urgent restored file first,
+  and keep P0 parked through restart. Only after reauthorization did part
+  five and a single commit run. The idle cycle issued no additional calls.
+  This does not replace the operational rollback rehearsal, accepted
+  UI-ASYNC metrics, exact handoff prefix, first-file evidence or pilot approval.
+
 ### 2026-12-26 — One preparation decision per configuration page
 
 - EXPRESS-05 (isolated): an admin opening an incremental configuration

@@ -212,7 +212,7 @@ def empty_multipart_checkpoint(obj):
             & ~select(part.object_id).where(part.object_id == obj.id).exists())
 
 
-def _multipart_ready(obj):
+def multipart_ready(obj):
     """A new upload needs a clean checkpoint; a resume needs usable geometry."""
     from app.raiju_multipart import DIRECT_SHA_LIMIT, MAX_MULTIPART_PARTS
     fresh = (obj.multipart_upload_id.is_(None) & obj.multipart_upload_marker.is_(None)
@@ -229,7 +229,7 @@ def scoped_multipart(queue):
     from app.raiju_multipart import DIRECT_SHA_LIMIT
     return (queue.size_bytes > DIRECT_SHA_LIMIT) & select(obj.id).where(
         obj.id == queue.object_id, obj.source_id == queue.source_id, obj.wave_id == queue.wave_id,
-        obj.size_bytes == queue.size_bytes, obj.state == 'RESTORED', _multipart_ready(obj)).exists()
+        obj.size_bytes == queue.size_bytes, obj.state == 'RESTORED', multipart_ready(obj)).exists()
 
 
 def active_owner(source, project):
@@ -540,7 +540,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                or_(o.multipart_upload_marker.is_(None), o.multipart_upload_id.is_not(None)))
         .order_by(q.available_at, q.id).limit(1))
     if approved is not None:
-        query = query.add_columns(_multipart_ready(o).label('multipart_ready')).join(
+        query = query.add_columns(multipart_ready(o).label('multipart_ready')).join(
             batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
             batch_runs.c.job_id == approved.job_id, q.source_id == approved.source_id,
             q.project_id == approved.project_id, q.size_bytes > DIRECT_SHA_LIMIT)
@@ -596,7 +596,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                     hold('PILOT_SCOPE_UNVERIFIED')
                     # Keep the first hold for diagnostics, then skip similarly
                     # parked uploads without spending the remaining probes.
-                    query = query.where(q.id != item.id, _multipart_ready(o))
+                    query = query.where(q.id != item.id, multipart_ready(o))
                     continue
             checked = main.utcnow() if claim else now
             reason = shared_capacity(session, point, item, checked, claim=claim, part_bytes=part_bytes,
