@@ -43,7 +43,9 @@ WITH batch AS MATERIALIZED (
     ORDER BY w.id LIMIT 513
 ), members AS MATERIALIZED (
     -- A materialized file can still be waiting for Sei, without a queue row.
-    SELECT i.id, encode(sha256(convert_to(jsonb_build_array(
+    SELECT i.id, (o.restore_attempt_id IS NOT NULL OR o.restore_requested_at IS NOT NULL
+                  OR o.restore_expires_at IS NOT NULL) AS restore_link,
+        encode(sha256(convert_to(jsonb_build_array(
         i.id, i.pipeline_run_id, i.sequence, i.wave_id, i.object_id,
         o.id, o.source_id, o.wave_id, o.state, o.object_key, o.destination_object_key,
         o.version_id, o.etag, extract(epoch FROM o.last_modified), o.size_bytes,
@@ -65,7 +67,7 @@ WITH batch AS MATERIALIZED (
                OR length(left(p.progress_json, 32769)) > 32768 AS over_limit
     FROM batch_waves w CROSS JOIN LATERAL (
         SELECT id, kind, state, attempts, failure_count, wave_id, available_at
-        FROM tasks WHERE wave_id = w.id AND kind IN ('PREPARE_STANDARD', 'SUBMIT_BATCH_RESTORE')
+        FROM tasks WHERE wave_id = w.id AND kind IN ('PREPARE_STANDARD', 'SUBMIT_BATCH_RESTORE', 'POLL_RESTORE')
         OFFSET 0
     ) t LEFT JOIN restore_submission_preparations p ON p.task_id = t.id
     LIMIT 1025
@@ -73,6 +75,8 @@ WITH batch AS MATERIALIZED (
     SELECT q.id, q.wave_id, q.object_id, q.state, q.size_bytes, q.attempts,
            q.project_id, q.source_id, q.priority_band, q.priority_score,
            q.available_at, q.retry_at, q.restore_expires_at,
+           (o.restore_attempt_id IS NOT NULL OR o.restore_requested_at IS NOT NULL
+            OR o.restore_expires_at IS NOT NULL) AS restore_link,
            encode(sha256(convert_to(jsonb_build_array(
                o.source_id, o.wave_id, o.state, o.object_key, o.destination_object_key,
                o.version_id, o.etag, extract(epoch FROM o.last_modified),
@@ -150,7 +154,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       7 AS evidence_format,
+       8 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -246,7 +250,9 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        ) END AS decision_history,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT EXISTS (SELECT 1 FROM batch_waves w JOIN restore_attempts a ON a.wave_id = w.id)
-                OR EXISTS (SELECT 1 FROM preparation_tasks WHERE kind = 'SUBMIT_BATCH_RESTORE')
+                OR EXISTS (SELECT 1 FROM preparation_tasks WHERE kind IN ('SUBMIT_BATCH_RESTORE', 'POLL_RESTORE'))
+                OR EXISTS (SELECT 1 FROM members WHERE restore_link)
+                OR EXISTS (SELECT 1 FROM lane WHERE restore_link OR restore_expires_at IS NOT NULL)
                 OR EXISTS (SELECT 1 FROM batch_waves WHERE aws_job)) END AS aws_restore_evidence,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT coalesce(jsonb_object_agg(state, metrics), '{}'::jsonb)

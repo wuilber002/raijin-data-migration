@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 7
+EVIDENCE_FORMAT = 8
 
 
 class CaptureFormatError(ValueError):

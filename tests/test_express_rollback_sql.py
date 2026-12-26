@@ -32,7 +32,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '7', 'at': path},
+        load=lambda path: {'evidence_format': '8', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -55,10 +55,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n7\n')
+    before.write_text('evidence_format\n8\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -267,10 +267,25 @@ def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_
     assert review()['changed_fields'] == ['configuration_scope_fingerprint']
     source.aws_endpoint_snapshot_json = route
     assert review()['evidence_matches']
-    task.kind = 'SUBMIT_BATCH_RESTORE'
-    with pytest.raises(ValueError, match='unexpected restore evidence'):
-        review()
+    for kind in ('SUBMIT_BATCH_RESTORE', 'POLL_RESTORE'):
+        task.kind = kind
+        with pytest.raises(ValueError, match='unexpected restore evidence'):
+            review()
     task.kind = 'PREPARE_STANDARD'
+    unrelated = main.Wave(source_id=source.id, name='ordinary', max_bytes=10**12,
+                          restore_days=3, restore_tier='BULK')
+    db.add(unrelated)
+    db.flush()
+    attempt = main.RestoreAttempt(wave_id=unrelated.id, aws_region=source.aws_region)
+    db.add(attempt)
+    assert review()['evidence_matches']
+    for field, value in [('restore_requested_at', main.utcnow()), ('restore_expires_at', main.utcnow()),
+                         ('restore_attempt_id', attempt.id)]:
+        setattr(obj, field, value)
+        with pytest.raises(ValueError, match='unexpected restore evidence'):
+            review()
+        setattr(obj, field, None)
+    assert review()['evidence_matches']
     db.execute(store.preparations.update().values(progress_json='x'*(store.MAX_JSON + 1)))
     with pytest.raises(ValueError, match='truncated'):
         review()
@@ -319,6 +334,12 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         row = read(job_id)
         assert not row['truncated'] and row['waves'] == 1 and row['non_p0_waves'] == 0
         assert row['aws_restore_evidence'] is False
+        item.restore_expires_at = main.utcnow()
+        db.commit()
+        assert read(job_id)['aws_restore_evidence'] is True
+        item.restore_expires_at = None
+        db.commit()
+        assert read(job_id)['aws_restore_evidence'] is False
         assert row['active_transfer_leases'] == 0
         assert row['queue']['MULTIPART_RESUME'] == dict(
             items=1, bytes=obj.size_bytes, attempts=1, checkpoints=1, transfer_stamps=0)

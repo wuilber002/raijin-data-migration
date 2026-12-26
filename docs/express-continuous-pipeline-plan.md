@@ -2162,6 +2162,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       a simulated lost part response. The unresolved reservation still
       blocked replay after approval was restored in the test. No host
       update or provider operation was performed.
+- [x] EXPRESS-06.18 (isolated) — rollback capture format 8 rejects restore
+      polling tasks, object restore links, request and expiry timestamps,
+      and queue-only restore deadlines. On local PostgreSQL the old capture
+      missed both a poll before queue insertion and a queue-only deadline.
+      Verified rejection with the same bounded member, task and lane reads;
+      unrelated waves with restore attempts do not invalidate the batch.
+      Both PostgreSQL worker restart rehearsals passed with format 8,
+      including the lost-part case with replay still fenced. This checks
+      local evidence only and cannot authorize resumption.
 - [x] EXPRESS-06.13 (isolado) — o relatório rejeita a associação de
       evidências incompatíveis à mesma manutenção. Exige dois lotes
       distintos, mesma geração, mesmo schema e histórico de migrações,
@@ -2237,7 +2246,7 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; refazer as duas capturas se alguma for anterior ao formato 7.
+lados; refazer as duas capturas se alguma for anterior ao formato 8.
 O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.
@@ -2282,7 +2291,7 @@ estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
 Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
-7 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
+8 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
 reserva global Express, a intenção de commit e os IDs de requisição por parte
 por impressão digital, sem expor nenhum desses valores. A reserva é conferida
 mesmo se pertence a outro lote, porque seu desaparecimento desbloquearia a
