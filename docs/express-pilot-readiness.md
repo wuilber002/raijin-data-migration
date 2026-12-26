@@ -335,6 +335,11 @@ job. It won't print keys or route values. Exit 0 means the inspected scope
 matched, 1 means it didn't, and 2 means the check was unavailable. The object
 cap is limited to 100 for this inspection. It is not enforcement or approval
 and does not require creating a live batch just to run the check.
+Only standard preparation is expected: any restore submission or polling
+task on a batch wave, even a canceled or failed one, or a restore attempt
+linked from a member prevents verification. This indicates conflicting
+local records, not proof of an AWS operation. Unrelated waves may restore
+normally.
 Save the successful report as part of the approval evidence. Re-run with
 the same arguments and `--expected-fingerprint` set to its
 `scope_fingerprint` to check for drift since inspection. The fingerprint

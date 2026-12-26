@@ -1707,6 +1707,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       evidence review. Treat missing preparation evidence as unconfirmed;
       do not disclose the route, file or approval details. The review
       never authorizes the pilot, even with both switches disabled.
+- [x] EXPRESS-04.14c (isolated) — reject restore tasks on a frozen STANDARD
+      wave before a job ID exists, and reject object links to restore
+      attempts even on other waves. Verified inspection and the pre-part
+      and pre-commit checks on SQLite and PostgreSQL. A local PostgreSQL 16
+      rehearsal at the 100-object cap used eight SELECTs per inspection
+      (40 runs, P95 73.39 ms). This is not production timing or approval.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

@@ -140,7 +140,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         .join(main.ObjectRecord, main.ObjectRecord.id == membership.object_id, isouter=True)
         .options(load_only(obj.id, obj.source_id, obj.object_key, obj.destination_object_key, obj.version_id,
             obj.etag, obj.last_modified, obj.size_bytes, obj.wave_id, obj.is_current_revision, obj.storage_class,
-            obj.archive_status, obj.restore_requested_at, obj.restore_expires_at, raiseload=True))
+            obj.archive_status, obj.restore_attempt_id, obj.restore_requested_at, obj.restore_expires_at,
+            raiseload=True))
         .where(membership.pipeline_run_id.in_([row.run_id for row in runs]))
         .limit(max_objects + 1).execution_options(populate_existing=True)).all()
     if len(rows) > max_objects:
@@ -175,8 +176,12 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     if required_wave_id is not None and required_wave_id not in wave_ids:
         return result('WAVE_MEMBERSHIP_UNVERIFIED')
     wave_model, policy = main.Wave, express_priority.policies
-    wave_rows = session.execute(select(wave_model, *policy.c, select(main.RestoreAttempt.id)
-        .where(main.RestoreAttempt.wave_id == wave_model.id).exists().label('has_restore'))
+    # Even a cancelled task can predate the first persisted AWS receipt.
+    # PREPARE_STANDARD is the legitimate no-restore handoff.
+    attempt = select(main.RestoreAttempt.id).where(main.RestoreAttempt.wave_id == wave_model.id).exists()
+    restore_task = select(main.Task.id).where(main.Task.wave_id == wave_model.id,
+        main.Task.kind.in_(('SUBMIT_BATCH_RESTORE', 'POLL_RESTORE'))).exists()
+    wave_rows = session.execute(select(wave_model, *policy.c, (attempt | restore_task).label('has_restore'))
         .outerjoin(policy, policy.c.wave_id == wave_model.id)
         .where(wave_model.pipeline_run_id.in_([row.run_id for row in runs])).limit(max_objects + 1)
         .execution_options(populate_existing=True)).all()
@@ -184,7 +189,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     actual_objects = set(session.scalars(select(main.ObjectRecord.id)
         .where(main.ObjectRecord.wave_id.in_(wave_ids)).limit(max_objects + 1)))
     if (set(waves) != wave_ids or actual_objects != {row[2].id for row in rows}
-            or any(row[0].batch_job_id or row.has_restore for row in wave_rows)):
+            or any(row[0].batch_job_id is not None or row.has_restore for row in wave_rows)
+            or any(obj.restore_attempt_id is not None for _, _, obj in rows)):
         return result('WAVE_RESTORE_OR_MEMBERSHIP_UNVERIFIED')
     policies = {row.wave_id: row for row in wave_rows if row.wave_id is not None}
     for run_id, wave_id, obj in rows:

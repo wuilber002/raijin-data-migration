@@ -1,4 +1,5 @@
 """The operational scope check never changes leases or authorizes a pilot."""
+import pytest
 from sqlalchemy import select, text
 
 from app import express_priority, incremental_pipeline as inc, main
@@ -17,6 +18,38 @@ def _freeze_listing(listing, monkeypatch):
     monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
     assert approval.matches(db)
     return approval
+
+
+def test_transfer_approval_refuses_restore_work_even_without_job_id(listing, monkeypatch):
+    from dataclasses import asdict
+
+    db, source, _, _ = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    wave = db.scalars(select(main.Wave)).one()
+    task = main.Task(wave_id=wave.id, kind='PREPARE_STANDARD', state='SUCCEEDED')
+    db.add(task)
+    db.commit()
+    assert approval.matches(db)
+    for kind, state in [('SUBMIT_BATCH_RESTORE', 'READY'), ('POLL_RESTORE', 'CANCELLED')]:
+        task.kind, task.state = kind, state
+        db.commit()
+        assert not approval.matches(db)
+        result = inspect_scope(db, **asdict(approval))
+        assert result['reason'] == 'WAVE_RESTORE_OR_MEMBERSHIP_UNVERIFIED'
+        assert 'scope_fingerprint' not in result
+    unrelated = main.Wave(source_id=source.id, name='ordinary', max_bytes=10**12,
+                          restore_days=3, restore_tier='BULK')
+    db.add(unrelated)
+    db.flush()
+    task.wave_id = unrelated.id
+    attempt = main.RestoreAttempt(wave_id=unrelated.id, aws_region=source.aws_region)
+    db.add(attempt)
+    db.commit()
+    assert approval.matches(db)
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == wave.id)).one()
+    obj.restore_attempt_id = attempt.id
+    db.commit()
+    assert not approval.matches(db)
 
 
 def test_fixed_batch_does_not_authorize_new_discovery(listing, monkeypatch):
@@ -883,7 +916,8 @@ def test_scoped_resume_screens_short_tail_and_commit_without_skipping_receipts(l
         assert allowed == 1
 
 
-def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypatch):
+@pytest.mark.parametrize('drift', ['version', 'restore'])
+def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypatch, drift):
     from datetime import timedelta
     from sqlalchemy.orm import sessionmaker
     from app import express_admission, real_worker as worker
@@ -940,15 +974,25 @@ def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypa
             assert gate.issue_hold(upload) is None
             if db.bind.dialect.name == 'postgresql':
                 assert read_modes[-1] == ('repeatable read', 'on', '1')
-            sibling.version_id = 'replacement'
+            if drift == 'version':
+                sibling.version_id = 'replacement'
+            else:
+                restore = main.Task(wave_id=sibling.wave_id, kind='SUBMIT_BATCH_RESTORE', state='CANCELLED')
+                db.add(restore)
             db.commit()
             gate.before_part_call(issuance, upload, 1, trace[1])
     assert db.scalar(select(reservation.c.id)) is None
-    sibling.version_id = None
+    if drift == 'version':
+        sibling.version_id = None
+    else:
+        db.delete(restore)
     db.commit()
     with pytest.raises(CommitNotStarted, match='PILOT_SCOPE_UNVERIFIED'):
         with gate.admit(()):
-            sibling.version_id = 'newer'
+            if drift == 'version':
+                sibling.version_id = 'newer'
+            else:
+                db.add(main.Task(wave_id=sibling.wave_id, kind='POLL_RESTORE', state='FAILED'))
             db.commit()
             gate.before_commit_call(stamp + timedelta(seconds=5), upload)
     assert db.scalar(select(reservation.c.id)) is None
