@@ -121,6 +121,59 @@ def test_first_file_refuses_residual_copy_evidence(proposed):
     assert check.inspect_candidate(db, candidate) == baseline
 
 
+def inventory_locator(record):
+    return {k: v for k, v in record.items() if k not in ('storage_class', 'size_bytes', 'etag', 'last_modified')}
+
+
+def test_inventory_lookup_never_selects_or_approves_a_file(proposed):
+    db, source, record = proposed
+    locator = inventory_locator(record)
+    for data, mode in ((record, True), (locator, False), (locator | {'etag': 'private'}, True),
+                       (locator | {'key': ''}, True), (locator | {'extra': True}, True)):
+        with pytest.raises(ValueError):
+            check.parse_candidate(json.dumps(data).encode(), inventory_only=mode)
+
+    def lookup(**changes):
+        value = check.parse_candidate(json.dumps(locator | changes).encode(), inventory_only=True)
+        result = check.inspect_candidate(db, value, inventory_only=True)
+        assert not result['local_checks_passed'] and not result['pilot_authorized']
+        assert not result['preparation_authorized'] and 'candidate_fingerprint' not in result
+        assert all(s not in repr(result) for s in ('private', 'target', 'config-bucket'))
+        if result['reason'] != 'INVENTORY_MATCH':
+            assert result['size_bytes'] is None and 'inventory_fingerprint' not in result
+        return result
+
+    assert lookup()['reason'] == 'NOT_IN_INVENTORY'
+    candidate = check.parse_candidate(json.dumps(record).encode())
+    fields = dict(source_id=source.id, object_key=candidate.key, destination_object_key=candidate.key,
+                  storage_class='STANDARD', etag=record['etag'], size_bytes=candidate.size_bytes,
+                  last_modified=candidate.last_modified)
+    obj = main.ObjectRecord(**fields)
+    db.add(obj)
+    match = lookup()
+    assert match['reason'] == 'INVENTORY_MATCH' and match['size_bytes'] == record['size_bytes']
+    fingerprint = match['inventory_fingerprint']
+    assert check.inspect_candidate(db, candidate, fingerprint)['reason'] == 'AVAILABLE'
+    assert lookup(key='private folder/other')['reason'] == 'NOT_IN_INVENTORY'
+    assert lookup(key='outside')['reason'] == 'OUTSIDE_FIRST_FILE_SCOPE'
+    assert lookup(destination_prefix='unexpected')['reason'] == 'ROUTE_OR_SOURCE_UNAVAILABLE'
+    assert lookup(project_id=999)['reason'] == 'SOURCE_MISMATCH'
+    for field, value, reason in (
+            ('storage_class', 'GLACIER', 'REVIEW_REVISION'), ('etag', None, 'REVIEW_REVISION'),
+            ('is_current_revision', False, 'REVIEW_REVISION'), ('last_modified', None, 'REVIEW_REVISION'),
+            ('size_bytes', 42, 'OUTSIDE_FIRST_FILE_SCOPE'), ('destination_checksum', 'private', 'REVIEW_STATE')):
+        before = getattr(obj, field)
+        setattr(obj, field, value)
+        assert lookup()['reason'] == reason
+        setattr(obj, field, before)
+    obj.etag = candidate.etag = 'replacement'
+    assert lookup()['inventory_fingerprint'] != fingerprint
+    assert check.inspect_candidate(db, candidate, fingerprint)['reason'] == 'CANDIDATE_CHANGED'
+    db.add(main.ObjectRecord(**fields))
+    assert lookup()['reason'] == 'REVIEW_REVISION'
+    assert not db.scalar(select(main.DiscoveryJob.id)) and not db.scalar(select(main.Wave.id))
+
+
 def test_first_file_rechecks_local_route_and_blockers(proposed, monkeypatch):
     from app import maintenance
     db, source, record = proposed
@@ -187,6 +240,27 @@ def test_preflight_cli_is_read_only_and_redacted(proposed, monkeypatch, capsys):
         assert any('object_key =' in q and 'limit' in q for q in statements)
         code, changed = cli(payload, '--expected-fingerprint', 'a'*64)
         assert code == 1 and changed['reason'] == 'CANDIDATE_CHANGED'
+        locator = json.dumps(inventory_locator(record)).encode()
+        code, absent = cli(locator, '--inventory-only')
+        assert code == 1 and absent['reason'] == 'NOT_IN_INVENTORY'
+        proposal = check.parse_candidate(payload)
+        db.add(main.ObjectRecord(source_id=source.id, object_key=proposal.key,
+            destination_object_key=proposal.key, size_bytes=proposal.size_bytes, storage_class='STANDARD',
+            last_modified=proposal.last_modified, etag=proposal.etag))
+        db.commit()
+        code, match = cli(locator, '--inventory-only')
+        assert code == 0 and match['reason'] == 'INVENTORY_MATCH'
+        reads = [q for q in statements if ' from objects ' in q]
+        assert len(reads) == 3
+        assert 'object_key =' in reads[0] and 'limit' in reads[0]
+        assert 'metadata_json' not in reads[0] and 'tags_json' not in reads[0]
+        assert all('objects.id in (' in query for query in reads[1:])
+        assert match['inventory_fingerprint'] == report['candidate_fingerprint']
+        with pytest.raises(ValueError):
+            express_shadow.checked_candidate(json.dumps(match).encode())
+        code, verified = cli(payload, '--expected-fingerprint', match['inventory_fingerprint'])
+        assert code == 0 and verified['reason'] == 'AVAILABLE'
+        assert express_shadow.checked_candidate(json.dumps(verified).encode()) == (size, tag)
         for invalid in [payload[:-1] + b',"key":"private"}', payload + b' ' * 16385,
                         payload.replace(b'STANDARD', b'GLACIER'), payload.replace(b'00Z', b'00')]:
             with pytest.raises(SystemExit) as rejected:

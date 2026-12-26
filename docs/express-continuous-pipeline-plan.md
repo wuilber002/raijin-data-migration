@@ -1906,6 +1906,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       with an approval or scope configured. A sixth still emitted bound
       evidence after the approval changed. Generic sizing remains
       diagnostic only; no real capacity, scope or approval was observed.
+- [x] EXPRESS-04.14l (isolated) — add an optional [exact-key inventory
+      lookup](express-pilot-readiness.md#optional-exact-key-inventory-lookup)
+      for the operator-proposed route and key. A single eligible local
+      revision supplies size and a comparison fingerprint, not a candidate
+      report. Require independent handoff metadata for bound observations.
+      Local tests cover ambiguous, missing, stale and occupied records,
+      a same-size replacement, redaction and read-only PostgreSQL access.
+      No VM inventory was inspected or live scope inferred.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

@@ -358,6 +358,38 @@ References: [OCI multipart API](https://docs.oracle.com/en-us/iaas/Content/Objec
 | Isolation and baseline | No unresolved Express hold. Record normal-lane throughput, restore risk and the current backlog before starting. Start with one Express object at a time and require operator presence. Do not give the entire expected 400 TB an open-ended approval. |
 | Reversal and authorization | Rehearse blocking new work, draining and rolling back on the same schema in isolation. A separate operator approval is required for the live batch and its stop conditions. |
 
+### Optional exact-key inventory lookup
+
+If the operator knows the proposed key and route but not the recorded
+size, check that one file on the VM with both approvals absent. This
+does not search a prefix, start discovery, contact AWS or OCI, or create
+a batch. Keep the locator private. Supply only these seven fields
+(synthetic example; same key and URI conventions as the full check):
+
+```json
+{
+  "project_id": 7, "source_id": 12, "bucket": "example-source",
+  "prefix_uri": "s3://example-source/approved/",
+  "key": "approved/one.bin",
+  "destination_bucket": "example-target", "destination_prefix": ""
+}
+```
+
+```sh
+sudo podman exec -i -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_first_file --inventory-only < locator.json
+```
+
+- Exit 0, INVENTORY_MATCH: one locally eligible STANDARD revision.
+  Keep the exact byte count and inventory_fingerprint for comparison.
+  The recorded version can be stale. This is not a successful preflight:
+  local_checks_passed is false and --candidate-report rejects this output.
+- Exit 1: NOT_IN_INVENTORY means no local record, not absence from AWS.
+  Obtain the independent handoff below. For REVIEW_REVISION or other
+  holds, reconcile the conflict first. Never choose a different key
+  automatically or clear old work.
+- Exit 2: invalid input or unavailable check. No result is confirmed.
+
 ### Check the proposed file before creating a batch
 
 Use the normal build with both approvals absent. On the VM, prepare a
@@ -382,6 +414,11 @@ with timezone. Do not substitute a reference size or guess the ETag.
 sudo podman exec -i -e PYTHONPATH=/app raijin-app \
   python3 -m app.express_first_file < candidate.json > first-file-check.json
 ```
+
+If an inventory match was recorded, add `--expected-fingerprint HEX`
+to this full check, using its inventory_fingerprint. Supply the exact
+metadata independently from the handoff. Stop if the file or route
+changed, even when the byte count is identical.
 
 This is a read-only PostgreSQL snapshot, not discovery. It uses the
 local connection, region and frozen endpoint, checks the expected S3
