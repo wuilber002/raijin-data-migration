@@ -29,13 +29,14 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
     }, multipart_parts=(2, 'parts'), parked_parts=2, decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
-        import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
+        import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'), operator_pauses=1,
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '14', 'at': path},
+        load=lambda path: {'evidence_format': '15', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
+        operator_wave_pause=True,
         discovery_cursor=False, staged_discovery=False, parked_transfer=True, multipart_checkpoint=True,
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
         express_reservation=True, express_reservation_in_batch=True, express_commit_intent=False, express_part_requests=True,
@@ -60,10 +61,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, *map(str, range(1, 14))])
+@pytest.mark.parametrize('format_version', [None, *map(str, range(1, 15))])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n14\n')
+    before.write_text('evidence_format\n15\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -294,6 +295,12 @@ def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_
     restore_submission.release_submission_held(db, task, real_worker, held.value)
     assert not db.scalar(select(main.TransferQueueItem.id))
     db.commit()
+    main.pause_wave(wave.id, db)
+    pause = db.scalars(select(main.Event).where(
+        main.Event.wave_id == wave.id, main.Event.kind == 'EXPRESS_PAUSED_RESTORE_SCHEDULED')).one()
+    original_kind = pause.kind
+    pause.message = 'private-pause-text'
+    db.commit()
     target = 'a'*40
     execution = maintenance.enter(db.bind, actor='test', reason='prequeue', revision=target)
     script = Path('scripts/inspect-express-rollback.sql').read_text()
@@ -334,6 +341,38 @@ def test_rollback_tracks_prequeue_membership_and_sei_checkpoint(listing, schema_
     assert initial['evidence_matches'] and not initial['resume_authorized']
     assert initial['baseline_coverage']['import_membership']
     assert initial['baseline_coverage']['sei_receipt']
+    # A PAUSED label alone is not sufficient to recover the original step.
+    assert initial['baseline_coverage']['operator_wave_pause']
+    for record, field, changed in (
+        (pause, 'kind', 'EXPRESS_PAUSED_TRANSFER_DRAINING'),
+        (pause, 'kind', 'EXPRESS_WAVE_RESUMED'),
+        (pause, 'kind', 'UNRELATED_EVENT'),
+        (source, 'status', 'PAUSED'), (source, 'archived_at', main.utcnow()),
+        (source.migration_project, 'status', 'PAUSED'),
+        (source.migration_project, 'archived_at', main.utcnow()),
+        (source, 'continuous_transfer_drain_requested', True),
+        (source.migration_project, 'continuous_transfer_drain_requested', True),
+        (settings, 'continuous_transfer_drain_requested', True),
+    ):
+        previous = getattr(record, field)
+        assert previous != changed
+        setattr(record, field, changed)
+        result = review()
+        field_changed = ('wave_membership_fingerprint' if record is pause
+                         else 'global_drain_fingerprint' if record is settings
+                         else 'owner_holds_fingerprint')
+        assert field_changed in result['changed_fields'] and not result['evidence_matches']
+        setattr(record, field, previous)
+    assert pause.kind == original_kind and wave.status == 'PAUSED'
+    main.record_event(db, 'UNRELATED_EVENT', 'private-unrelated', source.id, wave.id)
+    assert review()['evidence_matches']
+    main.record_event(db, 'EXPRESS_WAVE_RESUMED', 'private-resumed', source.id, wave.id)
+    assert review()['changed_fields'] == ['operator_pauses', 'wave_membership_fingerprint']
+    latest = db.scalars(select(main.Event).where(main.Event.kind == 'EXPRESS_WAVE_RESUMED')).one()
+    latest.kind = original_kind
+    assert review()['changed_fields'] == ['wave_membership_fingerprint']
+    db.delete(latest)
+    assert review()['evidence_matches']
     child = db.get(main.WaveCreationConfiguration, wave.creation_configuration_id)
     for record, field, changed in (
         (run, 'status', 'PAUSED'), (run, 'completed_at', main.utcnow()),
@@ -795,7 +834,7 @@ def _maintenance_turn(schema, revision, approval, ordinary_key, sender):
     sender.close()
 
 
-@pytest.mark.parametrize('interruption', ['stop', 'lost-create', 'lost-part', 'lost-commit'])
+@pytest.mark.parametrize('interruption', ['stop', 'lost-create', 'lost-part', 'lost-commit', 'operator-pause'])
 def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkeypatch, tmp_path, interruption):
     from app import aws_permission_jobs, console_read_models, maintenance
     from test_console_read_models import settle
@@ -810,6 +849,9 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     db.commit()
     settle(db.bind, max_turns=200)
     install_schema_receipt(db)
+    operator_pause = interruption == 'operator-pause'
+    if operator_pause:
+        interruption = 'stop'
     lost_commit = interruption == 'lost-commit'
     lost_part = interruption == 'lost-part'
     lost_create = interruption == 'lost-create'
@@ -866,6 +908,9 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
 
     saved = evidence()
     db.commit()
+    if operator_pause:
+        main.pause_wave(parked.wave_id, db)
+        assert evidence() == saved
     listing_id = submit('staged-at-rollback')['job_id']
     job = step(lambda **_: page('approved/staged', token='private-marker'))
     assert job.id == listing_id and job.state == 'READY'
@@ -920,6 +965,7 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
         assert all(result['state'] == 'PRESERVED' for result in report.values())
     for name, result in report.items():
         coverage = result['baseline_coverage']
+        assert coverage['operator_wave_pause'] is (operator_pause and name == 'parked_multipart')
         assert coverage['unconfirmed_multipart_creation'] is (lost_create and name == 'parked_multipart')
         assert coverage['express_reservation'] is reserved
         assert coverage['express_part_requests'] is lost_part
@@ -938,6 +984,11 @@ def test_two_batch_rollback_across_worker_restarts(listing, restart_lane, monkey
     assert released not in (previous, current)
     db.expire_all()
     assert item.state == 'TRANSFERRED' and ordinary.delivery_integrity_status == 'OCI_ACCEPTED'
+    if operator_pause:
+        assert db.get(main.Wave, parked.wave_id).status == 'PAUSED'
+        db.commit()
+        assert _process_turn(_turn, schema, 'wave-held', modified, now, approval) == ([], 0, 0)
+        assert evidence() == saved
     assert job.state == 'READY' and job.attempts == 1
     assert db.scalar(select(incremental_pipeline.batches.c.cursor).where(
         incremental_pipeline.batches.c.job_id == listing_id)) == 'private-marker'
@@ -1130,6 +1181,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         assert insufficient.returncode == 3
         assert json.loads(insufficient.stdout)['missing_required_coverage'] == ['parked_multipart_parts']
         assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
+            operator_wave_pause=False,
             discovery_cursor=True, staged_discovery=True, parked_transfer=False, multipart_checkpoint=False,
             normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False,
             express_reservation=False, express_reservation_in_batch=False, express_commit_intent=False, express_part_requests=False,

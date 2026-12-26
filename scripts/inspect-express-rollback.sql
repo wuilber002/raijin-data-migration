@@ -19,6 +19,13 @@ WITH batch AS MATERIALIZED (
                    p.admitted_objects, p.admitted_bytes
                )::text, 'UTF8')), 'hex') END AS discovery_scope_fingerprint,
            c.revision AS current_configuration_revision, c.source_id,
+           CASE WHEN project.id IS NOT NULL THEN
+               encode(sha256(convert_to(jsonb_build_array(
+                   s.id, s.status = 'PAUSED', extract(epoch FROM s.archived_at),
+                   s.continuous_transfer_drain_requested, extract(epoch FROM s.continuous_transfer_drain_requested_at),
+                   project.id, project.status = 'PAUSED', extract(epoch FROM project.archived_at),
+                   project.continuous_transfer_drain_requested, extract(epoch FROM project.continuous_transfer_drain_requested_at)
+               )::text, 'UTF8')), 'hex') END AS owner_holds_fingerprint,
            CASE WHEN c.id IS NOT NULL AND s.id IS NOT NULL THEN
                encode(sha256(convert_to(jsonb_build_array(
                    c.source_id, c.mode, c.revision, c.parameters_json::jsonb,
@@ -31,6 +38,7 @@ WITH batch AS MATERIALIZED (
     LEFT JOIN incremental_pipeline_summaries p ON p.configuration_id = b.configuration_id
     LEFT JOIN wave_creation_configurations c ON c.id = b.configuration_id
     LEFT JOIN sources s ON s.id = c.source_id
+    LEFT JOIN migration_projects project ON project.id = s.migration_project_id
     WHERE b.job_id = :'job_id'::bigint
 ), staged_items AS MATERIALIZED (
     SELECT i.object_key, i.etag, i.last_modified, i.size_bytes, i.storage_class, i.state
@@ -68,7 +76,7 @@ WITH batch AS MATERIALIZED (
     LEFT JOIN dynamic_pipeline_runs d ON d.id = l.run_id
     LEFT JOIN wave_creation_configurations c ON c.pipeline_run_id = l.run_id
 ), batch_waves AS MATERIALIZED (
-    SELECT w.id, w.pipeline_run_id, w.creation_configuration_id, w.status,
+    SELECT w.id, w.pipeline_run_id, w.creation_configuration_id, w.source_id, w.status,
            w.restore_reapproval_required,
            w.batch_job_id IS NOT NULL AS aws_job, p.priority,
            jsonb_build_array(w.source_id, p.source_id, p.pipeline_run_id, p.configuration_id,
@@ -76,6 +84,18 @@ WITH batch AS MATERIALIZED (
     FROM runs r JOIN waves w ON w.pipeline_run_id = r.run_id
     LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
     ORDER BY w.id LIMIT 513
+), pause_markers AS MATERIALIZED (
+    -- Same source, wave and ordering as the resume handler. A historical
+    -- pause followed by resume must not mask a missing current marker.
+    SELECT w.id AS wave_id, marker.id, marker.kind, extract(epoch FROM marker.created_at) AS recorded
+    FROM batch_waves w CROSS JOIN LATERAL (
+        SELECT e.id, e.kind, e.created_at
+        FROM events e WHERE e.wave_id = w.id AND e.source_id = w.source_id
+            AND e.kind IN ('EXPRESS_PAUSED_RESTORE_SCHEDULED', 'EXPRESS_PAUSED_TRANSFER_DRAINING',
+                           'EXPRESS_PAUSED_RESTORED', 'EXPRESS_PAUSED_TRANSFERRING', 'EXPRESS_WAVE_RESUMED')
+        ORDER BY e.id DESC LIMIT 1
+    ) marker
+    WHERE w.status = 'PAUSED'
 ), members AS MATERIALIZED (
     -- A materialized file can still be waiting for Sei, without a queue row.
     SELECT i.id, (o.restore_attempt_id IS NOT NULL OR o.restore_requested_at IS NOT NULL
@@ -207,7 +227,16 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       14 AS evidence_format,
+       15 AS evidence_format,
+       b.owner_holds_fingerprint,
+       CASE WHEN settings.id IS NOT NULL THEN
+           encode(sha256(convert_to(jsonb_build_array(
+               settings.continuous_transfer_drain_requested,
+               extract(epoch FROM settings.continuous_transfer_drain_requested_at)
+           )::text, 'UTF8')), 'hex') END AS global_drain_fingerprint,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT count(*) FROM pause_markers WHERE kind <> 'EXPRESS_WAVE_RESUMED'
+       ) END AS operator_pauses,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            NOT EXISTS (SELECT 1 FROM runs WHERE NOT owned)
            AND (b.state <> 'ADMITTED' OR EXISTS (SELECT 1 FROM runs))
@@ -276,7 +305,9 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
                (SELECT jsonb_agg(jsonb_build_array(run_id, priority, run_fingerprint) ORDER BY run_id) FROM runs),
                (SELECT jsonb_agg(jsonb_build_array(id, pipeline_run_id, creation_configuration_id,
                                                    status, restore_reapproval_required, priority, frozen_scope)
-                                 ORDER BY id) FROM batch_waves)
+                                 ORDER BY id) FROM batch_waves),
+               (SELECT jsonb_agg(jsonb_build_array(wave_id, id, kind, recorded)
+                                 ORDER BY wave_id) FROM pause_markers)
            )::text, 'UTF8')), 'hex')
        ) END AS wave_membership_fingerprint,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
@@ -370,6 +401,7 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            FROM unconfirmed_creates
        ) END AS unconfirmed_creates
 FROM bounds x LEFT JOIN batch b ON true
+LEFT JOIN runtime_settings settings ON settings.id = 1
 LEFT JOIN express_preparation_control p ON p.id = 1
 LEFT JOIN express_dispatch_control d ON d.id = 1
 LEFT JOIN maintenance_control m ON m.id = 1

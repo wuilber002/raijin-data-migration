@@ -571,7 +571,8 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     before, after = tmp_path/'before.csv', tmp_path/'after.csv'
     observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
     fingerprint = 'a'*64
-    row = dict(evidence_format=14, run_ownership_verified='t',
+    row = dict(evidence_format=15, run_ownership_verified='t', operator_pauses=0,
+        owner_holds_fingerprint=fingerprint, global_drain_fingerprint=fingerprint,
         job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
         preparation_off='t', dispatch_off='t', authorization_fingerprint=fingerprint,
         discovery_scope_fingerprint=fingerprint,
@@ -633,7 +634,8 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
                     dict(multipart_parts=json.dumps(dict(parts=20001, parked_parts=0, parts_fingerprint=fingerprint))),
                     dict(import_membership=json.dumps(dict(items=10001, fingerprint=fingerprint))),
                     dict(sei_preparation=''), dict(import_membership=''),
-                    dict(discovery_scope_fingerprint=''), dict(evidence_format=13), dict(schema_revision=170),
+                    dict(discovery_scope_fingerprint=''), dict(evidence_format=14), dict(schema_revision=170),
+                    dict(owner_holds_fingerprint=''), dict(global_drain_fingerprint=''), dict(operator_pauses=1),
                     dict(run_ownership_verified='f'), dict(run_ownership_verified=''),
                     dict(worker_revision=''), dict(worker_revision='f'*40), dict(maintenance_workers_held='f'),
                     dict(authorization_fingerprint=''), dict(preparation_off='f'), dict(dispatch_off='f')):
@@ -688,6 +690,8 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
         (dict(generation=3), 0),
         (dict(schema_revision=172), 0),
         (dict(authorization_fingerprint='b'*64), 0),
+        (dict(global_drain_fingerprint='b'*64), 0),
+        (dict(owner_holds_fingerprint='b'*64), 0),
         (dict(schema_lineage_fingerprint='b'*64), 0),
         (dict(express_lane_fence=json.dumps(dict(reserved=True, in_batch=False, commit_intent=False,
                                                part_requests=0, fingerprint='b'*64))), 0),

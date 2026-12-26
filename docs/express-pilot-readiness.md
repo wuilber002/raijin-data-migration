@@ -1208,8 +1208,8 @@ diagnostic only and is not available on older snapshots.
   switching builds. If a grant cannot be revoked, keep the lane held and
   investigate. Do not clear the control rows manually. Expiry, maintenance
   and a changed boot are not revocation evidence.
-- Use rollback evidence format 14 on schema 171 or later. Recapture both
-  sides with the same SQL if either file predates format 14. Record both
+- Use rollback evidence format 15 on schema 171 or later. Recapture both
+  sides with the same SQL if either file predates format 15. Record both
   batches in each phase while the hold is active. Check that all six
   worker components have acknowledged the open maintenance run within
   the last 30 seconds, with one build revision per phase. The two
@@ -1229,7 +1229,13 @@ diagnostic only and is not available on older snapshots.
   needs at least one run; each link must retain its P0 priority, parent
   owner, source and STANDARD incremental child. The wave membership
   fingerprint covers the run's lifecycle, planner and selection, the
-  child configuration and the wave's reapproval hold. Matching evidence
+  child configuration, the wave's reapproval hold and the latest matching
+  operator pause or resume marker on a paused wave. The coverage flag
+  `operator_wave_pause` indicates that a pause marker was present, not
+  that a checkpoint is valid. Compare the source and project pause,
+  archive and drain state via `owner_holds_fingerprint` and the global
+  drain via `global_drain_fingerprint`. The two batches must agree on the
+  global drain and, for the same configuration, owner holds. Matching evidence
   can preserve a pause; it never authorizes resumption. The comparison
   does not replace the worker's full scope and parameter validation.
   A missing summary invalidates the capture. Only a `LISTING` cursor
@@ -1394,7 +1400,7 @@ even if it names the correct revision.
    acceptance is deferred. Verify the candidate has a measured fit across
    distinct physical inputs and review the entire window for risk and gaps.
 2. **Prove rollback before activation.** In an authorized isolated
-   environment, record before/after format-14 captures for the same
+   environment, record before/after format-15 captures for the same
    maintenance execution and compatible schema. Confirm the staged
    discovery (`--require-staged-discovery` on a batch with a saved listing
    cursor) and multipart coverage (`--require-checkpoint` on a parked batch),

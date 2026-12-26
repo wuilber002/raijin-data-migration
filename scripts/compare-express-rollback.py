@@ -7,13 +7,14 @@ import re
 from datetime import datetime
 
 COUNTS = ('discovery_attempts', 'checkpoint_pages_completed', 'checkpoint_objects_observed',
-          'checkpoint_bytes_observed', 'waves')
+          'checkpoint_bytes_observed', 'waves', 'operator_pauses')
 TEXT = ('state', 'discovery_state')
 FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint',
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
-                'schema_lineage_fingerprint', 'discovery_scope_fingerprint', 'authorization_fingerprint')
+                'schema_lineage_fingerprint', 'discovery_scope_fingerprint', 'authorization_fingerprint',
+                'owner_holds_fingerprint', 'global_drain_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 14
+EVIDENCE_FORMAT = 15
 
 
 class CaptureFormatError(ValueError):
@@ -82,6 +83,8 @@ def inspect(row, *, after=False):
         *COUNTS, 'configuration_id', 'generation', 'revision', 'schema_revision')}
     if state['schema_revision'] < 171:
         raise ValueError('Rollback evidence requires schema 171 or later')
+    if state['operator_pauses'] > state['waves']:
+        raise ValueError('Operator pause count exceeds wave count')
     if row.get('preparation_off') != 't' or row.get('dispatch_off') != 't':
         raise ValueError('Unrevoked or unknown Express authorization')
     for field in TEXT:
@@ -166,6 +169,7 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
     # but cannot demonstrate retention of work that was never there.
     queue = original['queue']
     coverage = dict(
+        operator_wave_pause=original['operator_pauses'] > 0,
         # LISTED reuses the cursor for the last reconciled key, not an S3
         # continuation token. It cannot prove an interrupted listing.
         discovery_cursor=original['cursor_fingerprint'] is not None and original['state'] == 'LISTING',
@@ -195,6 +199,8 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
             generation=original['generation'], schema=original['schema_revision'],
             lineage=original['schema_lineage_fingerprint'],
             authorization=original['authorization_fingerprint'],
+            global_drain=original['global_drain_fingerprint'],
+            configuration=original['configuration_id'], owner_holds=original['owner_holds_fingerprint'],
             global_fence={key: value for key, value in fence.items() if key != 'in_batch'},
             in_batch=fence['in_batch'])
     if require_checkpoint:

@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Preserve operator holds across Express rollback
+
+- EXPRESS-06.25 (isolated): reproduced matching rollback captures despite
+  losing the event needed to resume a paused wave, or changing a source,
+  project or global admission hold. Format 15 fingerprints the latest
+  relevant marker for each paused wave, owner pause/archive/drain state
+  and the global drain. Retake both sides of older captures. Pairing
+  checks the shared drain and, for the same configuration, owner holds.
+- A synthetic PostgreSQL 16 restart preserved four confirmed parts, an
+  operator pause and a separate discovery cursor. Ordinary work could
+  resume without another Express upload or commit. Matching evidence
+  never releases a hold. No schema change, cloud call or live activation.
+  The operational rehearsal, UI-ASYNC acceptance, exact approved prefix,
+  first-file verification and pilot approval remain outstanding.
+
 ### 2026-12-26 — Pause a single-file P0 wave in place
 
 - EXPRESS-04.14w (isolated): reproduced cancellation of STANDARD
@@ -3232,7 +3247,7 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; refazer as duas capturas se alguma for anterior ao formato 14.
+lados; refazer as duas capturas se alguma for anterior ao formato 15.
 O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.
