@@ -19,7 +19,8 @@ from app.raiju_multipart import DIRECT_SHA_LIMIT, MIB, effective_multipart_part_
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS, TTL,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
-    critical_wave_breakdown, limiting_rate_inputs, prepared_observation_tag, protected_load, unique_fields,
+    critical_wave_breakdown, first_file_limits_match, limiting_rate_inputs, prepared_observation_tag,
+    protected_load, unique_fields,
 )
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -599,6 +600,10 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
         return dict(result, reason='CANDIDATE_SCOPE_CAPTURE_BEFORE_OBSERVER_END')
     if scope.get('first_file_checked') is not True:
         return dict(result, reason='FIRST_FILE_BINDING_UNCONFIRMED')
+    if not first_file_limits_match(scope):
+        if prepared_tag is not None:
+            result['prepared_scope_matches'] = False
+        return dict(result, reason='FIRST_FILE_LIMITS_UNCONFIRMED')
     scope_tag = scope.get('observation_tag')
     if not all(isinstance(tag, str) and re.fullmatch('[a-f0-9]{64}', tag)
                for tag in (scope_tag, observed_tag)):

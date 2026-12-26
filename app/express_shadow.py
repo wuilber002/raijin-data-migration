@@ -17,7 +17,8 @@ from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
-    critical_wave_breakdown, limiting_rate_inputs, observation_tag, prepared_observation_tag, protected_load, unique_fields,
+    critical_wave_breakdown, first_file_limits_match, limiting_rate_inputs, observation_tag,
+    prepared_observation_tag, protected_load, unique_fields,
 )
 
 def critical_window(budget, stamp, basis, expiry, checked_at, *, shortfall=False):
@@ -486,11 +487,8 @@ def checked_prepared_scope(raw):
     if (data.get('reason') != 'MATCH'
             or any(data.get(key) is not True for key in (
                 'scope_matches', 'first_file_checked', 'unstarted_checked', 'all_objects_multipart'))
-            or any(type(data.get(key)) is not int or data[key] != expected for key, expected in (
-                ('scope_format', SCOPE_FORMAT), ('objects', 1), ('waves', 1), ('max_objects', 1),
-                ('max_bytes', size), ('below_multipart_objects', 0), ('below_multipart_bytes', 0),
-                ('direct_copy_limit_bytes', raiju_multipart.DIRECT_SHA_LIMIT)))
-            or type(size) is not int or not raiju_multipart.DIRECT_SHA_LIMIT < size <= 10 * 1024**4):
+            or type(data.get('scope_format')) is not int or data['scope_format'] != SCOPE_FORMAT
+            or not first_file_limits_match(data)):
         raise ValueError('Invalid prepared first file')
     tag = data.get('observation_tag')
     binding = prepared_observation_tag(data.get('scope_fingerprint'), tag, data.get('job_id'), size)

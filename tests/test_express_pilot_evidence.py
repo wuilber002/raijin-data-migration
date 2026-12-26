@@ -514,6 +514,12 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
 
 @pytest.mark.parametrize('scenario, reason', [
     ('prepared', 'SINGLE_OBJECT_SIZE_MATCH'), ('changed_batch', 'PREPARED_SCOPE_CHANGED'),
+    ('wrong_cap', 'FIRST_FILE_LIMITS_UNCONFIRMED'),
+    ('extra_wave', 'FIRST_FILE_LIMITS_UNCONFIRMED'),
+    ('missing_source', 'FIRST_FILE_LIMITS_UNCONFIRMED'),
+    ('bool_limit', 'FIRST_FILE_LIMITS_UNCONFIRMED'),
+    ('wrong_threshold', 'FIRST_FILE_LIMITS_UNCONFIRMED'),
+    ('direct_bytes', 'FIRST_FILE_LIMITS_UNCONFIRMED'),
     ('changed_job', 'PREPARED_SCOPE_CHANGED'), ('started', 'UNSTARTED_SCOPE_UNCONFIRMED'),
     ('old_inspection', 'UNSTARTED_SCOPE_UNCONFIRMED'),
     ('no_prepared_tag', 'PREPARED_SCOPE_UNBOUND'), ('bad_prepared_tag', None),
@@ -540,7 +546,7 @@ def test_candidate_scope_pairing_checks_same_file_without_disclosing_it(tmp_path
         ending_fit={'fits': True, 'seconds': 600, 'distinct_measurements': 20})
     if scenario != 'size_only':
         candidate['observation_tag'] = 'c'*64
-    prepared = scenario in ('prepared', 'changed_batch', 'changed_job', 'started', 'old_inspection',
+    prepared = scenario in ('prepared', 'wrong_cap', 'extra_wave', 'changed_batch', 'changed_job', 'started', 'old_inspection',
                             'no_prepared_tag', 'bad_prepared_tag')
     if scenario == 'bad_prepared_tag':
         candidate['prepared_scope_tag'] = None
@@ -554,6 +560,11 @@ def test_candidate_scope_pairing_checks_same_file_without_disclosing_it(tmp_path
     scope.write_text(json.dumps(dict(scope_matches=scenario != 'invalid', pilot_authorized=False,
         reason='MATCH', scope_format=1, scope_fingerprint=('e' if scenario == 'changed_batch' else 'f')*64,
         job_id=2 if scenario == 'changed_job' else 1,
+        source_id=None if scenario == 'missing_source' else 12, project_id=7,
+        max_bytes=size + (scenario == 'wrong_cap'), max_objects=True if scenario == 'bool_limit' else 1,
+        waves=2 if scenario == 'extra_wave' else 1, below_multipart_objects=0,
+        below_multipart_bytes=1 if scenario == 'direct_bytes' else 0,
+        direct_copy_limit_bytes=DIRECT_SHA_LIMIT + (scenario == 'wrong_threshold'),
         **(dict(preparation_authorized=False, unstarted_checked=scenario != 'started')
            if prepared and scenario != 'old_inspection' else {}),
         objects=2 if scenario == 'multiple' else 1, bytes=size + (scenario == 'different_size'),
@@ -576,7 +587,7 @@ def test_candidate_scope_pairing_checks_same_file_without_disclosing_it(tmp_path
     assert not report['pilot_authorized']
     assert report['candidate_scope']['reason'] == reason
     assert report['candidate_scope']['size_matches'] is (
-        prepared or scenario in ('match', 'small', 'before_observer_end', 'no_capture_time',
+        prepared or reason == 'FIRST_FILE_LIMITS_UNCONFIRMED' or scenario in ('match', 'small', 'before_observer_end', 'no_capture_time',
                      'legacy', 'generic', 'malformed', 'different_file', 'size_only', 'old_binding'))
     matched = scenario in ('match', 'prepared')
     if prepared:

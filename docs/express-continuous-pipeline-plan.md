@@ -10,6 +10,20 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Recheck exact first-file limits after observation
+
+- EXPRESS-04.14z (isolated): six malformed final reports with matching
+  byte counts and tags incorrectly cleared the first-file scope check.
+  Use the same check for the prepared input and the final inspection:
+  one object, one wave, exact byte cap, valid local IDs and consistent
+  multipart-only counts and threshold. Missing or conflicting limits
+  keep the scope check open. No new queries or provider requests.
+- Local observer and evidence tests: 269 passed, plus all seven
+  PostgreSQL-only cases run separately. Both prepared-file tests passed on
+  PostgreSQL 16, including read-only CLI collection and offline pairing.
+  This is not evidence for a real object. The approved non-root prefix,
+  first STANDARD file and destination handoff are still needed on the VM.
+
 ### 2026-12-26 — Separate data retention from rollback evidence
 
 - EXPRESS-06.26 (isolated): reproduced two false positives in format-15
@@ -19,7 +33,10 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
   shared configurations. Report same-build and separate-execution gaps
   without invalidating the individual preservation checks or exposing
   private fingerprints. No new capture format or schema is needed.
-- 181 offline review tests and 16 comparator tests passed. A local
+- 181 offline review tests and 16 comparator tests passed. All five
+  PostgreSQL 16 process scenarios passed across two runs (clean stop,
+  lost creation, part and commit replies, operator pause). The last two
+  ran in a fresh interpreter after a mid-suite import change. A local
   rehearsal cannot establish that the disabled artifact was installed
   on the host. Operational reversal, UI-ASYNC, scope and pilot approval
   remain required. No live activation or cloud operations.

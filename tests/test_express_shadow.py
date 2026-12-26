@@ -148,6 +148,7 @@ def test_first_file_cli_rejects_invalid_input_before_polling(monkeypatch, capsys
     dict(preparation_authorized=True), dict(pilot_authorized=True), dict(first_file_checked=False),
     dict(scope_fingerprint=None), dict(observation_tag='private'), dict(max_bytes=50_000_000_001),
     dict(job_id=True), dict(objects=2), dict(waves=2), dict(all_objects_multipart=False),
+    dict(max_objects=True), dict(below_multipart_bytes=1), dict(direct_copy_limit_bytes=1),
     dict(scope_matches=False), dict(scope_format=True), dict(captured_at='2999-01-01T00:00:00Z'),
     'preparation', 'transfer',
 ])

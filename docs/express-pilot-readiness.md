@@ -1065,7 +1065,12 @@ bundle from the same boot and revision.
 For the first single-file batch, pass the saved scope inspection JSON to
 `scripts/express-pilot-evidence.py --candidate-scope scope.json`. The
 report compares the observed byte count with the one inspected object and
-flags mismatches, multi-object batches and missing candidates. A generic
+flags mismatches, multi-object batches and missing candidates. Require
+one wave, a one-object limit, an exact byte cap and no direct-copy
+objects or bytes. The local inspection must include valid project, source
+and job IDs and the current multipart threshold. If the final review
+reports `FIRST_FILE_LIMITS_UNCONFIRMED`, recheck the original limits and
+repeat the read-only inspection; do not edit the report. A generic
 or older inspection results in `FIRST_FILE_BINDING_UNCONFIRMED`; repeat
 the read-only inspection with the original candidate fingerprint.
 The review also compares the proposal tags. Missing tags (including

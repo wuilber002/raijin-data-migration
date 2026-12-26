@@ -34,6 +34,22 @@ def unique_fields(pairs):
     return fields
 
 
+def first_file_limits_match(scope):
+    """Apply the same exact singleton limits before and after observation."""
+    from app.raiju_multipart import DIRECT_SHA_LIMIT
+
+    size = scope.get('bytes')
+    if type(size) is not int or not DIRECT_SHA_LIMIT < size <= 10 * 1024**4:
+        return False
+    if any(type(scope.get(key)) is not int or not 0 < scope[key] < 2**63
+           for key in ('project_id', 'source_id', 'job_id')):
+        return False
+    return all(type(scope.get(key)) is int and scope[key] == expected for key, expected in (
+        ('objects', 1), ('waves', 1), ('max_objects', 1), ('max_bytes', size),
+        ('below_multipart_objects', 0), ('below_multipart_bytes', 0),
+        ('direct_copy_limit_bytes', DIRECT_SHA_LIMIT)))
+
+
 def observation_tag(candidate_fingerprint, size_bytes):
     """Correlate a simulation with a local FirstBatch request, not an approval."""
     if (not isinstance(candidate_fingerprint, str) or not re.fullmatch('[0-9a-f]{64}', candidate_fingerprint)
