@@ -176,6 +176,8 @@ def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runti
         runtime = json.loads(archive.read('runtime.json'))
         assert runtime['boot_id'] == boot_id
         assert runtime['express_pilot_enabled'] is False
+        absent = dict(state='ABSENT', revision=0)
+        assert runtime['express_grants'] == dict(preparation=absent, dispatch=absent)
         assert runtime['express_preparation_enabled'] is preparation
         assert 'private-route' not in str(runtime)
         manifest=json.loads(archive.read('manifest.json'))
@@ -248,6 +250,25 @@ def test_exception_is_exact_not_an_admin_prefix_bypass():
     for path in ['/api/admin/diagnostic-bundle/extra', '/api/admin/application-logs-extra',
                  '/api/admin/users', '/api/sources', '/api/admin/diagnostic-bundle/par']:
         assert m.request_requires_admission(path, 'POST')
+
+
+def test_locked_grant_table_preserves_runtime_and_other_evidence(postgres):
+    from app import express_grant_observation
+    from app.express_authorization import grants
+    from app.express_dispatch_control import dispatch_control
+
+    grants.create(postgres, checkfirst=True)
+    dispatch_control.create(postgres, checkfirst=True)
+    with postgres.connect() as blocker, Session(postgres) as session:
+        blocker.exec_driver_sql('LOCK express_dispatch_control IN ACCESS EXCLUSIVE MODE')
+        capture = Collector(session)
+        result = capture.get('runtime.json', lambda: dict(
+            express_grants=express_grant_observation.bundle_snapshot(session),
+            other=session.scalar(select(1))))
+        assert result == dict(express_grants=None, other=1)
+        assert express_grant_observation.observe(postgres) is None
+        assert not capture.errors
+    assert express_grant_observation.observe(postgres)['dispatch']['state'] == 'ABSENT'
 
 
 def test_optional_locked_postgres_dataset_does_not_abort_following_evidence(postgres):

@@ -117,6 +117,7 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch,
     assert report['bundle_pilot_mode'] == expected
     assert report['bundle_preparation_mode'] == 'UNCONFIRMED'
     assert checklist['runtime_preparation_switch'] == checklist['observer_preparation_switch'] == ['UNCONFIRMED']
+    assert checklist['persisted_preparation_grant'] == checklist['persisted_dispatch_grant'] == ['UNCONFIRMED']
     assert checklist.get('runtime_pilot_switch') == (None if expected == 'DISABLED' else [expected])
     assert checklist.get('observer_pilot_switch') == (
         ['UNCONFIRMED'] if type(switch) is not bool else None if switch else ['CHANGED'])
@@ -130,6 +131,44 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch,
         'staged_discovery': 'NOT_PROVIDED', 'parked_multipart': 'NOT_PROVIDED'}
     assert report['rollback_capture_pairing'] == 'COVERAGE_INCOMPLETE'
     assert 'UI_ASYNC_ACCEPTANCE_DEFERRED' in checklist['required_manual_checks']
+
+
+@pytest.mark.parametrize('kind', ['preparation', 'dispatch'])
+@pytest.mark.parametrize('start,end,runtime,expected', [
+    (0, 0, 0, None), (2, 2, 2, None), (1, 1, 1, ['UNREVOKED']),
+    (2, 4, 4, ['CHANGED']), (0, 0, 1, ['UNREVOKED', 'CHANGED']),
+    (1, 2, None, ['UNCONFIRMED', 'UNREVOKED', 'CHANGED']),
+    (None, 2, 2, ['UNCONFIRMED']), (2, 2, None, ['UNCONFIRMED']),
+    (2, True, 2, ['INVALID']), (2, 2, 'private', ['INVALID']),
+])
+def test_observer_and_runtime_grants(tmp_path, kind, start, end, runtime, expected):
+    def point(value):
+        if value is None:
+            return None
+        result = {name: dict(state='ABSENT', revision=0) for name in ('preparation', 'dispatch')}
+        state = 'ABSENT' if not value else 'UNREVOKED' if value == 1 else 'REVOKED'
+        result[kind] = dict(state=state, revision=value)
+        return result
+
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID,
+            express_pilot_enabled=False, express_preparation_enabled=False, express_grants=point(runtime))))
+    off = dict(start=False, end=False)
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
+        build_revision='a'*40, boot_id=BOOT_ID, express_pilot_switch=off, express_preparation_switch=off,
+        express_grants=dict(start=point(start), end=point(end)))))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if expected == ['INVALID']:
+        assert process.returncode == 2 and 'private' not in process.stdout + process.stderr
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert report['pilot_authorized'] is False
+    assert report['bundle_express_grants'] == point(runtime)
+    assert report['operational_checklist'].get(f'persisted_{kind}_grant') == expected
 
 
 @pytest.mark.parametrize('start,end,expected', [

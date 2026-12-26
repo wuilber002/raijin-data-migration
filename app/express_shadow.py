@@ -12,7 +12,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
-from app import express_multipart_shadow, raiju_multipart
+from app import express_grant_observation, express_multipart_shadow, raiju_multipart
 from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
@@ -340,13 +340,16 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
     return report
 
 
-def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
+def collect(engine, count, interval, *, explain=False, candidate_bytes=None, bound=False):
     from app import express_priority
 
     if candidate_bytes is not None and (
             not explain or type(candidate_bytes) is not int or not 0 < candidate_bytes < 2**63):
         raise ValueError('Candidate bytes must be a positive 64-bit integer and require explanations')
     rows, read_seconds = [], []
+    initial_grants = express_grant_observation.observe(engine)
+    if bound:
+        express_grant_observation.require_inactive(initial_grants)
     initial_switch = express_priority.PILOT_ENABLED is True
     initial_preparation = express_priority.OPERATIONAL_PREPARATION or express_priority.preparation_scope() is not None
     next_poll = time.monotonic()
@@ -371,7 +374,11 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
             first_finished = finished
         read_seconds.append(finished - started)
         next_poll = started + interval if finished < started + interval else finished + interval
+    final_grants = express_grant_observation.observe(engine)
+    if bound and initial_grants != final_grants:
+        raise express_grant_observation.GrantConflict
     return dict(summarize(rows, explain=explain, interval=interval, candidate_bytes=candidate_bytes),
+                express_grants=dict(start=initial_grants, end=final_grants),
                 build_revision=RAIJIN_BUILD_REVISION,
                 poll_read_timing=dict(interval_s=interval, samples=len(read_seconds),
                     p95_s=p95(read_seconds),
@@ -460,8 +467,11 @@ def main():
     if args.candidate_bytes is not None and (not args.explain or not 0 < args.candidate_bytes < 2**63):
         parser.error('--candidate-bytes must be positive, fit in 64 bits, and be used with --explain')
     from app.main import engine
-    report = collect(engine, args.count, args.interval, explain=args.explain,
-                     candidate_bytes=args.candidate_bytes)
+    try:
+        report = collect(engine, args.count, args.interval, explain=args.explain,
+                         candidate_bytes=args.candidate_bytes, bound=tag is not None)
+    except express_grant_observation.GrantConflict:
+        parser.error('Express grants are unconfirmed, unrevoked or changed. Check express_grants with an unbound observation.')
     if tag is not None:
         from app import express_priority
         if not express_priority.observer_build():

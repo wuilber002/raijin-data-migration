@@ -202,7 +202,9 @@ def test_prepared_scope_cli_repeats_observation_without_listing(first_batch, pre
         express_shadow.main()
         observed = capsys.readouterr().out
         assert queries[0] == 'set transaction isolation level repeatable read read only'
-        assert len([q for q in queries if q.startswith('select ')]) == 2
+        reads = [q for q in queries if q.startswith('select ')]
+        assert len(reads) == 4
+        assert all('express_dispatch_control' in query for query in (reads[0], reads[-1]))
         candidate = json.loads(observed)['diagnostics']['candidate_file']
         assert candidate['size_bytes'] == scope.size
         assert scope.request_id not in observed and prepared.expected_fingerprint not in observed
@@ -216,13 +218,16 @@ def test_prepared_scope_cli_repeats_observation_without_listing(first_batch, pre
     after.write_text(final)
     with ZipFile(bundle, 'w') as archive:
         archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=boot,
-            express_pilot_enabled=False, express_preparation_enabled=False)))
+            express_pilot_enabled=False, express_preparation_enabled=False,
+            express_grants=json.loads(observed)['express_grants']['end'])))
     script = Path(__file__).resolve().parents[1]/'scripts/express-pilot-evidence.py'
     result = subprocess.run([sys.executable, str(script), str(observer), str(bundle),
                              '--express-only', '--candidate-scope', str(after)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     review = json.loads(result.stdout)
     assert review['candidate_scope']['prepared_scope_matches']
+    assert 'persisted_preparation_grant' not in review['operational_checklist']
+    assert 'persisted_dispatch_grant' not in review['operational_checklist']
     assert not review['pilot_authorized'] and 'SHORT_OBSERVER_SAMPLE' in review['observer']['gaps']
     assert candidate['prepared_scope_tag'] not in result.stdout
     assert not db.scalar(select(main.Task.id)) and not db.scalar(select(main.TransferQueueItem.id))

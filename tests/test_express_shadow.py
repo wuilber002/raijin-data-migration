@@ -39,9 +39,42 @@ def test_candidate_report_requires_an_observer_build_before_polling(monkeypatch,
     assert exc.value.code == 2 and not out.out and 'private' not in out.err
 
 
+def inactive_grants(revision=0):
+    return dict(preparation=dict(revision=revision, state='REVOKED' if revision else 'ABSENT'),
+                dispatch=dict(revision=0, state='ABSENT'))
+
+
+@pytest.mark.parametrize('first,last,polls', [
+    (None, None, 0),
+    (dict(inactive_grants(), dispatch=dict(state='UNREVOKED', revision=1)), None, 0),
+    (dict(inactive_grants(), preparation=dict(state='UNREVOKED', revision=1)), None, 0),
+    (inactive_grants(), None, 1),
+    (inactive_grants(2), inactive_grants(4), 1),
+])
+def test_no_bound_report_on_uncertain_or_changed_grants(monkeypatch, capsys, first, last, polls):
+    raw = json.dumps(first_file_report(monkeypatch)).encode()
+    monkeypatch.setattr(sys, 'argv', ['shadow', '--explain', '--candidate-report'])
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(raw)))
+    snapshots = iter((first, last))
+    monkeypatch.setattr(shadow.express_grant_observation, 'observe', lambda _: next(snapshots))
+    reads = []
+
+    def sample(*args, **kwargs):
+        reads.append(1)
+        return dict(at=rm.now(), state='NO_CURRENT_POINT')
+
+    monkeypatch.setattr(shadow, 'sample', sample)
+    with pytest.raises(SystemExit) as exc:
+        shadow.main()
+    output = capsys.readouterr()
+    assert exc.value.code == 2 and not output.out and 'express_grants' in output.err
+    assert len(reads) == polls
+
+
 def test_bound_observation_discards_report_if_approval_changes(monkeypatch, capsys):
     from app import express_priority
 
+    monkeypatch.setattr(shadow.express_grant_observation, 'observe', lambda _: inactive_grants())
     raw = json.dumps(first_file_report(monkeypatch)).encode()
     monkeypatch.setattr(sys, 'argv', ['shadow', '--explain', '--candidate-report'])
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=BytesIO(raw)))
@@ -58,6 +91,7 @@ def test_bound_observation_discards_report_if_approval_changes(monkeypatch, caps
 
 
 def test_first_file_cli_binds_only_checked_proposals(monkeypatch, capsys):
+    monkeypatch.setattr(shadow.express_grant_observation, 'observe', lambda _: inactive_grants(2))
     report = first_file_report(monkeypatch)
     sizes = []
 
@@ -306,6 +340,7 @@ def test_observer_covers_ten_minutes_from_first_result_without_padding_timestamp
     origin = rm.now()
     elapsed = 0
     observations = []
+    grant_reads = []
 
     def advance(seconds):
         nonlocal elapsed
@@ -316,10 +351,18 @@ def test_observer_covers_ten_minutes_from_first_result_without_padding_timestamp
         observations.append(origin + timedelta(seconds=elapsed))
         return dict(at=observations[-1], state='AT_RISK')
 
+    def controls(_):
+        grant_reads.append(len(observations))
+        advance(0.2)
+        return inactive_grants()
+
+    monkeypatch.setattr(shadow.express_grant_observation, 'observe', controls)
     monkeypatch.setattr(shadow.time, 'monotonic', lambda: elapsed)
     monkeypatch.setattr(shadow.time, 'sleep', advance)
     monkeypatch.setattr(shadow, 'sample', sample)
     report = shadow.collect(None, 121, 5, explain=True)
+    assert grant_reads == [0, 121]
+    assert report['poll_read_timing']['max_s'] == pytest.approx(first_read)
     assert report['polls'] == len(observations) == 121
     assert report['start'] == observations[0].isoformat()
     assert report['end'] == observations[-1].isoformat()
@@ -375,6 +418,51 @@ def test_candidate_end_does_not_reuse_an_earlier_fit():
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_observe_persisted_grants_even_without_a_current_budget(request, backend, monkeypatch):
+    from app.express_authorization import grants
+    from app.express_dispatch_control import dispatch_control
+    from app.express_grant_observation import observe
+
+    engine, factory, _, _ = request.getfixturevalue(backend)
+    now = main.utcnow()
+    expired = now - timedelta(hours=1)
+    with factory.begin() as db:
+        common = dict(id=1, revision=1, source_id=34, build='b'*40, fingerprint='f'*64, expires_at=expired)
+        db.execute(grants.insert().values(**common, proposal='private-key'))
+        db.execute(dispatch_control.insert().values(**common, job_id=2, boot='private-boot',
+            generation=2, candidate='a'*64, issued_at=expired-timedelta(hours=1)))
+
+    def poll(*args, **kwargs):
+        with factory.begin() as db:
+            db.execute(grants.update().values(proposal=None, revision=2))
+            db.execute(dispatch_control.update().values(revoked_at=now, revision=2))
+        return dict(at=now, state='NO_CURRENT_POINT')
+
+    monkeypatch.setattr(shadow, 'sample', poll)
+    report = shadow.collect(engine, 1, 5, explain=True)
+    assert report['states'] == {'NO_CURRENT_POINT': 1}
+    for edge, state, revision in [('start', 'UNREVOKED', 1), ('end', 'REVOKED', 2)]:
+        point = dict(state=state, revision=revision)
+        assert report['express_grants'][edge] == dict(preparation=point, dispatch=point)
+    for stamp in (now+timedelta(hours=2), now-timedelta(hours=4)):
+        with factory.begin() as db:
+            db.execute(dispatch_control.update().values(revoked_at=stamp))
+        assert observe(engine)['dispatch'] == dict(state='UNCONFIRMED', revision=2)
+
+
+def test_control_read_failure_is_not_proof_of_absence():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.express_grant_observation import bundle_snapshot, observe
+
+    engine = create_engine('sqlite://')
+    assert observe(engine) is None
+    with Session(engine) as session:
+        assert bundle_snapshot(session) is None
+        assert session.scalar(select(1)) == 1
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     engine, factory, _, _ = request.getfixturevalue(backend)
     now = rm.now() + timedelta(seconds=1)
@@ -395,7 +483,13 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert report['diagnostics']['worst_at_risk_window'] is None
     assert report['diagnostics']['candidate_file']['stable_poll_results'] == {}
     assert 'sample_basis' not in json.dumps(report)
-    assert len([q for q in queries if q.startswith('select ')]) == 2
+    absent = dict(state='ABSENT', revision=0)
+    controls = dict(preparation=absent, dispatch=absent)
+    assert report['express_grants'] == dict(start=controls, end=controls)
+    reads = [q for q in queries if q.startswith('select ')]
+    assert len(reads) == 4
+    assert all('express_preparation_control' in q and 'express_dispatch_control' in q
+               for q in (reads[0], reads[-1]))
     assert all(q.startswith(('select ', 'set ')) and 'from objects' not in q for q in queries)
     if backend == 'pipeline_postgres':
         assert 'read only' in queries[0]

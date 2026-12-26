@@ -1035,6 +1035,30 @@ the bundle. Older captures have unconfirmed preparation state. Only
 booleans are collected, never the approved route or file identity. Two
 disabled readings are not proof of worker state between polls; the
 command remains read-only regardless of either switch.
+
+Check persisted decisions separately. On schema 171 or later, run
+`python3 -m app.express_shadow --count 1` inside the app container
+for a quick local check without a candidate. Each `express_grants`
+edge and the bundle's `runtime.json` report only state and revision
+for preparation and dispatch. Require the same `ABSENT` (revision 0)
+or `REVOKED` decision per control across all three observations.
+In `operational_checklist`, review `persisted_preparation_grant` and
+`persisted_dispatch_grant` independently:
+
+- `UNREVOKED`: do not proceed. Expiry does not revoke a decision.
+  Review the original authorized artifact and follow its revocation
+  procedure. Never clear the row by hand.
+- `CHANGED`: reconcile intervening decisions even if both endpoints
+  show revoked. Repeat the bound check only after resolving the change.
+- `UNCONFIRMED`: legacy, inaccessible or inconsistent evidence is not
+  proof of absence. Check schema, lock contention and the deployment.
+
+Bound observations (`--candidate-report` or `--prepared-scope`) stop
+before polling when either decision is unknown or unrevoked, and discard
+the result if the final read differs or fails. Unbound diagnostics remain
+available. These observations neither prove uninterrupted inactivity nor
+replace the worker, rollback, UI-ASYNC or explicit authorization gates.
+
 The observer reports P95 and maximum read time and the count of reads
 that exceeded its interval. These are observer-side timings, not
 consolidator latency. If reads overrun the interval, inspect the

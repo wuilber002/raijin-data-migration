@@ -7541,7 +7541,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
     generated_at = utcnow()
     from app.diagnostic_collection import Collector, maintenance_snapshot
     from app.diagnostic_evidence import file_snapshot, operational_snapshots
-    from app import diagnostic_async_reads
+    from app import diagnostic_async_reads, express_grant_observation
     capture = Collector(session)
     row_coverage = {}
     entries = {
@@ -7551,6 +7551,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
             "build_revision": RAIJIN_BUILD_REVISION,
             "boot_id": boot_identity(),
             "express_pilot_enabled": express_priority.PILOT_ENABLED is True,
+            "express_grants": express_grant_observation.bundle_snapshot(session),
             "express_preparation_enabled": express_priority.OPERATIONAL_PREPARATION or express_priority.preparation_scope() is not None,
             "host": {"platform": os.uname().sysname, "release": os.uname().release},
             "settings": settings_dict(runtime_settings(session)),

@@ -53,8 +53,42 @@ def bundle_runtime(path):
             return {}
         if len(matches) != 1 or matches[0].file_size > 1024**2:
             raise ValueError('Invalid runtime evidence')
-        metadata = json.loads(archive.read(matches[0]))
+        metadata = json.loads(archive.read(matches[0]), object_pairs_hook=unique_fields)
     return metadata
+
+
+def grant_snapshot(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {'preparation', 'dispatch'}:
+        raise ValueError('Invalid grant snapshot')
+    for item in value.values():
+        if not isinstance(item, dict) or set(item) != {'state', 'revision'}:
+            raise ValueError('Invalid grant fields')
+        state, change = item['state'], item['revision']
+        if (state not in ('ABSENT', 'REVOKED', 'UNREVOKED', 'UNCONFIRMED')
+                or type(change) is not int or not 0 <= change < 2**63
+                or (state == 'ABSENT') != (change == 0)):
+            raise ValueError('Invalid grant state')
+    return value
+
+
+def grant_gaps(edges, bundle):
+    # Revisions change on both issue and revoke. Equal terminal states
+    # alone would miss a grant issued and revoked between two samples.
+    gaps = {}
+    for kind in ('preparation', 'dispatch'):
+        points = [edge[kind] if edge is not None else None for edge in (*edges.values(), bundle)]
+        reasons = []
+        if any(not point or point['state'] == 'UNCONFIRMED' for point in points):
+            reasons.append('UNCONFIRMED')
+        if any(point and point['state'] == 'UNREVOKED' for point in points):
+            reasons.append('UNREVOKED')
+        if len({(point['revision'], point['state']) for point in points if point}) > 1:
+            reasons.append('CHANGED')
+        if reasons:
+            gaps[f'persisted_{kind}_grant'] = reasons
+    return gaps
 
 
 def cadence_gaps(lane):
@@ -461,7 +495,10 @@ def observer_evidence(path):
             gaps.append('MISSING_CRITICAL_WINDOW')
         else:
             limiting = window_evidence(window, start, end)
-    switches = {}
+    edges = data.get('express_grants', dict(start=None, end=None))
+    if not isinstance(edges, dict) or set(edges) != {'start', 'end'}:
+        raise ValueError('Invalid observer grant edges')
+    switches = dict(express_grants={key: grant_snapshot(value) for key, value in edges.items()})
     for key in ('express_pilot_switch', 'express_preparation_switch'):
         switch = data.get(key)
         if switch is not None and (not isinstance(switch, dict) or set(switch) != {'start', 'end'}
@@ -663,6 +700,8 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
             gaps.append(binding['candidate_scope']['reason'])
     checklist = operational_checklist(observer, runtime_gaps, lane_gaps, multipart, binding.get('candidate_scope'),
                                       ui_deferred=express_only)
+    binding['bundle_express_grants'] = grant_snapshot(runtime.get('express_grants'))
+    checklist.update(grant_gaps(observer['express_grants'], binding['bundle_express_grants']))
     for gate in ('pilot', 'preparation'):
         enabled = runtime.get(f'express_{gate}_enabled')
         mode = 'DISABLED' if enabled is False else 'ENABLED' if enabled is True else 'UNCONFIRMED'
