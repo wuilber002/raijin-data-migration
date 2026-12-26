@@ -111,6 +111,12 @@ has recovered from a timeout. The worker drains requests already started
 and saves their receipts. Resuming missing parts requires a fresh grant.
 The local fence does not resolve a lost provider response.
 
+After OCI accepts a commit, the worker verifies the lease, source, upload
+and persisted intent and retires the grant in the delivery transaction.
+A database rollback leaves the hold and checkpoints in place. A restart
+after a successful transaction can use normal completed-lease reconciliation
+without a second OCI commit. This is not a cleanup for historical holds.
+
 The scoped restart rehearsal uses the normal 16 MiB multipart threshold,
 one 64 MiB + 1 byte STANDARD object and a fixed test approval. The worker
 checkpoints the first four parts before shutdown. With approval removed,

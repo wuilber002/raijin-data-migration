@@ -3928,6 +3928,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 raise
             if commit_started is not None:
                 provider_seconds = time.monotonic() - commit_started
+            if hasattr(express_window, "stage_delivery"):
+                express_window.stage_delivery(worker_session, object_id=object_id, checksum=delivery_checksum)
             obj.multipart_upload_id, obj.multipart_updated_at = None, utcnow()
             obj.multipart_upload_marker = None
             obj.multipart_parts_json = json.dumps(persisted_parts, separators=(",", ":"))

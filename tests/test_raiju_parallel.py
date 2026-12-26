@@ -26,7 +26,7 @@ def capacity(_):
 
 
 @pytest.mark.parametrize("failure", [None, "commit_response_lost", "commit_not_applied", "upload_response_lost",
-                                     "receipt_write_lost"])
+                                     "receipt_write_lost", "receipt_ack_lost", "intent_changed"])
 def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch, failure, tiny_parts):
     from datetime import timedelta
     from app import express_window_reservation as windows
@@ -71,10 +71,7 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
                 record = db.execute(windows.reservation.select()).one()
                 assert record.token == token
                 current = db.get(main.ObjectRecord, obj.id)
-                if record.part_count:
-                    assert current.transfer_progress_bytes > 0
-                else:
-                    assert current.state == "TRANSFERRED"
+                assert record.part_count and current.transfer_progress_bytes > 0
                 tokens.append(record.part_count)
             super()._settle(token)
 
@@ -129,6 +126,49 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         assert db.scalar(main.select(windows.part_requests.c.token)) is None
     dest.commit_multipart_upload.assert_not_called()
     at_risk.clear()
+    if failure == "receipt_ack_lost":
+        from sqlalchemy import event
+
+        def mark_delivery(db):
+            if any(isinstance(row, main.ObjectRecord) and row.state == "TRANSFERRED" for row in db.dirty):
+                db.info["delivery"] = True
+
+        def lose_ack(db):
+            if db.info.pop("delivery", False):
+                raise TimeoutError("delivery acknowledgment lost")
+
+        event.listen(sessions, "before_commit", mark_delivery)
+        event.listen(sessions, "after_commit", lose_ack)
+        with pytest.raises(TimeoutError, match="delivery acknowledgment lost"):
+            copy()
+        with sessions.begin() as db:
+            current = db.get(main.ObjectRecord, obj.id)
+            assert current.state == "TRANSFERRED" and current.delivery_integrity_status == "OCI_ACCEPTED"
+            assert not current.multipart_upload_id and not current.multipart_upload_marker
+            assert db.execute(windows.reservation.select()).first() is None
+            assert db.execute(windows.commit_intent.select()).first() is None
+            assert db.scalar(main.select(main.MultipartCheckpointPart.object_id)) is None
+            monkeypatch.setattr(worker, "utcnow", lambda: now + timedelta(minutes=10))
+            assert worker.reconcile_completed_continuous_item_leases(db, db.get(main.Source, source.id)) == 1
+            assert db.get(main.TransferQueueItem, item.id).state == "TRANSFERRED"
+        dest.commit_multipart_upload.assert_called_once()
+        assert dest.upload_part.call_count == 3
+        return
+    if failure == "intent_changed":
+        def replace_intent(*args, **kwargs):
+            with sessions.begin() as db:
+                db.execute(windows.commit_intent.update().values(upload_id="other"))
+
+        dest.commit_multipart_upload.side_effect = replace_intent
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match="COMMIT_IDENTITY_CHANGED"):
+            copy()
+        with sessions() as db:
+            assert db.get(main.ObjectRecord, obj.id).multipart_upload_id == "existing"
+            assert db.execute(windows.reservation.select()).one().part_count == 0
+            assert db.execute(windows.commit_intent.select()).one().upload_id == "other"
+            assert set(db.scalars(main.select(main.MultipartCheckpointPart.part_number))) == {1, 2, 3}
+        dest.commit_multipart_upload.assert_called_once()
+        return
     if failure in {"commit_response_lost", "commit_not_applied", "receipt_write_lost"}:
         from sqlalchemy import select
         from app import express_commit_recovery as recovery, maintenance
@@ -248,13 +288,14 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         dest.delete_object.assert_not_called()
         return
     assert copy() is not None
-    assert tokens == [3, 0]
+    assert tokens == [3]  # The commit grant was retired with the receipt.
     assert dest.upload_part.call_count == 3
     dest.commit_multipart_upload.assert_called_once()
     assert [args[-1] for args, _ in timings] == ["recorded"]
     args, spans = timings[0]
     assert 0 <= spans["provider_seconds"] <= args[1]
     with sessions() as db:
+        assert db.execute(windows.reservation.select()).first() is None
         assert db.execute(windows.commit_intent.select()).first() is None
 
 

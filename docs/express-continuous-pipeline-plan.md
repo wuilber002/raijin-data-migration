@@ -1155,6 +1155,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   the third read to finish after recovery and checks that only part 1
   was sent. A fresh grant resumes parts 2 and 3 and commits once.
   No durable state change, ordinary transfer change or pilot activation.
+- [x] EXPRESS-02A.3d.23 (isolated) — retire the exact Express commit
+  reservation and intent in the same transaction as the accepted delivery.
+  Reproduced a stranded reservation after loss of the database commit
+  acknowledgment. SQLite and PostgreSQL now reconcile the surviving receipt
+  without another upload. A failed write or changed intent retains the
+  checkpoints and hold. No change to already stranded grants or pilot flags.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

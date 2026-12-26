@@ -218,6 +218,7 @@ class DurableWindow:
         self.barrier = barrier
         self._issue_hold = issue_hold
         self._active_grant = None
+        self._intent = None
 
     def issue_hold(self, upload):
         if self._issue_hold is None:
@@ -288,6 +289,9 @@ class DurableWindow:
             if request_ids is not None:
                 request_ids.update(authorized)
             yield grant.part_count if sizes else 1
+            staged = self._active_grant is None
+            if self._intent is not None and not staged:
+                raise WindowUnavailable('EXPRESS_OUTCOME_UNCONFIRMED')
             if issuance is not None and issuance.close():
                 raise WindowUnavailable('EXPRESS_OUTCOME_UNCONFIRMED')
         except CommitNotStarted:
@@ -300,12 +304,14 @@ class DurableWindow:
             raise
         finally:
             self._active_grant = None
+            self._intent = None
             if issuance is not None:
                 issuance.close()
             if request_ids is not None:
                 for n in authorized:
                     request_ids.pop(n, None)
-        self._settle(grant.token)
+        if not staged:
+            self._settle(grant.token)
 
     def _settle(self, token):
         with self.sessions.begin() as session:
@@ -332,14 +338,49 @@ class DurableWindow:
                     restore_slack.timestamp(grant.lease_expires_at))
         if restore_slack.timestamp(self.clock()) >= until:
             raise CommitNotStarted('STALE_BUDGET')
-        session.execute(insert(commit_intent).values(token=grant.token, object_id=obj.id,
+        intent = dict(token=grant.token, object_id=obj.id,
             upload_id=obj.multipart_upload_id, upload_marker=obj.multipart_upload_marker,
             endpoint=endpoint, namespace=namespace, bucket=bucket, object_key=key,
-            size_bytes=obj.size_bytes, source_etag=obj.etag, source_version=obj.version_id, checksum=checksum))
+            size_bytes=obj.size_bytes, source_etag=obj.etag, source_version=obj.version_id, checksum=checksum)
+        session.execute(insert(commit_intent).values(**intent))
         session.commit()
+        self._intent = intent
         if restore_slack.timestamp(self.clock()) >= until:
             raise CommitNotStarted('STALE_BUDGET')
         return until
+
+    def stage_delivery(self, session, *, object_id, checksum):
+        """Retire the exact commit grant in the worker's delivery transaction.
+
+        A rollback must preserve the upload, part checkpoints and reservation
+        together. Never retry settlement independently after staging it.
+        """
+        from app.main import ObjectRecord, TransferQueueItem
+
+        intent, grant = self._intent, self._active_grant
+        if (not intent or not grant or intent['token'] != grant.token
+                or intent['object_id'] != object_id or intent['checksum'] != checksum):
+            raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+        queue, obj = TransferQueueItem.__table__, ObjectRecord.__table__
+        owner = session.execute(select(reservation.c.id)
+            .join(queue, queue.c.id == reservation.c.item_id)
+            .join(obj, obj.c.id == queue.c.object_id)
+            .where(reservation.c.id == 1, reservation.c.token == grant.token,
+                   reservation.c.item_id == self.item_id, reservation.c.lease_token == self.lease_token,
+                   reservation.c.part_count == 0, reservation.c.reserved_bytes == 0,
+                   queue.c.state == 'LEASED', queue.c.lease_token == self.lease_token,
+                   obj.c.id == object_id, obj.c.multipart_upload_id == intent['upload_id'],
+                   obj.c.multipart_upload_marker == intent['upload_marker'],
+                   obj.c.etag == intent['source_etag'], obj.c.version_id == intent['source_version'],
+                   obj.c.size_bytes == intent['size_bytes'],
+                   ~select(part_requests.c.token).where(part_requests.c.token == grant.token).exists())
+            .with_for_update()).one_or_none()
+        if not owner or session.execute(delete(commit_intent).filter_by(**intent)).rowcount != 1:
+            raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+        if session.execute(delete(reservation).where(
+                reservation.c.id == 1, reservation.c.token == grant.token)).rowcount != 1:
+            raise WindowUnavailable('COMMIT_IDENTITY_CHANGED')
+        self._active_grant = None
 
     def before_commit_call(self, deadline, upload):
         """Check the persisted grant again at the SDK boundary."""
