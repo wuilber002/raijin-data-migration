@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Remaining scoped demand after multipart checkpoints
+
+- EXPRESS-03.37 (isolated): reproduced an unnecessary hold on a new
+  temporary restore with 1 GB spare and 512 MiB left in a 50 GiB file.
+  Price the remaining part of unleased, scoped P0 work only when the
+  local contiguous receipt prefix agrees with the progress counter.
+  Keep full demand on gaps or malformed evidence. Keep active leases,
+  unresolved part grants and unscoped accounting conservative.
+- With 500 MB spare the restore still waits. Sei reused the staged
+  manifest and issued one simulated job after receipt confirmation,
+  without spending a retry. Local regression: 40 passed. PostgreSQL
+  selection: 38 passed, two SQLite variants skipped. A separate scope
+  cap test passed: 100 synthetic uploads, 9,900 receipts, one aggregate
+  per decision, indexed part reads and P95 348.25 ms over 20 checks.
+  The unscoped 400 TB control measured 160.96 ms P95 over 60 checks.
+  Not production throughput, delivery evidence or pilot approval.
+
 ### 2026-12-26 — Destination ownership through issuance
 
 - EXPRESS-04.14r (isolated): reproduced an archived identity owner

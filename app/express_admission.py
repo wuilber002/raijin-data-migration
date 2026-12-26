@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from math import ceil, isfinite
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import BigInteger, case, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import restore_slack
@@ -92,6 +92,33 @@ def demand_deadline(budget, now, retention_days):
         return max([now + timedelta(days=retention_days), *deadlines])
     except (KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
         return None
+
+
+def _scoped_future_bytes(queue):
+    """Price a parked upload's local receipt prefix, never progress by itself."""
+    from app.main import MultipartCheckpointPart as part, ObjectRecord as obj
+    from app.raiju_multipart import MAX_MULTIPART_PARTS
+
+    # The scope has at most 100 files. Read at most one upload's part limit
+    # plus an overflow sentinel per resume, not checkpoint JSON or inventory.
+    rows = select(part.part_number, part.size_bytes, part.etag, part.checksum_sha256).where(
+        part.object_id == obj.id).correlate(obj).limit(MAX_MULTIPART_PARTS + 1).subquery().c
+    width = obj.multipart_part_size.cast(BigInteger)
+    remaining = obj.size_bytes - (rows.part_number.cast(BigInteger) - 1) * width
+    valid = ((rows.size_bytes == case((remaining < width, remaining), else_=width))
+             & (rows.size_bytes > 0) & (func.trim(rows.etag, ' \t\r\n') != '')
+             & (func.length(rows.checksum_sha256) == 44)
+             & rows.checksum_sha256.regexp_match('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'))
+    # Part numbers are unique within the object. No gaps or extra receipts.
+    count = func.count(rows.part_number)
+    complete = select((func.min(rows.part_number) == 1) & (func.max(rows.part_number) == count)
+        & (count <= MAX_MULTIPART_PARTS) & (count == count.filter(valid))
+        & (func.sum(rows.size_bytes) == obj.transfer_progress_bytes)).correlate(obj).scalar_subquery()
+    progress = select(case((complete, obj.transfer_progress_bytes), else_=0)).where(
+        obj.id == queue.object_id, obj.multipart_upload_id.is_not(None),
+        obj.transfer_progress_bytes > 0, obj.transfer_progress_bytes <= queue.size_bytes
+    ).correlate(queue).scalar_subquery()
+    return queue.size_bytes - func.coalesce(progress, 0)
 
 
 def _queued_demand(session, queue, queued, future_bytes, started, deadline):
@@ -268,7 +295,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     # batch until it settles; charge it only once for the exact live lease.
     grant = session.execute(select(reservation.c.item_id, reservation.c.lease_token,
         reservation.c.reserved_bytes).where(reservation.c.id == 1)).first()
-    future_bytes = q.size_bytes
+    future_bytes = q.size_bytes if approved is None else _scoped_future_bytes(q)
     held_bytes = 0
     if grant and grant.reserved_bytes:
         owner = next((row for row in leases if row.id == grant.item_id
@@ -285,7 +312,9 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
             # Move the parked item's reserved portion from future work into
             # non-preemptible occupancy, in the same demand query.
             remaining = case((q.size_bytes >= held_bytes, q.size_bytes - held_bytes), else_=0)
-            future_bytes = case((q.id == grant.item_id, remaining), else_=q.size_bytes)
+            # Receipts may overlap this unresolved reservation. Do not
+            # discount any checkpoints on its owner until settlement.
+            future_bytes = case((q.id == grant.item_id, remaining), else_=future_bytes)
     deadline = demand_deadline(budget, started, wave.restore_days)
     # Recheck under the lane barrier. This never refunds an active lease or
     # unresolved provider reservation.

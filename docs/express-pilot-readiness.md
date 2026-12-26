@@ -53,6 +53,18 @@ evidence, keep the entire reservation in addition to published occupancy.
 An unpublished lease already contributes its full size. Lease loss alone
 does not release an outstanding reservation.
 
+Before scheduling or issuing a new temporary restore, a parked scoped
+upload contributes only its remaining bytes if all local part numbers
+start at one without gaps, sizes match the frozen part geometry, ETags
+are nonblank, checksums have the expected format and the receipt total
+matches progress. Otherwise budget the full queued size. An unresolved
+part reservation still consumes its non-preemptible share; its owner
+receives no checkpoint discount. Retry horizons remain in force.
+This is an estimate, not OCI verification or permission to commit.
+Raiju must still reconcile the upload before reusing any part.
+Rehearse with `test_restore_pressure_counts_only_checkpointed_resume_remainder`
+and `test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity`.
+
 To reproduce the reopened-part handoff, use the disposable loopback
 `maintenance_test` database and `RAIJIN_TEST_POSTGRES_URL` described below.
 Run `python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and reconciled_parts_hold' -rs`

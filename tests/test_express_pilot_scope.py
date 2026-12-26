@@ -1072,6 +1072,113 @@ def test_scoped_parked_uploads_only_charge_committed_work(listing, monkeypatch):
     assert db.scalar(select(reservation.c.token)) == 'd'*32
 
 
+def test_postgres_checkpoint_demand_at_scope_cap(listing, monkeypatch):
+    from time import perf_counter
+    from sqlalchemy import event
+    from app import express_admission, real_worker as worker
+
+    if listing[0].bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL demand cost')
+    db, _, _, items, objects = _parked_batch(listing, monkeypatch)
+    part = 512 * 1024**2
+    for item, obj in zip(items, objects):
+        item.state = 'MULTIPART_RESUME'
+        obj.multipart_upload_id, obj.multipart_upload_marker = f'upload-{item.id}', f'marker-{item.id}'
+        obj.multipart_part_size, obj.transfer_progress_bytes = part, part * 99
+    db.flush()
+    db.execute(text("""
+        INSERT INTO multipart_checkpoint_parts
+            (object_id, part_number, etag, checksum_sha256, size_bytes, updated_at)
+        SELECT id, n, 'etag', :checksum, :width, CURRENT_TIMESTAMP
+        FROM objects CROSS JOIN generate_series(1,99) AS n WHERE wave_id = :wave
+    """), dict(checksum=worker.sha256_b64(b'part'), width=part, wave=items[0].wave_id))
+    db.commit()
+    db.execute(text('ANALYZE multipart_checkpoint_parts'))
+    reads, times = [], []
+
+    def capture(_conn, _cursor, sql, params, *_):
+        if 'multipart_checkpoint_parts.checksum_sha256' in sql:
+            reads.append((sql, params))
+
+    event.listen(db.bind, 'before_cursor_execute', capture)
+    try:
+        for _ in range(20):
+            start = perf_counter()
+            verdict = express_admission.preflight(db, main.Wave(restore_days=1), 8_200_000_000_000, False)
+            times.append(1000 * (perf_counter() - start))
+            assert verdict.reason == 'WITHIN_CAPACITY'
+    finally:
+        event.remove(db.bind, 'before_cursor_execute', capture)
+    assert len(reads) == len(times)
+    sql, params = reads[0]
+    # Fresh-upload eligibility checks for empty legacy JSON in WHERE.
+    # The volume calculation itself uses only normalized receipts.
+    assert 'multipart_parts_json' not in sql.split('FROM transfer_queue_items', 1)[0] and 'LIMIT' in sql
+    plan = db.connection().exec_driver_sql('EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ' + sql, params).scalar()[0]
+
+    def receipts(node):
+        if node.get('Relation Name') == 'multipart_checkpoint_parts' and 'checksum_sha256' in str(node.get('Output')):
+            yield node
+        for child in node.get('Plans', []):
+            yield from receipts(child)
+
+    probes = list(receipts(plan['Plan']))
+    assert len(probes) == 1 and probes[0]['Actual Loops'] == len(items), probes
+    assert probes[0]['Actual Rows'] == 99 and probes[0]['Node Type'] != 'Seq Scan'
+    print(f'EXPRESS_RESUME objects={len(items)} p95_ms={sorted(times)[18]:.2f} '
+          f'aggregate_ms={plan["Execution Time"]:.2f}')
+
+
+def test_restore_pressure_counts_only_checkpointed_resume_remainder(listing, monkeypatch):
+    from app import express_admission, real_worker as worker
+    from app.express_window_reservation import reservation
+
+    db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)
+    archive = main.Wave(restore_days=1)
+    obj, item = objects[-1], items[-1]
+    part = 512 * 1024**2
+    assert obj.size_bytes == 100 * part
+    item.state = 'MULTIPART_RESUME'
+    obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'marker', part
+    obj.transfer_progress_bytes = 99 * part
+
+    def decide(spare=1_000_000_000):
+        db.flush()
+        return express_admission.preflight(db, archive, 8_280_000_000_000 - spare, False).reason
+
+    assert decide() == 'EXPRESS_PRESSURE'
+    parts = [main.MultipartCheckpointPart(object_id=obj.id, part_number=n, size_bytes=part,
+             etag='etag', checksum_sha256=worker.sha256_b64(b'test')) for n in range(1, 101)]
+    db.add_all(parts[:99])
+    assert decide() == 'WITHIN_CAPACITY'
+    assert decide(500_000_000) == 'EXPRESS_PRESSURE'
+    for field, invalid in [('part_number', 100), ('size_bytes', part - 1),
+                           ('etag', ' '), ('checksum_sha256', 'not-a-receipt'),
+                           ('checksum_sha256', 'B' * 43 + '=')]:
+        original = getattr(parts[98], field)
+        setattr(parts[98], field, invalid)
+        assert decide() == 'EXPRESS_PRESSURE', field
+        setattr(parts[98], field, original)
+    db.add(parts[99])
+    assert decide() == 'EXPRESS_PRESSURE'
+    obj.transfer_progress_bytes = obj.size_bytes
+    assert decide(200_000_000) == 'WITHIN_CAPACITY'
+    obj.multipart_parts_json = '{"legacy":"not-proof"}'
+    db.flush()
+    # A stale identity map or the legacy JSON cannot replace a missing receipt.
+    db.execute(main.MultipartCheckpointPart.__table__.delete().where(
+        main.MultipartCheckpointPart.object_id == obj.id, main.MultipartCheckpointPart.part_number == 1))
+    assert decide() == 'EXPRESS_PRESSURE'
+    db.execute(main.MultipartCheckpointPart.__table__.insert().values(object_id=obj.id, part_number=1,
+        size_bytes=part, etag='etag', checksum_sha256=worker.sha256_b64(b'test')))
+    assert decide() == 'WITHIN_CAPACITY'
+    db.execute(reservation.insert().values(id=1, token='d'*32, item_id=item.id, lease_token='old',
+        part_count=1, reserved_bytes=part, valid_until=stamp))
+    assert decide(200_000_000) == 'RESTORE_RISK'
+    assert decide() == 'EXPRESS_PRESSURE'
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'upload'
+
+
 def test_scoped_resume_screens_short_tail_and_commit_without_skipping_receipts(listing, monkeypatch):
     import pytest
     from sqlalchemy.orm import sessionmaker

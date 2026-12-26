@@ -378,6 +378,48 @@ def scheduled_pilot(inv, monkeypatch):
                         lambda *a, **kw: {'candidate_bytes': 3, 'safe': True})
 
 
+def test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity(inventory, monkeypatch):
+    from app import express_priority
+    from app.express_pilot_scope import ApprovedBatch
+    from test_express_priority import pilot, snapshot
+
+    inv = inventory
+    inv.add(2)
+    scheduled_pilot(inv, monkeypatch)
+    db = inv.session
+    source, wave, obj, item, _, _, point = pilot(db, monkeypatch)
+    db.execute(m.incremental_pipeline.batch_runs.insert().values(
+        run_id=wave.pipeline_run_id, job_id=11, priority=0))
+    approval = ApprovedBatch(11, source.migration_project_id, source.id, 'approved/',
+                             source.destination_bucket, source.destination_prefix, 1, item.size_bytes, 'e' * 64)
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    monkeypatch.setattr(ApprovedBatch, 'matches', lambda self, session, **kw: self is approval)
+    now = m.utcnow()
+    monkeypatch.setattr(m, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    inv.wave.restore_days = 1
+    db.execute(update(m.ObjectRecord).where(m.ObjectRecord.wave_id == inv.wave.id)
+               .values(size_bytes=4_139_500_000_000))
+    part = 512 * 1024**2
+    item.state = 'MULTIPART_RESUME'
+    obj.multipart_upload_marker, obj.multipart_part_size = 'marker', part
+    obj.transfer_progress_bytes = 93 * part
+    db.commit()
+    with pytest.raises(prep.ExpressCapacityHeld, match='EXPRESS_PRESSURE') as held:
+        run(inv)
+    prep.release_submission_held(db, inv.task, w, held.value)
+    assert not inv.requests and inv.task.attempts == inv.task.failure_count == 0
+    db.add_all(m.MultipartCheckpointPart(object_id=obj.id, part_number=n, size_bytes=part,
+               etag='etag', checksum_sha256=w.sha256_b64(b'test')) for n in range(1, 94))
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    db.commit()
+    run(inv)
+    assert inv.task.state == 'SUCCEEDED' and item.state == 'MULTIPART_RESUME'
+    assert len(inv.uploads) == len(inv.requests) == len(inv.jobs) == 1
+
+
 def test_sei_waits_for_uncovered_reconciled_parts_before_issuing_restore(inventory, monkeypatch):
     from test_express_priority import reserve_reconciled_parts
     from app import express_window_reservation as windows
