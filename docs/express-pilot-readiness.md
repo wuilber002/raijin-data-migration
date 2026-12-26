@@ -1656,3 +1656,32 @@ Do not combine snapshots taken at different times as a global count.
 - The report emits aggregates, not keys or credentials. `EMPTY` means
   no first-dispatch backlog in scope, not no active copies. No status
   grants permission to run a pilot.
+
+### Compare lane scenarios offline
+
+For each scenario, save the global backlog **during** the interval, and
+the delivery and dispatch reports for that same interval **after** it
+ends. Aim for the same backlog offset. Supply a baseline and at least one
+other scenario. A pressure comparison does not require running a pilot.
+
+```sh
+python3 -m app.express_lane_comparison \
+  --baseline base-delivery.json base-dispatch.json base-backlog.json \
+  --pressure pressure-delivery.json pressure-dispatch.json pressure-backlog.json
+```
+
+Use `--pilot` with the same three report types only for evidence from a
+separately authorized pilot. Labels are operator supplied, not proof of
+the switch state. Use one reader revision and boot, disjoint windows of
+equal length (up to one hour), no Express completions or dispatches in
+the baseline, and complete global reports (64 KiB per file).
+
+Changes are scenario minus baseline by lane. Missing comparisons are
+null. Delivered throughput, dispatch occupancy and queued work describe
+different populations. A snapshot of expired work is not an expiry
+count over time, and waiting without a recorded first dispatch does not
+prove starvation. Check file mix, holds and snapshot offsets first.
+
+Exit 0 means compared, 1 means incomplete (empty report, no common
+delivery lane or pilot missing Express dispatch), and 2 rejects invalid
+inputs. No result grants pilot permission or replaces UI-ASYNC acceptance.

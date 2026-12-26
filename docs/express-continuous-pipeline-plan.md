@@ -10,6 +10,17 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Compare delivery, dispatch and backlog evidence offline
+
+- EXPRESS-06.30 (isolated): [compare scenarios](express-pilot-readiness.md#compare-lane-scenarios-offline)
+  by lane without confusing completions with occupied worker time or
+  first-dispatch backlog. Reject partial inputs and incompatible windows;
+  preserve missing measurements instead of assuming zero.
+- 28 offline tests passed. A PostgreSQL 16 integration test also passed
+  using the three actual reader outputs for a synthetic window.
+- No production baseline, pressure measurement or pilot inferred.
+  UI-ASYNC acceptance, exact scope and pilot authorization remain open.
+
 ### 2026-12-26 — Account for files still awaiting first dispatch
 
 - EXPRESS-06.29 (isolated): [current backlog](express-pilot-readiness.md#first-dispatch-backlog)

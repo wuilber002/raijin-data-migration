@@ -302,6 +302,42 @@ def test_first_dispatch_backlog_separates_holds_and_history(session, monkeypatch
         assert error.value.code == 2
 
 
+def test_compare_three_reader_outputs_for_one_window(session, monkeypatch, capsys):
+    from app import express_lane_comparison as comparison, runtime_context
+
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires PostgreSQL read-only snapshots')
+    monkeypatch.setattr(runtime_context, 'RAIJIN_BUILD_REVISION', 'a' * 40)
+    monkeypatch.setattr(runtime_context, 'boot_identity', lambda: '12345678-1234-1234-1234-123456789abc')
+    monkeypatch.setattr(main, 'engine', session.bind)
+    _, _, obj, item = queued(session, 'private-delivery', restored=True)
+    queued(session, 'private-waiting', restored=True)
+    now = main.utcnow()
+    item.created_at = now - timedelta(seconds=60)
+    obj.transferred_at = obj.delivery_integrity_verified_at = item.transferred_at = now
+    obj.delivery_integrity_status = 'OCI_ACCEPTED'
+    obj.delivery_integrity_algorithm = 'SHA256'
+    obj.delivery_integrity_checksum = 'private-receipt'
+    obj.state = item.state = 'TRANSFERRED'
+    session.add(main.TransferLaneSegment(queue_item_id=item.id, source_id=item.source_id,
+        wave_id=item.wave_id, started_at=now-timedelta(seconds=10), completed_at=now, bytes_transferred=1))
+    session.commit()
+
+    def read(*options):
+        monkeypatch.setattr(sys, 'argv', ['measure', *options])
+        assert evidence.run() == 0
+        return json.loads(capsys.readouterr().out)
+
+    snapshot = read('--backlog')
+    end = session.scalar(text('SELECT statement_timestamp()'))
+    times = ['--start', (end-timedelta(minutes=10)).isoformat(), '--end', end.isoformat()]
+    _, _, summary = comparison.scenario((read(*times), read(*times, '--dispatches'), snapshot))
+    restored = summary['lanes']['RESTORED']
+    assert restored['first_dispatch_p95_s'] == 50 and restored['mean_busy_workers'] == pytest.approx(10/600)
+    assert restored['small_files'] == restored['waiting_files'] == 1
+    assert 'private-' not in json.dumps(summary)
+
+
 def test_delivery_window_with_older_history(session):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
