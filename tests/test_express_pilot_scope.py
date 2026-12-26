@@ -1237,7 +1237,12 @@ def test_scoped_resume_screens_short_tail_and_commit_without_skipping_receipts(l
     assert choose(7) is None
     second.etag, second.checksum_sha256 = 'etag', ''
     assert choose(7) is None
+    second.checksum_sha256 = 'B' * 43 + '='
+    assert choose(7) is None
     second.checksum_sha256 = worker.sha256_b64(b'test')
+    second.etag = '\t'
+    assert choose(7) is None
+    second.etag = 'etag'
     assert choose(6) is None  # One second for the tail plus the five-second guard.
     assert choose(7) is item
     obj.transfer_progress_bytes = obj.size_bytes

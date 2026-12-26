@@ -227,6 +227,8 @@ def test_mixed_part_and_commit_evidence_never_releases(candidate, monkeypatch, c
     ('wrong-hash', 'OCI_EVIDENCE_MISMATCH'),
     ('checkpoint-missing', 'LOCAL_PART_EVIDENCE_MISMATCH'),
     ('checkpoint-size', 'LOCAL_PART_EVIDENCE_MISMATCH'),
+    ('checkpoint-blank-tag', 'LOCAL_PART_EVIDENCE_MISMATCH'),
+    ('checkpoint-noncanonical', 'LOCAL_PART_EVIDENCE_MISMATCH'),
     ('checkpoint-changed', 'LOCAL_PART_EVIDENCE_MISMATCH'),
     ('marker', 'OCI_EVIDENCE_MISMATCH'),
     ('endpoint', 'OCI_ENDPOINT_CHANGED'),
@@ -253,11 +255,20 @@ def test_uncertain_or_changed_state_is_never_released(candidate, condition, reas
         with dbs.begin() as db:
             item = db.get(main.TransferQueueItem, item_id)
             item.state, item.lease_token = 'LEASED', 'new-owner'
-    if condition in ('checkpoint-missing', 'checkpoint-size'):
+    invalid_local = condition in ('checkpoint-missing', 'checkpoint-size', 'checkpoint-blank-tag',
+                                  'checkpoint-noncanonical')
+    if invalid_local:
         with dbs.begin() as db:
             part = db.get(main.MultipartCheckpointPart, (object_id, 2))
             if condition == 'checkpoint-missing':
                 db.delete(part)
+            elif condition == 'checkpoint-blank-tag':
+                part.etag = '\t'
+            elif condition == 'checkpoint-noncanonical':
+                alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+                encoded = part.checksum_sha256
+                part.checksum_sha256 = encoded[:-2] + alphabet[alphabet.index(encoded[-2]) + 1] + '='
+                assert base64.b64decode(part.checksum_sha256) == base64.b64decode(encoded)
             else:
                 part.size_bytes = 2
     if condition in ('worker', 'route', 'checkpoint-changed'):
@@ -274,7 +285,7 @@ def test_uncertain_or_changed_state_is_never_released(candidate, condition, reas
         client.head_object.side_effect = head
     with pytest.raises(recovery.RecoveryBlocked, match=reason):
         recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
-    if condition in ('checkpoint-missing', 'checkpoint-size'):
+    if invalid_local:
         client.head_object.assert_not_called()
     with dbs() as db:
         assert db.scalar(select(windows.reservation.c.id)) == 1

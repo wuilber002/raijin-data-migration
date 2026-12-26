@@ -96,6 +96,7 @@ def demand_deadline(budget, now, retention_days):
 
 def _scoped_future_bytes(queue):
     """Price a parked upload's local receipt prefix, never progress by itself."""
+    from app.express_priority import valid_part_receipt_sql
     from app.main import MultipartCheckpointPart as part, ObjectRecord as obj
     from app.raiju_multipart import MAX_MULTIPART_PARTS
 
@@ -106,9 +107,7 @@ def _scoped_future_bytes(queue):
     width = obj.multipart_part_size.cast(BigInteger)
     remaining = obj.size_bytes - (rows.part_number.cast(BigInteger) - 1) * width
     valid = ((rows.size_bytes == case((remaining < width, remaining), else_=width))
-             & (rows.size_bytes > 0) & (func.trim(rows.etag, ' \t\r\n') != '')
-             & (func.length(rows.checksum_sha256) == 44)
-             & rows.checksum_sha256.regexp_match('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'))
+             & (rows.size_bytes > 0) & valid_part_receipt_sql(rows))
     # Part numbers are unique within the object. No gaps or extra receipts.
     count = func.count(rows.part_number)
     complete = select((func.min(rows.part_number) == 1) & (func.max(rows.part_number) == count)

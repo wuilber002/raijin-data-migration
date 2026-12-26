@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Validate Express receipts before reserving commit
+
+- EXPRESS-03.38 (isolated): reproduced a shared grant left behind after
+  local SDK request assembly failed before any commit call. Also reproduced
+  a short-tail selection based on a malformed receipt. Selection, demand,
+  worker reuse and assisted recovery now agree on receipt shape.
+- A five-byte synthetic resume reused the first four bytes and requested
+  just the last byte under a fresh grant. A veto, an extra receipt or an
+  assembly failure left no new reservation and sent no data. Valid receipts
+  needed no re-upload. Unknown outcomes remain held; no automatic release.
+- Local suites: 75 passed, 67 skipped. PostgreSQL 16: 35 distinct selected
+  cases passed across dispatch, scope and recovery, including the six
+  resume cases. Simulated providers only. UI-ASYNC acceptance, the approved
+  prefix and the pilot decision remain separate gates.
+
 ### 2026-12-26 — Remaining scoped demand after multipart checkpoints
 
 - EXPRESS-03.37 (isolated): reproduced an unnecessary hold on a new

@@ -381,10 +381,18 @@ or replace destination receipts and checksum verification.
 
 The dispatcher can screen a short tail or a commit only if the local
 receipt prefix agrees with the frozen geometry and saved byte count.
-Otherwise it budgets a full part. This is a scheduling hint, not proof
+Both the selector and the restore budget require nonblank ETags and
+canonical Base64 part checksums. Otherwise the selector budgets a full
+part and restore admission retains the full file. This is a scheduling hint, not proof
 of delivery: the worker still reconciles the remote parts, reserves the
 actual bytes and checks the commit window separately. A narrower screen
 does not relax the pilot's whole-file observation requirement.
+
+On an open upload, a malformed local receipt cannot authorize reuse.
+Only a fresh part grant allows the worker to replace that part from the
+pinned source. Local commit assembly finishes before the shared grant.
+An uncertain request is different: its existing hold stays in force,
+and assisted commit recovery rejects malformed evidence before OCI HEAD.
 
 If the oldest part cannot fit, the selector can skip peers whose minimum
 part charge is at least as large. It still checks smaller files, different

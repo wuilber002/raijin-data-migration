@@ -3803,7 +3803,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 evidence = persisted_parts.get(str(number), {})
                 if (reusable_multipart_part(remote, evidence, expected)
                         and remote["etag"] == evidence.get("etag")
-                        and evidence.get("size") == expected):
+                        and evidence.get("size") == expected
+                        and (express_window is None or express_priority.valid_part_receipt(
+                            evidence.get("etag"), evidence.get("sha256")))):
                     completed_bytes += expected
                 else:
                     missing.append(number)
@@ -3956,13 +3958,16 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                                         copy_part, checkpoint, None if completed_bytes else full_digest, report, **timing_options)
             check_pause()
             commit_started = time.monotonic() if _transfer_timing_settings.enabled else None
-            if express_window is not None:
-                commit_allowed = final_window.enter_context(admit_window(()))
-                if type(commit_allowed) is not int or commit_allowed != 1:
-                    raise ExpressMultipartWindowClosed("Express window no longer admits the final commit")
+            # Finish local validation and SDK request assembly before taking
+            # the shared commit reservation. No provider call is possible yet.
+            if express_window is not None and len(persisted_parts) != total_parts:
+                raise RuntimeError("Unexpected Express multipart receipt count")
             parts, part_digests = [], []
             for number in range(1, total_parts + 1):
                 evidence = persisted_parts[str(number)]
+                if express_window is not None and not express_priority.valid_part_receipt(
+                        evidence.get("etag"), evidence.get("sha256")):
+                    raise RuntimeError("Invalid Express multipart receipt")
                 part_digests.append(base64.b64decode(evidence["sha256"], validate=True))
                 parts.append(oci.object_storage.models.CommitMultipartUploadPartDetails(
                     part_num=number, etag=evidence["etag"]))
@@ -3975,11 +3980,19 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             commit_deadline = None
             if hasattr(express_window, "prepare_commit"):
                 endpoint = getattr(getattr(oci_client, "base_client", None), "endpoint", None)
-                obj.metadata_json, obj.tags_json = json.dumps(response.get("Metadata", {})), tags_json
-                obj.multipart_parts_json = json.dumps(persisted_parts, separators=(",", ":"))
+                metadata_json = json.dumps(response.get("Metadata", {}))
+                parts_json = json.dumps(persisted_parts, separators=(",", ":"))
+                commit_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
+            if express_window is not None:
+                check_pause()
+                commit_allowed = final_window.enter_context(admit_window(()))
+                if type(commit_allowed) is not int or commit_allowed != 1:
+                    raise ExpressMultipartWindowClosed("Express window no longer admits the final commit")
+            if hasattr(express_window, "prepare_commit"):
+                obj.metadata_json, obj.tags_json = metadata_json, tags_json
+                obj.multipart_parts_json = parts_json
                 commit_deadline = express_window.prepare_commit(worker_session, obj=obj, endpoint=endpoint,
                     namespace=namespace, bucket=destination_bucket, key=destination_key, checksum=delivery_checksum)
-                commit_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
             if commit_started is not None:
                 from app.transfer_timing import emit_multipart_commit_timing
                 call_started = None

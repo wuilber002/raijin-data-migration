@@ -1122,6 +1122,67 @@ def multipart_clients(sessions, item, monkeypatch):
     return s3, dest
 
 
+@pytest.mark.parametrize('case', ['valid', 'invalid', 'noncanonical', 'assembly-error', 'veto', 'extra'])
+def test_resume_checks_receipts_before_reserving_commit(dispatch, monkeypatch, case):
+    sessions, source, item, gate, point = dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('The part executor uses independent database sessions')
+    monkeypatch.setattr(worker, 'utcnow', lambda: point['computed_at'])
+    gate.clock = worker.utcnow
+    s3, dest = multipart_clients(sessions, item, monkeypatch)
+    dest.list_multipart_upload_parts.return_value = SimpleNamespace(headers={}, data=[
+        dict(part_number=1, size=4, etag='accepted'), dict(part_number=2, size=1, etag='accepted')])
+    bad = {'invalid': '!' * 44, 'noncanonical': 'B' * 43 + '=', 'veto': '!' * 44}
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker = 'parked-upload', 'a' * 32
+        obj.multipart_part_size, obj.transfer_progress_bytes = 4, 5
+        for number, payload in enumerate((b'1234', b'5'), 1):
+            checksum = worker.sha256_b64(payload)
+            db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=number,
+                size_bytes=len(payload), etag='accepted',
+                checksum_sha256=bad.get(case, checksum) if number == 2 else checksum))
+        if case == 'extra':
+            db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=3, size_bytes=1,
+                etag='unexpected', checksum_sha256=worker.sha256_b64(b'6')))
+
+    def resume():
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                               item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
+
+    if case == 'veto':
+        denied = Mock(side_effect=windows.WindowUnavailable('INSUFFICIENT_SLACK'))
+        monkeypatch.setattr(gate, 'admit', denied)
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match='INSUFFICIENT_SLACK'):
+            resume()
+        assert denied.call_args.args[0] == (1,)
+        dest.commit_multipart_upload.assert_not_called()
+    elif case == 'extra':
+        with pytest.raises(RuntimeError, match='receipt count'):
+            resume()
+        dest.commit_multipart_upload.assert_not_called()
+    elif case == 'assembly-error':
+        monkeypatch.setattr(worker.oci.object_storage.models, 'CommitMultipartUploadDetails',
+                            Mock(side_effect=ValueError('local assembly')))
+        with pytest.raises(ValueError, match='local assembly'):
+            resume()
+        dest.commit_multipart_upload.assert_not_called()
+    else:
+        resume()
+        dest.commit_multipart_upload.assert_called_once()
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.id)) is None
+    dest.create_multipart_upload.assert_not_called()
+    if case in bad and case != 'veto':
+        dest.upload_part.assert_called_once()
+        assert dest.upload_part.call_args.args[4] == 2
+        s3.get_object.assert_called_once()
+        assert s3.get_object.call_args.kwargs['Range'] == 'bytes=4-4'
+    else:
+        dest.upload_part.assert_not_called()
+        s3.get_object.assert_not_called()
+
+
 @pytest.mark.parametrize('change', ['destination_key', 'source_key', 'route', 'revision', 'queue_size', 'pause'])
 def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch, change):
     sessions, source, item, gate, point = dispatch

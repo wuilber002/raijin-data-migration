@@ -9,6 +9,7 @@ from datetime import timedelta
 from sqlalchemy import delete, select
 
 from app import express_window_reservation as windows, maintenance
+from app.express_priority import valid_part_receipt
 from app.main import (MultipartCheckpointPart, ObjectRecord, ObjectState, Source, TransferQueueItem,
                       TransferQueueState, Wave, object_destination_key, record_event, utcnow)
 from app.restore_slack import timestamp
@@ -26,7 +27,7 @@ def _checkpoint_count(db, obj, checksum, *, lock):
     if count > 10_000:  # OCI's multipart limit.
         raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
     part = MultipartCheckpointPart
-    query = (select(part.part_number, part.size_bytes, part.checksum_sha256)
+    query = (select(part.part_number, part.size_bytes, part.etag, part.checksum_sha256)
              .where(part.object_id == obj.id).order_by(part.part_number).limit(count + 1))
     rows = db.execute(query.with_for_update() if lock else query).all()
     if len(rows) != count:
@@ -34,13 +35,10 @@ def _checkpoint_count(db, obj, checksum, *, lock):
     digest = hashlib.sha256()
     for number, row in enumerate(rows, 1):
         expected_size = min(part_size, obj.size_bytes - (number - 1) * part_size)
-        try:
-            part_digest = base64.b64decode(row.checksum_sha256, validate=True)
-        except (ValueError, TypeError):
-            raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH') from None
-        if row.part_number != number or row.size_bytes != expected_size or len(part_digest) != 32:
+        if (row.part_number != number or row.size_bytes != expected_size
+                or not valid_part_receipt(row.etag, row.checksum_sha256)):
             raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
-        digest.update(part_digest)
+        digest.update(base64.b64decode(row.checksum_sha256, validate=True))
     if base64.b64encode(digest.digest()).decode('ascii') != checksum:
         raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
     return count

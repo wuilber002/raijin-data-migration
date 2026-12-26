@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 import json
+import re
 from sys import float_info
 
 from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select, true
@@ -186,6 +187,19 @@ def requires_window(wave_id):
 
 
 _BLANK = ' \t\r\n'
+_PART_SHA256 = r'^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
+
+
+def valid_part_receipt(etag, checksum):
+    """Require a nonblank ETag and the canonical Base64 encoding of 32 bytes."""
+    return (isinstance(etag, str) and bool(etag.strip(_BLANK))
+            and isinstance(checksum, str) and re.fullmatch(_PART_SHA256, checksum) is not None)
+
+
+def valid_part_receipt_sql(rows):
+    return ((func.trim(rows.etag, _BLANK) != '')
+            & (func.length(rows.checksum_sha256) == 44)
+            & rows.checksum_sha256.regexp_match(_PART_SHA256))
 
 
 def empty_multipart_checkpoint(obj):
@@ -482,8 +496,7 @@ def _resume_charge(session, item, full):
         parts.object_id == item.object_id).limit(expected + 1).subquery().c
     valid = (rows.part_number.between(1, expected)
              & (rows.size_bytes == case((rows.part_number == count, tail), else_=width))
-             & (func.trim(rows.etag) != '')
-             & rows.checksum_sha256.regexp_match('^[A-Za-z0-9+/]{43}=$'))
+             & valid_part_receipt_sql(rows))
     total, matched = session.execute(select(
         func.count(rows.part_number), func.count().filter(valid))).one()
     return remaining if total == matched == expected else full
