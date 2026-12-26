@@ -294,13 +294,23 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     trigger.click()
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     health.keyboard.press('Escape')
-    for language, label in [('en', 'VM CPU'), ('pt', 'CPU da VM')]:
+    for language, label, controls in [
+        ('en', 'VM CPU', ['Refresh now', 'Auto refresh', 'Interval']),
+        ('pt', 'CPU da VM', ['Atualizar agora', 'Atualização automática', 'Intervalo']),
+    ]:
         health.evaluate("""async language => {
           await setLanguage(language);
           await raijinRefreshOperationsPanel();
         }""", language)
         assert health.locator('#activity .activity-metric').count() == 6
         assert health.locator('#activity .activity-title-label').first.inner_text() == label
+        actions = health.locator('.activity-actions')
+        assert actions.locator('button.secondary,.activity-auto-refresh-label,.field span').all_inner_texts() == controls
+        assert actions.locator('select').input_value() == '30'
+        assert actions.locator('input').is_checked()
+        assert actions.evaluate("""el=>[...el.children].every(child=>
+            Math.abs(child.getBoundingClientRect().top-el.getBoundingClientRect().top)<2 &&
+            child.getBoundingClientRect().right<=el.getBoundingClientRect().right+1)""")
         assert health.locator('#activity .transfer-history-trigger').count() == 2
     assert len(catalog_requests) == 1
     assert not errors
