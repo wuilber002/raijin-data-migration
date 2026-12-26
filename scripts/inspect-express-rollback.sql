@@ -10,6 +10,14 @@ WITH batch AS MATERIALIZED (
            j.state AS discovery_state, j.attempts AS discovery_attempts,
            j.checkpoint_pages_completed, j.checkpoint_objects_observed, j.checkpoint_bytes_observed,
            coalesce(j.lease_expires_at > now(), false) AS active_discovery_lease,
+           -- The current summary belongs to the configuration. It can
+           -- legitimately point to a newer listing than this parked batch.
+           CASE WHEN j.id IS NOT NULL AND p.configuration_id IS NOT NULL THEN
+               encode(sha256(convert_to(jsonb_build_array(
+                   b.request_id, b.excluded_count, j.source_id, j.mode, j.checkpoint_prefix,
+                   p.job_id, p.preview_job_id, p.choice, p.historical_objects, p.historical_bytes,
+                   p.admitted_objects, p.admitted_bytes
+               )::text, 'UTF8')), 'hex') END AS discovery_scope_fingerprint,
            c.revision AS current_configuration_revision,
            CASE WHEN c.id IS NOT NULL AND s.id IS NOT NULL THEN
                encode(sha256(convert_to(jsonb_build_array(
@@ -20,6 +28,7 @@ WITH batch AS MATERIALIZED (
                )::text, 'UTF8')), 'hex') END AS configuration_scope_fingerprint
     FROM incremental_discovery_batches b
     LEFT JOIN discovery_jobs j ON j.id = b.job_id
+    LEFT JOIN incremental_pipeline_summaries p ON p.configuration_id = b.configuration_id
     LEFT JOIN wave_creation_configurations c ON c.id = b.configuration_id
     LEFT JOIN sources s ON s.id = c.source_id
     WHERE b.job_id = :'job_id'::bigint
@@ -155,10 +164,10 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       9 AS evidence_format,
+       10 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
-       b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
+       b.cursor_fingerprint, b.discovery_scope_fingerprint, b.discovery_state, b.discovery_attempts,
        b.current_configuration_revision, b.configuration_scope_fingerprint,
        b.checkpoint_pages_completed, b.checkpoint_objects_observed, b.checkpoint_bytes_observed,
        CASE WHEN b.discovery_state IS NOT NULL THEN b.active_discovery_lease END AS active_discovery_lease,

@@ -2483,6 +2483,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       approval alone causes no provider call. Both format-9 capture pairs
       distinguish this from an unconfirmed part without exposing the
       reservation token. Mock providers do not establish a live OCI result.
+- [x] EXPRESS-06.21 (isolated) — rollback capture format 10 compares
+      discovery request identity, job scope, exclusions and the current
+      configuration summary, including the historical preview and choice.
+      Local PostgreSQL reproduced an undetected request replacement on
+      format 9 with the same cursor and staged keys. The regression now
+      detects request, preview, choice and checkpoint prefix changes
+      without exporting those values. A reconciliation key does not
+      satisfy listing coverage. All three PostgreSQL two-batch restart
+      scenarios passed: normal stop, lost part response and lost commit
+      response. Recapture both sides; a match does not authorize resumption
+      or prove operational rollback.
 - [x] EXPRESS-06.13 (isolado) — o relatório rejeita a associação de
       evidências incompatíveis à mesma manutenção. Exige dois lotes
       distintos, mesma geração, mesmo schema e histórico de migrações,
@@ -2558,7 +2569,7 @@ e histórico de decisões para conferir.
 No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
 comparador. Código 3 indica capturas iguais, mas sem comprovação de
 partes normalizadas no item estacionado. Use o SQL atualizado nos dois
-lados; refazer as duas capturas se alguma for anterior ao formato 9.
+lados; refazer as duas capturas se alguma for anterior ao formato 10.
 O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.
@@ -2603,7 +2614,7 @@ estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
 Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
-8 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
+10 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
 reserva global Express, a intenção de commit e os IDs de requisição por parte
 por impressão digital, sem expor nenhum desses valores. A reserva é conferida
 mesmo se pertence a outro lote, porque seu desaparecimento desbloquearia a

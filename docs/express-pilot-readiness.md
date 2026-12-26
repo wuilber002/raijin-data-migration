@@ -872,8 +872,14 @@ diagnostic only and is not available on older snapshots.
   with the [reversal procedure](express-continuous-pipeline-plan.md#evidências-do-ensaio-de-reversão).
   Verify ordinary transfers resume and the identified P0 backlog remains
   fenced before considering a new approval.
-- Use rollback evidence format 9 on schema 165 or later. Recapture both
-  sides with the same SQL if either file predates format 9. Format 8
+- Use rollback evidence format 10 on schema 165 or later. Recapture both
+  sides with the same SQL if either file predates format 10. Check
+  `discovery_scope_fingerprint` for request, job scope, preview decision
+  and summary changes. The current summary can point to a newer listing
+  on the same configuration. It must be preserved across maintenance.
+  A missing summary invalidates the capture. Only a `LISTING` cursor
+  counts toward staged discovery coverage: a `LISTED` cursor identifies
+  a reconciled key, not a pending page. Format 8
   cannot detect a changed dispatch batch or stale lease fields on a parked
   item. Format 9 fingerprints the current dispatch batch, lease owner, token
   and deadline without exporting their values. Matching captures indicate
@@ -983,7 +989,7 @@ even if it names the correct revision.
    acceptance is deferred. Verify the candidate has a measured fit across
    distinct physical inputs and review the entire window for risk and gaps.
 2. **Prove rollback before activation.** In an authorized isolated
-   environment, record before/after format-9 captures for the same
+   environment, record before/after format-10 captures for the same
    maintenance execution and compatible schema. Confirm the staged
    discovery (`--require-staged-discovery` on a batch with a saved listing
    cursor) and multipart coverage (`--require-checkpoint` on a parked batch),

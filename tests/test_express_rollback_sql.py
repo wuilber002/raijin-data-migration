@@ -25,14 +25,14 @@ from test_restored_transfer_priority import queued
 
 def test_rollback_comparison_reports_parked_checkpoint_coverage():
     api = runpy.run_path('scripts/compare-express-rollback.py')
-    baseline = dict(generation=1, cursor_fingerprint=None, unconfirmed_creates=(0, 'empty'), queue={
+    baseline = dict(generation=1, state='LISTED', cursor_fingerprint=None, unconfirmed_creates=(0, 'empty'), queue={
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
     }, multipart_parts=(2, 'parts'), parked_parts=2, decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
         import_membership=(2, 'members'), sei_preparation=(1, 1, 'receipt'),
         express_lane_fence=dict(reserved=True, in_batch=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '9', 'at': path},
+        load=lambda path: {'evidence_format': '10', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -43,6 +43,11 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert api['compare'](1, 2, require_checkpoint=True)['missing_required_coverage'] == []
     assert api['compare'](1, 2, require_staged_discovery=True)['missing_required_coverage'] == [
         'staged_discovery', 'discovery_cursor']
+    baseline.update(cursor_fingerprint='reconciliation-key', staged_discovery=(1, 'items'))
+    assert api['compare'](1, 2, require_staged_discovery=True)['missing_required_coverage'] == [
+        'discovery_cursor']
+    baseline.update(state='LISTING')
+    assert api['compare'](1, 2, require_staged_discovery=True)['missing_required_coverage'] == []
     assert api['compare'](1, 2, require_unconfirmed_create=True)['missing_required_coverage'] == [
         'unconfirmed_multipart_creation']
     baseline['unconfirmed_creates'] = (1, 'marker-digest')
@@ -55,10 +60,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7', '8'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4', '5', '6', '7', '8', '9'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n9\n')
+    before.write_text('evidence_format\n10\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -766,6 +771,25 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         assert before['current_configuration_revision'] == before['revision']
         assert before['configuration_scope_fingerprint']
         assert before['staged_discovery']['items'] == 1
+        # A pending listing must still belong to the same request and
+        # historical scope even if all counters and the cursor are intact.
+        for table, changes in (
+            (incremental_pipeline.batches, dict(request_id='private-replacement-request')),
+            (incremental_pipeline.summaries, dict(choice='NEW_ONLY')),
+            (incremental_pipeline.summaries, dict(preview_job_id=job.id)),
+        ):
+            where = table.c.job_id == job.id
+            original = db.execute(select(table).where(where)).mappings().one()
+            db.execute(table.update().where(where).values(**changes))
+            db.commit()
+            changed = read()
+            assert changed['cursor_fingerprint'] == before['cursor_fingerprint']
+            assert changed['staged_discovery'] == before['staged_discovery']
+            assert 'private-replacement-request' not in repr(changed)
+            assert {key for key in before if changed[key] != before[key]} - {'captured_at'} == {
+                'discovery_scope_fingerprint'}
+            db.execute(table.update().where(where).values({key: original[key] for key in changes}))
+            db.commit()
         staged = incremental_pipeline.items
         db.execute(staged.update().where(staged.c.job_id == job.id).values(etag='private-replacement'))
         db.commit()
@@ -858,6 +882,17 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         discovery_required = compare('--require-staged-discovery')
         assert discovery_required.returncode == 0
         assert json.loads(discovery_required.stdout)['missing_required_coverage'] == []
+        original_prefix = job.checkpoint_prefix
+        job.checkpoint_prefix = 'private-shifted-prefix/'
+        db.commit()
+        export('after.csv')
+        drift = compare('--require-staged-discovery')
+        assert drift.returncode == 1
+        assert json.loads(drift.stdout)['changed_fields'] == ['discovery_scope_fingerprint']
+        assert 'private-shifted-prefix' not in (tmp_path / 'after.csv').read_text()
+        job.checkpoint_prefix = original_prefix
+        db.commit()
+        export('after.csv')
         insufficient = compare('--require-checkpoint')
         assert insufficient.returncode == 3
         assert json.loads(insufficient.stdout)['missing_required_coverage'] == ['parked_multipart_parts']

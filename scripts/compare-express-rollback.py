@@ -11,9 +11,9 @@ COUNTS = ('discovery_attempts', 'checkpoint_pages_completed', 'checkpoint_object
 TEXT = ('state', 'discovery_state')
 FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint',
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
-                'schema_lineage_fingerprint')
+                'schema_lineage_fingerprint', 'discovery_scope_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 9
+EVIDENCE_FORMAT = 10
 
 
 class CaptureFormatError(ValueError):
@@ -75,8 +75,8 @@ def inspect(row, *, after=False):
         raise ValueError('Configuration revision does not match the batch')
     state = {field: count(row[field]) for field in (
         *COUNTS, 'configuration_id', 'generation', 'revision', 'schema_revision')}
-    if not state['schema_revision']:
-        raise ValueError('Missing schema revision')
+    if state['schema_revision'] < 165:
+        raise ValueError('Rollback evidence requires schema 165 or later')
     for field in TEXT:
         if not row[field]:
             raise ValueError('Missing state')
@@ -157,7 +157,9 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
     # but cannot demonstrate retention of work that was never there.
     queue = original['queue']
     coverage = dict(
-        discovery_cursor=original['cursor_fingerprint'] is not None,
+        # LISTED reuses the cursor for the last reconciled key, not an S3
+        # continuation token. It cannot prove an interrupted listing.
+        discovery_cursor=original['cursor_fingerprint'] is not None and original['state'] == 'LISTING',
         staged_discovery=original['staged_discovery'][0] > 0,
         import_membership=original['import_membership'][0] > 0,
         sei_receipt=original['sei_preparation'][1] > 0,
@@ -195,7 +197,7 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
         missing = report.setdefault('missing_required_coverage', [])
         if not coverage['staged_discovery'] or current['staged_discovery'][0] == 0:
             missing.append('staged_discovery')
-        if not coverage['discovery_cursor'] or current['cursor_fingerprint'] is None:
+        if not coverage['discovery_cursor'] or current['cursor_fingerprint'] is None or current['state'] != 'LISTING':
             missing.append('discovery_cursor')
     return report
 
