@@ -1055,6 +1055,7 @@
   "migrationHistory.empty": "No events recorded.",
   "Interrompido pelo operador; checkpoints já confirmados foram preservados.": "Stopped by the operator; committed checkpoints were preserved.",
   "waveReprocess.invalidPreview": "Invalid reprocessing preview.",
+  "waveReprocess.expressRestoreForbidden": "Express P0 waves use STANDARD files only. Restore actions are unavailable. If a copy failed, use Retry failed copy (without a new restore).",
   "waveReprocess.invalidAttempt": "Invalid restore attempt. Refresh the preview.",
   "waveReprocess.rejected": "AWS rejected job creation in attempt #{{attempt}}. After fixing permissions, request a new restore for {{objects}} object(s), totaling {{size}}? AWS may charge for the restore. Already delivered files will be preserved.",
   "waveReprocess.requestRestore": "Request new restore",

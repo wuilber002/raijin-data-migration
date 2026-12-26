@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Protect parked P0 copies from manual restore actions
+
+- EXPRESS-04.14u (isolated): reproduced the legacy reprocess endpoint
+  resetting parked queue entries even with the pilot off, plus manual
+  scheduling of a restore task. Both SQLite and PostgreSQL 16 reproduced
+  the four failures. A frozen P0 policy or batch now rejects these paths
+  before mutation, including restore evidence refresh and individual
+  recovery. A mixed manual queue request is atomic. Copy-only retry
+  preserves the upload and does not authorize dispatch.
+- 46 checks passed including eight focused cases across both databases,
+  ordinary evidence recovery and the 66,000-object reprocessing regression.
+  Twelve additional compatibility checks and three Chromium tests
+  passed including the localized 409 before confirmation and no POST.
+  No external provider call, activation or UI-ASYNC acceptance.
+
 ### 2026-12-26 — Keep observation windows on one measurement series
 
 - EXPRESS-02A.1c (observe only): reproduced two stable polls spanning

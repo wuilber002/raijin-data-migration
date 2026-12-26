@@ -8,6 +8,15 @@ That wiring is not approval to flip the flag.
 
 ## Dispatcher contract and remaining validation
 
+**Manual recovery:** Express P0 is STANDARD-only. Do not reprocess a
+restore, queue one manually, or restart evidence collection for these waves.
+The preview and mutation endpoints reject those requests with HTTP 409
+(`EXPRESS_RESTORE_FORBIDDEN`), including when the pilot is off. A mixed
+manual queue request is rejected as a whole; queue ordinary waves separately.
+For an eligible failed copy, correct the cause and use **Retry failed copy
+(without a new restore)**. This does not approve dispatch or clear an
+uncertain provider outcome. A parked checkpoint is not a failed copy.
+
 An observation is not a renewable lease. For measured capacity the
 publication timestamp must match the observation. Expiry cannot exceed
 either that observation plus 30 seconds or the newest physical sample

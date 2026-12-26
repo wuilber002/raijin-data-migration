@@ -1176,6 +1176,7 @@ async function api(path, options={}){
         try{const body=JSON.parse(d);d=body.detail??body;code=body.code||''}catch{}
         if(consoleAuthenticationRequired(code))throw Object.assign(new Error('Authentication required'),{status:r.status,code});
         const error=new Error(apiErrorMessage(d));error.code=code||r.headers?.get?.('X-Raijin-Error-Code')||'';error.status=r.status;
+        if(error.code==='EXPRESS_RESTORE_FORBIDDEN')error.message=t('waveReprocess.expressRestoreForbidden');
         if(r.status===422&&Array.isArray(d))error.invalidFields=d.filter(issue=>issue?.loc?.[0]==='body').map(issue=>issue.loc[1]);
         if(error.code==='DATABASE_READ_TIMEOUT'||error.code==='DATABASE_READ_CANCELED')error.retryable=false;
         throw error;

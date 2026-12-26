@@ -97,6 +97,44 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
         browser.close()
 
 
+def test_express_restore_guard_localizes_before_confirmation_without_post():
+    from test_copy_retry_browser import install_locale
+
+    playwright = pytest.importorskip('playwright.sync_api')
+    shell = Path('app/static/index.html').read_text()
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.route('**/*', lambda route: route.fulfill(content_type='text/html', body='<div id="waves"></div>'))
+        page.goto('http://raijin.test/')
+        install_locale(page)
+        page.evaluate("""() => {
+            window.$ = s => document.querySelector(s);
+            window.selectedSource = 1; window.calls = []; window.messages = [];
+            window.projectScopedPath = path => path;
+            window.say = (message, error) => messages.push([message, error]);
+            window.fetch = async (path, opts) => {
+                calls.push([path, opts.method || 'GET']);
+                return new Response(JSON.stringify({detail:{message:'fallback'}}),
+                    {status:409, headers:{'X-Raijin-Error-Code':'EXPRESS_RESTORE_FORBIDDEN'}});
+            };
+        }""")
+        page.add_script_tag(content=shell[shell.index('function apiErrorMessage('):
+                                          shell.index('const consolePresenceStorageKey=')])
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=shell[shell.index('let reprocessFlight='):shell.index('function scopedPanelLoader')])
+        for locale, text in (('en-US', 'Retry failed copy'), ('pt-BR', 'Retentar cópia com falha')):
+            page.evaluate("""lang => {
+                window.locale = lang;
+                document.dispatchEvent(new Event('raijin:language-changed'));
+                return waveAction(7, 'reprocess');
+            }""", locale)
+            message, error = page.evaluate('messages.at(-1)')
+            assert error and text in message and 'STANDARD' in message and 'P0' in message
+        assert page.evaluate('calls') == [['/api/waves/7/reprocess-preview?managed_read=true', 'GET']] * 2
+        browser.close()
+
+
 def test_restore_evidence_control_translates_confirmation_and_only_posts_evidence():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()

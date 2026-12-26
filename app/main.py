@@ -23572,6 +23572,21 @@ def pause_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     return {"wave_id": wave.id, "status": wave.status}
 
 
+def _require_manual_restore_scope(session: Session, wave_id: int) -> None:
+    """A frozen STANDARD P0 wave must never enter legacy restore recovery."""
+    if session.scalar(select(express_priority.requires_window(wave_id))):
+        _reject_express_restore()
+
+
+def _reject_express_restore() -> None:
+    code = "EXPRESS_RESTORE_FORBIDDEN"
+    raise HTTPException(status_code=409, detail={
+        "code": code,
+        "message": "Express P0 waves use STANDARD files only. Restore actions are unavailable. "
+                   "If a copy failed, use Retry failed copy (without a new restore).",
+    }, headers={"X-Raijin-Error-Code": code})
+
+
 @app.post("/api/waves/{wave_id}/restore-attempts/{attempt_id}/resume-poll")
 def resume_restore_evidence_poll(wave_id: int, attempt_id: int, session: Session = Depends(get_session)) -> dict:
     """Queue an evidence re-read for the same accepted AWS job, never a submission."""
@@ -23585,6 +23600,7 @@ def resume_restore_evidence_poll(wave_id: int, attempt_id: int, session: Session
     wave = session.get(Wave, wave_id, with_for_update=True)
     if wave is None:
         raise HTTPException(status_code=404, detail="Wave not found")
+    _require_manual_restore_scope(session, wave.id)
     source = wave.source
     run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     if (wave.status not in {"RESTORE_REQUEST_FAILED", "RESTORING", "RESTORE_DRAINING"}
@@ -23639,6 +23655,8 @@ def approve_individual_restore(wave_id: int, attempt_id: int, object_id: int, pa
     if not payload.confirmed:
         raise HTTPException(422, "Explicit single-object restore approval is required")
     wave = session.get(Wave, wave_id, with_for_update=True)
+    if wave:
+        _require_manual_restore_scope(session, wave.id)
     attempt = session.get(RestoreAttempt, attempt_id)
     obj = session.get(ObjectRecord, object_id)
     pending = (ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING)
@@ -23680,6 +23698,7 @@ def resume_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
     if wave.status != "PAUSED":
         raise HTTPException(status_code=409, detail="Only a paused wave can be resumed")
+    _require_manual_restore_scope(session, wave.id)
     if wave.pipeline_run_id is not None:
         run = session.get(DynamicPipelineRun, wave.pipeline_run_id)
         if run and import_pipeline_run(run):
@@ -23739,6 +23758,7 @@ def queue_planned_wave(wave_id: int, session: Session = Depends(get_session)) ->
     wave = wave_or_404(session, wave_id)
     if wave.status != "PLANNED":
         raise HTTPException(status_code=409, detail="Only a planned wave can be added to the queue")
+    _require_manual_restore_scope(session, wave.id)
     require_source_region_alignment(wave.source)
     run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     if run and run.restore_validation_wave_id is not None:
@@ -23754,7 +23774,13 @@ def queue_planned_wave(wave_id: int, session: Session = Depends(get_session)) ->
 def queue_all_planned_waves(source_id: int, session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
     require_source_region_alignment(source)
-    waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id, Wave.status == "PLANNED").order_by(Wave.id)))
+    # Screen the entire selection in the same read, before queuing any sibling.
+    waves = []
+    for wave, protected in session.execute(select(Wave, express_priority.requires_window(Wave.id))
+            .where(Wave.source_id == source.id, Wave.status == "PLANNED").order_by(Wave.id)):
+        if protected:
+            _reject_express_restore()
+        waves.append(wave)
     if any((run := session.get(DynamicPipelineRun, wave.pipeline_run_id)) and
            run.restore_validation_wave_id is not None for wave in waves if wave.pipeline_run_id):
         raise HTTPException(status_code=409, detail="A pipeline is validating one wave; release later restores from the board")
@@ -23870,6 +23896,7 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session), man
         if not console_read_admission.try_admit(session, 'wave-reprocess-preview', wave_id):
             return console_read_admission.pending()
         bound_operational_read(session)
+    _require_manual_restore_scope(session, wave.id)
     reapproval_object_ids = select(TransferQueueItem.object_id).where(
         TransferQueueItem.wave_id == wave.id,
         TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
@@ -24011,6 +24038,7 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
     wave = session.get(Wave, wave_id, with_for_update=True)
     if not wave:
         raise HTTPException(status_code=404, detail="Wave not found")
+    _require_manual_restore_scope(session, wave.id)
     run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     if run and import_pipeline_run(run) and wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
         if not (payload and payload.validate_single_wave):
@@ -24211,6 +24239,7 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
 def retry_restore_evidence(wave_id: int, session: Session = Depends(get_session)) -> dict:
     """Re-read evidence for an accepted Batch job without submitting a new paid restore."""
     wave = wave_or_404(session, wave_id)
+    _require_manual_restore_scope(session, wave.id)
     attempt = session.scalar(
         select(RestoreAttempt).where(RestoreAttempt.wave_id == wave.id).order_by(RestoreAttempt.id.desc())
     )

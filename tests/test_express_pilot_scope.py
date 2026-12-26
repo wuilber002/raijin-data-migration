@@ -82,6 +82,85 @@ def test_transfer_approval_requires_intact_run_ownership(listing, monkeypatch):
         assert approval.matches(db), attribute
 
 
+@pytest.mark.parametrize('evidence', ['both', 'policy', 'batch'])
+def test_manual_restore_cannot_reset_parked_express_copy(listing, monkeypatch, evidence):
+    from fastapi import HTTPException
+
+    db, _, _, _ = listing
+    _freeze_listing(listing, monkeypatch)
+    wave = db.scalars(select(main.Wave)).one()
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == wave.id)).one()
+    wave.status = 'TRANSFER_DRAINING'
+    obj.state, obj.restored_at = 'RESTORED', main.utcnow()
+    obj.multipart_upload_id, obj.multipart_upload_marker = 'parked', 'marker'
+    obj.multipart_part_size = obj.transfer_progress_bytes = 64 * 1024**2
+    assert main.enqueue_available_transfer_objects(db, wave) == 1
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='READY')
+    db.add(task)
+    if evidence == 'policy':
+        db.execute(inc.batch_runs.delete().where(inc.batch_runs.c.run_id == wave.pipeline_run_id))
+    if evidence == 'batch':
+        db.execute(express_priority.policies.delete().where(express_priority.policies.c.wave_id == wave.id))
+    db.commit()
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+    item = db.scalars(select(main.TransferQueueItem).where(main.TransferQueueItem.object_id == obj.id)).one()
+    assert item.state == 'MULTIPART_RESUME'
+    for action in (
+        lambda: main.reprocess_wave(wave.id, main.WaveReprocessRequest(approve_new_restore=True), db),
+        lambda: main.reprocess_preview(wave.id, db, managed_read=True),
+        lambda: main.retry_restore_evidence(wave.id, db),
+        lambda: main.resume_restore_evidence_poll(wave.id, 1, db),
+        lambda: main.approve_individual_restore(wave.id, 1, obj.id, main.DeepAuditStart(confirmed=True), db),
+    ):
+        with pytest.raises(HTTPException) as error:
+            action()
+        assert error.value.status_code == 409
+        assert error.value.headers['X-Raijin-Error-Code'] == 'EXPRESS_RESTORE_FORBIDDEN'
+        db.rollback()
+    assert wave.status == 'TRANSFER_DRAINING' and obj.state == 'RESTORED' and obj.restored_at
+    assert (obj.multipart_upload_id, obj.transfer_progress_bytes) == ('parked', 64 * 1024**2)
+    assert item.state == 'MULTIPART_RESUME' and task.state == 'READY'
+    assert not db.scalar(select(main.Task.id).where(main.Task.kind != 'TRANSFER_CONTINUOUS'))
+    if evidence == 'both':
+        from app import copy_retry
+
+        obj.state = item.state = 'FAILED'
+        db.commit()
+        selection = copy_retry.RetryRequest(confirmed=True, items=copy_retry.preview(db, wave.id)['items'])
+        result = copy_retry.retry(db, wave.id, selection, actor='operator')
+        assert result['requeued'] == 1 and result['restore_submitted'] is False
+        assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'parked'
+        assert not db.scalar(select(main.RestoreAttempt.id))
+
+
+def test_manual_queue_does_not_submit_express_restore(listing, monkeypatch):
+    from fastapi import HTTPException
+
+    db, source, _, _ = listing
+    _freeze_listing(listing, monkeypatch)
+    wave = db.scalars(select(main.Wave)).one()
+    wave.status = 'PLANNED'
+    ordinary = main.Wave(source_id=source.id, name='ordinary', max_bytes=10**12,
+                         restore_days=3, restore_tier='BULK', status='PLANNED')
+    db.add(ordinary)
+    db.commit()
+    for action, target in ((main.queue_planned_wave, wave), (main.queue_all_planned_waves, source)):
+        with pytest.raises(HTTPException) as error:
+            action(target.id, db)
+        assert error.value.status_code == 409
+        assert error.value.headers['X-Raijin-Error-Code'] == 'EXPRESS_RESTORE_FORBIDDEN'
+        assert wave.status == ordinary.status == 'PLANNED'
+        assert not db.scalar(select(main.Task.id))
+    wave.status = 'PAUSED'
+    db.commit()
+    with pytest.raises(HTTPException) as error:
+        main.resume_wave(wave.id, db)
+    assert error.value.headers['X-Raijin-Error-Code'] == 'EXPRESS_RESTORE_FORBIDDEN'
+    assert wave.status == 'PAUSED'
+    main.queue_planned_wave(ordinary.id, db)
+    assert db.scalars(select(main.Task)).one().wave_id == ordinary.id
+
+
 def test_transfer_approval_refuses_restore_work_even_without_job_id(listing, monkeypatch):
     from dataclasses import asdict
 
