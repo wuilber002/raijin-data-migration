@@ -1622,6 +1622,35 @@ apply, with a limit of 20,000 dispatch segments, not a receipt limit.
   not evidence of idle workers. No result changes admission or authorizes
   a pilot.
 
+#### Retained restore events
+
+The dispatch reader also returns global `restore_events` in the same
+read-only snapshot and time range, including when no dispatch completed.
+These are **records**, not distinct objects, remote requests or charges:
+
+- `batch_submissions` counts local Batch job submission receipts. It
+  does not establish acceptance or availability of every object.
+- `individual_accepted`, `individual_in_progress` and `individual_rejected`
+  distinguish accepted responses, previous work already running and
+  explicit rejection or denial. Other results include checks that
+  stopped before submission. An approval is not itself an AWS request.
+- `deadline_reapprovals` counts the recorded local deadline transition,
+  not the time the temporary copy disappeared in AWS. Other reapprovals,
+  including failed availability checks and unfamiliar messages, are
+  separate. Do not add these events to expired backlog.
+- A missing wave/source association or either frozen Express marker
+  requires review. Stop and inspect the wave; never dismiss a P0 restore
+  signal because another identity record is missing. Above 10,000
+  matching events the reader withholds all event totals. In either
+  case a complete dispatch comparison is unavailable.
+
+The offline comparator reports `restore_event_changes` (scenario minus
+baseline) once per scenario. Use reports with the same event coverage.
+Missing history, an ambiguous submission and retention can hide outcomes;
+zero records do not establish no cloud calls. Verify attempts,
+per-object evidence and checkpoint continuity separately. Differences
+alone do not establish causation.
+
 ### First-dispatch backlog
 
 While observing each scenario, take a current snapshot, not a historical

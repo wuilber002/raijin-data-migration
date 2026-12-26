@@ -6,13 +6,16 @@ import re
 import sys
 
 from app.express_calibration import stamp
-from app.express_sample_contract import unique_fields
+from app.express_sample_contract import MAX_RESTORE_EVENTS, unique_fields
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
 LANES = ('ORDINARY', 'RESTORED', 'EXPRESS')
 MAX_INPUT = 65536
 TYPES = ('LOCAL_DELIVERY_COMPLETIONS', 'LOCAL_DISPATCH_INTERVALS', 'LOCAL_FIRST_DISPATCH_BACKLOG')
+RESTORE_COUNTERS = ('batch_submissions', 'deadline_reapprovals', 'other_reapprovals',
+                    'individual_accepted', 'individual_in_progress', 'individual_rejected',
+                    'other_individual_results')
 BACKLOG_REASONS = {'WAITING', 'LEASED', 'EXPIRED', 'REAPPROVAL_REQUIRED', 'MAINTENANCE_HOLD',
                    'ARCHIVED', 'PAUSED', 'DRAINING', 'RETRY_SCHEDULED', 'NOT_YET_AVAILABLE',
                    'NOT_READY', 'PILOT_HELD'}
@@ -179,6 +182,14 @@ def scenario(reports):
                        if row.get('waiting_files') and not row.get('first_dispatches')])
     if len(reports) == 4:
         summary['restore_slack'] = _restore_evidence(reports[3], (revision, boot), start, end)
+    if 'restore_events' in dispatches:
+        events = dispatches['restore_events']
+        _require(events['status'] == 'COUNTED' and _count(events['unmatched']) == 0
+                 and _count(events['express_markers']) == 0, 'restore events require review')
+        counters = events['counts']
+        _require(isinstance(counters, dict) and set(counters) <= set(RESTORE_COUNTERS))
+        _require(sum(_count(v) for v in counters.values()) == _count(events['records']) <= MAX_RESTORE_EVENTS)
+        summary['restore_events'] = {name: counters.get(name, 0) for name in RESTORE_COUNTERS}
     return (revision, boot), (start, end), summary
 
 
@@ -197,6 +208,7 @@ def compare(baseline, *, pressure=None, pilot=None):
     _require(pressure is not None or pilot is not None, 'supply a pilot or pressure scenario')
     windows, scenarios, changes, gaps = [], {}, {}, []
     slack_changes = {}
+    event_changes = {}
     _require(baseline is not None, 'baseline: missing evidence')
     for label, reports in [('baseline', baseline), ('pilot', pilot), ('pressure', pressure)]:
         if reports is None:
@@ -206,10 +218,15 @@ def compare(baseline, *, pressure=None, pilot=None):
             if label == 'baseline':
                 reader, duration = identity, end-start
                 original = summary.get('restore_slack')
+                original_events = summary.get('restore_events')
                 _require('EXPRESS' not in reports[0]['lanes'] and 'EXPRESS' not in reports[1]['lanes'],
                          'baseline includes Express work')
             else:
                 current = summary.get('restore_slack')
+                current_events = summary.get('restore_events')
+                _require((current_events is None) == (original_events is None), 'different restore event coverage')
+                if current_events:
+                    event_changes[label] = {k: current_events[k] - original_events[k] for k in RESTORE_COUNTERS}
                 _require((current is None) == (original is None), 'supply shadow for every scenario or none')
                 if current:
                     _require(current['interval_s'] == original['interval_s'], 'different shadow cadence')
@@ -237,6 +254,7 @@ def compare(baseline, *, pressure=None, pilot=None):
             raise ValueError(f'{label}: invalid, incomplete or incompatible evidence') from None
     return dict(status='INCOMPLETE' if gaps else 'COMPARED', pilot_authorized=False, gaps=gaps,
                 minimum_slack_change_seconds=slack_changes,
+                restore_event_changes=event_changes,
                 build_revision=reader[0], boot_id=reader[1], scenarios=scenarios, changes_from_baseline=changes)
 
 

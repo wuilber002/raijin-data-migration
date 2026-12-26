@@ -109,6 +109,25 @@ def test_cli_accepts_four_files_per_scenario_without_disclosing_private_data(tmp
     assert 'every scenario' in capsys.readouterr().err
 
 
+def test_retained_restore_events_are_global_not_replayed_per_lane():
+    base, pressure = scenario(1), scenario(2)
+    pressure[1]['restore_events'] = dict(status='COUNTED', records=3, unmatched=0, express_markers=0,
+        counts=dict(batch_submissions=2, other_reapprovals=1))
+    with pytest.raises(ValueError, match='different restore event coverage'):
+        comparison.compare(base, pressure=pressure)
+    base[1]['restore_events'] = dict(status='COUNTED', records=1, unmatched=0, express_markers=0,
+        counts=dict(deadline_reapprovals=1))
+    changes = comparison.compare(base, pressure=pressure)['restore_event_changes']['pressure']
+    assert changes['batch_submissions'] == 2 and changes['deadline_reapprovals'] == -1
+    assert changes['other_reapprovals'] == 1 and changes['individual_accepted'] == 0
+    for invalid in (dict(status='EVENT_LIMIT'), dict(express_markers=1), dict(unmatched=True),
+                    dict(records=4), dict(counts={'unrecognized': 3})):
+        bad = deepcopy(pressure)
+        bad[1]['restore_events'].update(invalid)
+        with pytest.raises(ValueError):
+            comparison.compare(base, pressure=bad)
+
+
 def test_compare_backlog_and_first_dispatch_not_receipt_wait():
     baseline = scenario(1)
     pressure = scenario(2, size=300_000_000, busy=600, waiting=15)

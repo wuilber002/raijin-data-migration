@@ -10,6 +10,19 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Separate deadline reapprovals from other restore signals
+
+- EXPRESS-06.32 (isolated): [retained restore events](express-pilot-readiness.md#retained-restore-events)
+  are counted once per dispatch interval. Distinguish Batch submissions,
+  individual results and deadline transitions. Refuse a complete comparison
+  for an unmatched or P0 event, or when capped. No extra collector needed.
+- Six isolated PostgreSQL 16 cases and 49 offline comparison cases passed.
+  The actual local deadline transition counted once, unrelated provider
+  text stayed separate, and a single surviving P0 marker still triggered
+  review. No live transfers, cloud calls or changes to admission.
+- Still required: remote evidence for ambiguous outcomes and actual
+  attribution, panel P95, real scenario comparison and pilot gates.
+
 ### 2026-12-26 — Compare the minimum sampled reserve before candidate work
 
 - EXPRESS-06.31 (isolated): the [sampled restore reserve](express-pilot-readiness.md#sampled-restore-reserve)

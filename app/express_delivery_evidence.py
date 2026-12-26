@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.express_calibration import stamp
 from app.express_pilot_scope import bound_pilot_reads
+from app.express_sample_contract import MAX_RESTORE_EVENTS
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 MAX_OBJECTS = 10000
@@ -96,7 +97,55 @@ SELECT lane, count(*) AS files, sum(size_bytes) AS bytes,
 """)
 
 
-def _read(engine, start, end, query, measurement):
+# Count only retained event evidence. Match complete producer formats:
+# arbitrary provider messages may contain the same words as a deadline.
+RESTORE_EVENTS = text("""
+WITH recorded AS MATERIALIZED (
+    SELECT wave_id, source_id, kind, CASE WHEN octet_length(message) <= 512 THEN message END AS detail
+      FROM events
+     WHERE created_at >= :start AND created_at < :end
+       AND kind IN ('BATCH_RESTORE_SUBMITTED', 'INDIVIDUAL_RESTORE_RESULT',
+                    'RESTORE_REAPPROVAL_REQUIRED')
+     LIMIT :event_limit
+), classified AS (
+    SELECT CASE
+             WHEN e.kind = 'BATCH_RESTORE_SUBMITTED' THEN 'batch_submissions'
+             WHEN e.kind = 'RESTORE_REAPPROVAL_REQUIRED' THEN
+               CASE WHEN e.detail ~ '^Object [0-9]+ is no longer available for transfer; explicit approval is required before another restore: Temporary restored copy expired before transfer$'
+                    THEN 'deadline_reapprovals' ELSE 'other_reapprovals' END
+             WHEN e.detail ~ '^Attempt #[0-9]+, object #[0-9]+: ACCEPTED[.]$' THEN 'individual_accepted'
+             WHEN e.detail ~ '^Attempt #[0-9]+, object #[0-9]+: IN_PROGRESS[.]$' THEN 'individual_in_progress'
+             WHEN e.detail ~ '^Attempt #[0-9]+, object #[0-9]+: (ACCESS_DENIED|REJECTED)[.]$'
+               THEN 'individual_rejected'
+             ELSE 'other_individual_results'
+           END AS category,
+           w.id IS NULL OR w.source_id IS DISTINCT FROM e.source_id AS unmatched,
+           p.priority = 0 OR b.priority = 0 AS express_marker
+      FROM recorded e
+      LEFT JOIN waves w ON w.id = e.wave_id
+      LEFT JOIN transfer_wave_priorities p ON p.wave_id = e.wave_id
+      LEFT JOIN incremental_batch_runs b ON b.run_id = w.pipeline_run_id
+)
+SELECT category, count(*) AS records, count(*) FILTER (WHERE unmatched) AS unmatched,
+       count(*) FILTER (WHERE express_marker) AS express_markers
+  FROM classified GROUP BY category
+""")
+
+
+def _restore_events(session, start, end):
+    rows = session.execute(RESTORE_EVENTS, dict(start=start, end=end,
+                                                event_limit=MAX_RESTORE_EVENTS + 1)).mappings().all()
+    records = sum(row.records for row in rows)
+    if records > MAX_RESTORE_EVENTS:
+        return dict(status='EVENT_LIMIT')
+    unmatched = sum(row.unmatched for row in rows)
+    markers = sum(row.express_markers for row in rows)
+    return dict(status='REVIEW' if unmatched or markers else 'COUNTED',
+                records=records, unmatched=unmatched, express_markers=markers,
+                counts={row.category: row.records for row in rows})
+
+
+def _read(engine, start, end, query, measurement, *, include_restore_events=False):
     seconds = (end - start).total_seconds()
     if not 0 < seconds <= 3600 or engine.dialect.name != 'postgresql':
         raise ValueError('Expected a PostgreSQL window of at most one hour')
@@ -110,8 +159,11 @@ def _read(engine, start, end, query, measurement):
             start=start, end=end, direct=DIRECT_SHA_LIMIT,
             object_limit=MAX_OBJECTS + 1, segment_limit=MAX_SEGMENTS + 1,
         )).mappings().all()
+        events = _restore_events(session, start, end) if include_restore_events else None
     report = dict(start=start.isoformat(), end=end.isoformat(), captured_at=captured.isoformat(),
                   pilot_authorized=False, measurement=measurement, lanes={}, excluded={})
+    if events is not None:
+        report['restore_events'] = events
     return report, rows, seconds
 
 
@@ -194,7 +246,8 @@ SELECT lane, count(*) AS segments, count(*) FILTER (WHERE dispatched) AS dispatc
 
 
 def measure_dispatches(engine, start, end):
-    report, rows, seconds = _read(engine, start, end, DISPATCHES, 'LOCAL_DISPATCH_INTERVALS')
+    report, rows, seconds = _read(engine, start, end, DISPATCHES, 'LOCAL_DISPATCH_INTERVALS',
+                                 include_restore_events=True)
     if sum(row.segments for row in rows) > MAX_SEGMENTS:
         return dict(report, status='SEGMENT_LIMIT')
     for row in rows:
@@ -210,7 +263,8 @@ def measure_dispatches(engine, start, end):
             busy_seconds=busy, mean_busy_workers=None if busy is None else busy / seconds,
             **{key: float(row[key]) if row[key] is not None else None
                for key in ('p95_wait_s', 'max_wait_s')})
-    incomplete = any(group['busy_seconds'] is None for group in report['lanes'].values())
+    incomplete = (report['restore_events']['status'] != 'COUNTED'
+                  or any(group['busy_seconds'] is None for group in report['lanes'].values()))
     status = 'PARTIAL' if incomplete or report['excluded'] else 'OBSERVED' if rows else 'EMPTY'
     return dict(report, status=status)
 

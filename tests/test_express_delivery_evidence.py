@@ -114,6 +114,54 @@ def test_delivery_classes_and_coverage(session, monkeypatch, capsys):
             evidence.measure(engine, left, right)
 
 
+def test_restore_events_distinguish_reapproval_from_expiry_and_preserve_p0_alerts(session, monkeypatch):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires PostgreSQL read-only snapshots')
+    start = main.utcnow() - timedelta(minutes=5)
+    end = start + timedelta(minutes=1)
+    _, _, _, cold = queued(session, 'private-cold', restored=True)
+    source, wave, _, hot, run, config = prepare(session, 'private-hot')
+    express_priority.freeze(session, wave, run, config, source)
+    session.execute(incremental_pipeline.batch_runs.insert().values(run_id=run.id, job_id=1, priority=0))
+    session.add(main.TransferLaneSegment(queue_item_id=cold.id, source_id=cold.source_id, wave_id=cold.wave_id,
+        started_at=start, completed_at=end, bytes_transferred=0))
+    cold.created_at = start - timedelta(seconds=2)
+    assert main.mark_restore_reapproval_required(session, cold, 'Temporary restored copy expired before transfer')
+    session.flush()
+    recorded = session.query(main.Event).filter_by(kind='RESTORE_REAPPROVAL_REQUIRED', wave_id=cold.wave_id).one()
+    recorded.created_at = start
+
+    def add(kind, message, row=cold, at=start):
+        session.add(main.Event(source_id=row.source_id, wave_id=row.wave_id, created_at=at, kind=kind,
+                               message=message))
+
+    add('RESTORE_REAPPROVAL_REQUIRED', 'private-provider: Temporary restored copy expired before transfer')
+    add('BATCH_RESTORE_SUBMITTED', 'private-job')
+    add('BATCH_RESTORE_SUBMITTED', 'outside', at=end)
+    for state in ('ACCEPTED', 'IN_PROGRESS', 'ACCESS_DENIED', 'APPROVAL_EXPIRED'):
+        add('INDIVIDUAL_RESTORE_RESULT', f'Attempt #1, object #123: {state}.')
+    add('INDIVIDUAL_RESTORE_APPROVED', 'private-approval')
+    session.commit()
+    report = evidence.measure_dispatches(session.bind, start, end)
+    assert report['status'] == 'OBSERVED' and 'private' not in json.dumps(report)
+    assert report['restore_events'] == dict(status='COUNTED', records=7, unmatched=0, express_markers=0,
+        counts=dict(batch_submissions=1, deadline_reapprovals=1, other_reapprovals=1,
+                    individual_accepted=1, individual_in_progress=1, individual_rejected=1,
+                    other_individual_results=1))
+    add('BATCH_RESTORE_SUBMITTED', 'private-job', row=hot)
+    session.add(main.Event(created_at=start, message='no context', kind='BATCH_RESTORE_SUBMITTED'))
+    session.commit()
+    report = evidence.measure_dispatches(session.bind, start, end)
+    assert report['status'] == 'PARTIAL' and report['restore_events']['status'] == 'REVIEW'
+    assert report['restore_events']['express_markers'] == report['restore_events']['unmatched'] == 1
+    session.execute(incremental_pipeline.batch_runs.delete())
+    session.commit()
+    assert evidence.measure_dispatches(session.bind, start, end)['restore_events']['express_markers'] == 1
+    monkeypatch.setattr(evidence, 'MAX_RESTORE_EVENTS', 8)
+    capped = evidence.measure_dispatches(session.bind, start, end)
+    assert capped['status'] == 'PARTIAL' and capped['restore_events'] == {'status': 'EVENT_LIMIT'}
+
+
 def test_dispatch_window_includes_unfinished_files_and_clips_intervals(session, monkeypatch, capsys):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
@@ -332,6 +380,8 @@ def test_compare_three_reader_outputs_for_one_window(session, monkeypatch, capsy
     end = session.scalar(text('SELECT statement_timestamp()'))
     times = ['--start', (end-timedelta(minutes=10)).isoformat(), '--end', end.isoformat()]
     _, _, summary = comparison.scenario((read(*times), read(*times, '--dispatches'), snapshot))
+    assert summary['restore_events']['deadline_reapprovals'] == 0
+    assert summary['restore_events']['individual_accepted'] == 0
     restored = summary['lanes']['RESTORED']
     assert restored['first_dispatch_p95_s'] == 50 and restored['mean_busy_workers'] == pytest.approx(10/600)
     assert restored['small_files'] == restored['waiting_files'] == 1
