@@ -122,9 +122,14 @@ when the dispatcher already has an older settings object in memory.
 An increase observed between the risk check and the final settings read
 defers the decision (`RESTORE_RISK`); the next cycle must check the new
 value. This does not revoke an issued request. Reproduce the race with
-`tests/test_express_priority.py -k 'buffer_increase or (buffer-change and not sqlite)'`
+`python3 -m pytest tests/test_express_priority.py tests/test_express_dispatch_window.py -k 'buffer_increase or (buffer-change and not sqlite)' -rs`
 using the isolated database. A separate writer must be able to move a
 ten-hour deadline into the protected band before either admission.
+Repeat at each remote write boundary. With a margin increase committed
+before the final read snapshot, expect no CreateMultipartUpload after
+the local marker, no UploadPart after the source read, and no commit
+after saving intent. Only clear evidence for a call proven not to have
+started. Keep the upload and its two confirmed parts in the commit case.
 
 An interrupted Sei task can still have issued a temporary restore.
 The observer normally reports `NO_ESTIMATE` / `INTERRUPTED_SUBMISSION` for a

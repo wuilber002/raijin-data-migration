@@ -1810,6 +1810,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       occupancy. PostgreSQL 16 with 8,000 synthetic restores: risk P95
       80.35 ms; pre-issue P95 143.84 ms with 100,000 measurements (40
       checks each). No cloud calls, production changes or pilot approval.
+- [x] EXPRESS-03.28 (isolated) — verified an independently committed
+      increase from three to five hours of reserve before each simulated
+      Express write. An unchanged ten-hour restore deadline moved into the
+      protected band. PostgreSQL blocked creation after the marker, part
+      upload after the source read and commit after intent. Two confirmed
+      parts survived. Each check uses its own repeatable-read snapshot;
+      no guarantee is made about changes after that snapshot.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 
