@@ -258,6 +258,17 @@ do consolidador. Nenhuma consulta extra é feita para essa medição.
       A chamada Express não usa repetição automática do SDK. Resposta
       perdida ainda pode deixar um upload vazio sem ID local; a trava
       não comprova o desfecho remoto nem executa limpeza automática.
+- [x] Final pre-create check (local): reproduce a hold arriving after the
+      upload marker commits. Recheck the persisted lease, scope, maintenance,
+      restore pressure, publication and time for the first part before
+      entering the SDK. In `test_create_rechecks_after_marker_commit`,
+      no create, part or commit call is allowed. Clear only this process's
+      unused marker with unchanged identity and no checkpoint evidence.
+      Never infer that a marker left by another process is unused.
+      Verified with SQLite and PostgreSQL, including marker drift and
+      competing checkpoints. The PostgreSQL full-window restart rehearsal
+      preserved parts 1–4, held under restore pressure and resumed with
+      part 5 and one commit. Providers were simulated; pilot gates remain closed.
 - [x] Criação incerta (local): persistir um marcador antes da chamada
       OCI e vinculá-lo ao ID de requisição. Sem o ID do upload, o
       marcador bloqueia nova criação mesmo fora do caminho Express.

@@ -494,7 +494,15 @@ at the SDK boundary for part uploads and the final commit.
 A new multipart upload is also gated after source metadata and OCI client
 preparation, with SDK retries disabled for creation on the Express path.
 Before creation, the worker saves a local marker and uses it to correlate
-the OCI request ID. A marker without an upload ID blocks new attempts,
+the OCI request ID. After the marker commits, the worker rechecks the
+lease, route, pilot scope, maintenance, restore pressure and budget,
+including time to checkpoint the first part. No database transaction
+spans the OCI call. A change after that last read can still race the call.
+Only the creating worker, on a veto before entering the SDK, can retire
+its own unused marker if the object identity is unchanged and no upload
+ID or part evidence exists. This is not restart recovery.
+
+A marker without an upload ID blocks new attempts,
 including on the ordinary copy path. Treat this as unconfirmed creation:
 the call may have completed or may never have started. Preserve the
 marker and request evidence; do not clear or delete anything automatically.

@@ -310,6 +310,13 @@ class DurableWindow:
     def before_part_call(self, issuance, upload, number, request_id):
         issuance.begin(self.clock, number, request_id, veto=self.issue_hold(upload))
 
+    def before_create_call(self, marker, first_size):
+        """Only the creating process can prove it has not yet called OCI."""
+        if self._issue_hold is not None:
+            reason = self._issue_hold((None, marker, None), None, None, first_size=first_size)
+            if reason:
+                raise WindowUnavailable(reason)
+
     def check_unresolved(self):
         """Block retries before any destination lookup or upload creation."""
         with self.sessions.begin() as session:
@@ -520,15 +527,15 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return None
         return priority.unobserved_bytes(leases, accounted, stamp)
 
-    def issue_hold(upload, grant, intent):
+    def issue_hold(upload, grant, intent, *, first_size=None):
         try:
-            return read_issue_hold(upload, grant, intent)
+            return read_issue_hold(upload, grant, intent, first_size=first_size)
         except SQLAlchemyError:
             # No call has started. An inconclusive check is a cooperative
             # hold, not an ambiguous remote write or a consumed retry.
             return 'CONTROLLER_UNAVAILABLE'
 
-    def read_issue_hold(upload, grant, intent):
+    def read_issue_hold(upload, grant, intent, *, first_size):
         # Bounded reads per Express write, after any slow source read.
         # Do not hold an SQL transaction or lock while calling the provider.
         if not priority.PILOT_ENABLED or pause_requested():
@@ -547,20 +554,25 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 # keys. Avoid planning permutations of seven joined tables
                 # for each parallel part. Local to this read-only transaction.
                 bound_pilot_reads(session, ordered_joins=True)
-            # Both identities are constants. Keep this singleton lookup
-            # independent of the object/route join order.
-            reserved = select(reservation.c.id).where(
-                reservation.c.id == 1, reservation.c.item_id == item_id,
-                reservation.c.lease_token == lease_token, reservation.c.token == grant.token,
-                reservation.c.part_count == grant.part_count,
-                reservation.c.reserved_bytes == grant.reserved_bytes)
-            if intent is not None:
-                reserved = reserved.where(commit_only(),
-                    select(commit_intent.c.token).filter_by(**intent).exists())
+            if grant is None:
+                # Upload creation has a marker but no part/commit grant yet.
+                part = main.MultipartCheckpointPart
+                fence = (~select(reservation.c.id).exists() & (obj.multipart_parts_json == '{}')
+                         & ~select(part.object_id).where(part.object_id == obj.id).exists())
             else:
-                reserved = reserved.where(
-                    _exact_parts(grant.token, grant.requests),
-                    ~select(commit_intent.c.token).where(commit_intent.c.token == grant.token).exists())
+                reserved = select(reservation.c.id).where(
+                    reservation.c.id == 1, reservation.c.item_id == item_id,
+                    reservation.c.lease_token == lease_token, reservation.c.token == grant.token,
+                    reservation.c.part_count == grant.part_count,
+                    reservation.c.reserved_bytes == grant.reserved_bytes)
+                if intent is not None:
+                    reserved = reserved.where(commit_only(),
+                        select(commit_intent.c.token).filter_by(**intent).exists())
+                else:
+                    reserved = reserved.where(
+                        _exact_parts(grant.token, grant.requests),
+                        ~select(commit_intent.c.token).where(commit_intent.c.token == grant.token).exists())
+                fence = reserved.exists()
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
                 settings.continuous_transfer_drain_requested,
@@ -577,6 +589,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 priority.publication_query(*admitted_publication).exists().label('budget_current'),
                 Bundle('scope_item', q.wave_id, q.project_id, q.source_id),
                 Bundle('dispatch', q.dispatch_batch_id, q.size_bytes, q.restore_expires_at, obj.state),
+                select(maintenance.control.c.active).where(
+                    maintenance.control.c.id == 1).scalar_subquery().label('maintenance_active'),
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
                 .join(p, (p.id == q.project_id) & (p.id == s.migration_project_id))
@@ -585,7 +599,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                            & (policy.pipeline_run_id == w.pipeline_run_id)
                            & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
-                .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED', reserved.exists())).first()
+                .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED', fence)).first()
+            if row and row.maintenance_active is not False:
+                return 'MAINTENANCE_ACTIVE'
             if row and not row.budget_current:
                 return 'NEW_INPUT'
             # The lease token alone does not prove that the item still
@@ -633,6 +649,19 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'NEW_INPUT'
         if extra is None:
             return 'OCCUPANCY_UNCERTAIN'
+        if grant is None:
+            if type(first_size) is not int or first_size <= 0:
+                return 'UNKNOWN_SIZE'
+            now = restore_slack.timestamp(clock())
+            until = min(admitted_lease_until, restore_slack.timestamp(admitted_budget['valid_until']))
+            if not restore_slack.timestamp(admitted_budget['observed_at']) <= now < until:
+                return 'STALE_BUDGET'
+            if not restore_slack.checkpoint_fits(
+                    admitted_budget, first_size + max(extra, admitted_extra), now, until,
+                    DISPATCH_CHECKPOINT_GUARD_SECONDS,
+                    covered_bytes=min(first_size, admitted_budget['creation_coverage'])):
+                return 'INSUFFICIENT_SLACK'
+            return None
         # Reprice the entire batch, not just this part. A departing peer
         # never extends the original cutoff enforced by the issuance fence.
         if extra > admitted_extra and not restore_slack.checkpoint_fits(
@@ -722,7 +751,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         admitted_submissions = list(budget.get('observed_submissions', []))
         admitted_batches = dict(accounted)
         admitted_budget = {key: budget.get(key) for key in (
-            'observed_at', 'conservative_mbps', 'minimum_slack_seconds')}
+            'observed_at', 'valid_until', 'conservative_mbps', 'minimum_slack_seconds')}
+        admitted_budget['creation_coverage'] = covered_standard_bytes(busy, item)
         admitted_extra = extra
         admitted_publication = (point['generation'], point['version'], point['computed_at'])
         admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)

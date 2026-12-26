@@ -674,7 +674,7 @@ def add_restore_pressure(sessions, now, kind):
         return queued_id
 
 
-@pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
+@pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease', 'maintenance',
                                   'retry-risk', 'unqueued-risk', 'pending-capture', 'large-lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
@@ -719,6 +719,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
             with sessions.begin() as db:
                 if hold == 'part-trace':
                     db.execute(windows.part_requests.update().values(client_request_id='replacement'))
+                elif hold == 'maintenance':
+                    db.execute(maintenance.control.update().values(active=True))
                 elif hold == 'source':
                     db.get(main.Source, source.id).continuous_transfer_drain_requested = True
                 elif hold == 'project':
@@ -770,6 +772,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
     reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
+              'maintenance': 'MAINTENANCE_ACTIVE',
               'retry-risk': 'RESTORE_RISK', 'unqueued-risk': 'RESTORE_RISK',
               'pending-capture': 'RESTORE_CAPTURE_PENDING',
               'large-lease': 'INSUFFICIENT_SLACK',
@@ -824,6 +827,74 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
     with sessions() as db:
         obj = db.get(main.ObjectRecord, item.object_id)
         assert obj.multipart_upload_id is None and obj.multipart_upload_marker is None
+        assert db.scalar(select(windows.reservation.c.id)) is None
+
+
+@pytest.mark.parametrize('change,reason', [
+    ('maintenance', 'MAINTENANCE_ACTIVE'), ('drain', 'DRAINING'), ('lease', 'LEASE_LOST'),
+    ('expiry', 'STALE_BUDGET'), ('restore', 'RESTORE_CAPTURE_PENDING'),
+    ('guard', 'INSUFFICIENT_SLACK'), ('publication', 'NEW_INPUT'),
+    ('marker', 'EXPRESS_CREATE_UNCONFIRMED'), ('part', 'EXPRESS_CREATE_UNCONFIRMED'),
+])
+def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reason):
+    sessions, source, item, _, point = dispatch
+    now = point['computed_at']
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    with sessions() as db:
+        gate = worker.express_dispatch_options(db, item, source)['express_window']
+    s3, dest = Mock(), Mock()
+    s3.head_object.return_value = dict(ETag='"source"', ContentLength=item.size_bytes)
+    dest.create_multipart_upload.side_effect = TimeoutError('unexpected provider call')
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *_: dest)
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    details = worker.oci.object_storage.models.CreateMultipartUploadDetails
+    seen = []
+
+    def after_marker(**kwargs):
+        nonlocal now
+        with sessions.begin() as db:
+            obj = db.get(main.ObjectRecord, item.object_id)
+            assert obj.multipart_upload_marker and not obj.multipart_upload_id
+            seen.append(obj.multipart_upload_marker)
+            if change == 'maintenance':
+                db.execute(maintenance.control.update().values(active=True))
+            elif change == 'drain':
+                db.get(main.Source, source.id).continuous_transfer_drain_requested = True
+            elif change == 'lease':
+                db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
+            elif change == 'expiry':
+                now = point['payload']['valid_until']
+            elif change == 'guard':
+                now = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
+            elif change == 'publication':
+                db.execute(models.control.update().values(state='SUSPENDED'))
+            elif change == 'restore':
+                db.add(main.Task(wave_id=item.wave_id, kind='SUBMIT_BATCH_RESTORE', state='RUNNING'))
+            elif change == 'marker':
+                obj.multipart_upload_marker = 'b' * 32
+            elif change == 'part':
+                db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=4,
+                    etag='preserved', checksum_sha256='preserved'))
+        return details(**kwargs)
+
+    monkeypatch.setattr(worker.oci.object_storage.models, 'CreateMultipartUploadDetails', after_marker)
+    with pytest.raises(worker.ExpressMultipartWindowClosed) as held:
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                               item.object_id, 0, False, express_window=gate)
+    assert len(seen) == 1
+    dest.create_multipart_upload.assert_not_called()
+    assert str(held.value) == reason
+    s3.get_object.assert_not_called()
+    dest.upload_part.assert_not_called()
+    dest.commit_multipart_upload.assert_not_called()
+    with sessions() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        assert obj.multipart_upload_id is None
+        assert obj.multipart_upload_marker == {'marker': 'b'*32, 'part': seen[0]}.get(change)
+        if change == 'part':
+            assert db.get(main.MultipartCheckpointPart, (item.object_id, 1)).etag == 'preserved'
+        if change == 'lease':
+            assert db.get(main.TransferQueueItem, item.id).lease_token == 'replacement'
         assert db.scalar(select(windows.reservation.c.id)) is None
 
 
@@ -931,6 +1002,7 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
+                                       'MAINTENANCE_ACTIVE',
                                        'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
                                        'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced',
@@ -982,6 +1054,9 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
                     client_request_id='unresolved', upload_id='parked-upload', size_bytes=4))
         elif stop_reason == 'DISPATCH_PAUSED':
             stop = True
+        elif stop_reason == 'MAINTENANCE_ACTIVE':
+            with sessions.begin() as db:
+                db.execute(maintenance.control.update().values(active=True))
         elif stop_reason in ('RESTORE_RISK', 'RESTORE_CAPTURE_PENDING'):
             add_restore_pressure(sessions, now, 'retry-risk' if stop_reason == 'RESTORE_RISK' else 'pending-capture')
         elif stop_reason == 'INSUFFICIENT_SLACK':

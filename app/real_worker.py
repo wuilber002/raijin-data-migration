@@ -3691,8 +3691,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     remote_parts = reconciled_parts
             if not upload_id:
                 create_options = {}
+                new_part_size = effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size)
                 durable_create = hasattr(express_window, "check_unresolved")
                 if durable_create:
+                    first_size = min(obj.size_bytes, new_part_size)
                     # Source metadata and OCI client preparation can consume
                     # the initial grant. Recheck before creating remote state.
                     from app.express_window_reservation import WindowUnavailable
@@ -3709,6 +3711,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         ObjectRecord.version_id.is_not_distinct_from(obj.version_id),
                         ObjectRecord.etag.is_not_distinct_from(obj.etag),
                         ObjectRecord.last_modified.is_not_distinct_from(obj.last_modified),
+                        ObjectRecord.multipart_part_size.is_(None),
                         ObjectRecord.multipart_parts_json == "{}",
                         ~select(MultipartCheckpointPart.object_id).where(
                             MultipartCheckpointPart.object_id == obj.id).exists(),
@@ -3732,6 +3735,20 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     # CreateMultipartUploadDetails expects the full OCI header names.
                     metadata={f"opc-meta-{key}": value for key, value in metadata.items()},
                 )
+                if durable_create:
+                    try:
+                        express_window.before_create_call(marker, first_size)
+                    except WindowUnavailable as exc:
+                        # This stack has not entered the SDK. An interrupted
+                        # process or a lost response must never use this path.
+                        unused = worker_session.execute(update(ObjectRecord).where(
+                            *creation_identity, ObjectRecord.multipart_upload_marker == marker,
+                            ObjectRecord.multipart_upload_id.is_(None)).values(
+                                multipart_upload_marker=None, multipart_updated_at=utcnow()))
+                        if unused.rowcount != 1:
+                            raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED") from exc
+                        worker_session.commit()
+                        raise ExpressMultipartWindowClosed(str(exc)) from exc
                 try:
                     create = oci_client.create_multipart_upload(
                         namespace, destination_bucket, details, opc_checksum_algorithm="SHA256", **create_options)
@@ -3742,7 +3759,6 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     if durable_create:
                         raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED") from exc
                     raise
-                new_part_size = effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size)
                 if durable_create:
                     # A late response must not replace another local checkpoint
                     # or attach an upload to a changed object revision.
