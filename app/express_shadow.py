@@ -85,24 +85,29 @@ def sample(engine, *, explain=False, candidate_bytes=None):
     from app.main import RuntimeSettings
 
     c, s = models.control.c, models.snapshots.c
+    failure = models.snapshots.alias('budget_failure')
+    f = failure.c
     with engine.connect() as conn, conn.begin():
         if conn.dialect.name == 'postgresql':
             conn.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
             conn.execute(text("SET LOCAL statement_timeout = '1500ms'"))
         point = conn.execute(select(s.computed_at, func.substr(s.payload_json, 1, 262145),
-                                    RuntimeSettings.max_throughput_mbps, RuntimeSettings.multipart_part_size_mib)
+                                    RuntimeSettings.max_throughput_mbps, RuntimeSettings.multipart_part_size_mib,
+                                    s.tenant_id, s.generation, f.version)
             .select_from(models.control.join(models.snapshots, c.tenant_id == s.tenant_id)
+                         .outerjoin(failure, (f.tenant_id == s.tenant_id) & (f.generation == s.generation)
+                                    & (f.scope_type == slack.FAILURE_SCOPE) & (f.scope_id == 0))
                          .outerjoin(RuntimeSettings.__table__, RuntimeSettings.id == 1))
             .where(c.id == 1, c.capture_enabled.is_(True), c.baseline_complete.is_(True),
                    c.state.not_in(('SUSPENDED', 'BUILDING')), c.consecutive_failures == 0,
                    s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
                    s.version.between(0, c.version), s.scope_type == slack.SCOPE, s.scope_id == 0,
-                   slack.not_superseded(s))).first()
+                   f.version.is_(None) | (f.version < s.version))).first()
         samples = slack.recent_samples(conn)
     result = dict(at=models.now(), latest=slack.timestamp(samples[0].observed_at) if samples else None)
     if not point:
         return dict(result, state='NO_CURRENT_POINT')
-    stamp, raw, bandwidth_limit, part_mib = point
+    stamp, raw, bandwidth_limit, part_mib, tenant, generation, last_failure = point
     if not raw or len(raw) > 262144:
         return dict(result, state='INVALID_POINT')
     budget = json.loads(raw)
@@ -157,6 +162,9 @@ def sample(engine, *, explain=False, candidate_bytes=None):
         if reference not in ('WOULD_FIT', 'INSUFFICIENT_SLACK'):
             return dict(result, state='INVALID_POINT')
         if explain:
+            # Private comparison inputs; never include these in the JSON report.
+            result['_series'] = (tenant, generation, last_failure, bandwidth_limit)
+            result['_sample_basis'] = published_basis
             result['reference_file_result'] = reference
             result['reference_file_margin_seconds'] = slack.remaining_file_slack(
                 budget, REFERENCE_FILE_BYTES, result['at'])
@@ -204,6 +212,12 @@ def _continuous(previous, current, interval, *, file_key=None, multipart=False):
     for key in ('point', 'basis'):
         if previous.get(key) is not None and current.get(key) is not None and current[key] < previous[key]:
             return False
+    # Polls can skip an entire recovery cycle between two stable endpoints.
+    if previous.get('_series') != current.get('_series'):
+        return False
+    if not slack.compatible_sample_basis(previous.get('_sample_basis'), current.get('_sample_basis'),
+                                         advanced=previous.get('basis') != current.get('basis')):
+        return False
     transition = current.get('point') or current['at']
     if previous.get('valid_until') is not None and transition >= previous['valid_until']:
         return False

@@ -1067,6 +1067,14 @@ publication. The whole-file streak also stops when its remaining
 margin runs out. The multipart streak uses the strict latest start
 time for **one** part plus checkpoint guard, not the whole batch.
 An interruption in capacity does not increment the polling-gap counter.
+
+Even two stable readings start separate runs if the tenant, projection
+generation, last failed publication or bandwidth cap differs. The previous
+newest physical sample must remain in the three-sample history, with no
+corrections to overlapping measurements. The collector uses those inputs
+in memory only. Any `NO_ESTIMATE` poll leaves `RESTORE_BUDGET_UNAVAILABLE`
+in the evidence checklist even after recovery; inspect `no_estimate_reasons`
+to distinguish stale inputs from uncertain occupancy or a cap change.
 These are sampled opportunities, not proof of continuous service between
 polls. Earlier reports do not contain the per-poll cutoffs needed to
 reconstruct this check; use a current observer for pilot evidence.

@@ -328,6 +328,16 @@ def _usable_history(previous, published_at):
             and all(isinstance(row, list) and len(row) == 3 for row in basis))
 
 
+def compatible_sample_basis(old_basis, new_basis, *, advanced):
+    """Keep the newest prior measurement and reject corrections in the overlap."""
+    if old_basis is None and new_basis is None:
+        return True  # In-memory policy simulations have no durable sample IDs.
+    return bool(old_basis and new_basis and old_basis[0] in new_basis
+                and (advanced or old_basis == new_basis)
+                and all(old == new for old in old_basis for new in new_basis
+                        if old[0] == new[0] or old[1] == new[1]))
+
+
 def stabilize(result, previous, *, failed_at=None, previous_published_at=None):
     """Risk vetoes immediately. Recovery needs two distinct fresh observations."""
     streak = 0
@@ -345,18 +355,7 @@ def stabilize(result, previous, *, failed_at=None, previous_published_at=None):
                 and timestamp(previous['sample_at']) <= result['sample_at']):
             advanced = timestamp(previous['sample_at']) < result['sample_at']
             old_basis, new_basis = previous.get('sample_basis'), result.get('sample_basis')
-            # A rewrite of still-overlapping measurements invalidates the
-            # confirmation. Republishing the corrected point is not a new
-            # physical observation. If the old newest sample disappeared,
-            # there is also no continuity to carry over the healthy streak.
-            if old_basis is None and new_basis is None:
-                compatible = True  # In-memory policy simulations have no durable sample IDs.
-            else:
-                compatible = bool(old_basis and new_basis and old_basis[0] in new_basis
-                                  and (advanced or old_basis == new_basis)
-                                  and all(old == new for old in old_basis for new in new_basis
-                                          if old[0] == new[0] or old[1] == new[1]))
-            if compatible:
+            if compatible_sample_basis(old_basis, new_basis, advanced=advanced):
                 streak = min(2, previous['healthy_samples'] + int(advanced))
     return dict(result, healthy_samples=streak)
 

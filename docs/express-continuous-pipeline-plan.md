@@ -10,6 +10,22 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Keep observation windows on one measurement series
+
+- EXPRESS-02A.1c (observe only): reproduced two stable polls spanning
+  a cap change being counted as continuous, and a stale reading disappearing
+  from the capacity checklist after recovery. Reset stable, whole-file and
+  multipart streaks across incompatible inputs. Reuse the publisher's
+  overlap rule; keep measurement IDs and context out of the JSON report.
+  Retain unavailable-budget warnings without invalidating individual readings.
+- Observer, restore slack, multipart and evidence suites: 285 passed, seven
+  skipped in the SQLite run. Nine focused continuity cases passed including
+  the added correction, disjoint history, generation and failure cases.
+  The PostgreSQL 16 cap-change test also passed with the same bounded reads
+  and no object scan. This is not a pilot approval. UI-ASYNC acceptance,
+  approved prefix, real first-file evidence, operational rollback rehearsal
+  and operator authorization are still required.
+
 ### 2026-12-26 — Honor wave reapproval holds across Express handoffs
 
 - EXPRESS-02 / EXPRESS-04.14t (isolated): six reproductions on SQLite and

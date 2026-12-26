@@ -371,6 +371,7 @@ def test_new_upload_simulation_cannot_clear_whole_file_gaps(tmp_path, count, par
 @pytest.mark.parametrize('case,expected', [
     ('confirmed', None), ('single', 'MULTIPART_END_NOT_CONFIRMED_ACROSS_MEASUREMENTS'),
     ('checkpoint_gap', 'MULTIPART_END_NOT_CONFIRMED_ACROSS_MEASUREMENTS'),
+    ('stale_then_stable', None),
     ('late', 'MULTIPART_NO_PART_FITS_AT_END'), ('unknown', 'MULTIPART_END_UNMEASURED'),
     ('recovering', 'MULTIPART_END_UNMEASURED'), ('guard', 'MULTIPART_GUARD_MISMATCH'),
     ('invalid_tail', 'invalid'), ('short_stable_run', 'invalid'), ('impossible_fit', 'invalid'),
@@ -397,6 +398,8 @@ def test_review_multipart_ending_evidence(tmp_path, case, expected):
         rows.append(dict(at=at, point=at, basis=basis, latest=basis, state=state,
                          candidate_file_result='WOULD_FIT', reference_file_result='WOULD_FIT',
                          candidate_parts=parts, configured_part_mib=mib))
+    if case == 'stale_then_stable':
+        rows[1].update(state='NO_ESTIMATE', reason='STALE_SAMPLES')
     if case == 'checkpoint_gap':
         # Positive at both polls but the first-part cutoff fell between them.
         rows[-2]['part_issue_before'] = rows[-1]['point'] - timedelta(seconds=1)
@@ -439,6 +442,7 @@ def test_review_multipart_ending_evidence(tmp_path, case, expected):
     assert process.returncode == 0, process.stderr
     report = json.loads(process.stdout)
     gaps = report['operational_checklist'].get('observer_capacity', [])
+    assert ('RESTORE_BUDGET_UNAVAILABLE' in gaps) == (case == 'stale_then_stable')
     assert [gap for gap in gaps if gap.startswith('MULTIPART_')] == ([expected] if expected else [])
     assert report['observer']['candidate_file']['new_upload_simulation'] == simulation
     assert not report['pilot_authorized']
@@ -1042,7 +1046,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['reference_file']['stable_poll_results'] == {'INSUFFICIENT_SLACK': 121}
         assert report['observer']['reference_file']['worst_margin_seconds'] == -123
     elif scenario == 'no_estimate':
-        assert report['observer']['gaps'] == ['BANDWIDTH_BASIS_CHANGED_DURING_OBSERVATION']
+        assert report['observer']['gaps'] == [
+            'RESTORE_BUDGET_UNAVAILABLE', 'BANDWIDTH_BASIS_CHANGED_DURING_OBSERVATION']
     elif scenario in ('reference_missing', 'reference_wrong_size'):
         assert report['observer']['gaps'] == [
             'REFERENCE_FILE_NOT_MEASURED' if scenario == 'reference_missing'

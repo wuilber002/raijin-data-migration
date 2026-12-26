@@ -245,6 +245,10 @@ def test_multipart_ending_fit_requires_continuity_and_same_part_geometry():
     ('checkpoint', 2, 2, 1),
     ('file', 2, 1, 2),
     ('regression', 1, 1, 1),
+    ('corrected', 1, 1, 1),
+    ('disjoint', 1, 1, 1),
+    ('generation', 1, 1, 1),
+    ('failure', 1, 1, 1),
 ])
 def test_two_positive_polls_cannot_bridge_a_lost_opportunity(gap, stable, whole, parts):
     from test_express_multipart_shadow import NOW, FILE
@@ -259,6 +263,17 @@ def test_two_positive_polls_cannot_bridge_a_lost_opportunity(gap, stable, whole,
     transition = NOW+timedelta(seconds=4)
     first = row(NOW, NOW, NOW-timedelta(seconds=10))
     second = row(NOW+timedelta(seconds=5), transition, transition)
+    first['_series'] = second['_series'] = ('tenant', 'initial', None, 0)
+    first['_sample_basis'] = [[3, 'c', 90], [2, 'b', 85], [1, 'a', 80]]
+    second['_sample_basis'] = [[4, 'd', 95], [3, 'c', 90], [2, 'b', 85]]
+    if gap == 'corrected':
+        second['_sample_basis'][2][2] = 84
+    if gap == 'disjoint':
+        second['_sample_basis'] = [[6, 'f', 95], [5, 'e', 90], [4, 'd', 85]]
+    if gap == 'generation':
+        second['_series'] = ('tenant', 'rebuilt', None, 0)
+    if gap == 'failure':
+        second['_series'] = ('tenant', 'initial', 42, 0)
     if gap == 'expiry':
         first['valid_until'] = transition
     if gap == 'checkpoint':
@@ -595,7 +610,16 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     with factory.begin() as db:
         db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=100, active_workers=2))
     settle(engine)
-    assert shadow.sample(engine)['state'] == 'STABLE'
+    after = shadow.sample(engine, explain=True, candidate_bytes=50_000_000_000)
+    assert after['state'] == 'STABLE'
+    # A slow observer missed the recovery poll after a bandwidth cap change.
+    report = shadow.summarize([simulated, after], explain=True, candidate_bytes=50_000_000_000)
+    assert report['states'] == {'STABLE': 2}
+    assert 'sample_basis' not in json.dumps(report)
+    diagnostic = report['diagnostics']
+    assert diagnostic['ending_stable_run_polls'] == 1
+    assert diagnostic['candidate_file']['ending_fit']['distinct_measurements'] == 1
+    assert diagnostic['new_upload_simulation']['ending_window']['polls'] == 1
     with factory.begin() as db:
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = original_limit
     assert shadow.sample(engine, explain=True)['reason'] == 'BANDWIDTH_LIMIT_CHANGED'

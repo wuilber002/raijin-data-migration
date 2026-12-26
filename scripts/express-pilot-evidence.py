@@ -318,6 +318,8 @@ def observer_evidence(path):
         gaps.append('FIRST_VISIBILITY_DELAY_UNMEASURED')
     if states.get('EXPIRED'):
         gaps.append('EXPIRED_BUDGET_OBSERVED')
+    if states.get('NO_ESTIMATE'):
+        gaps.append('RESTORE_BUDGET_UNAVAILABLE')
     diagnostics = data.get('diagnostics')
     if not isinstance(diagnostics, dict):
         gaps.append('EXPLAIN_NOT_COLLECTED')
