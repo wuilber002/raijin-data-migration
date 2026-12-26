@@ -117,6 +117,7 @@
         ? duration(restore.waiting_seconds) : ''),
     ].join('');
     const details = [
+      field('pendingExpiry',when(selected?.expiry_clock?.expires_at)),
       field('batchJob',restore.batch_job_id),
       field('awsStatus',restore.batch_status),
       field('lastPoll',when(restore.last_poll_at)),
@@ -166,15 +167,21 @@
       <br>${label('batchExecution')}: <b>${escape(a.status || '—')}</b>
       · ${escape(copy('attemptCounts',{accepted:value(a.succeeded,fmt),expected:value(a.expected,fmt),failed:value(a.failed,fmt)}))}
       ${a.failure_summary ? '<br><small class="error">' + escape(a.failure_summary) + '</small>' : ''}</li>`).join('');
+    // A partial poll also has a last_available_at. It is not completion.
+    const requirement = data.restore_requirement;
+    const completed = t.requested_objects > 0 && t.available_objects === t.requested_objects
+      && !(requirement?.archive_objects > t.requested_objects) && when(t.last_available_at) !== '—';
+    const hasExpiry = t.earliest_expiry_at || t.latest_expiry_at;
     const facts = [
       field('pollState',data.polling?.state),
       field('requested',when(t.requested_at)),
       field('firstAvailable',when(t.first_available_at)),
-      field('lastAvailable',when(t.last_available_at)),
-      field('restoreTime',t.requested_at ? value(t.restore_elapsed_seconds,duration) : ''),
+      field('lastAvailable',completed ? when(t.last_available_at) : t.requested_at ? copy('unconfirmed') : ''),
+      field('restoreTime',completed && t.requested_at ? value(t.restore_elapsed_seconds,duration) : ''),
       field('earliestExpiry',when(t.earliest_expiry_at)),
+      field('latestExpiry',t.latest_expiry_at !== t.earliest_expiry_at ? when(t.latest_expiry_at) : ''),
+      hasExpiry ? '<p class="hint">'+label('expiryNote')+'</p>' : '',
     ].join('');
-    const requirement = data.restore_requirement;
     const note = requirement?.required===false && data.objects>0 ? copy('restoreNotRequired')
       : requirement?.required===true && Number.isFinite(requirement.archive_objects) ? copy('restoreRequired',{count:fmt(requirement.archive_objects)})
       : !facts && !attempts ? copy('noEvidence') : '';

@@ -4883,9 +4883,8 @@ async function saveAwsConnectionRegion(event){
     const expiryCopy=(expires,now)=>{
       if(!Number.isFinite(expires))return monitorCopy('expiryUnknown');
       const seconds=Math.max(0,Math.ceil((expires-now)/1000));
-      const date=when(expires);
-      return expires<=now?monitorCopy('expiryReached',{date}):
-        monitorCopy('expiryRemaining',{duration:duration(seconds),date});
+      return expires<=now?monitorCopy('expiryReached'):
+        monitorCopy('expiryRemaining',{duration:duration(seconds)});
     };
     const restoreExpiryIcon=wave=>{
       const clock=wave.expiry_clock;
@@ -7237,7 +7236,7 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/import-discovery.js"></script>
 <script src="/static/import-missing-reports.js"></script>
 <script src="/static/restore-monitor.js?v=20261225-expiry"></script>
-<script src="/static/queued-restore.js"></script>
+<script src="/static/queued-restore.js?v=20261226-window"></script>
 <link rel="stylesheet" href="/static/button-tooltips.css">
 <script src="/static/button-tooltips.js"></script>
 <script src="/static/s3-tier-chart.js"></script>

@@ -337,6 +337,7 @@ def test_restore_expiry_clock_thresholds_and_live_popup(browser):
     popup=page.locator('.raijin-tooltip:visible')
     assert 'Primeira expiração:' in popup.inner_text()
     start=popup.inner_text()
+    assert len(start.splitlines()) == 1 and '2026' not in start
     page.clock.run_for(2100)
     assert popup.inner_text()!=start
     assert icons.evaluate_all('nodes=>nodes.map(n=>n.dataset.expiryLevel)')==[
@@ -344,6 +345,7 @@ def test_restore_expiry_clock_thresholds_and_live_popup(browser):
     assert clock.evaluate('node=>getComputedStyle(node).color')=='rgb(248, 113, 113)'
     page.evaluate("monitorLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'First expiration:' in popup.inner_text()
+    assert len(popup.inner_text().splitlines()) == 1 and '2026' not in popup.inner_text()
     assert clock.evaluate('el=>el===document.activeElement')
     page.clock.fast_forward(4*3600000)
     assert 'deadline reached' in popup.inner_text()

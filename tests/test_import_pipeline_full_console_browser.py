@@ -579,6 +579,37 @@ def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console
     assert not errors
 
 
+def test_queue_restore_modal_distinguishes_pending_and_historical_expiry(console):
+    page, _, errors, _, _ = console
+    page.evaluate("""()=>{
+      setLanguage('en');
+      closeModal('#wave-configurations-modal');
+      apiReadCache.clear();
+      const original=window.api;
+      window.raijinMonitorWave=id=>({wave_id:id,expiry_clock:{has_restore:true,expires_at:'2026-12-29T00:00:00Z'}});
+      window.api=(path,options)=>{
+        if(path==='/api/transfer-queue')return Promise.resolve({waves:[]});
+        if(path==='/api/waves/118/report')return Promise.resolve({
+          wave_id:118,restore_attempts:[],restore_requirement:{required:true,archive_objects:2},
+          restore_timing:{requested_at:'2026-12-24T00:00:00Z',requested_objects:2,available_objects:2,
+            last_available_at:'2026-12-25T00:00:00Z',restore_elapsed_seconds:86400,
+            earliest_expiry_at:'2026-12-28T00:00:00Z',latest_expiry_at:'2026-12-29T00:00:00Z'}});
+        return original(path,options);
+      };
+      return showQueuedRestore(118);
+    }""")
+    modal=page.locator('#wave-restore-modal')
+    date=lambda day: page.evaluate("day=>new Date('2026-12-'+day+'T00:00:00Z').toLocaleString(raijinLocale())",day)
+    assert 'Restore requested: '+date(24) in modal.inner_text()
+    assert 'Restore completed (observed by Raijin): '+date(25) in modal.inner_text()
+    assert 'First confirmed expiration in the wave: '+date(28) in modal.inner_text()
+    assert 'Next expiration for undelivered files: '+date(29) in modal.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert 'Restore concluído (observado pelo Raijin): '+date(25) in modal.inner_text()
+    assert 'Última expiração confirmada da wave: '+date(29) in modal.inner_text()
+    assert not errors
+
+
 def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     page, _, errors, _, _ = console
     page.evaluate("setLanguage('pt')")
@@ -618,15 +649,19 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     page.evaluate("""()=>resolveRestoreReport({wave_id:118,restore_attempts:[
       {id:12,submission:'ACCEPTED',succeeded:1000,expected:2000,failed:0}],
       restore_requirement:{required:true,archive_objects:2000},
-      restore_timing:{requested_at:'2026-12-25T00:00:00Z'}})""")
+      restore_timing:{requested_at:'2026-12-25T00:00:00Z',requested_objects:2000,available_objects:1000,
+        last_available_at:'2026-12-25T03:00:00Z',restore_elapsed_seconds:10800}})""")
     summary=modal.locator('#queued-restore-attempts summary')
     summary.click()
     summary.focus()
     assert '1,000/2,000 accepted' in modal.inner_text()
+    assert 'Restore completed (observed by Raijin): Not yet confirmed' in modal.inner_text()
+    assert 'Restore time:' not in modal.inner_text()
     page.evaluate("setLanguage('pt')")
     assert 'Histórico de tentativas de restore (1)' in summary.inner_text()
     assert summary.evaluate("el=>el===document.activeElement && el.parentElement.open")
     assert '1.000/2.000 aceitos' in modal.inner_text()
+    assert 'Restore concluído (observado pelo Raijin): Ainda não confirmado' in modal.inner_text()
     assert page.evaluate('detailReadCount')==reads
     assert not errors
 
