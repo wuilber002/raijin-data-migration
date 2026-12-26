@@ -525,7 +525,8 @@ def add_restore_pressure(sessions, now, kind):
                                   'retry-risk', 'unqueued-risk', 'pending-capture', 'large-lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
-                                  'new-sample', 'revised-sample', 'guard', 'shortened-lease'])
+                                  'new-sample', 'revised-sample', 'guard', 'shortened-lease',
+                                  'object-state', 'queue-size', 'queue-expiry', 'queue-batch'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -575,6 +576,14 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                     db.get(main.Source, source.id).destination_prefix = 'different/'
                 elif hold == 'object-version':
                     db.get(main.ObjectRecord, item.object_id).version_id = 'different'
+                elif hold == 'object-state':
+                    db.get(main.ObjectRecord, item.object_id).state = 'TRANSFERRED'
+                elif hold == 'queue-size':
+                    db.get(main.TransferQueueItem, item.id).size_bytes += 1
+                elif hold == 'queue-expiry':
+                    db.get(main.TransferQueueItem, item.id).restore_expires_at = now + timedelta(hours=5)
+                elif hold == 'queue-batch':
+                    db.get(main.TransferQueueItem, item.id).dispatch_batch_id = None
                 elif hold == 'regional-profile':
                     db.get(main.AwsConnectionRegion, source.aws_connection_region_id).active = False
                 elif hold == 'upload-id':
@@ -610,6 +619,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
               'large-lease': 'INSUFFICIENT_SLACK',
               'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
+              'object-state': 'SCOPE_CHANGED', 'queue-size': 'SCOPE_CHANGED',
+              'queue-expiry': 'SCOPE_CHANGED', 'queue-batch': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
               'upload-marker': 'EXPRESS_UPLOAD_CHANGED', 'part-size': 'EXPRESS_UPLOAD_CHANGED',
               'bandwidth': 'BANDWIDTH_LIMIT_CHANGED', 'aws-auth': 'ROUTE_UNAVAILABLE',
@@ -761,7 +772,7 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
                                        'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
-                                       'NEW_INPUT', 'guard'])
+                                       'NEW_INPUT', 'guard', 'SCOPE_CHANGED'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -812,6 +823,9 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
             monkeypatch.setattr(priority, 'risk_pending', slow_read)
         elif stop_reason == 'guard':
             now = point['payload']['valid_until'] - timedelta(seconds=gate.guard)
+        elif stop_reason == 'SCOPE_CHANGED':
+            with sessions.begin() as db:
+                db.get(main.ObjectRecord, item.object_id).state = 'TRANSFERRED'
         elif stop_reason == 'EXPRESS_UPLOAD_CHANGED':
             with sessions.begin() as db:
                 db.get(main.ObjectRecord, item.object_id).multipart_upload_marker = 'b' * 32

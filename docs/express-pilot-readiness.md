@@ -17,6 +17,9 @@ That wiring is not approval to flip the flag.
    when work no longer fits; do not consume an ordinary retry for a safe
    pause. Keep ambiguous reservations fenced; do not substitute the ungated
    path when the gate refuses.
+   The last preflight also compares the dispatch batch, queued size,
+   absence of a restore deadline and the object state observed at grant
+   time. A valid lease alone cannot authorize a stale part or commit.
 3. Complete the real scheduler and dispatcher rehearsal against a disposable PostgreSQL
    database with mocked providers: lease contention, budget expiring after
    claim, restore pressure during upload, worker restart, wrong scope,

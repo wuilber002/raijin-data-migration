@@ -401,6 +401,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     pinned_object = None
     pinned_route = None
+    pinned_batch = None
+    admitted_state = None
     admitted_limit = None
     admitted_auth_key = None
     admitted_sample_basis = None
@@ -486,6 +488,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 settings.continuous_transfer_min_buffer_seconds,
                 priority.publication_query(*admitted_publication).exists().label('budget_current'),
                 Bundle('scope_item', q.wave_id, q.project_id, q.source_id),
+                Bundle('dispatch', q.dispatch_batch_id, q.size_bytes, q.restore_expires_at, obj.state),
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
                 .join(p, (p.id == q.project_id) & (p.id == s.migration_project_id))
@@ -497,6 +500,13 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED', reserved)).first()
             if row and not row.budget_current:
                 return 'NEW_INPUT'
+            # The lease token alone does not prove that the item still
+            # represents the same in-flight, restore-free copy.
+            if row and (row.dispatch.dispatch_batch_id != pinned_batch
+                        or row.dispatch.size_bytes != row.identity.size_bytes
+                        or row.dispatch.restore_expires_at is not None
+                        or row.dispatch.state != admitted_state):
+                return 'SCOPE_CHANGED'
             if row and approved is not None and not approved.matches_item(session, row.scope_item):
                 return 'PILOT_SCOPE_UNVERIFIED'
             samples_changed = False
@@ -544,7 +554,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         return None
 
     def observe(session):
-        nonlocal pinned_object, pinned_route, admitted_limit, admitted_auth_key
+        nonlocal pinned_object, pinned_route, pinned_batch, admitted_state, admitted_limit, admitted_auth_key
         nonlocal admitted_sample_basis, admitted_lease_until, admitted_submissions
         nonlocal admitted_batches, admitted_budget, admitted_extra, admitted_publication
         item = session.get(main.TransferQueueItem, item_id)
@@ -572,9 +582,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if not eligible:
             return hold('SCOPE_CHANGED')
         identity, route = object_identity(obj), route_identity(source)
-        if pinned_object is not None and (pinned_object != identity or pinned_route != route):
+        if pinned_object is not None and (pinned_object != identity or pinned_route != route
+                                          or pinned_batch != item.dispatch_batch_id):
             return hold('SCOPE_CHANGED')
-        pinned_object, pinned_route = identity, route
+        pinned_object, pinned_route, pinned_batch = identity, route, item.dispatch_batch_id
+        admitted_state = obj.state
         project = session.get(main.MigrationProject, item.project_id)
         settings = session.get(main.RuntimeSettings, 1)
         if not settings or not project or project.archived_at or project.status == 'PAUSED':

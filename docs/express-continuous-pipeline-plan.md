@@ -1173,6 +1173,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   item and accounting for the bytes. A changed lease remains untouched.
   Reproduced an incorrect FAILED transition before this fix and verified
   the corrected path on SQLite and PostgreSQL. No additional provider call.
+- [x] EXPRESS-02A.3d.25 (isolated) — recheck dispatch batch, queue size,
+  absence of a restore deadline and object state in the existing preflight
+  query. Five PostgreSQL races previously reached simulated upload or
+  commit; all now stop before the call. No additional SQL round trip.
+  Local P95: 59.66 ms over 40 checks with 100,000 samples and 8,000
+  restored items; 235.98 ms over 40 scoped checks with four concurrent
+  parts and a 100-object batch. Not production timing or guard calibration.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
