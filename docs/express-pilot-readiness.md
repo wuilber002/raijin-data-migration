@@ -141,12 +141,16 @@ Rehearse locally with the isolated PostgreSQL fixture:
 ```sh
 python3 -m pytest tests/test_express_priority.py tests/test_express_dispatch_window.py \
   tests/test_express_raiju_restart.py \
-  -k 'earlier_object_deadline or urgent_lease or undated or prequeue or (not sqlite and (risk_with_mixed_deadlines or stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
+  -k 'earlier_object_deadline or urgent_lease or undated or prequeue or (not sqlite and (refill_cannot_hide or risk_with_mixed_deadlines or stale-deadline or urgent-lease or sdk_boundary_reads))' -rs
 ```
 
 Require the independent polling transaction to block the claim and no
 simulated part or commit to start after a newly urgent deadline is
-observed. The live check uses one indexed object probe per waiting or
+observed. Queue and prequeue checks must run in one SQL statement. In
+the refill race, a second connection moves an already urgent restore to
+the queue during the read. Neither an Express claim nor a new temporary
+restore may pass. This protects the handoff, not changes after the
+statement's snapshot. The live check uses one indexed object probe per waiting or
 leased item inside the existing risk statement. Its cost scales with
 queue depth; repeat with representative load before pilot approval.
 

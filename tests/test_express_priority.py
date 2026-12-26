@@ -661,6 +661,54 @@ def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(sess
     assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESTORE_RISK'
 
 
+@pytest.mark.parametrize('decision', ['claim', 'restore'])
+def test_postgres_refill_cannot_hide_urgent_restore_during_risk_read(session, monkeypatch, decision):
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    from app import express_admission, real_worker as worker
+
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires two independent Read Committed connections')
+    source, _, checkpoint, item, task, settings, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'next-archive')
+    _, wave, restored, peer = queued(session, 'refill', restored=True)
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    restored.restore_expires_at = now + timedelta(hours=1)
+    restored.planned_transfer_seconds = 300
+    session.delete(peer)
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+    wave_id = wave.id
+    refills = []
+
+    def refill(_conn, _cursor, sql, *_args):
+        if not refills and 'FROM transfer_queue_items LEFT OUTER JOIN LATERAL' in sql:
+            # This restore is urgent both before and after the handoff.
+            with Session(session.bind) as other, other.begin():
+                refills.append(main.enqueue_available_transfer_objects(other, other.get(main.Wave, wave_id), now))
+
+    connection = session.connection()
+    event.listen(connection, 'after_cursor_execute', refill)
+    try:
+        if decision == 'claim':
+            claimed = worker.claim_continuous_transfer_batch(session, source, settings, task)
+        else:
+            verdict = express_admission.preflight(session, candidate, 10**12, True)
+    finally:
+        event.remove(connection, 'after_cursor_execute', refill)
+    assert refills == [1]
+    if decision == 'claim':
+        assert not claimed
+    else:
+        assert verdict.reason == 'RESTORE_RISK'
+    assert priority.risk_pending(session, settings, now)
+    assert not item.lease_token and not item.attempts and checkpoint.multipart_upload_id == 'checkpoint'
+    assert not session.scalar(select(main.RestoreAttempt.id))
+
+
 @pytest.mark.parametrize('attached', [False, True])
 def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch, attached):
     from app import real_worker as worker

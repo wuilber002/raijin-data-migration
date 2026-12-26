@@ -359,24 +359,36 @@ def risk_pending(session, settings, now):
     # but neither an empty queue field nor a missing poll proves that a
     # Glacier copy can wait. Rank unknown deadlines before known risks.
     invalid = or_(deadline.is_(None), predicted.is_(None), predicted <= 0, predicted > float_info.max)
-    row = session.execute(select(deadline, predicted).select_from(inputs)
+    queued = (select(deadline.label('deadline'), predicted.label('seconds'),
+                     q.id.label('item_id')).select_from(inputs)
         .where(or_(deadline.is_not(None), timed),
                q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE', 'LEASED')),
                (q.state != 'LEASED') | reconciled.is_not(True))
-        .order_by(invalid.desc(), expiry - copy - retry).limit(1)).first()
-    if row:
-        deadline, seconds = row
+        .order_by(invalid.desc(), expiry - copy - retry).limit(1)).subquery()
+    # A refill can commit between two READ COMMITTED statements, removing
+    # an urgent file from inventory-only work just after the queue read.
+    # Keep both probes in one snapshot, including when the queue is empty.
+    pending = _unqueued_risk_query(session, settings, now).subquery()
+    unqueued, deadline, seconds, item_id = session.execute(
+        select(pending, queued).select_from(pending.outerjoin(queued, true()))).one()
+    if unqueued:
+        return True
+    if item_id is not None:
         if deadline is None or seconds is None or seconds <= 0 or not isfinite(seconds):
             return True
         # Include the maximum age and availability bonuses, even for stale scores.
         if main.transfer_priority(deadline, seconds, settings, now, wave_available_ratio=1,
                 age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL'):
             return True
-    return unqueued_restore_risk(session, settings, now)
+    return False
 
 
 def unqueued_restore_risk(session, settings, now):
     """Fence urgent or unknown temporary deadlines before queue insertion."""
+    return session.scalar(_unqueued_risk_query(session, settings, now))
+
+
+def _unqueued_risk_query(session, settings, now):
     from sqlalchemy import literal_column, text
     from app import express_restore_index as sparse, main
 
@@ -404,7 +416,7 @@ def unqueued_restore_risk(session, settings, now):
     if postgres:
         # Never scan the inventory while the optional index is unavailable.
         pending = case((sparse.READY, pending), else_=true())
-    return session.scalar(select(pending))
+    return select(pending.label('unqueued_risk'))
 
 
 def _part_charge(obj, settings):

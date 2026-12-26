@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Restore protection during queue refill
+
+- EXPRESS-03.34 (isolated): reproduced an Express claim and a new
+  temporary restore decision that missed an urgent file under PostgreSQL
+  READ COMMITTED. The file entered the queue between separate queue and
+  inventory reads. Both decisions now see one snapshot of the handoff and
+  defer without taking a lease or changing the multipart checkpoint.
+- PostgreSQL 16 verified both concurrent cases and the 400 TB synthetic
+  demand rehearsal. The SDK preflight used seven statements instead of
+  eight, retaining the sparse expiry index and object primary-key probes.
+  With 100,000 measurements and 8,000 waiting restores, 40 checks measured
+  148.87 ms P95 locally. No provider I/O, pilot grant or production SLA.
+- Independent Raiju processes served the urgent restore before resuming
+  only part five and committing once with injected clients. The targeted
+  PostgreSQL runs passed six tests. The local policy and SQLite regression
+  passed 195 tests with 72 skips. See the [rehearsal](express-pilot-readiness.md).
+
 ### 2026-12-26 — First-file destination ownership
 
 - EXPRESS-04.14n (isolated): reproduced four false passes when two S3

@@ -309,15 +309,12 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
             measured.append((sql, _args[0]))
         if 'FROM transfer_queue_items LEFT OUTER JOIN LATERAL' in sql and not queued_deadlines:
             queued_deadlines.append((sql, _args[0]))
-        if 'ix_objects_express_slack' in sql and not unqueued_deadlines:
-            unqueued_deadlines.append((sql, _args[0]))
 
     timings = []
     statements = []
     identity_query = []
     measured = []
     queued_deadlines = []
-    unqueued_deadlines = []
     trace = {}
     with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload'):
         event.listen(engine, 'before_cursor_execute', record)
@@ -343,20 +340,17 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
             risk_sql, risk_params = queued_deadlines[0]
             risk_plan = connection.exec_driver_sql(
                 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + risk_sql, risk_params).scalar()[0]['Plan']
-            sparse_sql, sparse_params = unqueued_deadlines[0]
-            sparse_plan = connection.exec_driver_sql(
-                'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + sparse_sql, sparse_params).scalar()[0]['Plan']
-    assert len(statements) == 40 * 8
-    for start in range(0, len(statements), 8):
-        mode, limits, identity, samples, capture, queued_risk, unqueued, peers = statements[start:start+8]
+    assert len(statements) == 40 * 7
+    for start in range(0, len(statements), 7):
+        mode, limits, identity, samples, capture, risk, peers = statements[start:start+7]
         assert mode == 'set transaction isolation level repeatable read read only'
         assert 'set_config' in limits and 'statement_timeout' in limits
-        assert all(sql.startswith('select ') for sql in (identity, samples, capture, queued_risk, unqueued))
+        assert all(sql.startswith('select ') for sql in (identity, samples, capture, risk, peers))
         assert 'where transfer_queue_items.id =' in identity
         assert 'from runtime_lane_measurements' in samples and 'limit' in samples
         assert 'exists' in capture and 'from tasks' in capture
-        assert 'from transfer_queue_items' in queued_risk and 'limit' in queued_risk
-        assert 'planned_transfer_seconds' in unqueued and 'exists' in unqueued
+        assert 'from transfer_queue_items left outer join lateral' in risk and 'limit' in risk
+        assert 'planned_transfer_seconds' in risk and 'ix_objects_express_slack' in risk
         assert 'from transfer_queue_items' in peers and 'limit' in peers
         assert 'from express_multipart_window_reservations' in identity
         assert 'from console_read_snapshots' in identity and 'payload_json' not in identity
@@ -369,10 +363,12 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         for child in node.get('Plans', []):
             yield from nodes(child)
 
-    paths = [node for node in nodes(sparse_plan) if node.get('Relation Name') == 'objects']
-    assert len(paths) == 1 and paths[0].get('Index Name') == 'ix_objects_express_slack', paths
+    objects = [node for node in nodes(risk_plan) if node.get('Relation Name') == 'objects']
+    assert len(objects) == 2, objects
+    paths = [node for node in objects if node.get('Index Name') == 'ix_objects_express_slack']
+    assert len(paths) == 1, objects
     assert 'planned_transfer_seconds' in paths[0]['Index Cond'] and paths[0]['Actual Rows'] == 0, paths
-    probes = [node for node in nodes(risk_plan) if node.get('Relation Name') == 'objects']
+    probes = [node for node in objects if node is not paths[0]]
     assert len(probes) == 1 and probes[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
     assert 'object_id' in probes[0]['Index Cond']
     # 8,001 waiting records and the in-flight Express lease.
