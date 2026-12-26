@@ -114,8 +114,90 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         assert expired['budget_reason'] == 'STALE_BUDGET'
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_incomplete_express_publication_hides_capacity(request, backend, monkeypatch):
+    from app import restore_slack
+
+    engine, factory, _, source = request.getfixturevalue(backend)
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    stamp = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: stamp)
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
+                   aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+        active = wave(db, source)
+        obj = main.ObjectRecord(source_id=source, wave_id=active.id, object_key='archive',
+            storage_class='GLACIER', state='RESTORED', size_bytes=10**9,
+            restore_expires_at=stamp + timedelta(hours=10))
+        db.add(obj)
+        db.flush()
+        oid = obj.id
+    settle(engine)
+
+    def read():
+        with factory() as db:
+            control = rm.state(db.connection())
+            return queue.read(db, dict(generation=control['generation'], availability='AVAILABLE'))
+
+    stamp += timedelta(seconds=2)
+    with factory.begin() as db:
+        db.add(main.RuntimeLaneMeasurement(observed_at=stamp, aggregate_mbps=900, active_workers=2))
+    settle(engine)
+    healthy = read()
+    assert healthy['budget_reason'] == 'OBSERVED' and healthy['observed_rates']['free'] > 0
+    original = rm._store
+
+    # No new measurements: only the protected deadline changes.
+    def change_deadline(remaining, failed_scope=None):
+        nonlocal stamp
+        def fail_write(connection, control, scope, *args, **kwargs):
+            original(connection, control, scope, *args, **kwargs)
+            if scope == failed_scope:
+                connection.execute(text('SELECT * FROM nonexistent_express_test_table'))
+
+        stamp += timedelta(seconds=1)
+        with monkeypatch.context() as patch:
+            if failed_scope:
+                patch.setattr(rm, '_store', fail_write)
+            with factory.begin() as db:
+                db.get(main.ObjectRecord, oid).restore_expires_at = stamp + remaining
+            settle(engine)
+        return read()
+
+    old = change_deadline(timedelta(minutes=10), queue.SCOPE)
+    with engine.connect() as conn:
+        assert rm.read_snapshot(conn, restore_slack.SCOPE, 0)['payload']['reason'] == 'AT_RISK'
+    assert old['state'] == 'STALE' and old['budget_reason'] == 'STALE_BUDGET'
+    assert old['minimum_slack_seconds'] is old['observed_rates'] is None
+    assert old['published_at'] == healthy['published_at'] and 'budget_remaining_ms' not in old
+    if backend == 'pipeline_postgres':
+        gate = rm.panels.configure_reader(engine, 'transfer-queue', 0, promote=True)
+        assert gate['matches'] and gate['promoted']
+        def check_queue(payload):
+            assert payload['express'] == old
+        verify_http_readers(engine, factory, monkeypatch, check_queue=check_queue, sample_reads=0)
+
+    newer = change_deadline(timedelta(hours=11), restore_slack.SCOPE)
+    assert newer['published_at'] == stamp.isoformat()
+    assert newer['state'] == 'STALE' and newer['budget_reason'] == 'STALE_BUDGET'
+    assert newer['minimum_slack_seconds'] is newer['observed_rates'] is None
+    with engine.connect() as conn:
+        assert rm.read_snapshot(conn, restore_slack.SCOPE, 0)['payload']['reason'] == 'AT_RISK'
+
+    risk = change_deadline(timedelta(minutes=9))
+    assert risk['budget_reason'] == 'AT_RISK' and risk['state'] == 'READY'
+    old = change_deadline(timedelta(hours=10), queue.SCOPE)
+    assert old['state'] == 'STALE' and old['budget_reason'] == 'AT_RISK'
+    assert old['risk_recalculation_pending'] and old['budget_point'] == risk['budget_point']
+    assert old['minimum_slack_seconds'] is old['observed_rates'] is None
+    assert old['budget_remaining_ms'] == risk['budget_remaining_ms'] - 1000
+    stamp += timedelta(seconds=30)
+    assert read()['budget_reason'] == 'STALE_BUDGET'
+
+
 def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch):
     from fastapi.encoders import jsonable_encoder
+    from app import restore_slack
     from app.console_read_panels import View
     _, factory, _, _ = fixture
     stamp = rm.now()
@@ -123,15 +205,16 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
     with factory.begin() as db:
         c = db.connection()
         control = rm.state(c)
-        report = queue.prepare(View(c, control['tenant_id'], db),
-            dict(reason='AT_RISK', minimum_slack_seconds=-12, valid_until=expiry,
+        budget = dict(reason='AT_RISK', minimum_slack_seconds=-12, valid_until=expiry,
                  conservative_mbps=300, protected_mbps=300, free_mbps=0, windows=[
                      dict(expires_at=stamp + timedelta(hours=1), remaining_bytes=120,
                           pending_restore_bytes=40, cumulative_bytes=120, slack_seconds=-5),
                      dict(expires_at=stamp + timedelta(hours=2), remaining_bytes=180,
                           pending_restore_bytes=60, cumulative_bytes=300, slack_seconds=-12),
-                 ]), stamp)
+                 ])
+        report = queue.prepare(View(c, control['tenant_id'], db), budget, stamp)
         assert report['pipelines'] == []
+        rm._store(c, control, restore_slack.SCOPE, 0, control['version'], jsonable_encoder(budget), computed_at=stamp)
         rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
         health = dict(generation=control['generation'], availability='AVAILABLE')
         monkeypatch.setattr(rm, 'now', lambda: stamp)
@@ -188,13 +271,15 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         risk = reason == 'AT_RISK'
         slack_seconds = -60 if risk else 600
         free = 0 if risk else 210
-        payload = queue.prepare(View(c, control['tenant_id'], db), dict(
+        budget = dict(
             reason=reason, healthy_samples=2, minimum_slack_seconds=slack_seconds,
             bandwidth_limit_mbps=1100,
             conservative_mbps=810, protected_mbps=810-free, free_mbps=free,
             windows=[dict(expires_at=stamp+timedelta(hours=1), remaining_bytes=100,
                           pending_restore_bytes=50, cumulative_bytes=100, slack_seconds=slack_seconds)],
-            valid_until=stamp+timedelta(seconds=30), sample_basis=restore_slack.sample_basis(samples)), stamp)
+            valid_until=stamp+timedelta(seconds=30), sample_basis=restore_slack.sample_basis(samples))
+        payload = queue.prepare(View(c, control['tenant_id'], db), budget, stamp)
+        rm._store(c, control, restore_slack.SCOPE, 0, control['version'], jsonable_encoder(budget), computed_at=stamp)
         rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(payload), computed_at=stamp)
         health = dict(generation=control['generation'], availability='AVAILABLE')
         current = queue.read(db, health)
@@ -347,7 +432,7 @@ def verify_concurrent_readers(engine, factory):
     assert times[37] < 500
 
 
-def verify_http_readers(engine, factory, monkeypatch, *, check_queue=None):
+def verify_http_readers(engine, factory, monkeypatch, *, check_queue=None, sample_reads=1):
     import httpx
     from app.web_auth import load_web_auth_settings
 
@@ -404,7 +489,7 @@ def verify_http_readers(engine, factory, monkeypatch, *, check_queue=None):
         event.remove(engine, 'before_cursor_execute', capture)
     forbidden = ('sources', 'objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
     assert not [q for q in queries if any(f'{op} {table} ' in q for op in ('from', 'join') for table in forbidden)]
-    assert sum('from runtime_lane_measurements ' in q for q in queries) == 40
+    assert sum('from runtime_lane_measurements ' in q for q in queries) == 40 * sample_reads
     print(f'Queue HTTP ASGI + Express: P95={times[37]:.2f}ms, {len(queries)/40} comandos/leitura')
     assert times[37] < 500
 

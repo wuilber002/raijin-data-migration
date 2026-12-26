@@ -109,9 +109,14 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert details.evaluate('el=>el.open')
     assert 'Restores at risk' in warning.inner_text()
     assert 'Tightest deadline' in warning.inner_text()
-    page.evaluate(show, dict(risk, risk_recalculation_pending=True, observed_rates=None))
+    pending = dict(risk, state='STALE', risk_recalculation_pending=True, observed_rates=None,
+                   minimum_slack_seconds=None)
+    page.evaluate(show, pending)
     assert 'awaiting consolidation' in warning.inner_text()
+    assert details.locator('tbody tr').first.locator('td').last.inner_text() == '—'
     page.evaluate("expressLocale='pt-BR'")
+    page.evaluate(show, pending)
+    assert 'aguardando consolidação' in warning.inner_text()
     page.evaluate(show, dict(risk, risk_recalculation_pending=True, observed_rates=None))
     assert 'aguardando consolidação' in warning.inner_text()
     page.evaluate("expressLocale='en-US'")

@@ -19,11 +19,18 @@ def read(session, health):
     from app import console_read_models as models, restore_slack
     from app.main import RuntimeSettings
     # Queue already checked scope, membership, heartbeat and capture health.
-    # Fence its generation again in the same statement as the private point.
+    # The budget and Queue detail have separate savepoints. A failure can
+    # leave either half behind even when the physical samples are unchanged.
     c, s = models.control.c, models.snapshots.c
+    budget = models.snapshots.alias('budget').c
+    matches_budget = select(budget.version).where(
+        budget.tenant_id == s.tenant_id, budget.scope_type == restore_slack.SCOPE,
+        budget.scope_id == 0, budget.contract_version == s.contract_version,
+        budget.generation == s.generation, budget.version == s.version,
+        budget.computed_at == s.computed_at).exists()
     limit = 512 * 1024
     point = session.execute(select(s.computed_at, func.substr(s.payload_json, 1, limit + 1),
-                                   s.generation, s.version,
+                                   s.generation, s.version, matches_budget,
                                    select(RuntimeSettings.max_throughput_mbps)
                                    .where(RuntimeSettings.id == 1).scalar_subquery())
         .select_from(models.snapshots.join(models.control, s.tenant_id == c.tenant_id))
@@ -33,7 +40,7 @@ def read(session, health):
                s.scope_type == SCOPE, s.scope_id == 0)).first()
     if point is None:
         return dict(state='PREPARING')
-    stamp, raw, generation, version, bandwidth_limit = point
+    stamp, raw, generation, version, paired, bandwidth_limit = point
     try:
         payload = json.loads(raw, parse_float=models._finite_json_float,
                              parse_constant=models._reject_json_constant) if len(raw) <= limit else None
@@ -55,12 +62,17 @@ def read(session, health):
         expiry = restore_slack.timestamp(payload.get('budget_valid_until'))
     except (ValueError, TypeError, OverflowError, OSError):
         expiry = None
-    if (health['availability'] != 'AVAILABLE' or not expiry
+    reason = payload.get('budget_reason')
+    if (health['availability'] != 'AVAILABLE' or not expiry or (not paired and reason != 'AT_RISK')
             or not published <= now < expiry <= published + restore_slack.TTL):
         payload.pop('risk_partial', None)
         return dict(payload, state='STALE', minimum_slack_seconds=None,
                     budget_reason='STALE_BUDGET', critical_window=None, observed_rates=None)
-    reason = payload.get('budget_reason')
+    if not paired:
+        # Keep the last warning until its original expiry, not the rates
+        # or the worker allocation from an unconfirmed publication.
+        payload.update(state='STALE', risk_recalculation_pending=True,
+                       minimum_slack_seconds=None, observed_rates=None)
     if rate is None:
         rate = (payload.get('observed_rates') or {}).get('conservative')
     basis_limit['conservative_mbps'] = rate
@@ -72,7 +84,7 @@ def read(session, health):
         # A lower limit cannot clear a known risk. Retain the last warning.
         payload.update(risk_recalculation_pending=True, observed_rates=None,
                        minimum_slack_seconds=None)
-    if reason in ('OBSERVED', 'RECOVERING') or (reason == 'AT_RISK' and basis):
+    if reason in ('OBSERVED', 'RECOVERING') or (reason == 'AT_RISK' and paired and basis):
         # Positive capacity must not appear current after a sample arrives
         # or is corrected. Read three indexed lane measurements at most,
         # once per global panel, and never expose that internal basis.

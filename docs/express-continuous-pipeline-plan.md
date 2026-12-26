@@ -2217,6 +2217,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       alocação da wave: zero confirmado, valor indisponível quando as
       reservas divergem e retorno ao valor consistente. Não requer nova
       amostra de vazão nem altera os totais dos arquivos.
+- [x] EXPRESS-05.20 (isolated) — reproduced a positive Queue estimate
+      after the budget switched to AT_RISK with unchanged measurements.
+      Match both private snapshot identities in the existing read. Failure
+      of either write suppresses positive capacity, keeps batch history
+      and preserves the last warning only through its original expiry.
+      SQLite and PostgreSQL covered recovery; Chromium covered both
+      locales. Eight operators, five rounds per case against isolated
+      PostgreSQL: HTTP ASGI P95 390.01 ms when paired (19 SQL statements
+      per read), 489.70 ms after a failed Queue write (18 statements;
+      earlier run 315.53 ms). No inventory or per-file reads. No production
+      latency claim. This reader does not grant dispatch permission.
 - [ ] Confirmar a precisão do contador de Raijus com tráfego real no piloto.
 - [x] EXPRESS-05.HTTP (local) — tests/test_express_queue.py: quatro casos
       aprovados. Oito operadores autenticados fizeram cinco rodadas simultâneas

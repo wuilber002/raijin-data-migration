@@ -975,6 +975,18 @@ even if it names the correct revision.
    the parts and injecting restore pressure. The dispatcher does not renew
    leases during the frozen interval. HTTP timing excludes consolidation,
    the network and the browser; this is not a sustained throughput test.
+
+   In the pilot build the Express summary and its restore budget must
+   belong to the same publication. A current global Queue does not by
+   itself guarantee a current Express estimate. If the two private writes
+   diverge, keep the displayed batches for context, but do not infer
+   spare bandwidth or a free Raiju. A previous risk warning may remain
+   visible until its original expiry. Check the consolidator log for
+   `Express observation failed` and the phase (`publish`, `queue-prepare`
+   or `queue-publish`). Wait for a matched publication; do not promote a
+   route, restart a transfer or request another restore to clear it.
+   Rehearse with the isolated test database:
+   `pytest -s tests/test_express_queue.py -k incomplete_express`.
 4. **Request approval for one batch.** Record the exact project, source,
    prefix, destination and byte/object cap, plus the approved revision and
    disabled rollback artifact. Request separate authorization for the

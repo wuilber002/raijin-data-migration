@@ -868,7 +868,7 @@
   "expressQueue.recentHold": "Earlier hold · {{date}} · Wave #{{wave}} · Item #{{item}}: {{reason}}",
   "expressQueue.summary": "Express · {{confirmed}} / {{total}} files · {{progress}}",
   "expressQueue.stale": "stale data",
-  "expressQueue.riskRecalculationPending": "New measurements are awaiting consolidation. The risk shown is from the last snapshot.",
+  "expressQueue.riskRecalculationPending": "Updated data is awaiting consolidation. The risk shown is from the last snapshot.",
   "expressQueue.snapshotAt": "Snapshot published: {{date}}.",
   "expressQueue.openBatches": "Open batches, including files already confirmed in those batches.",
   "expressQueue.slack": "Minimum slack: {{duration}} · {{reason}}",
