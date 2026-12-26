@@ -431,6 +431,43 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     page.close()
 
 
+def test_raiju_partial_snapshot_keeps_slots_and_distinguishes_missing_details_from_idle(browser):
+    page = render(browser, queue_formatters=True)
+    shell = (ROOT / 'app/static/index.html').read_text()
+    start = shell.index('  // The queue is a source-wide flow.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate("""()=>{
+      window.partial={waves:[],continuous_lane:{
+        worker_capacity:4, active_items:3, idle_workers:1,
+        copying_sources:[{project_name:'Study',source_name:'Lab',files:3}],
+        workers:[{slot:3,state:'TRANSFERRING',wave_id:7,source_name:'Lab',wave_name:'Third',
+                  progress_bytes:0,total_bytes:1024,rate_mbps:0,priority_band:'NORMAL'},
+                 {slot:1,state:'TRANSFERRING',wave_id:5,source_name:'Lab',wave_name:'First'}]}};
+      renderTransferQueue(partial);
+    }""")
+    panel = page.locator('.raiju-progress')
+    cards = panel.locator('.raiju-card')
+    assert cards.locator('b').all_inner_texts() == ['Raiju 1', 'Raiju 2', 'Raiju 3', 'Raiju 4']
+    assert '3 em cópia agora · 1 livre' in panel.locator('summary').inner_text()
+    assert panel.locator('.idle').all_inner_texts() == ['Raiju 4']
+    assert 'First' in cards.first.locator('.help').get_attribute('data-popup-text')
+    assert 'indisponíveis' in cards.nth(1).inner_text()
+    assert cards.nth(2).locator('.raiju-stat').all_inner_texts() == ['NORMAL', '0 B', '1 KB', '0 Mbps']
+    panel.locator('summary').click()
+    assert panel.locator('li').inner_text() == 'Study - Lab: 3'
+    page.evaluate("window.raijinLocale=()=> 'en-US';renderTransferQueue(partial)")
+    assert 'Details unavailable' in cards.nth(1).inner_text()
+    assert 'Third' in cards.nth(2).locator('.help').get_attribute('data-popup-text')
+    page.evaluate("""partial.continuous_lane.workers.push({slot:2,state:'TRANSFERRING',wave_name:'Second'});
+        renderTransferQueue(partial)""")
+    assert 'Second' in cards.nth(1).locator('.help').get_attribute('data-popup-text')
+    assert panel.locator('.copying').count() == 3
+    assert 'Details unavailable' not in panel.inner_text()
+    page.evaluate("renderTransferQueue({waves:[],continuous_lane:{worker_capacity:0,active_items:2,workers:[]}})")
+    assert not cards.count() and 'not available' in panel.inner_text()
+    page.close()
+
+
 def test_lane_localizes_counts_status_and_helps_in_both_languages(browser):
     page = render(browser)
     shell = (ROOT/'app/static/index.html').read_text()

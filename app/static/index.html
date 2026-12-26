@@ -5667,6 +5667,7 @@ async function saveAwsConnectionRegion(event){
   .raiju-stat svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
   .raiju-priority{color:#b4baff}.raiju-copiedBytes{color:#2dd4bf}.raiju-fileSize{color:#bfdbfe}.raiju-speed{color:#22d3ee}
   .raiju-card.idle{border-color:#626262;background:#202020;color:#bdbdbd}
+  .raiju-card.incomplete{border-style:dashed;color:#fcd34d}
 </style>
 <script>
   // The queue is a source-wide flow.  Show durable backlog states and the
@@ -5692,12 +5693,21 @@ async function saveAwsConnectionRegion(event){
       speed:'M3 18a10 10 0 1 1 18 0H3z M12 15l5-6 M6 12l1 1m5-7v2'
     };
     function raijuProgress(lane,workers,active,capacity,free,raijusOpen){
-      if(!capacity||workers.length!==active||workers.some(w=>w.state!=='TRANSFERRING'))
+      if(!capacity||lane.worker_capacity===0||workers.length>active)
         return '<p class="hint">'+laneCopy('missingWorkers')+'</p>';
+      // Each snapshot numbers active copies from 1 through active_items.
+      // A missing detail must not shift another copy or turn a busy slot into an idle one.
+      const bySlot=new Map();
+      workers.forEach((worker,index)=>{
+        const slot=worker?.slot??index+1;
+        if(worker?.state==='TRANSFERRING'&&Number.isInteger(slot)&&slot>=1&&slot<=active)
+          bySlot.set(slot,worker);
+      });
       const line=(key,value)=>`<span class="raiju-stat" aria-label="${laneCopy(key)}: ${value}">
         <svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>${value}</span>`;
       const cards=Array.from({length:capacity},(_,index)=>{
-        const w=workers[index], name='Raiju '+fmt(w?.slot??index+1);
+        const w=bySlot.get(index+1), name='Raiju '+fmt(index+1);
+        if(!w&&index<active)return `<div class="raiju-card incomplete"><b>${name}</b>${laneCopy('missingCopy')}</div>`;
         const info=w?laneCopy('raijuInfo',{source:w.source_name||'—',id:w.wave_id??'—',wave:w.wave_name||'—',file:w.object_key||'—'})
           :laneCopy('idleInfo',{name});
         const header=`<b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}"></span>${name}</b>`;

@@ -100,6 +100,7 @@
   "transferLane.band.URGENT": "URGENTE",
   "transferLane.band.CRITICAL": "CRÍTICA",
   "transferLane.missingWorkers": "Os detalhes dos Raijus não estão disponíveis neste resumo.",
+  "transferLane.missingCopy": "Dados indisponíveis",
   "transferLane.missingSources": "Os totais por origem ativa não estão disponíveis neste resumo.",
   "transferLane.latestDispatch": "último despacho: {{count}}",
   "transferLane.between": "entre ciclos de despacho; último alvo: {{count}} às {{time}}",
