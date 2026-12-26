@@ -160,6 +160,32 @@ def leased(pilot, monkeypatch):
     return db, post, gate, stamp
 
 
+def test_drained_lane_needs_measured_capacity_even_with_a_live_grant(pilot, monkeypatch):
+    db, batch, _, post = pilot
+    settings = main.runtime_settings(db)
+    assert post('authorize')['state'] == 'AUTHORIZED'
+    real_worker.release_dynamic_restore_horizon(db, settings)
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, real_worker)
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=0, effective_worker_cap=0,
+        active_workers=0, target_workers=0, host_worker_cap=8, decision_reason=priority.EMPTY_LANE))
+    db.commit()
+    stamp = main.utcnow()
+    point = snapshot(stamp)
+    monkeypatch.setattr(priority, 'published', lambda *_, **__: point)
+    for reason in ('MISSING_SAMPLES', 'NO_MEASURED_CAPACITY', 'STALE_SAMPLES'):
+        point['payload'].update(reason=reason, healthy_samples=0, conservative_mbps=None)
+        holds = []
+        assert priority.candidate(db, {batch.source_id}, stamp, holds=holds) is None
+        assert [row[2] for row in holds] == [reason]
+        assert item.state == 'READY' and not item.lease_token and not item.attempts
+    point.update(snapshot(stamp))
+    assert priority.candidate(db, {batch.source_id}, stamp) is item
+    assert not item.lease_token and not db.scalar(select(main.RestoreAttempt.id))
+
+
 def test_new_authorization_cannot_revive_an_old_dispatcher(leased):
     db, post, gate, _ = leased
     post('revoke', 3)
