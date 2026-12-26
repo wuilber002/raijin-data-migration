@@ -1661,6 +1661,23 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 
 ### 4. feature/incremental-continuous-pipeline
 
+- [x] EXPRESS-04.14 (isolated) — prepare one exact STANDARD multipart
+      observation with transfer approval absent. Bind the route, listing
+      identity and byte size, cap LIST at two entries and reject overflow.
+      Reuse one request per configuration and retain the historical preview.
+      Check the final fingerprint inside the materialization transaction;
+      the scheduler still requires independent approval. See
+      [the rehearsal contract](express-pilot-readiness.md#preparing-the-first-file-without-authorizing-dispatch)
+      and `tests/test_express_first_batch.py`. All 12 new scenarios passed
+      on both SQLite and PostgreSQL, including withdrawal after claim,
+      rollback on failed inspection and rejection of a changed fingerprint.
+      The shipped release has no
+      scope or approval. No live listing, restore or transfer was run.
+- [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
+      review source availability, and record separate authorization before
+      any real preparation. The UI-ASYNC, capacity, rollback and transfer
+      gates remain open.
+
 - [x] EXPRESS-04.13 (isolated) — a frozen transfer approval cannot
       register a new incremental configuration, choose a preview, start or
       resume a listing, or admit an unrelated incremental run. Inspect

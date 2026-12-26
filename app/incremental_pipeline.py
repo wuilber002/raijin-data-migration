@@ -121,9 +121,11 @@ def validate_route(session, source, payload):
 
 def configure(session, source_id, payload):
     from app import main as m
-    if not express_priority.incremental_discovery_enabled():
+    if not express_priority.incremental_discovery_enabled() and express_priority.preparation_scope() is None:
         raise HTTPException(409, 'O piloto incremental não está habilitado.')
     source = wave_configurations.lock_source(session, source_id, nowait=True)
+    if not express_priority.incremental_discovery_enabled(source):
+        raise HTTPException(409, 'O piloto incremental não está habilitado.')
     params = parameters(session, source, payload)
     prefix = params['approved_prefix']
     config = m.WaveCreationConfiguration
@@ -142,15 +144,19 @@ def configure(session, source_id, payload):
 
 def parameters(session, source, payload):
     prefix = validate_route(session, source, payload)
-    return dict(payload.model_dump(), approved_prefix=prefix, approved_bucket=source.s3_bucket,
+    params = dict(payload.model_dump(), approved_prefix=prefix, approved_bucket=source.s3_bucket,
                   approved_destination=source.destination_bucket, approved_route=source.destination_prefix,
                   approved_project=source.migration_project_id, approved_connection=source.aws_connection_id,
                   approved_region=source.aws_connection_region_id, transfer_strategy='AS_OBJECTS_AVAILABLE')
+    scope = express_priority.preparation_scope()
+    if scope is not None and not scope.matches_configuration(source, params):
+        raise HTTPException(409, 'O escopo incremental mudou. Revise a configuração.')
+    return params
 
 
 def approved(session, source, configuration_id, revision):
     from app import main as m
-    if not express_priority.incremental_discovery_enabled():
+    if not express_priority.incremental_discovery_enabled(source):
         raise HTTPException(409, 'O piloto incremental não está habilitado.')
     config = session.get(m.WaveCreationConfiguration, configuration_id, populate_existing=True)
     if not config or config.source_id != source.id or config.mode != MODE:
@@ -167,11 +173,15 @@ def enqueue(session, source_id, configuration_id, payload):
     from app import main as m
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     prefix = approved(session, source, configuration_id, payload.revision)
+    scope = express_priority.preparation_scope()
+    request_id = scope.request_id if scope is not None else payload.request_id
     prior = session.execute(select(batches).where(batches.c.configuration_id == configuration_id,
-                            batches.c.request_id == payload.request_id)).first()
+                            batches.c.request_id == request_id)).first()
     if prior:
         return dict(job_id=prior.job_id, state=prior.state)
     summary = session.execute(select(summaries).where(summaries.c.configuration_id == configuration_id)).first()
+    if scope is not None and summary:
+        raise HTTPException(409, 'O escopo incremental mudou. Revise a configuração.')
     if summary and summary.preview_job_id and not summary.choice:
         raise HTTPException(409, 'Conclua a prévia inicial antes de iniciar outra listagem.')
     if source.status in ('DISCOVERING', 'DISCOVERY_QUEUED') or session.scalar(select(m.DiscoveryJob.id).where(
@@ -186,7 +196,7 @@ def enqueue(session, source_id, configuration_id, payload):
         session.execute(summaries.update().where(summaries.c.configuration_id == configuration_id).values(
             job_id=job.id, historical_objects=0, historical_bytes=0, admitted_objects=0, admitted_bytes=0))
     session.execute(batches.insert().values(job_id=job.id, configuration_id=configuration_id,
-        request_id=payload.request_id, revision=payload.revision, state='LISTING', created_at=m.utcnow()))
+        request_id=request_id, revision=payload.revision, state='LISTING', created_at=m.utcnow()))
     m.record_event(session, 'INCREMENTAL_DISCOVERY_QUEUED',
                    f'Discovery incremental #{job.id}, configuração #{configuration_id}.', source_id=source_id)
     return dict(job_id=job.id, state='LISTING')
@@ -236,6 +246,11 @@ def choose_scope(session, source_id, configuration_id, payload):
     from app import main as m
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     approved(session, source, configuration_id, payload.revision)
+    scope = express_priority.preparation_scope()
+    if scope is not None and not session.scalar(select(batches.c.job_id).where(
+            batches.c.job_id == payload.job_id, batches.c.configuration_id == configuration_id,
+            batches.c.request_id == scope.request_id)):
+        raise HTTPException(409, 'Prévia expirada ou já decidida. Atualize a lista.')
     current = session.execute(select(summaries).where(summaries.c.configuration_id == configuration_id,
         summaries.c.preview_job_id == payload.job_id, summaries.c.job_id == payload.job_id)).first()
     if not current or (current.choice and current.choice != payload.choice):
@@ -448,7 +463,10 @@ def _start(session, source, batch, selected, prefix):
     session.add_all(m.ImportPipelineItem(pipeline_run_id=pipeline.id, object_id=obj.id, sequence=index)
                     for index, obj in enumerate(selected, 1))
     session.flush()
-    m.materialize_dynamic_pipeline_horizon(session, settings, pipeline)
+    if express_priority.preparation_scope() is not None:
+        m.materialize_import_pipeline_horizon(session, settings, pipeline, preparation_job_id=batch.job_id)
+    else:
+        m.materialize_dynamic_pipeline_horizon(session, settings, pipeline)
     m.record_event(session, 'INCREMENTAL_RESERVED',
         f'Discovery #{batch.job_id}: {len(selected)} objetos no pipeline #{pipeline.id}.', source_id=source.id)
 
@@ -466,7 +484,14 @@ def _reconcile(session, source_id, identity):
     query = select(items).where(items.c.job_id == job.id, items.c.state == 'PENDING')
     if batch.cursor is not None:
         query = query.where(items.c.object_key > batch.cursor)
-    rows = session.execute(query.order_by(items.c.object_key).limit(RECONCILE_LIMIT + 1)).all()
+    scope = express_priority.preparation_scope()
+    if scope is not None:
+        if batch.cursor is not None or batch.request_id != scope.request_id or job.checkpoint_pages_completed != 1:
+            raise ValueError('First-batch scope changed')
+        rows = session.execute(select(items).where(items.c.job_id == job.id).limit(2).with_for_update()).all()
+        scope.verify_observation([row._mapping for row in rows])
+    else:
+        rows = session.execute(query.order_by(items.c.object_key).limit(RECONCILE_LIMIT + 1)).all()
     if any(not row.object_key.startswith(prefix) or row.storage_class != 'STANDARD' for row in rows):
         raise ValueError('Invalid staged scope')
     selected, added = _reserve(session, source, batch, rows[:RECONCILE_LIMIT])
@@ -496,6 +521,8 @@ def _reconcile(session, source_id, identity):
         state = 'REVIEW' if review else 'ADMITTED' if admitted else 'NO_NEW_FILES'
         job.state, job.completed_at = 'SUCCEEDED', m.utcnow()
         session.execute(batches.update().where(batches.c.job_id == job.id).values(state=state, cursor=None))
+        if scope is not None and state == 'ADMITTED':
+            scope.verify_materialization(session, job.id)
     session.commit()
 
 
@@ -503,6 +530,12 @@ def _park_if_disabled(session, identity):
     """Keep the last committed cursor; never release a replacement claim."""
     if express_priority.incremental_discovery_enabled():
         return False
+    scope = express_priority.preparation_scope()
+    if scope is not None:
+        from app.main import DiscoveryJob
+        if session.scalar(select(DiscoveryJob.id).where(
+                DiscoveryJob.id == identity[0], scope.job_filter(DiscoveryJob))):
+            return False
     session.rollback()
     job = _owned(session, identity, lock=True)
     job.state = 'READY'
@@ -526,10 +559,16 @@ def run(session, source, settings, job):
                                 batches.c.state.in_(('LISTING', 'LISTED')))).one()
         if batch.state == 'LISTED':
             return _reconcile(session, source_id, identity)
+        scope = express_priority.preparation_scope()
+        if scope is not None:
+            if (source.id != source_id or batch.cursor is not None or job.checkpoint_pages_completed
+                    or batch.request_id != scope.request_id):
+                raise ValueError('First batch must start with a fresh listing')
+            session.refresh(source)
         prefix = approved(session, source, batch.configuration_id, batch.revision)
         if job.checkpoint_prefix != prefix or source.id != source_id:
             raise ValueError('Incremental scope mismatch')
-        request = dict(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=worker.DISCOVERY_MAX_KEYS)
+        request = dict(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=2 if scope else worker.DISCOVERY_MAX_KEYS)
         if batch.cursor:
             request['ContinuationToken'] = batch.cursor
         region = source.aws_region
@@ -540,6 +579,10 @@ def run(session, source, settings, job):
         if _park_if_disabled(session, identity):
             return
         rows, token = _page(page, identity[0], prefix, batch.cursor)
+        if scope is not None:
+            if token or page.get('CommonPrefixes'):
+                raise ValueError('First batch must fit one page')
+            scope.verify_observation(rows)
         source = wave_configurations.lock_source(session, source_id)
         job = _owned(session, identity, lock=True)
         worker.ensure_discovery_job_active(session, job, lock=True)

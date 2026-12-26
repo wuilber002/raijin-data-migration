@@ -1402,13 +1402,17 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
             (DiscoveryJob.lease_expires_at < now) | (DiscoveryJob.worker_id == WORKER_ID)
         )
     )
+    allowed = DiscoveryJob.mode.is_distinct_from('INCREMENTAL_PREFIX')
+    preparation = express_priority.preparation_scope()
+    if preparation is not None:
+        allowed = or_(allowed, preparation.job_filter(DiscoveryJob))
     job = session.scalar(
         select(DiscoveryJob).join(Source).outerjoin(
             MigrationProject, Source.migration_project_id == MigrationProject.id
         )
         .where(
             available, DiscoveryJob.available_at <= now,
-            True if express_priority.incremental_discovery_enabled() else DiscoveryJob.mode.is_distinct_from('INCREMENTAL_PREFIX'),
+            True if express_priority.incremental_discovery_enabled() else allowed,
             or_(Source.id.not_in(aws_auth_blocker.blocked_source_ids(session)), DiscoveryJob.state == TaskState.RUNNING),
             source_region_aligned_condition(),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),

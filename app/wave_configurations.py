@@ -114,7 +114,7 @@ def custom_wave_name(configuration):
     return stored.get(FUTURE_WAVE_NAME, stored.get("wave_name", ""))
 
 
-def admit_run(session, run, *, allow_reference_inserts=False):
+def admit_run(session, run, *, allow_reference_inserts=False, preparation_job_id=None):
     """Serialize materialization, edits, deletion and creation on the same source."""
     from app import main as m
     source = lock_source(session, run.source_id, nowait=allow_reference_inserts,
@@ -129,7 +129,17 @@ def admit_run(session, run, *, allow_reference_inserts=False):
     if config is not None and config.mode == m.incremental_pipeline.CHILD_MODE:
         from app import express_priority
         if not express_priority.PILOT_ENABLED:
-            return False
+            # Only the one-file reconciliation transaction may materialize.
+            # Scheduler calls have no preparation ID, even on a staging build.
+            scope = express_priority.preparation_scope()
+            inc = m.incremental_pipeline
+            if (scope is None or preparation_job_id is None or not scope.matches_source(source)
+                    or not session.scalar(select(inc.batch_runs.c.run_id).join(
+                        inc.batches, inc.batches.c.job_id == inc.batch_runs.c.job_id).where(
+                            inc.batch_runs.c.run_id == run.id, inc.batch_runs.c.priority == 0,
+                            inc.batches.c.job_id == preparation_job_id, inc.batches.c.state == 'LISTED',
+                            inc.batches.c.request_id == scope.request_id))):
+                return False
         approved = express_priority.APPROVED_BATCH
         if approved is not None and (source.id != approved.source_id
                                      or not approved.matches(session, required_run_id=run.id)):

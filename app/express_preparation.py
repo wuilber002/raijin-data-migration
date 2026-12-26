@@ -1,0 +1,80 @@
+"""Build-only, one-file discovery scope. Never grants transfer admission."""
+from dataclasses import asdict, dataclass
+from datetime import datetime
+import hashlib
+import json
+
+from sqlalchemy import select
+
+from app.raiju_multipart import DIRECT_SHA_LIMIT
+
+
+@dataclass(frozen=True, repr=False)
+class FirstBatch:
+    project_id: int
+    source_id: int
+    bucket: str
+    region: str
+    connection_id: int
+    region_id: int
+    endpoint: str
+    destination: str
+    route: str
+    prefix: str
+    key: str
+    size: int
+    etag: str
+    modified: datetime
+
+    def __post_init__(self):
+        if (any(type(i) is not int or i <= 0 for i in (
+                self.project_id, self.source_id, self.connection_id, self.region_id, self.size))
+                or not all((self.bucket, self.region, self.destination, self.endpoint, self.etag.strip()))
+                or not isinstance(self.modified, datetime) or not self.prefix.endswith('/')
+                or self.prefix.startswith('/') or not self.key.startswith(self.prefix)
+                or self.key == self.prefix or not DIRECT_SHA_LIMIT < self.size <= 10 * 1024**4):
+            raise ValueError('Invalid first-batch scope')
+
+    @property
+    def request_id(self):
+        # A different browser token must not create another listing.
+        data = dict(asdict(self), modified=self.modified.isoformat())
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def matches_source(self, source):
+        return (source.id == self.source_id and source.migration_project_id == self.project_id
+                and source.s3_bucket == self.bucket and source.aws_region == self.region
+                and source.aws_connection_id == self.connection_id
+                and source.aws_connection_region_id == self.region_id
+                and source.aws_endpoint_snapshot_json == self.endpoint
+                and source.destination_bucket == self.destination and source.destination_prefix == self.route)
+
+    def matches_configuration(self, source, params):
+        return (self.matches_source(source) and params['approved_prefix'] == self.prefix
+                and params['pipeline_priority'] == 0 and params['max_bytes'] >= self.size
+                and params['storage_class'] == 'STANDARD')
+
+    def job_filter(self, job):
+        from app.incremental_pipeline import batches
+        return ((job.source_id == self.source_id) & (job.checkpoint_prefix == self.prefix)
+                & select(batches.c.job_id).where(batches.c.job_id == job.id,
+                    batches.c.request_id == self.request_id, batches.c.cursor.is_(None),
+                    batches.c.state.in_(('LISTING', 'LISTED'))).exists())
+
+    def verify_observation(self, rows):
+        from app.main import utc_timestamp
+        if (len(rows) != 1 or rows[0]['object_key'] != self.key or rows[0]['size_bytes'] != self.size
+                or rows[0]['storage_class'] != 'STANDARD' or rows[0]['state'] != 'PENDING'
+                or rows[0]['etag'] != self.etag
+                or utc_timestamp(rows[0]['last_modified']) != utc_timestamp(self.modified)):
+            raise ValueError('First-batch observation mismatch')
+
+    def verify_materialization(self, session, job_id):
+        from app.express_pilot_scope import inspect_batch, bound_pilot_reads
+        session.flush()
+        bound_pilot_reads(session)
+        result = inspect_batch(session, job_id=job_id, project_id=self.project_id,
+            source_id=self.source_id, prefix=self.prefix, destination=self.destination,
+            route=self.route, max_objects=1, max_bytes=self.size, require_all_multipart=True)
+        if not result['scope_matches'] or result['bytes'] != self.size:
+            raise ValueError('First-batch materialization mismatch')

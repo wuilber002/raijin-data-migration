@@ -239,6 +239,39 @@ References: [OCI multipart API](https://docs.oracle.com/en-us/iaas/Content/Objec
 | Isolation and baseline | No unresolved Express hold. Record normal-lane throughput, restore risk and the current backlog before starting. Start with one Express object at a time and require operator presence. Do not give the entire expected 400 TB an open-ended approval. |
 | Reversal and authorization | Rehearse blocking new work, draining and rolling back on the same schema in isolation. A separate operator approval is required for the live batch and its stop conditions. |
 
+### Preparing the first file without authorizing dispatch
+
+The normal build has neither preparation nor transfer approval. The
+isolated rehearsal in `tests/test_express_first_batch.py` simulates a
+separately authorized preparation build using a mock provider. Do not
+commit customer keys, endpoints or credentials. There is no runtime
+override. Preparation requires both a frozen `FirstBatch` and explicit
+preparation approval, with **both** transfer gates absent. Supplying
+both kinds of approval disables both modes.
+
+1. Before any live listing, obtain separate approval for the project,
+   source, AWS bucket, connection/region and endpoint snapshot, exact
+   prefix, OCI destination and route, and one STANDARD key with known
+   size, ETag and UTC LastModified. Use an isolated, non-root prefix
+   containing only that multipart file, without a folder marker. Check
+   the source is free to materialize a wave. An estimated size alone
+   is not evidence. An ETag here is a listing identity, not proof of
+   integrity or of the current remote revision at transfer time.
+2. Use the existing manual incremental configuration (priority zero)
+   and discovery flow. The worker requests at most two entries to detect
+   overflow, never follows continuation tokens, and requires one exact
+   match. Keep the normal historical preview and operator decision.
+   Repeated requests on the configuration return the original job,
+   including after failure. A scope change requires a new review.
+3. Reconciliation checks the staged observation again. Materialization
+   and final scope inspection share a transaction. A failed inspection
+   rolls back the new object, run and wave. A successful inspection
+   does not release the scheduler. No further discovery, restore or
+   copying is authorized by the preparation. The inspection below and
+   all other approval gates still apply before a separate transfer build.
+
+### Inspecting the frozen batch
+
 For an already materialized candidate batch, run the following from the
 application runtime against PostgreSQL, replacing the example scope and
 limits with the operator's exact values (use `--route ''` for the root):

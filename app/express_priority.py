@@ -12,7 +12,10 @@ from sqlalchemy.exc import NoResultFound
 # normal release contains no batch and has no runtime override.
 APPROVED_BATCH = None
 PILOT_OPERATOR_APPROVED = False
-PILOT_ENABLED = PILOT_OPERATOR_APPROVED and APPROVED_BATCH is not None
+PREPARATION_SCOPE = None
+PREPARATION_OPERATOR_APPROVED = False
+PILOT_ENABLED = (PILOT_OPERATOR_APPROVED and APPROVED_BATCH is not None
+                 and PREPARATION_SCOPE is None and not PREPARATION_OPERATOR_APPROVED)
 MAX_CANDIDATE_SCOPE_PROBES = 8
 
 metadata = MetaData()
@@ -40,9 +43,19 @@ class Decision:
         return dict(effective_priority=self.value, priority_origin=self.origin)
 
 
-def incremental_discovery_enabled():
+def preparation_scope():
+    if (PREPARATION_OPERATOR_APPROVED is True and not PILOT_ENABLED
+            and not PILOT_OPERATOR_APPROVED and APPROVED_BATCH is None):
+        return PREPARATION_SCOPE
+
+
+def incremental_discovery_enabled(source=None):
     """A frozen transfer approval never grants permission to discover more files."""
-    return PILOT_ENABLED and APPROVED_BATCH is None
+    scope = preparation_scope()
+    if scope is not None:
+        return source is not None and scope.matches_source(source)
+    return (PILOT_ENABLED and APPROVED_BATCH is None and PREPARATION_SCOPE is None
+            and not PREPARATION_OPERATOR_APPROVED)
 
 
 def scoring_priority(details, source):
