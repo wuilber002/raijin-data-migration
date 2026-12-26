@@ -388,12 +388,13 @@ def test_pending_standard_task_does_not_bypass_rollback(scheduled_batch, prepare
     assert not db.scalar(select(main.TransferQueueItem.id))
 
 
-@pytest.mark.parametrize('hold', ['paused_source', 'archived_project', 'paused_project'])
+@pytest.mark.parametrize('hold', ['paused_source', 'archived_project', 'paused_project', 'paused_run'])
 def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, hold):
     from app import restore_submission
     db, settings, task = scheduled_batch
     source = db.get(main.Source, prepared.source_id)
-    owner = source if hold == 'paused_source' else source.migration_project
+    run = db.scalars(select(main.DynamicPipelineRun)).one()
+    owner = {'paused_run': run, 'paused_source': source}.get(hold, source.migration_project)
     field, value = ('archived_at', main.utcnow()) if hold == 'archived_project' else ('status', 'PAUSED')
     previous = getattr(owner, field)
 
@@ -404,7 +405,6 @@ def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, ho
     def claim():
         return real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
 
-    run = db.scalars(select(main.DynamicPipelineRun)).one()
     set_hold(True)
     assert not main.wave_configurations.admit_run(db, run)
     assert claim() is None
@@ -433,7 +433,7 @@ def test_inactive_owner_parks_standard_preparation(scheduled_batch, prepared, ho
 
 
 @pytest.mark.parametrize('boundary', ['before-work', 'after-page', 'before-enqueue', 'pause-before-enqueue',
-                                     'owner-lost-before-enqueue'])
+                                     'owner-lost-before-enqueue', 'run-paused-before-enqueue'])
 def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatch, boundary):
     from dataclasses import replace
     from app import restore_submission, restore_submission_state as store
@@ -441,6 +441,8 @@ def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatc
     assert real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS) == task
     saved = []
     run_owner = db.execute(select(inc.run_owners)).mappings().one()
+    run = db.get(main.DynamicPipelineRun, run_owner.run_id)
+    run_status = run.status
     save = restore_submission._save
     def save_page(session, owner, context, progress, worker):
         save(session, owner, context, progress, worker)
@@ -450,6 +452,11 @@ def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatc
             if boundary == 'owner-lost-before-enqueue':
                 with db.bind.begin() as other:
                     other.execute(inc.run_owners.delete().where(inc.run_owners.c.run_id == run_owner.run_id))
+                return
+            if boundary == 'run-paused-before-enqueue':
+                with db.bind.begin() as other:
+                    other.execute(main.DynamicPipelineRun.__table__.update().where(
+                        main.DynamicPipelineRun.id == run_owner.run_id).values(status='PAUSED'))
                 return
             if boundary == 'pause-before-enqueue':
                 from sqlalchemy import update
@@ -469,6 +476,8 @@ def test_sei_rechecks_approval_after_claim(scheduled_batch, prepared, monkeypatc
     assert task.state == 'READY' and not task.attempts and not task.worker_id and not task.failure_count
     if boundary == 'pause-before-enqueue':
         db.get(main.Source, prepared.source_id).status = original_status
+    if boundary == 'run-paused-before-enqueue':
+        run.status = run_status
     if boundary == 'owner-lost-before-enqueue':
         db.execute(inc.run_owners.insert().values(**run_owner))
     if boundary == 'before-work':

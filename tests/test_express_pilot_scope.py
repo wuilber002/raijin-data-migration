@@ -1038,6 +1038,36 @@ def test_stale_resume_after_delivery_does_not_defer_new_restores(listing, monkey
     assert item.state == 'MULTIPART_RESUME' and obj.delivery_integrity_status == 'OCI_ACCEPTED'
 
 
+def test_held_run_does_not_compete_or_refund_an_existing_lease(listing, monkeypatch):
+    from datetime import timedelta
+    from app import express_admission, real_worker
+
+    db, source, stamp, items, _ = _parked_batch(listing, monkeypatch)
+    run = db.scalars(select(main.DynamicPipelineRun)).one()
+    archive = main.Wave(restore_days=1)
+
+    def pressure():
+        return express_admission.preflight(db, archive, 8_279_900_000_000, False).reason
+
+    assert pressure() == 'EXPRESS_PRESSURE'
+    run.status = 'PAUSED'
+    db.commit()
+    assert real_worker._continuous_global_ready_item_count(db, stamp) == 0
+    assert express_priority.candidate(db, {source.id}, stamp) is None
+    assert express_priority.candidate(db, {source.id}, stamp, claim=True) is None
+    assert pressure() == 'NO_EXPRESS'
+    item = items[-1]
+    item.state, item.lease_token = 'LEASED', 'already-started'
+    item.lease_expires_at = stamp + timedelta(minutes=1)
+    db.commit()
+    assert pressure() == 'RESTORE_RISK'
+    item.state, item.lease_token, item.lease_expires_at = 'READY', None, None
+    run.status = 'IN_PROGRESS'
+    db.commit()
+    assert pressure() == 'EXPRESS_PRESSURE'
+    assert express_priority.candidate(db, {source.id}, stamp, claim=True) is item
+
+
 def test_scoped_parked_uploads_only_charge_committed_work(listing, monkeypatch):
     from datetime import timedelta
     from app import express_admission, real_worker as worker

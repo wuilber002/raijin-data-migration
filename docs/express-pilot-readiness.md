@@ -856,12 +856,25 @@ revoked one-file artifact, check:
 - `CHECKPOINT_HELD`: inspect the exact item read-only. Missing upload
   identity, a creation marker without a reply, orphaned parts or invalid
   part geometry can all prevent a new grant. Do not start a second upload.
+- `LIFECYCLE_HELD`: the previous grant is revoked. Check the project and
+  source, the pipeline and wave, and the global, project and source drain
+  settings. Only a scheduled or in-progress run without a completion
+  timestamp may proceed. Refresh after the operator has resolved the hold;
+  lifting a hold does not renew a revoked grant.
 - `DELIVERY_RECORDED`: both the queue and object record a completed
   delivery. Retained audit history is expected. This is local evidence,
   not a new check at OCI; no new grant should be issued.
 
 Neither the panel nor a successful structural check replaces the
 independent batch, part receipt, lease and restore-capacity checks.
+
+An execution hold is not an authorization change. An unexpired, unrevoked
+grant can become usable again after a pause. Revoke explicitly to prevent
+that. A stopped run no longer competes for a new transfer or delays new
+restores on the basis of queued files alone. Existing leases and uncertain
+reservations still count toward committed demand. The worker rechecks
+the run before preparing or issuing more work, not when settling a
+response already received.
 
 If the earlier dispatcher drained, allow a normal controller cycle to
 release the existing queue item after reauthorization. Do not recreate

@@ -10,6 +10,24 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Enforce pipeline holds throughout P0 dispatch
+
+- EXPRESS-02 / EXPRESS-04.14s (isolated): SQLite and PostgreSQL 16 both
+  reproduced a paused run passing the last part check and a subsequent
+  reauthorization. A 100-file SQLite batch also returned a claim candidate
+  even though the ready count was zero. Require a scheduled or in-progress
+  run with no completion stamp for new work. A paused run no longer creates
+  future demand, but leases and unresolved reservations are not refunded.
+- Tested the pause before Sei enqueue, after part reservation and before
+  commit, resumption with the original checkpoint, and revocation while
+  paused. The revoked panel distinguishes a lifecycle hold from a damaged
+  checkpoint. Its existing singleton query also checks the wave, project,
+  source and drains. Chromium passed the EN-US/PT-BR language switch.
+- Final focused runs: 34 SQLite and 12 PostgreSQL checks passed; two SQLite
+  variants of PostgreSQL-only tests skipped. Forty scope checks at 100
+  files: eight SELECTs per check, local P95 60.40 ms. This is not service
+  latency or production acceptance. Pilot remains disabled; no provider I/O.
+
 ### 2026-12-26 — Preserve post-commit audit and retry evidence
 
 - EXPRESS-06.23 (isolated): reproduced three undetected changes in PostgreSQL:

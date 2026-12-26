@@ -49,6 +49,7 @@
   "expressPrep.MULTIPART_PENDING": "Há uma reserva multipart do Express em aberto. Verifique a transferência anterior antes de preparar um arquivo.",
   "expressPrep.MULTIPART_HELD": "A preparação está suspensa enquanto houver uma reserva multipart do Express em aberto. Você pode revogar a autorização de preparação.",
   "expressDispatch.AUTHORIZED": "Autorizada até {{date}}.",
+  "expressDispatch.LIFECYCLE_HELD": "Autorização revogada. Transferência suspensa. Verifique o projeto, a origem, o pipeline, a onda e as configurações de drenagem antes de autorizar novamente.",
   "expressDispatch.REVOKED": "Autorização revogada. Os checkpoints foram preservados.",
   "expressDispatch.DELIVERY_RECORDED": "Autorização revogada. O Raijin já registrou a entrega deste arquivo. Não é necessária uma nova transferência.",
   "expressDispatch.EXPIRED": "Autorização expirada. Revogue-a antes de uma nova análise.",

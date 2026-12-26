@@ -157,6 +157,8 @@ def test_p0_cannot_leak_into_ordinary_selection_or_claim(session):
 
 def pilot(session, monkeypatch, *, name='express', persisted=False):
     source, wave, obj, item, run, config = prepare(session, name)
+    # A parked copy belongs to an active pipeline, not the PLANNED default.
+    run.status = 'IN_PROGRESS'
     priority.freeze(session, wave, run, config, source)
     obj.size_bytes = 50_000_000_000
     obj.transfer_progress_bytes = 1024

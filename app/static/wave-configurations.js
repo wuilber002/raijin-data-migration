@@ -80,7 +80,7 @@
     el('express-dispatch-scope').textContent=dispatchText('scope',{project:dispatch.project_id,source:context,
       job:dispatch.job_id,size:bytes(dispatch.size_bytes),build:dispatch.build});
     const state=el('express-dispatch-state');
-    const blocked=['PREPARATION_PENDING','OTHER_BATCH','MULTIPART_PENDING','CHECKPOINT_HELD','CONTROL_UNAVAILABLE'].includes(dispatch.state);
+    const blocked=['PREPARATION_PENDING','OTHER_BATCH','MULTIPART_PENDING','CHECKPOINT_HELD','LIFECYCLE_HELD','CONTROL_UNAVAILABLE'].includes(dispatch.state);
     const partial=dispatch.state==='REVOKE_ONLY'||dispatch.state==='CONTROL_UNAVAILABLE';
     const delivered=dispatch.state==='DELIVERY_RECORDED';
     state.className=dispatchError||!listTrusted||blocked||partial?'warning':'hint';

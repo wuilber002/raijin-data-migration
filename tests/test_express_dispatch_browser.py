@@ -51,6 +51,7 @@ def test_dispatch_panel(page):
         ('PREPARATION_PENDING', 'Revoke the previous preparation', 'Revogue a autorização de preparação'),
         ('MULTIPART_PENDING', 'multipart reservation', 'reserva multipart'),
         ('CHECKPOINT_HELD', 'could not verify the multipart checkpoint', 'não conseguiu validar o checkpoint multipart'),
+        ('LIFECYCLE_HELD', 'Transfer is on hold', 'Transferência suspensa'),
         ('DELIVERY_RECORDED', 'already recorded delivery', 'já registrou a entrega'),
         ('OTHER_BATCH', 'A different batch', 'Outro lote'),
     ]:

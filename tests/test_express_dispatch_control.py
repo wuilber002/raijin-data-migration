@@ -232,6 +232,65 @@ def test_drained_lane_needs_measured_capacity_even_with_a_live_grant(pilot, monk
     assert not item.lease_token and not db.scalar(select(main.RestoreAttempt.id))
 
 
+def test_paused_run_blocks_issue_without_losing_the_grant_or_upload(leased):
+    db, post, gate, stamp = leased
+    run = db.scalars(select(main.DynamicPipelineRun)).one()
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    original = run.status
+    upload = ('upload', 'marker', 16777216)
+    with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        assert gate.issue_hold(upload) is None
+        run.status = 'PAUSED'
+        db.commit()
+        assert gate.issue_hold(upload) == 'PILOT_SCOPE_UNVERIFIED'
+        run.status = original
+        db.commit()
+        assert gate.issue_hold(upload) is None
+    assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'upload'
+    with pytest.raises(windows.CommitNotStarted, match='PILOT_SCOPE_UNVERIFIED'):
+        with gate.admit(()):
+            run.status = 'PAUSED'
+            db.commit()
+            gate.before_commit_call(stamp + timedelta(seconds=5), upload)
+    assert not db.scalar(select(windows.reservation.c.id))
+    assert control.status(db, item.source_id)['state'] == 'AUTHORIZED'
+    assert post('revoke', 3)['state'] == 'REVOKED'
+
+
+def test_dispatch_reissue_obeys_active_lifecycle_and_drain(leased):
+    db, post, _, _ = leased
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
+    wave = db.get(main.Wave, item.wave_id)
+    run = db.get(main.DynamicPipelineRun, wave.pipeline_run_id)
+    source = db.get(main.Source, item.source_id)
+    project = source.migration_project
+    settings = main.runtime_settings(db)
+    db.commit()
+    assert post('revoke', 3)['state'] == 'REVOKED'
+    for owner, field, value in (
+        (run, 'status', 'PAUSED'), (run, 'status', 'HISTORICAL'),
+        (run, 'status', 'CANCELLED'), (run, 'status', 'NEEDS_ATTENTION'),
+        (run, 'completed_at', main.utcnow()), (wave, 'status', 'PAUSED'),
+        (source, 'status', 'PAUSED'), (project, 'status', 'PAUSED'),
+        (project, 'archived_at', main.utcnow()),
+        *((row, 'continuous_transfer_drain_requested', True) for row in (settings, project, source)),
+    ):
+        original = getattr(owner, field)
+        setattr(owner, field, value)
+        db.commit()
+        with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+            post('authorize', 4)
+        db.rollback()
+        panel = control.status(db, item.source_id)
+        assert panel['state'] == 'LIFECYCLE_HELD' and panel['revision'] == 4
+        assert not priority.dispatch_permitted(db)
+        setattr(owner, field, original)
+        db.commit()
+    assert post('authorize', 4)['state'] == 'AUTHORIZED'
+    assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'upload'
+
+
 def test_new_authorization_cannot_revive_an_old_dispatcher(leased):
     db, post, gate, _ = leased
     post('revoke', 3)
@@ -299,6 +358,16 @@ def test_reauthorization_distinguishes_completed_delivery_from_orphaned_parts(le
     item.transferred_at = None
     db.flush()
     assert control.status(db, item.source_id)['state'] == 'CHECKPOINT_HELD'
+
+
+def test_first_authorization_rejects_completion_stamp(pilot):
+    db, _, _, post = pilot
+    run = db.scalars(select(main.DynamicPipelineRun)).one()
+    run.completed_at = main.utcnow()
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_SCOPE_CHANGED'):
+        post('authorize')
+    assert not priority.dispatch_permitted(db)
 
 
 def test_first_authorization_rejects_prior_copy(pilot):

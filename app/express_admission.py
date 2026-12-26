@@ -213,7 +213,10 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     approved = priority.APPROVED_BATCH
     if approved is not None:
         from app.incremental_pipeline import batch_runs
-        eligible = eligible.join(batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
+        run = main.DynamicPipelineRun
+        eligible = eligible.join(batch_runs, batch_runs.c.run_id == w.pipeline_run_id).join(
+            run, run.id == batch_runs.c.run_id).where(
+            run.source_id == s.id, priority.active_run(run),
             batch_runs.c.job_id == approved.job_id, w.source_id == approved.source_id,
             p.id == approved.project_id)
     obj = main.ObjectRecord

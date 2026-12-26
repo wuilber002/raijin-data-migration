@@ -50,6 +50,7 @@
   "expressPrep.MULTIPART_HELD": "Preparation is on hold while an Express multipart reservation is open. You can revoke the preparation authorization.",
   "expressDispatch.AUTHORIZED": "Authorized until {{date}}.",
   "expressDispatch.REVOKED": "Authorization revoked. Checkpoints are preserved.",
+  "expressDispatch.LIFECYCLE_HELD": "Authorization revoked. Transfer is on hold. Check the project, source, pipeline, wave and drain settings before reauthorizing.",
   "expressDispatch.DELIVERY_RECORDED": "Authorization revoked. Raijin has already recorded delivery of this file. No new transfer is needed.",
   "expressDispatch.EXPIRED": "Authorization expired. Revoke it before a new review.",
   "expressDispatch.CHANGED": "The environment changed. Transfer is blocked. Revoke the previous authorization.",

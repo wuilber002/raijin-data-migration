@@ -238,16 +238,23 @@ def active_owner(source, project):
             & project.archived_at.is_(None) & (project.status != 'PAUSED'))
 
 
+def active_run(run):
+    """Only a scheduled or running incremental pipeline can accept new work."""
+    return run.status.in_(('SCHEDULED', 'IN_PROGRESS')) & run.completed_at.is_(None)
+
+
 def _approved_waves(approved):
     from app.incremental_pipeline import batch_runs
-    from app.main import Source, MigrationProject
+    from app.main import Source, MigrationProject, DynamicPipelineRun
+    run = DynamicPipelineRun.__table__.alias('express_run')
     source = Source.__table__.alias('express_source')
     project = MigrationProject.__table__.alias('express_project')
     return select(policies.c.wave_id).join(
         batch_runs, policies.c.pipeline_run_id == batch_runs.c.run_id
-    ).join(source, source.c.id == policies.c.source_id).join(
+    ).join(run, run.c.id == batch_runs.c.run_id).join(source, source.c.id == policies.c.source_id).join(
         project, project.c.id == source.c.migration_project_id
-    ).where(active_owner(source.c, project.c), project.c.id == approved.project_id,
+    ).where(active_run(run.c), run.c.source_id == source.c.id,
+            active_owner(source.c, project.c), project.c.id == approved.project_id,
             policies.c.priority == 0, policies.c.source_id == approved.source_id,
             batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
 
@@ -540,8 +547,11 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                or_(o.multipart_upload_marker.is_(None), o.multipart_upload_id.is_not(None)))
         .order_by(q.available_at, q.id).limit(1))
     if approved is not None:
+        run = main.DynamicPipelineRun
         query = query.add_columns(multipart_ready(o).label('multipart_ready')).join(
-            batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
+            batch_runs, batch_runs.c.run_id == w.pipeline_run_id).join(
+            run, run.id == batch_runs.c.run_id).where(
+            run.source_id == s.id, active_run(run),
             batch_runs.c.job_id == approved.job_id, q.source_id == approved.source_id,
             q.project_id == approved.project_id, q.size_bytes > DIRECT_SHA_LIMIT)
     if claim:
@@ -578,7 +588,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             blocked = main.aws_auth_blocker.blocked_source_ids(session)
             query = query.where(q.source_id.not_in((blocked & source_ids) | {source.id}))
         else:
-            if claim and approved is not None and not approved.matches(session):
+            if claim and approved is not None and not approved.matches_item(session, item):
                 return hold('PILOT_SCOPE_UNVERIFIED')
             if point is None:
                 settings = live_risk_settings(session)

@@ -106,7 +106,27 @@ def _checkpoint_state(batch):
             queue.state == 'TRANSFERRED', queue.transferred_at.is_not(None)).exists())
     ready = (obj.transferred_at.is_(None) & ~obj.state.in_(('TRANSFERRED', 'VERIFIED'))
              & priority.multipart_ready(obj))
-    return select(case((delivered, 'DELIVERY_RECORDED'), (ready, 'READY'), else_='CHECKPOINT_HELD')
+    # Follow the singleton by primary key. Lifecycle gates apply to a new
+    # grant, never to recording a completed delivery or revoking the old grant.
+    wave, run, source = main.Wave, main.DynamicPipelineRun, main.Source
+    project, settings = main.MigrationProject, main.RuntimeSettings
+    active = (select(wave.id).select_from(wave)
+        .join(run, run.id == wave.pipeline_run_id)
+        .join(source, source.id == wave.source_id)
+        .join(project, project.id == source.migration_project_id)
+        .join(settings, settings.id == 1)
+        .where(wave.id == obj.wave_id, wave.source_id == obj.source_id,
+               run.source_id == source.id, project.id == batch.project_id,
+               wave.status.in_(('RESTORE_SCHEDULED', 'RESTORED', 'TRANSFER_DRAINING', 'TRANSFERRING')),
+               wave.restore_reapproval_required.is_(False), priority.active_run(run),
+               priority.active_owner(source, project),
+               settings.continuous_transfer_drain_requested.is_(False),
+               source.continuous_transfer_drain_requested.is_(False),
+               project.continuous_transfer_drain_requested.is_(False))
+        .correlate(obj).exists())
+    return select(case((delivered, 'DELIVERY_RECORDED'),
+                       (ready, case((active, 'READY'), else_='LIFECYCLE_HELD')),
+                       else_='CHECKPOINT_HELD')
         ).where(obj.id == only_id, obj.source_id == batch.source_id).scalar_subquery()
 
 

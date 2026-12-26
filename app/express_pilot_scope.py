@@ -100,13 +100,14 @@ def _unstarted_hold(session, source, wave, object_id, prefix):
     from app import incremental_pipeline as inc, main
     from app.express_preparation import source_hold
 
-    run = session.get(main.DynamicPipelineRun, wave.pipeline_run_id)
+    run = session.get(main.DynamicPipelineRun, wave.pipeline_run_id, populate_existing=True)
     if (wave.status != 'RESTORE_SCHEDULED'
             or wave.restore_reapproval_required or wave.active_transfer_workers
             or wave.restore_observed_at or wave.first_restore_available_at or wave.last_restore_available_at
             or wave.batch_job_status or wave.manifest_key or wave.manifest_etag or wave.last_poll_at
             or wave.transfer_observed_started_at or wave.transfer_observed_completed_at
-            or not run or run.status != 'SCHEDULED' or run.source_id != source.id):
+            or not run or run.status != 'SCHEDULED' or run.completed_at is not None
+            or run.source_id != source.id):
         return 'NOT_AWAITING_FIRST_DISPATCH'
     obj = session.get(main.ObjectRecord, object_id, populate_existing=True)
     try:
@@ -215,6 +216,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     link, owner, run = inc.batch_runs.c, inc.run_owners.c, main.DynamicPipelineRun
     runs = session.execute(select(link.run_id, link.priority, owner.configuration_id,
             run.source_id, run.planner_version, run.selection_prefix, run.selection_storage_class,
+            express_priority.active_run(run).label('active_run'),
             config.id.label('child_id'), config.source_id.label('child_source'), config.mode,
             config.revision, func.substr(config.parameters_json, 1, 32769).label('parameters'))
         .select_from(inc.batch_runs)
@@ -227,6 +229,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     expected_child = dict(scope, parent_configuration_id=parent.id, parent_revision=revision,
                           incremental_job_id=job_id, prefix=prefix)
     children = {}
+    active_runs = set()
     for row in runs:
         if (row.priority != 0 or row.configuration_id != parent.id or row.source_id != source_id
                 or row.planner_version != main.IMPORT_PIPELINE_PLANNER_VERSION
@@ -241,7 +244,9 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         if not _matches_parameters(child, expected_child):
             return result('RUN_MEMBERSHIP_UNVERIFIED')
         children[row.run_id] = (row.child_id, row.revision)
-    if required_run_id is not None and required_run_id not in children:
+        if row.active_run:
+            active_runs.add(row.run_id)
+    if required_run_id is not None and required_run_id not in active_runs:
         return result('RUN_MEMBERSHIP_UNVERIFIED')
     membership = main.ImportPipelineItem
     obj = main.ObjectRecord
@@ -319,6 +324,11 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         .where(wave_model.pipeline_run_id.in_(children)).limit(max_objects + 1)
         .execution_options(populate_existing=True)).all()
     waves = {row[0].id: row[0] for row in wave_rows}
+    # Keep read-only identity checks independent of mutable execution state.
+    # A worker using this approval must also have a live parent run.
+    if required_wave_id is not None and (required_wave_id not in waves
+            or waves[required_wave_id].pipeline_run_id not in active_runs):
+        return result('RUN_MEMBERSHIP_UNVERIFIED')
     if (set(waves) != wave_ids or any(not row.exact_objects for row in wave_rows)
             or any(row[0].batch_job_id is not None or row.has_restore for row in wave_rows)
             or any(obj.restore_attempt_id is not None for _, _, obj in rows)):
