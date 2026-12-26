@@ -195,6 +195,15 @@ transfers. Check the consolidator for `Express observation failed: prepare`
 or `publish` and confirm that the measurement timestamps advanced twice.
 Neither a recovery nor a stable point authorizes pilot activation.
 
+The same two-measurement rule applies when the last saved observation
+cannot be trusted. A disagreement between its stored publication time
+and the observation time, an extended lifetime, or an invalid rate,
+window or confirmation count cannot confirm the next sample. Expect
+`RECOVERING` on the first healthy input and no additional transfer
+attempt. A newly detected risk is published immediately even if the
+old observation cannot be decoded. Rehearse locally with
+`pytest tests/test_express_priority.py tests/test_express_queue.py tests/test_restore_slack.py -k 'unpaired_history or unreadable_previous or invalid_history'`.
+
 An interrupted Sei task can still have issued a temporary restore.
 The observer normally reports `NO_ESTIMATE` / `INTERRUPTED_SUBMISSION` for a
 possible send, partial application, unreadable receipt or more than 16

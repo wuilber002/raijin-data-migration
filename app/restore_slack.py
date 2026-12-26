@@ -310,7 +310,25 @@ def attribute_critical_window(result, forecast, pending):
     return critical_wave_breakdown(breakdown, window['cumulative_bytes'])
 
 
-def stabilize(result, previous, *, failed_at=None):
+def _usable_history(previous, published_at):
+    """A rejected publication cannot contribute to the next confirmation."""
+    if (not isinstance(previous, dict) or previous.get('reason') != 'OBSERVED'
+            or previous.get('mode') != 'OBSERVE' or previous.get('sample_at') is None
+            or type(previous.get('healthy_samples')) is not int or previous['healthy_samples'] not in (1, 2)
+            or not valid_observation_lifetime(previous, published_at=published_at)
+            or not observed_window_valid(previous)):
+        return False
+    minimum = previous['minimum_slack_seconds']
+    if minimum is not None and minimum <= 0:
+        return False
+    basis = previous.get('sample_basis')
+    if basis is None:
+        return published_at is None  # Offline simulations have no durable row IDs.
+    return (isinstance(basis, list) and len(basis) == SAMPLES
+            and all(isinstance(row, list) and len(row) == 3 for row in basis))
+
+
+def stabilize(result, previous, *, failed_at=None, previous_published_at=None):
     """Risk vetoes immediately. Recovery needs two distinct fresh observations."""
     streak = 0
     if result['reason'] == 'OBSERVED':
@@ -319,8 +337,8 @@ def stabilize(result, previous, *, failed_at=None):
         if failed_at is not None and result['sample_at'] <= failed_at:
             return dict(result, healthy_samples=0)
         streak = 1
-        if (previous and previous.get('schema') == result['schema']
-                and previous.get('reason') == 'OBSERVED'
+        if (_usable_history(previous, previous_published_at)
+                and previous.get('schema') == result['schema']
                 and (failed_at is None or timestamp(previous['sample_at']) > failed_at)
                 and previous.get('bandwidth_limit_mbps') == result.get('bandwidth_limit_mbps')
                 and timestamp(previous['observed_at']) <= result['observed_at'] < timestamp(previous['valid_until'])
@@ -621,8 +639,14 @@ def prepare(view, forecast, now, generation):
     saved, failed = points.get(SCOPE), points.get(FAILURE_SCOPE)
     previous = None
     if saved and (not failed or saved.version > failed.version) and len(saved.raw) <= 262144:
-        previous = json.loads(saved.raw)
+        try:
+            previous = json.loads(saved.raw, parse_float=models._finite_json_float,
+                                  parse_constant=models._reject_json_constant)
+        except (ValueError, RecursionError):
+            # Keep publishing fresh risk even if the old streak is unreadable.
+            previous = None
     return stabilize(dict(result, bandwidth_limit_mbps=limit, sample_basis=sample_basis(samples)
                           if result['reason'] in ('OBSERVED', 'AT_RISK') else None,
                           occupancy=busy, observed_submissions=observed_submissions(view)), previous,
-                     failed_at=timestamp(failed.computed_at) if failed else None)
+                     failed_at=timestamp(failed.computed_at) if failed else None,
+                     previous_published_at=saved.computed_at if saved else None)

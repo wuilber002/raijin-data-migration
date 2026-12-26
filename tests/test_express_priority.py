@@ -270,6 +270,53 @@ def test_republished_corrected_measurements_stay_in_recovery():
     assert restore_slack.simulate(republished, 50_000_000_000, at) == 'RECOVERING'
 
 
+def test_unpaired_history_cannot_rearm_a_parked_lease(session, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    from app import console_read_models as rm, express_shadow, real_worker as worker, restore_slack
+    from test_console_read_models import settle
+
+    engine = session.bind
+    now = main.utcnow()
+    for module, name in ((main, 'utcnow'), (rm, 'now'), (worker, 'utcnow')):
+        monkeypatch.setattr(module, name, lambda: now)
+    with engine.begin() as connection:
+        rm.install(connection)
+    source, _, _, item, task, _, _ = pilot(session, monkeypatch, persisted=True)
+    source_id, task_id, item_id = source.id, task.id, item.id
+    session.rollback()
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as writer:
+        writer.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+            aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+    rm.start_bootstrap(engine)
+    settle(engine, max_turns=200)
+    assert express_shadow.sample(engine)['state'] == 'RECOVERING'
+    # Simulate an old snapshot whose outer timestamp contradicts the payload.
+    snapshots = rm.snapshots
+    with engine.begin() as conn:
+        result = conn.execute(snapshots.update().where(snapshots.c.scope_type == restore_slack.SCOPE,
+            snapshots.c.scope_id == 0).values(computed_at=now - timedelta(seconds=1)))
+        assert result.rowcount == 1
+    assert express_shadow.sample(engine)['state'] == 'INVALID_POINT'
+
+    for step in (1, 2):
+        now += timedelta(seconds=10)
+        with factory.begin() as writer:
+            writer.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+        settle(engine, max_turns=200)
+        observed = express_shadow.sample(engine, explain=True, candidate_bytes=50_000_000_000)
+        assert observed['state'] == ('RECOVERING' if step == 1 else 'STABLE')
+        with factory.begin() as dispatcher:
+            claimed = worker.claim_continuous_transfer_batch(dispatcher, dispatcher.get(main.Source, source_id),
+                main.runtime_settings(dispatcher), dispatcher.get(main.Task, task_id))
+            assert [row.id for row in claimed] == ([] if step == 1 else [item_id])
+        with factory() as reader:
+            queued_item = reader.get(main.TransferQueueItem, item_id)
+            assert queued_item.attempts == step - 1
+            assert queued_item.state == ('MULTIPART_RESUME' if step == 1 else 'LEASED')
+            assert reader.get(main.ObjectRecord, queued_item.object_id).multipart_upload_id == 'checkpoint'
+
+
 @pytest.mark.parametrize('failed_publication', [False, True])
 def test_sample_revision_vetoes_actual_claim_until_measurement_advances(session, monkeypatch, failed_publication):
     from sqlalchemy.orm import sessionmaker

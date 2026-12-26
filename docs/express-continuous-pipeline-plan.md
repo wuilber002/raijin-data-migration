@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Recovery after invalid observations
+
+- EXPRESS-01.3j (isolated): reproduced six invalid histories counting
+  toward a two-measurement recovery. With a one-second mismatch between
+  the saved and embedded publication times, the SQLite consolidator
+  reported STABLE after just one good measurement. Check history before
+  carrying the streak forward, using the existing bounded snapshot read.
+  Unreadable history does not suppress newly measured restore pressure.
+- 26 local policy and SQLite checks, eight Queue, observer and mixed-load
+  checks, and three PostgreSQL 16 checks passed. The real claim path held
+  MULTIPART_RESUME with zero attempts on the first healthy input, then
+  leased once with the same upload checkpoint on the second. Corrected
+  inputs and failed publications still veto early claims. Synthetic data
+  only; no provider calls, route promotion or pilot activation.
+
 ### 2026-12-26 — Physical measurement lifetime
 
 - EXPRESS-03.36 (isolated): reproduced a restore allowance with a

@@ -274,6 +274,37 @@ def test_failed_budget_within_ttl_requires_new_observations(request, backend, mo
     assert measure(0) == 'STABLE'
 
 
+def test_unreadable_previous_budget_cannot_hide_new_restore_risk(fixture, monkeypatch):
+    from app import express_shadow, restore_slack
+
+    engine, factory, _, source = fixture
+    stamp = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: stamp)
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
+                   aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+    settle(engine)
+    assert express_shadow.sample(engine)['state'] == 'RECOVERING'
+    with engine.begin() as conn:
+        target = rm.snapshots
+        update = target.update().where(target.c.scope_type == restore_slack.SCOPE, target.c.scope_id == 0)
+        assert conn.execute(update.values(payload_json='{')).rowcount == 1
+    stamp += timedelta(seconds=1)
+    with factory.begin() as db:
+        active = wave(db, source)
+        db.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key='urgent',
+            storage_class='GLACIER', state='RESTORED', size_bytes=10**9,
+            restore_expires_at=stamp + timedelta(minutes=10)))
+    settle(engine)
+    observation = express_shadow.sample(engine, explain=True)
+    assert observation['state'] == 'AT_RISK' and observation['critical_window']['cumulative_bytes'] == 10**9
+    with factory() as db:
+        control = rm.state(db.connection())
+        report = queue.read(db, dict(generation=control['generation'], availability='AVAILABLE'))
+        assert report['budget_reason'] == 'AT_RISK' and report['minimum_slack_seconds'] < 0
+
+
 def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch):
     from fastapi.encoders import jsonable_encoder
     from app import restore_slack

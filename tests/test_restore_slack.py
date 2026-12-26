@@ -205,11 +205,34 @@ def test_next_50gb_cost_age_and_recovery_after_pressure():
     assert slack.simulate(tick(0, ready, None), size, NOW) == 'OCCUPANCY_UNCERTAIN'
 
 
+@pytest.mark.parametrize('change', [
+    dict(valid_until=NOW + timedelta(seconds=25)),
+    dict(observed_at=NOW - timedelta(seconds=21)),
+    dict(healthy_samples=99),
+    dict(healthy_samples=True),
+    dict(conservative_mbps=0),
+    dict(minimum_slack_seconds=-1, windows=[dict(slack_seconds=-1)]),
+])
+def test_invalid_history_cannot_supply_a_recovery_measurement(change):
+    def measure(age, previous=None):
+        samples = [sample(age + offset, 900) for offset in (0, 10, 20)]
+        budget = slack.observe(forecast(), samples, NOW-timedelta(seconds=age), limit_mbps=900)
+        return slack.stabilize(budget, previous)
+
+    previous = dict(measure(20), **change)
+    first = measure(10, previous)
+    assert first['healthy_samples'] == 1
+    duplicate = measure(10, first)
+    assert slack.simulate(duplicate, 50_000_000_000, NOW) == 'RECOVERING'
+    assert slack.simulate(measure(0, duplicate), 50_000_000_000, NOW) == 'WOULD_FIT'
+
+
 def test_recovery_requires_two_measurements_strictly_after_failure():
     def publish(offset, previous=None, *, measured=None):
         at = NOW + timedelta(seconds=offset)
         sample_at = at if measured is None else NOW + timedelta(seconds=measured)
-        return slack.stabilize(dict(reason='OBSERVED', schema=3, observed_at=at,
+        return slack.stabilize(dict(reason='OBSERVED', schema=3, mode='OBSERVE', observed_at=at,
+                                    conservative_mbps=810, minimum_slack_seconds=None, windows=[],
                                     valid_until=sample_at+slack.TTL, sample_at=sample_at),
                                previous, failed_at=NOW)
 
@@ -227,7 +250,8 @@ def test_recovery_requires_two_measurements_strictly_after_failure():
 def test_corrected_overlap_requires_new_confirmation(advance):
     first = NOW - timedelta(seconds=20)
     def evidence(at, basis, previous=None):
-        return slack.stabilize(dict(reason='OBSERVED', schema=3, observed_at=at,
+        return slack.stabilize(dict(reason='OBSERVED', schema=3, mode='OBSERVE', observed_at=at,
+                                    conservative_mbps=810, minimum_slack_seconds=None, windows=[],
                                     valid_until=at+slack.TTL, sample_at=at, sample_basis=basis), previous)
 
     old = [[3, first.isoformat(), 900], [2, 'older', 900], [1, 'oldest', 900]]
