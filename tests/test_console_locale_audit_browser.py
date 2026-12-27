@@ -42,6 +42,58 @@ def shell(browser):
     assert not errors
 
 
+def test_backup_dialog_preserves_job_evidence_drafts_and_scheduler_scope(shell):
+    page = shell
+    page.evaluate("""() => {
+      window.openModal = id => document.querySelector(id).classList.remove('hidden');
+      window.closeModal = id => document.querySelector(id).classList.add('hidden');
+      window.calls = [];
+      const job = {kind:'update',state:'FAILED',started_at:'2026-12-23T12:00:00Z',
+        error_code:'OCI_UPLOAD_FAILED',provider_request_id:'raw-001',provider_status:403};
+      window.api = async path => {
+        calls.push(path);
+        if(path.endsWith('/status')) return window.reopened ? new Promise(()=>{}) :
+          {available:true,services:{postgres_backup_timer:'active'}};
+        if(path.endsWith('/buckets')) return {buckets:[{name:'logs',resolvable:true,lifecycle_state:'active'}]};
+        if(path.endsWith('/test-access')) return {region:'sa-east-1',namespace:'Fechar'};
+        if(path.endsWith('/configuration')) return {configured:true,revision:1,bucket:'logs',
+          last_executions:{update:job},recent_executions:window.reopened ? [] : [job]};
+        throw Object.assign(new Error('private server detail'), {status:503});
+      };
+    }""")
+    page.add_script_tag(path=str(STATIC/'backup-settings.js'))
+    page.add_script_tag(path=str(STATIC/'button-tooltips.js'))
+    page.evaluate("setLanguage('en')")
+    trigger = page.locator('#settings-menu-options button').last
+    trigger.evaluate("el=>el.click()")
+    dialog = page.locator('#postgres-backup-modal')
+    dialog.locator('summary').click()
+    dialog.locator('[name=automatic_prefix]').fill('draft/Fechar')
+    dialog.locator('[data-access]').focus()
+    count = page.evaluate('calls.length')
+    for lang, reason, hint in [('en','Upload to OCI failed','does not test write access'),
+                               ('pt','Falha no envio ao OCI','não testa gravação'),
+                               ('en','Upload to OCI failed','does not test write access')]:
+        page.evaluate('lang=>setLanguage(lang)', lang)
+        for selector in ('[data-job]', '[data-history]'):
+            assert reason+' (OCI_UPLOAD_FAILED)' in dialog.locator(selector).inner_text()
+        assert 'raw-001' in dialog.locator('[data-job]').inner_text()
+        assert dialog.locator('[name=automatic_prefix]').input_value() == 'draft/Fechar'
+        assert dialog.locator('[name=namespace]').input_value() == 'Fechar'
+        assert 'sa-east-1' in dialog.locator('option:checked').text_content()
+        assert hint in page.locator('#raijin-button-tooltip').inner_text()
+        assert page.evaluate('calls.length') == count
+    dialog.locator('[data-run]').click()
+    assert 'HTTP 503' in dialog.locator('[data-info]').inner_text()
+    assert 'private server detail' not in dialog.inner_text()
+    assert 'active' in dialog.locator('[data-scheduler]').inner_text()
+    dialog.locator('[data-close]').click()
+    page.evaluate('window.reopened=true')
+    trigger.evaluate("el=>el.click()")
+    assert 'not checked yet' in dialog.locator('[data-scheduler]').inner_text()
+    assert 'No recent backup runs.' in dialog.locator('[data-history]').text_content()
+
+
 def test_transfer_history_keeps_selection_and_does_not_refetch_on_language_change(shell):
     page = shell
     page.evaluate("""() => {

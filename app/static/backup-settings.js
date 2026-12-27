@@ -7,7 +7,20 @@
     const id = 'backupSettings.' + key, value = window.t?.(id, values);
     return value && value !== id ? value : fallback.replace(/{{(\w+)}}/g, (_, name) => values[name] ?? '');
   };
-  const errorText = error => copy('errors.' + error?.code, ui(error?.message || '—'));
+  const errorText = error => {
+    const known = error?.code && copy('errors.' + error.code, '');
+    if (known) return known;
+    if (['Resposta de configuração incompatível.', 'Resposta de buckets incompatível.',
+      'Região ou namespace não confirmados.'].includes(error?.message)) return ui(error.message);
+    if (error?.status) return copy('errors.http', 'Falha na solicitação (HTTP {{status}}).', {status:error.status});
+    if (error instanceof TypeError) return copy('errors.network', 'Não foi possível acessar o console. Verifique sua conexão.');
+    return copy('errors.unknown', 'Resposta inesperada. Consulte o estado atual antes de tentar novamente.');
+  };
+  const failure = code => {
+    if (!code) return '';
+    const reason = copy('failure.' + code, '');
+    return ' · ' + (reason ? reason + ' (' + code + ')' : code);
+  };
   const menu = document.querySelector('#settings-menu-options');
   if (!menu) return;
   const button = document.createElement('button');
@@ -82,6 +95,12 @@
   };
   const localize = () => {
     renderStatic();
+    for (const [selector, key] of [['[data-refresh-buckets]', 'refresh'], ['[data-access]', 'access'],
+      ['button[type=submit]', 'save'], ['[data-run]', 'run'], ['[data-close]', 'close']]) {
+      const control = modal.querySelector(selector);
+      const description = copy('help.' + key, '');
+      if (description) window.RaijinButtonTooltips?.set(control, {title:control.textContent, description});
+    }
     if(renderNote)info.textContent=renderNote();
     if(lastJob&&visible())showJob(lastJob,true);
     renderScheduler();
@@ -120,14 +139,15 @@
       Number(unavailable(left)) - Number(unavailable(right)) || left.name.localeCompare(right.name, locale()));
     for (const item of items) {
       const projects = item.projects || [];
+      const option = new Option('', item.name);
+      if (item.region) option.dataset.region = item.region;
       const renderLabel = () => item.name + ' — ' + (projects.length ? ui('usado em:') + ' ' + projects.join(', ')
         : item.missing ? ui('não disponível no inventário') : !state(item) ? ui('estado desconhecido')
         : state(item) !== 'active' ? ui('indisponível') + ' (' + item.lifecycle_state + ')'
-        : item.ambiguous ? ui('nome ambíguo no inventário') : !item.region
-          ? ui(item.resolvable ? 'região será consultada' : 'região não identificada') : item.region);
-      const option = new Option(renderLabel(), item.name);
+        : item.ambiguous ? ui('nome ambíguo no inventário') : !option.dataset.region
+          ? ui(item.resolvable ? 'região será consultada' : 'região não identificada') : option.dataset.region);
+      option.textContent=renderLabel();
       option.renderLabel=renderLabel;
-      if (item.region) option.dataset.region = item.region;
       if (item.resolvable) option.dataset.resolvable = 'true';
       option.disabled = unavailable(item); select.add(option);
     }
@@ -175,14 +195,20 @@
     const names = {daily:'Automático/manual',update:'Pré-atualização',restore:'Pré-restauração'};
     const messages = Object.entries(names).map(([kind, name]) => {
       const job = value.last_executions?.[kind];
-      return job ? `${copy('job',"{{name}}: {{state}} em {{date}}",{name:ui(name),state:ui(labels[job.state]||'Estado desconhecido'),date:date(job.started_at)})}${job.error_code ? ` · ${job.error_code}` : ''}${job.provider_code ? ` · OCI: ${job.provider_code}` : ''}${job.provider_status ? ` · HTTP ${job.provider_status}` : ''}${job.provider_request_id ? ` · ${ui('Solicitação OCI')}: ${job.provider_request_id}` : ''}${job.object_name && job.state === 'SUCCEEDED' ? ` · ${ui('Objeto')}: ${job.object_name}` : ''}.` : copy('none',"{{name}}: nenhuma execução registrada.",{name:ui(name)});
+      return job ? `${copy('job',"{{name}}: {{state}} em {{date}}",{name:ui(name),state:ui(labels[job.state]||'Estado desconhecido'),date:date(job.started_at)})}${failure(job.error_code)}${job.provider_code ? ` · OCI: ${job.provider_code}` : ''}${job.provider_status ? ` · HTTP ${job.provider_status}` : ''}${job.provider_request_id ? ` · ${ui('Solicitação OCI')}: ${job.provider_request_id}` : ''}${job.object_name && job.state === 'SUCCEEDED' ? ` · ${ui('Objeto')}: ${job.object_name}` : ''}.` : copy('none',"{{name}}: nenhuma execução registrada.",{name:ui(name)});
     });
     if (value.manual_pending) messages.unshift(ui('Backup solicitado; aguardando o serviço do host.'));
     const fragment = document.createDocumentFragment();
     for (const job of recent || []) {
       const item = document.createElement('li');
-      item.textContent = `${ui(names[job.kind] || job.kind)}: ${ui(labels[job.state] || 'Estado desconhecido')} · ${date(job.started_at)}${job.object_name && job.state === 'SUCCEEDED' ? ` · ${job.object_name}` : ''}`;
+      const name = Object.hasOwn(names, job.kind) ? ui(names[job.kind]) : copy('unknownKind', 'Tipo de backup desconhecido');
+      item.textContent = `${name}: ${ui(labels[job.state] || 'Estado desconhecido')} · ${date(job.started_at)}${failure(job.error_code)}${job.object_name && job.state === 'SUCCEEDED' ? ` · ${job.object_name}` : ''}`;
       fragment.append(item);
+    }
+    if (recent?.length === 0) {
+      const empty = document.createElement('li');
+      empty.textContent = copy('noHistory', 'Nenhuma execução recente de backup.');
+      fragment.append(empty);
     }
     history.replaceChildren(fragment);
     modal.querySelector('[data-job]').textContent = messages.join('  ');
@@ -231,6 +257,7 @@
     const current=()=>opening===epoch&&!controller.signal.aborted&&!modal.classList.contains('hidden');
     configurationReady=false;catalogReady=false;catalogFailed=false;jobPollAt=0;schedulerPollAt=0;syncBucket();
     lastJob=null;lastJobAt=null;
+    schedulerState=null;renderScheduler();
     jobTime.textContent='';
     modal.querySelector('[data-history]').replaceChildren();
     modal.querySelector('[data-job]').textContent='';
@@ -303,7 +330,9 @@
       if (!current()||field('bucket').value !== selected) return;
       if (typeof result.region !== 'string' || !/^[a-z0-9-]{2,64}$/.test(result.region) || !result.namespace) throw new Error('Região ou namespace não confirmados.');
       const option=field('bucket').selectedOptions[0];
-      option.dataset.region=result.region; syncBucket();
+      option.dataset.region=result.region;
+      option.textContent=option.renderLabel();
+      syncBucket();
       field('namespace').value = result.namespace; field('namespace').dataset.resolved='true'; note('Bucket acessível para leitura. Permissão de gravação ainda não foi comprovada.');
     } catch (error) { if(current())note(()=>copy('accessError',"Não foi possível consultar o bucket: {{message}}",{message:errorText(error)})); }
     finally {
@@ -342,5 +371,7 @@
     finally { busy = false; }
   };
   localize();
+  window.raijinI18nReady?.then(localize);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', localize, {once:true});
   document.addEventListener('raijin:language-changed', localize);
 })();
