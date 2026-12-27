@@ -17936,7 +17936,10 @@ def discovery_queue_rows(rows, session: Session, *, persisted_history=False) -> 
         "bytes_observed": job.checkpoint_bytes_observed,
         "target_objects": job.checkpoint_target_objects,
         "estimated_seconds_remaining": probe_eta(job),
-        "current_prefix": job.checkpoint_prefix,
+        # An incremental root-file checkpoint contains the private key, not a folder.
+        "current_prefix": (None if job.mode == incremental_pipeline.JOB_MODE
+                           and job.checkpoint_prefix and '/' not in job.checkpoint_prefix
+                           else job.checkpoint_prefix),
         "objects_per_second": round(int(job.checkpoint_objects_observed or 0) / max(1, elapsed(job, job.processing_started_at)), 2) if job.checkpoint_recorded_at else None,
         "checkpoint_recorded_at": job.checkpoint_recorded_at,
         "elapsed_seconds": elapsed(job),

@@ -107,7 +107,7 @@ class Configuration(BaseModel):
         return value
 
 
-def validate_route(session, source, payload):
+def validate_route(session, source, payload, *, exact_key=None):
     from app import main as m
     m.active_source_or_409(session, source.id)
     m.require_source_region_alignment(source)
@@ -124,8 +124,9 @@ def validate_route(session, source, payload):
         prefix = pipeline_prefixes.parse(payload.prefix_uri or '', source.s3_bucket)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    exact_root = prefix == exact_key and '/' not in prefix and bool(prefix.strip())
     if (not prefix.strip('/') or prefix.startswith(('/', pipeline_prefixes.MARKER))
-            or not prefix.endswith('/') or not m.source_key_in_scope(source, prefix)):
+            or not (prefix.endswith('/') or exact_root) or not m.source_key_in_scope(source, prefix)):
         raise HTTPException(422, 'Informe um prefixo da origem terminado em /, sem usar a raiz.')
     return prefix
 
@@ -174,7 +175,8 @@ def parameters(session, source, payload):
                 or session.scalar(select(grants.c.revision).where(grants.c.id == 1)) != payload.preparation_revision):
             raise HTTPException(409, 'EXPRESS_REFRESH_REQUIRED')
         payload = payload.model_copy(update={'prefix_uri': f's3://{scope.bucket}/{quote(scope.prefix)}'})
-    prefix = validate_route(session, source, payload)
+    exact_key = scope.key if scope is not None and scope.selection == 'EXACT_KEY' else None
+    prefix = validate_route(session, source, payload, exact_key=exact_key)
     params = dict(payload.model_dump(exclude={'preparation_revision'}), approved_prefix=prefix, approved_bucket=source.s3_bucket,
                   approved_destination=source.destination_bucket, approved_route=source.destination_prefix,
                   approved_project=source.migration_project_id, approved_connection=source.aws_connection_id,

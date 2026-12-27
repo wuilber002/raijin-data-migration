@@ -308,6 +308,12 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
         data = dict(scope='latest_listing',
                     objects=incremental['observed_objects'] if incremental else None,
                     size_bytes=incremental['observed_bytes'] if incremental else None)
+    # A root-file routing boundary is the entire private object key.
+    if (config.mode in (m.incremental_pipeline.MODE, m.incremental_pipeline.CHILD_MODE)
+            and parameters.get('selection') == 'EXACT_KEY' and '/' not in parameters['approved_prefix']):
+        for snapshot in (parameters, initial):
+            for field in ('prefix_uri', 'approved_prefix', 'prefix'):
+                snapshot.pop(field, None)
     return {"id": config.id, "source_id": config.source_id, "mode": config.mode,
             **incremental_fields,
             "pipeline_run_id": config.pipeline_run_id, "revision": config.revision,
