@@ -9,10 +9,15 @@
   let metric = 'rate';
   const rateDescription = () => ['rateHelp','rateScope','noSample'].map(key =>
     window.t?.('transferHistory.'+key, {defaultValue:''})).filter(Boolean).join(' ');
-  const unit = () => metric === 'files' ? 'arquivos' : 'Mbps';
+  const tr = (key, values = {}) => window.t?.(key, {defaultValue:key, ...values})
+    ?? key.replace(/{{(\w+)}}/g, (_, name) => values[name]);
+  const unit = () => metric === 'files' ? tr('arquivos/min') : 'Mbps';
+  const amount = value => metric === 'files'
+    ? tr(value === 1 ? '{{n}} arquivo' : '{{n}} arquivos', {n:number(value)})
+    : number(value) + ' Mbps';
+  let localizeView = null;
   const locale = () => window.raijinLocale?.() || 'pt-BR';
   const number = value => value.toLocaleString(locale(), {maximumFractionDigits: 2});
-  const time = value => new Date(value).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit', second:'2-digit'});
   const stamp = value => new Date(value).toLocaleString(locale());
   const historyButtonCopy = {
     label: ['transferHistory.footer.label', 'Ver histórico · 6h'],
@@ -25,7 +30,8 @@
     const description = buttonText(historyButtonCopy[kind]);
     button.textContent = label;
     button.setAttribute('aria-label', `${label} — ${description}`);
-    button.dataset.popupText = description;
+    if (window.RaijinButtonTooltips) window.RaijinButtonTooltips.set(button, {title:label, description});
+    else button.dataset.popupText = description;
   }
   const node = (tag, text, className) => {
     const element = document.createElement(tag);
@@ -59,13 +65,37 @@
       .filter(p => Number.isFinite(p.at) && Number.isFinite(p.mbps) && p.mbps >= 0 && p.at >= start && p.at <= end)
       .sort((a,b) => a.at - b.at);
     const view = document.createDocumentFragment();
-    view.append(node('p', `${stamp(start)} — ${stamp(end)} · ${number(points.length)} ${metric === 'files' ? 'intervalos' : 'amostras'}`, 'hint'));
-    if(metric === 'files')view.append(node('p', `Total nas últimas 6 horas: ${number(data.total_files)} arquivos`, 'hint'));
-    if (data.truncated) view.append(node('p', 'Limite de amostras atingido: apenas as mais recentes estão representadas. O início da janela pode estar incompleto.', 'warning'));
-    if (data.invalid_samples || points.length !== data.points.length) view.append(node('p', 'Há amostras inválidas omitidas nesta janela.', 'warning'));
-    if (!points.length) {
-      view.append(node('p', 'Nenhuma amostra válida de taxa nesta janela. Isso não comprova ausência de transferências.', 'hint'));
+    // Reformat only the labels. Keep the plot, keyboard focus and selected point.
+    const bindings = [];
+    function bind(element, text, attribute) {
+      bindings.push(() => {
+        if (attribute) element.setAttribute(attribute, text());
+        else element.textContent = text();
+      });
+      return element;
+    }
+    function publish() {
+      const translate = () => bindings.forEach(update => update());
+      translate();
       content.replaceChildren(view);
+      localizeView = translate;
+    }
+    const files = metric === 'files';
+    const range = files
+      ? (points.length === 1 ? '{{start}} — {{end}} · {{n}} intervalo' : '{{start}} — {{end}} · {{n}} intervalos')
+      : (points.length === 1 ? '{{start}} — {{end}} · {{n}} amostra' : '{{start}} — {{end}} · {{n}} amostras');
+    const paragraph = (text, tone = 'hint') => bind(node('p', undefined, tone), text);
+    view.append(paragraph(() => tr(range, {start:stamp(start), end:stamp(end), n:number(points.length)})));
+    const total = data.total_files;
+    if (files) view.append(paragraph(() => tr(total === 1
+      ? 'Total nas últimas 6 horas: {{n}} arquivo' : 'Total nas últimas 6 horas: {{n}} arquivos', {n:number(total)})));
+    if (data.truncated) view.append(paragraph(() => tr('Limite de amostras atingido: apenas as mais recentes estão representadas. O início da janela pode estar incompleto.'), 'warning'));
+    if (data.invalid_samples || points.length !== data.points.length)
+      view.append(paragraph(() => tr('Há amostras inválidas omitidas nesta janela.'), 'warning'));
+    if (!points.length) {
+      view.append(paragraph(() => tr(files ? 'Nenhum intervalo válido nesta janela.'
+        : 'Nenhuma amostra válida de taxa nesta janela. Isso não comprova ausência de transferências.')));
+      publish();
       return;
     }
     const last = points[points.length - 1];
@@ -75,38 +105,38 @@
       peak = Math.max(peak, value);
       mean += (value - mean) / (i + 1);
     });
-    view.append(node('p', `Última amostra: ${number(last.mbps)} ${unit()} (${stamp(last.at)})`, 'hint'));
+    view.append(paragraph(() => tr('Última amostra: {{value}} ({{time}})', {value:amount(last.mbps), time:stamp(last.at)})));
     const stats = node('dl', undefined, 'transfer-history-stats');
-    const english = locale().startsWith('en');
-    stats.setAttribute('aria-label', english ? 'Displayed points' : 'Pontos exibidos');
-    const labels = english ? ['Minimum','Maximum','Average'] : ['Mínimo','Máximo','Média'];
-    const suffix = metric === 'files' ? (english ? 'files/min' : 'arquivos/min') : 'Mbps';
+    bind(stats, () => tr('Pontos exibidos'), 'aria-label');
+    const labels = ['Mínimo','Máximo','Média'];
     [low, peak, mean].forEach((value, i) => {
       const item = node('div');
-      item.append(node('dt', labels[i]), node('dd', `${number(value)} ${suffix}`));
+      item.append(bind(node('dt'), () => tr(labels[i])), bind(node('dd'), () => number(value) + ' ' + unit()));
       stats.append(item);
     });
     view.append(stats);
     const wrap = node('div', undefined, 'transfer-history-chart-wrap');
     const svg = svgNode('svg', {viewBox:'0 0 960 340', class:'transfer-history-chart', tabindex:0,
-      role:'img', 'aria-label':metric === 'files' ? 'Arquivos transferidos por minuto nas últimas seis horas' : 'Taxa de transferência observada em Mbps nas últimas seis horas',
+      role:'img',
       'aria-describedby':'transfer-history-instructions transfer-history-reading'});
+    bind(svg, () => tr(files ? 'Arquivos transferidos por minuto nas últimas seis horas'
+      : 'Taxa de transferência observada em Mbps nas últimas seis horas'), 'aria-label');
     const left = 85, right = 935, top = 25, bottom = 290;
     const ceiling = metric === 'files' ? 4 * Math.max(1, Math.ceil(peak / 4))
       : peak > 0 ? (Number.isFinite(peak * 1.1) ? peak * 1.1 : peak) : 1;
     const x = at => left + (at - start) / (end - start) * (right - left);
     const y = rate => bottom - rate / ceiling * (bottom - top);
-    svg.append(svgNode('text', {x:left, y:15}, unit()));
+    svg.append(bind(svgNode('text', {x:left, y:15}), unit));
     for (let i = 0; i <= 4; i++) {
       const rate = ceiling * i / 4, py = y(rate);
       svg.append(svgNode('line', {x1:left, x2:right, y1:py, y2:py, class:'transfer-history-grid'}));
-      svg.append(svgNode('text', {x:left - 10, y:py + 4, 'text-anchor':'end'}, number(rate)));
+      svg.append(bind(svgNode('text', {x:left - 10, y:py + 4, 'text-anchor':'end'}), () => number(rate)));
     }
     for (let i = 0; i <= 6; i++) {
       const at = start + (end - start) * i / 6, px = x(at);
       svg.append(svgNode('line', {x1:px, x2:px, y1:top, y2:bottom, class:'transfer-history-grid'}));
-      svg.append(svgNode('text', {x:px, y:bottom + 25, 'text-anchor':i === 0 ? 'start' : i === 6 ? 'end' : 'middle'},
-        new Date(at).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit'})));
+      svg.append(bind(svgNode('text', {x:px, y:bottom + 25, 'text-anchor':i === 0 ? 'start' : i === 6 ? 'end' : 'middle'}),
+        () => new Date(at).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit'})));
     }
     // Separate traces across gaps; no synthetic zeroes or carry-forward values.
     const gap = (data.gap_seconds ?? 60) * 1000;
@@ -123,11 +153,10 @@
     const dot = svgNode('circle', {r:4, class:'transfer-history-dot', visibility:'hidden'});
     svg.append(cursor, dot);
     wrap.append(svg);
-    const reading = node('p', metric === 'files' ? 'Selecione um minuto para ver a quantidade de arquivos.'
-      : 'Selecione uma amostra para ver a taxa e o horário.', 'hint');
+    const reading = node('p', undefined, 'hint');
     reading.id = 'transfer-history-reading';
     reading.setAttribute('aria-live', 'polite');
-    const instructions = node('p', 'Passe o mouse ou toque no gráfico. Pelo teclado, use as setas ← e → para percorrer as amostras.', 'hint');
+    const instructions = paragraph(() => tr('Passe o mouse ou toque no gráfico. Pelo teclado, use as setas ← e → para percorrer as amostras.'));
     instructions.id = 'transfer-history-instructions';
     view.append(wrap, reading, instructions);
     let selected = points.length - 1;
@@ -136,8 +165,16 @@
       const p = points[selected], px = x(p.at);
       cursor.setAttribute('x1', px); cursor.setAttribute('x2', px); cursor.setAttribute('visibility','visible');
       dot.setAttribute('cx', px); dot.setAttribute('cy', y(p.mbps)); dot.setAttribute('visibility','visible');
-      reading.textContent = `${stamp(p.at)} · ${number(p.mbps)} ${unit()} · ${metric === 'files' ? 'intervalo de 1 minuto' : 'amostra'} ${selected + 1} de ${points.length}${p.partial ? ' · intervalo parcial' : ''}`;
+      updateReading();
     };
+    function updateReading() {
+      const point = points[selected];
+      const message = tr(files ? '{{time}} · {{value}} · intervalo de 1 minuto {{position}} de {{total}}'
+        : '{{time}} · {{value}} · amostra {{position}} de {{total}}',
+        {time:stamp(point.at), value:amount(point.mbps), position:number(selected + 1), total:number(points.length)});
+      reading.textContent = point.partial ? message + ' · ' + tr('intervalo parcial') : message;
+    }
+    bindings.push(updateReading);
     svg.addEventListener('focus', () => show(selected));
     svg.addEventListener('keydown', event => {
       if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
@@ -153,9 +190,14 @@
     };
     svg.addEventListener('pointermove', pick);
     svg.addEventListener('pointerdown', pick);
-    content.replaceChildren(view);
+    publish();
   }
 
+  function status(element, key) {
+    element.dataset.historyMessage = key;
+    element.textContent = tr(key);
+    return element;
+  }
   let request = 0, controller = null, loaded = false;
   async function load() {
     const current = ++request;
@@ -163,11 +205,11 @@
     const active = new AbortController();controller=active;
     refresh.disabled = true;
     content.setAttribute('aria-busy', 'true');
-    if(!loaded)content.replaceChildren(node('p', 'Carregando amostras persistidas…', 'hint'));
+    if(!loaded)content.replaceChildren(status(node('p', undefined, 'hint'), 'Carregando amostras persistidas…'));
     document.getElementById('transfer-history-read-status')?.remove();
     const note=node('p',undefined,'hint');note.id='transfer-history-read-status';note.setAttribute('role','status');content.before(note);
-    const slow=setTimeout(()=>{note.textContent='O histórico continua carregando e será exibido quando estiver disponível.';},120000);
-    const pending=setTimeout(()=>{note.textContent='O carregamento ainda está pendente. O histórico será exibido quando estiver disponível.';},300000);
+    const slow=setTimeout(()=>{status(note, 'O histórico continua carregando e será exibido quando estiver disponível.');},120000);
+    const pending=setTimeout(()=>{status(note, 'O carregamento ainda está pendente. O histórico será exibido quando estiver disponível.');},300000);
     try {
       const visible=()=>!modal.classList.contains('hidden');
       const path=metric==='files'?'/api/transfer-file-history':'/api/transfer-throughput-history';
@@ -178,8 +220,8 @@
       if (current === request && !active.signal.aborted && !modal.classList.contains('hidden')) {render(data);loaded=true;}
     } catch (_) {
       if (current === request && !active.signal.aborted) {
-        if(loaded){note.className='warning';note.textContent='Atualização indisponível; histórico anterior preservado. Clique em Atualizar para tentar novamente.';}
-        else content.replaceChildren(node('p', 'Não foi possível carregar o histórico. Clique em Atualizar para tentar novamente.', 'warning'));
+        if(loaded){note.className='warning';status(note, 'Atualização indisponível; histórico anterior preservado. Clique em Atualizar para tentar novamente.');}
+        else content.replaceChildren(status(node('p', undefined, 'warning'), 'Não foi possível carregar o histórico. Clique em Atualizar para tentar novamente.'));
       }
     } finally {
       clearTimeout(slow);clearTimeout(pending);
@@ -190,6 +232,14 @@
   new MutationObserver(()=>{
     if(modal.classList.contains('hidden')&&controller){++request;controller.abort();controller=null;refresh.disabled=false;content.setAttribute('aria-busy','false');}
   }).observe(modal,{attributes:true,attributeFilter:['class']});
+  function localizeHeader() {
+    const title=document.querySelector('#transfer-history-title');
+    if(title)title.textContent=tr(metric==='files'?'Arquivos transferidos · últimas 6 horas':'Histórico de transferência · últimas 6 horas');
+    const description=modal.querySelector('.modal-panel > p');
+    if(description)description.textContent=metric==='files'
+      ?tr('Contagem global por minuto, pelo horário de transferência registrado no inventário. Inclui arquivos vazios e revisões anteriores ainda registradas. O primeiro e o último minuto podem ser parciais. O card mostra a média recente.')
+      :rateDescription();
+  }
   function enhanceCard(kind, selector, index) {
     // The managed renderer identifies this card explicitly; retain support
     // for the legacy activity renderer, which has a fixed card order.
@@ -204,14 +254,9 @@
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-controls', 'transfer-history-modal');
     button.addEventListener('click', () => {
-      if(metric!==kind){loaded=false;content.replaceChildren();}
+      if(metric!==kind){loaded=false;localizeView=null;content.replaceChildren();}
       metric=kind;
-      const title=document.querySelector('#transfer-history-title');
-      if(title)title.textContent=kind==='files'?'Arquivos transferidos · últimas 6 horas':'Histórico de transferência · últimas 6 horas';
-      const description=modal.querySelector('.modal-panel > p');
-      if(description)description.textContent=kind==='files'
-        ?'Contagem global por minuto, pelo horário de transferência registrado no inventário. Inclui arquivos vazios e revisões anteriores ainda registradas. O primeiro e o último minuto podem ser parciais. O card mostra a média recente.'
-        :rateDescription();
+      localizeHeader();
       openModal(modalId); load();
     });
     card.append(button);
@@ -224,8 +269,9 @@
   window.renderActivity = function(...args) {const result = baseRender.apply(this, args); enhance(); return result;};
   window.raijinEnhanceTransferHistory = enhance;
   const localizeHistoryButtons = () => {
-    const description=modal.querySelector('.modal-panel > p');
-    if(metric==='rate' && description)description.textContent=rateDescription();
+    localizeHeader();
+    localizeView?.();
+    modal.querySelectorAll('[data-history-message]').forEach(el => { el.textContent = tr(el.dataset.historyMessage); });
     document.querySelectorAll('#activity .transfer-history-trigger').forEach(button => {
       localizeHistoryButton(button, button.closest('[data-history]').dataset.history);
     });

@@ -239,7 +239,8 @@ def test_invalid_samples_are_not_fabricated_as_zero(page):
     page.evaluate('''()=>{historyData={...historyData,points:[{at:historyData.window_start,mbps:null},
       {at:historyData.window_end,mbps:0},null]}}''')
     page.locator('[data-history="rate"] .transfer-history-trigger').click()
-    assert '1 amostras' in page.locator('#transfer-history-content').inner_text()
+    assert '1 amostra' in page.locator('#transfer-history-content').inner_text()
+    assert '1 amostras' not in page.locator('#transfer-history-content').inner_text()
     assert 'inválidas' in page.locator('#transfer-history-content').inner_text()
     assert 'Última amostra: 0 Mbps' in page.locator('#transfer-history-content').inner_text()
     assert page.locator('.transfer-history-dot').count() == 2  # one isolated sample and one cursor

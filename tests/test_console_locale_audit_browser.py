@@ -42,6 +42,63 @@ def shell(browser):
     assert not errors
 
 
+def test_transfer_history_keeps_selection_and_does_not_refetch_on_language_change(shell):
+    page = shell
+    page.evaluate("""() => {
+      document.querySelector('#activity').innerHTML =
+        '<div data-activity-metric="transfer-live"></div><div data-activity-metric="transfer-files"></div>';
+      window.openModal = id => document.querySelector(id).classList.remove('hidden');
+      window.calls = [];
+      window.RaijinPanelReads = {fetchLong: path => {
+        calls.push(path);
+        return new Promise((resolve, reject) => {
+          window.fail = () => reject(Error('test'));
+          window.finish = points => resolve({
+            window_start:'2026-12-27T16:32:41Z', window_end:'2026-12-27T22:32:41Z',
+            points, total_files:1, truncated:true, invalid_samples:1
+          });
+        });
+      }};
+    }""")
+    for script in ('button-tooltips.js', 'transfer-history.js'):
+        page.add_script_tag(content=(STATIC / script).read_text())
+    modal = page.locator('#transfer-history-modal')
+    page.locator('[data-history=rate] button').evaluate('el=>el.click()')
+    assert 'Carregando' in modal.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'Loading saved samples' in modal.inner_text()
+    page.evaluate("finish([{at:'2026-12-27T22:29:50Z',mbps:22553.42},{at:'2026-12-27T22:30:13Z',mbps:0}])")
+    chart = modal.locator('svg.transfer-history-chart')
+    chart.wait_for()
+    chart.press('Home')
+    reading = modal.locator('#transfer-history-reading')
+    assert '22,553.42 Mbps · sample 1 of 2' in reading.inner_text()
+    assert 'Latest sample: 0 Mbps' in modal.inner_text()
+    assert 'Invalid samples' in modal.inner_text() and 'Sample limit reached' in modal.inner_text()
+    assert 'arrow keys' in modal.inner_text()
+    assert 'Observed transfer' in chart.get_attribute('aria-label')
+    page.evaluate("setLanguage('pt')")
+    assert chart.evaluate('el=>document.activeElement===el')
+    assert '22.553,42 Mbps · amostra 1 de 2' in reading.inner_text()
+    assert 'Última amostra: 0 Mbps' in modal.inner_text()
+    assert 'Taxa de transferência' in chart.get_attribute('aria-label')
+    page.click('#transfer-history-refresh')
+    page.evaluate("fail()")
+    page.evaluate("setLanguage('en')")
+    assert 'Previous history retained' in modal.inner_text()
+    assert 'sample 1 of 2' in reading.inner_text()
+    page.locator('[data-history=files] button').evaluate('el=>el.click()')
+    page.evaluate("finish([{at:'2026-12-27T22:32:00Z',files:1,partial:true}])")
+    chart.press('Home')
+    assert 'Transferred files · last 6 hours' in modal.inner_text()
+    assert 'Global count per minute' in modal.inner_text()
+    assert '1 file · 1-minute interval 1 of 1 · partial interval' in reading.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert '1 arquivo · intervalo de 1 minuto 1 de 1 · intervalo parcial' in reading.inner_text()
+    assert 'Total nas últimas 6 horas: 1 arquivo' in modal.inner_text()
+    assert page.evaluate("calls") == ['/api/transfer-throughput-history'] * 2 + ['/api/transfer-file-history']
+
+
 def test_user_menu_profile_and_mfa_preserve_pending_input_and_opaque_values(shell):
     page = shell
     page.evaluate("""()=>{
