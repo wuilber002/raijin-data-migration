@@ -1323,6 +1323,55 @@ def test_poll_missing_maintenance_state_is_held_not_failed(monkeypatch):
         w.restore_poll_maintenance_checkpoint(None)
 
 
+@pytest.mark.parametrize('mode,minutes', [('P0_IMPORT', 2), ('MANUAL', 5)])
+def test_restore_poll_uses_archive_evidence_even_after_delivery(inventory, monkeypatch, mode, minutes):
+    inv = inventory
+    if mode == 'P0_IMPORT':
+        first, second = _express_wave(inv, monkeypatch, [{}, {}])
+    else:
+        inv.add(2)
+        inv.add(1, storage='STANDARD', start=2)
+        first, second, direct = inv.session.scalars(select(m.ObjectRecord).order_by(m.ObjectRecord.id))
+    run(inv)
+    db = inv.session
+    task = db.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    attempt = db.scalar(select(m.RestoreAttempt))
+    db.refresh(first)
+    start = m.utc_timestamp(first.restore_requested_at)
+    attempt.completed_at = start + timedelta(minutes=6)
+    attempt.report_manifest_key = 'manifest.json'
+    inv.wave.transfer_release_policy = 'AS_OBJECTS_AVAILABLE'
+    heads = []
+    def head(**kw):
+        heads.append(kw['Key'])
+        return {'Restore': 'ongoing-request="true"'}
+    monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (
+        SimpleNamespace(head_object=head), object(), '123456789012'))
+
+    def poll(at, expected):
+        monkeypatch.setattr(w, 'utcnow', lambda: at)
+        task.state, task.worker_id = 'RUNNING', w.WORKER_ID
+        db.commit()
+        w.poll_restore(db, task, inv.settings)
+        db.expire_all()
+        assert task.state == 'READY'
+        assert m.utc_timestamp(task.available_at) == at + expected
+        details = m.restore_queue_details(inv.wave, task, at, session=db)
+        assert details['availability_poll_interval_seconds'] == expected.total_seconds()
+
+    # Direct files do not accelerate a Deep Archive restore.
+    poll(attempt.completed_at, timedelta(hours=11, minutes=54))
+    if mode == 'MANUAL':
+        assert direct.restored_at and not direct.restore_requested_at
+    assert sorted(heads) == [first.object_key, second.object_key]
+    heads.clear()
+    first.restored_at = start + timedelta(hours=11)
+    first.state = 'TRANSFERRED'
+    poll(start + timedelta(hours=12), timedelta(minutes=minutes))
+    assert heads == [second.object_key]
+    assert len(inv.requests) == 1
+
+
 def test_availability_poll_holds_changed_route_preserves_progress_and_resumes(inventory, monkeypatch):
     inv = inventory
     inv.add(3)
@@ -1506,6 +1555,7 @@ def test_poll_known_job_allows_missing_bucket_observation_with_proven_route(inve
     inv.session.expire_all()
     assert calls == ['job-1'] and inv.wave.batch_job_id == 'job-1'
     assert inv.task.state == 'READY' and inv.wave.status != 'FAILED'
+    assert round((inv.task.available_at - inv.wave.last_poll_at).total_seconds()) == 360
 
 
 def test_poll_preserves_describe_result_when_route_changes_before_report(inventory, monkeypatch):

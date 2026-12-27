@@ -3332,16 +3332,24 @@ def poll_restore(session, task: Task, settings) -> None:
                 ObjectRecord.state.in_([ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED]))
                 .values(state=ObjectState.RESTORING), execution_options={'synchronize_session':False})
         session.commit()
-    pending = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.wave_id == wave.id, ObjectRecord.state.in_([ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING]))) or 0
+    # One aggregate for the wave, not a second scan of ready rows. Direct
+    # objects never count as a restore hit; a delivered archive still does.
+    obj = ObjectRecord
+    waiting = obj.state.in_([ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED,
+                             ObjectState.RESTORING])
+    deep = or_(obj.storage_class.in_(("DEEP_ARCHIVE", "INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS")),
+               and_(obj.storage_class == "INTELLIGENT_TIERING", obj.archive_status == "DEEP_ARCHIVE_ACCESS"))
+    pending, deep_pending, observed, requested_at = session.execute(select(
+        func.count().filter(waiting),
+        func.count().filter(waiting, deep),
+        func.count().filter(obj.restore_requested_at.is_not(None), obj.restored_at.is_not(None)),
+        func.min(obj.restore_requested_at).filter(waiting),
+    ).where(obj.wave_id == wave.id)).one()
     wave.last_poll_at, wave.poll_count = utcnow(), wave.poll_count + 1
     if pending:
         wave.status = "RESTORING"
-        ready_for_transfer = session.scalar(select(func.count(ObjectRecord.id)).where(
-            ObjectRecord.wave_id == wave.id,
-            ObjectRecord.state == ObjectState.RESTORED,
-        )) or 0
         record_restore_forecast_delay(
-            session, settings, wave, attempt, int(pending), int(ready_for_transfer),
+            session, settings, wave, attempt, pending, observed,
         )
         released = (
             enqueue_available_transfer_objects(session, wave, availability_observed_at)
@@ -3352,15 +3360,17 @@ def poll_restore(session, task: Task, settings) -> None:
             event(session, "RESTORE_OBJECTS_RELEASED", f"{released} object(s) released immediately to the continuous transfer lane while {pending} remain unavailable", source_id=source.id, wave_id=wave.id)
         session.commit()
         delay = restore_availability_poll_delay_seconds(
-            attempt.completed_at if wave.batch_job_id else None,
+            requested_at or (attempt.completed_at if attempt else None),
             utcnow(),
             wave.restore_tier,
-            partial_availability=bool(ready_for_transfer),
+            partial_availability=bool(observed),
             transfer_strategy=wave.transfer_release_policy,
             pending_objects=int(pending),
             predicted_first_seconds=wave.predicted_restore_first_seconds,
+            express=wave.planner_mode == "P0_IMPORT",
+            deep_only=deep_pending == pending and not incomplete_attempts,
         )
-        if incomplete_attempts and not ready_for_transfer:
+        if incomplete_attempts and not observed:
             delay = max(delay, min(3600, 60 * 2 ** min(6, int(task.failure_count or 0))))
         retry(session, task, f"{pending} object(s) still unavailable after restore; checked with {poll_method}; next availability poll in {format_duration(delay)}", delay)
         return

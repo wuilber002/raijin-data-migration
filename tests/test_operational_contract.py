@@ -4032,7 +4032,8 @@ def test_restore_poll_is_targeted_to_pending_wave_objects():
     assert restore_expiry_from_head_response({"Restore": 'ongoing-request="false", expiry-date="Fri, 22 Aug 2026 00:00:00 GMT"'}).isoformat() == "2026-08-22T00:00:00+00:00"
 
 
-def test_restore_poll_uses_the_source_bucket_after_orm_checkpoint_safety_refactor():
+def test_restore_poll_uses_the_source_bucket_after_orm_checkpoint_safety_refactor(monkeypatch):
+    monkeypatch.setattr(real_worker, "utcnow", lambda: datetime(2026, 8, 21, tzinfo=timezone.utc))
     calls = []
 
     class S3:
@@ -6892,7 +6893,7 @@ def test_restore_completion_evidence_is_idempotent_and_request_metrics_are_durab
     source = Path("app/main.py").read_text(encoding="utf-8")
     poll = worker[worker.index("def poll_restore"):worker.index("\n\nDIRECT_SHA_LIMIT")]
     assert "for current_attempt in attempts:" in poll
-    assert "if current_attempt.completed_at is not None and current_attempt.report_manifest_key is not None:" in poll
+    assert "if not reread_pending and current_attempt.completed_at is not None and current_attempt.report_manifest_key is not None:" in poll
     assert "restore_result_diagnostics(session, current_attempt.id)" in poll
     assert "RestoreAlreadyInProgress" in source
     assert "current_attempt.batch_describe_requests" in poll
@@ -6989,7 +6990,7 @@ def test_restore_availability_polling_starts_at_two_hours_then_converges_to_thir
     assert restore_availability_poll_delay_seconds(accepted, accepted + timedelta(hours=2), "BULK", partial_availability=True, transfer_strategy="AS_OBJECTS_AVAILABLE", pending_objects=1_000) == 600
     assert restore_availability_poll_delay_seconds(accepted, accepted + timedelta(hours=2), "BULK", partial_availability=True, transfer_strategy="AS_OBJECTS_AVAILABLE", pending_objects=3_906) == 600
     assert restore_availability_poll_delay_seconds(accepted, accepted + timedelta(hours=2), "BULK", partial_availability=True, transfer_strategy="AS_OBJECTS_AVAILABLE", pending_objects=5_001) == 600
-    assert restore_availability_poll_delay_seconds(accepted, accepted + timedelta(hours=2), "BULK", partial_availability=True, transfer_strategy="AS_OBJECTS_AVAILABLE", pending_objects=50_001) == 1800
+    assert restore_availability_poll_delay_seconds(accepted, accepted + timedelta(hours=2), "BULK", partial_availability=True, transfer_strategy="AS_OBJECTS_AVAILABLE", pending_objects=50_001) == 900
 
 
 def test_restore_polling_uses_raijin_prediction_without_losing_safety_guard():

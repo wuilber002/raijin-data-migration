@@ -187,33 +187,61 @@ def restore_availability_poll_delay_seconds(accepted_at: datetime | None, now: d
                                             restore_tier: str, partial_availability: bool = False,
                                             transfer_strategy: str = "AFTER_ALL_RESTORED",
                                             pending_objects: int = 0,
-                                            predicted_first_seconds: float | None = None) -> int:
-    """Choose a low-cost polling cadence after AWS accepted a restore request.
-
-    Batch execution is polled closely only until its per-object acceptance
-    report exists.  Availability then starts at two hours and becomes more
-    frequent only near the service window. Once some objects are available,
-    an early-transfer source checks every five minutes for small pending sets
-    and every ten minutes for 1,000–50,000 objects. The conservative strategy waits thirty
-    minutes because it cannot transfer before the whole wave is ready.
-    """
+                                            predicted_first_seconds: float | None = None,
+                                            *, express: bool = False,
+                                            deep_only: bool | None = None) -> int:
+    """Schedule pending HEADs only; never infer availability or delay Batch evidence."""
+    minute, hour = 60, 3600
+    tier = str(restore_tier).upper()
+    elapsed = max(0, (utc_timestamp(now) - utc_timestamp(accepted_at)).total_seconds()) if accepted_at else 0
+    express_minutes = next((minutes for limit, minutes in
+                            ((100, 2), (1_000, 3), (10_000, 5), (50_000, 10))
+                            if pending_objects <= limit), 15)
     if partial_availability:
         if transfer_strategy != "AS_OBJECTS_AVAILABLE":
             return 30 * 60
-        # Early release should be responsive without turning a large wave into
-        # an expensive HEAD storm. The next interval grows with the remaining
-        # set, and falls naturally as objects become available.
+        if express:
+            return express_minutes * minute
         if pending_objects < 1_000:
             return 5 * 60
         if pending_objects <= 50_000:
             return 10 * 60
-        return 30 * 60
-    expected_window = {
-        "BULK": 48 * 60 * 60,
-        "STANDARD": 12 * 60 * 60,
-        "EXPEDITED": 30 * 60,
-    }.get(str(restore_tier).upper(), 48 * 60 * 60)
-    elapsed = max(0, (now - accepted_at).total_seconds()) if accepted_at else 0
+        return 15 * minute
+
+    # The first HEAD pass still follows acceptance immediately. Only a proven
+    # Deep Archive BULK set can use sparse checkpoints. A 36h planning target
+    # is not an AWS minimum; an earlier learned forecast moves the guard up.
+    # For mixed archives use the faster class. Unknown class retains the
+    # legacy forecast for callers without inventory information.
+    if deep_only is False:
+        window = {"BULK": 12 * hour, "STANDARD": 5 * hour}.get(tier)
+    else:
+        window = None
+    window = window or {"STANDARD": 12 * hour, "EXPEDITED": 30 * minute}.get(tier, 48 * hour)
+    target = min(window, predicted_first_seconds or window)
+    if deep_only and tier == "BULK" and accepted_at:
+        target = min(36 * hour, target)
+        guard = max(0, target - 6 * hour)
+        if elapsed < guard:
+            checkpoint = min(guard, (elapsed // (12 * hour) + 1) * 12 * hour)
+            return max(minute, math.ceil(checkpoint - elapsed))
+        delay = (30 if elapsed < target - 2 * hour else 15 if elapsed < target else 10) * minute
+    else:
+        delay = _restore_forecast_poll_delay(elapsed, predicted_first_seconds, window)
+
+    if express:
+        # Never scan a large wave at the cadence of a two-file import.
+        phase = 10 if elapsed < target * .5 else 5 if elapsed < target * .75 else 2
+        if 0 < pending_objects <= 100:
+            phase = min(phase, 2 if pending_objects <= 10 else 5)
+        return max(express_minutes * minute, min(delay, phase * minute))
+    if 0 < pending_objects <= 100:
+        delay = min(delay, (15 if pending_objects <= 10 else 30) * minute)
+    return delay
+
+
+def _restore_forecast_poll_delay(elapsed: float, predicted_first_seconds: float | None,
+                                 expected_window: int) -> int:
     # A learned first-availability forecast belongs to Raijin itself.  It is
     # derived from prior public AWS observations and never from a local test backend
     # test execution profile.  Stay inexpensive early, then enter a six-hour (or
@@ -9896,13 +9924,11 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
             "failed": sum(int(item.failed_objects or 0) for item in attempts),
             "reports": sum(1 for item in attempts if item.report_manifest_key),
         },
-        "availability_poll_interval_seconds": restore_availability_poll_delay_seconds(
-            attempt.completed_at if attempt else None, now, wave.restore_tier,
-            partial_availability=bool(timing["available_objects"] and timing["pending_objects"]),
-            transfer_strategy=wave.transfer_release_policy,
-            pending_objects=int(timing["pending_objects"] or 0),
-            predicted_first_seconds=getattr(wave, "predicted_restore_first_seconds", 0),
-        ) if task.kind == "POLL_RESTORE" and attempt and attempt.completed_at else None,
+        # Display the worker's actual schedule, not a new prediction at read time.
+        "availability_poll_interval_seconds": max(0, round((
+            utc_timestamp(task.available_at) - utc_timestamp(wave.last_poll_at)
+        ).total_seconds())) if (task.kind == "POLL_RESTORE" and task.state == TaskState.READY
+            and attempt and attempt.completed_at and task.available_at and wave.last_poll_at) else None,
         "availability_polling": {
             "method": "HeadObject (pending wave objects)",
             "head_requests": int(getattr(wave, "availability_head_requests", 0) or 0),
