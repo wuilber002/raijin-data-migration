@@ -51,6 +51,7 @@ from app import copy_retry
 from app import transfer_resume_preference
 from app import transfer_planning_rate
 from app import executive_copy_estimate
+from app import source_wave_statistics
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -356,6 +357,7 @@ class Base(DeclarativeBase):
 maintenance.register_tables(Base.metadata)
 transfer_resume_preference.turn.to_metadata(Base.metadata)
 transfer_planning_rate.summary.to_metadata(Base.metadata)
+source_wave_statistics.points.to_metadata(Base.metadata)
 for _estimate_table in executive_copy_estimate.metadata.sorted_tables:
     _estimate_table.to_metadata(Base.metadata)
 from app.express_window_reservation import reservation as express_window_reservation_table
