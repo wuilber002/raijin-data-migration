@@ -1,4 +1,6 @@
 {
+  "waveConfiguration.description": "Descrição",
+  "waveConfiguration.descriptionHelp": "Opcional. Descreva a finalidade desta configuração em até 500 caracteres. A descrição não altera a seleção dos arquivos.",
   "waveOverview.title": "Acompanhamento de waves",
   "waveOverview.open": "Ver todas as waves monitoradas e ordenar por coluna.",
   "waveOverview.project": "Projeto",

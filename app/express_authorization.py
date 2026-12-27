@@ -323,14 +323,14 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
     return status(session, source_id)
 
 
-def start_file(session, source_id, revision):
+def start_file(session, source_id, revision, *, description=""):
     """Queue exactly one conditional HEAD; all changes commit with the admin decision."""
     from app import incremental_pipeline as inc
     scope = active_scope(session, lock=True)
     if not scope or scope.selection != 'EXACT_KEY' or scope.source_id != source_id:
         raise HTTPException(409, 'EXPRESS_REFRESH_REQUIRED')
     config = inc.configure(session, source_id, inc.Configuration(
-        incremental=True, preparation_revision=revision, storage_class='STANDARD',
+        incremental=True, preparation_revision=revision, storage_class='STANDARD', description=description,
         pipeline_priority=0, max_bytes=scope.size, size_unit='MB',
         destination_bucket=scope.destination, destination_prefix=scope.route))
     return inc.enqueue(session, source_id, config.id,

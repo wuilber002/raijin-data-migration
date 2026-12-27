@@ -110,6 +110,23 @@ def test_estimate_shares_pending_get_and_cancels_on_reset(page,method):
     assert page.evaluate('calls[1].options.signal.aborted')
 
 
+@pytest.mark.parametrize('mode,endpoint', [
+    ('manual', ''), ('automatic', '/automatic'), ('prefix', '/automatic'),
+    ('priority-import', '/prioritized-import'), ('dynamic', '/dynamic'),
+])
+def test_creation_uses_only_visible_description_and_resets_draft(page, mode, endpoint):
+    page.set_default_timeout(4000)
+    page.select_option('#wave-creation-method', 'dynamic')
+    page.fill('#dynamic-wave-description', 'Unrelated draft')
+    page.select_option('#wave-creation-method', mode)
+    field = page.locator('#wave-creation-card .wave-description-field:visible input')
+    assert field.is_editable()
+    field.fill('  Description for ' + mode + '  ')
+    page.evaluate("""suffix=>api('/api/sources/34/waves'+suffix,{method:'POST',body:'{}'})""", endpoint)
+    assert page.evaluate("JSON.parse(calls.find(c=>c.options.method==='POST').options.body).description") == 'Description for ' + mode
+    assert page.evaluate("Array.from(document.querySelectorAll('#wave-creation-card .wave-description-field input')).every(n=>!n.value)")
+
+
 def test_accepted_dynamic_reset_keeps_first_wave_watch_visible(page):
     shell=Path('app/static/index.html').read_text()
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())

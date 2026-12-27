@@ -24,6 +24,16 @@
   gap:12px;align-items:end
 }
 #wave-configurations-modal #dynamic-wave-form>.field{align-self:end;gap:.4rem}
+#wave-configurations-modal .wave-description-field:not(.hidden){
+  display:grid;grid-column:1/-1;grid-template-columns:auto minmax(0,1fr);
+  align-items:center;gap:.6rem;min-width:0;font-weight:700
+}
+#wave-configurations-modal .wave-description-field input{width:100%;min-width:0;height:42px}
+#express-preparation .wave-description-field{margin-top:.75rem}
+#wave-configuration-parameters-content [data-wave-description]{overflow-wrap:anywhere;white-space:pre-wrap}
+@media(max-width:480px){
+  #wave-configurations-modal .wave-description-field:not(.hidden){grid-template-columns:minmax(0,1fr);gap:.3rem}
+}
 #wave-configurations-modal #dynamic-wave-form>.field>span:first-child{
   min-height:20px;white-space:normal;font-size:13px;line-height:20px
 }

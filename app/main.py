@@ -2312,7 +2312,7 @@ class InventoryImport(BaseModel):
     items: list[InventoryItem] = Field(min_length=1, max_length=10000)
 
 
-class WaveCreate(BaseModel):
+class WaveCreate(wave_configurations.DescribedWaveConfiguration):
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$")
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
@@ -19602,6 +19602,8 @@ def manage_express_preparation(source_id: int, action: str, payload: dict, reque
             required.update(("proposal", "fingerprint"))
             if "resume_job" in payload:
                 required.add("resume_job")
+            elif "description" in payload and express_priority.ui_build():
+                required.add("description")
         if (action not in ("authorize", "revoke") or payload.keys() != required
                 or payload["confirm"] is not True):
             raise ValueError("Invalid confirmation")
@@ -19610,7 +19612,8 @@ def manage_express_preparation(source_id: int, action: str, payload: dict, reque
             proposal=payload.get("proposal"), fingerprint=payload.get("fingerprint"),
             resume_job=payload.get("resume_job"))
         if action == "authorize" and express_priority.ui_build() and not payload.get("resume_job"):
-            result["discovery"] = express_authorization.start_file(session, source_id, result["revision"])
+            result["discovery"] = express_authorization.start_file(
+                session, source_id, result["revision"], description=payload.get("description", ""))
         session.commit()
         return result
     except (ValueError, OverflowError, RecursionError):
