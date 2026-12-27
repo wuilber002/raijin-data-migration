@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 from app import postgres_profile as profile
+from app import host_resources, postgres_rebalance as policy
 
 from app import diagnostic_host as host
 
@@ -64,3 +65,49 @@ def test_profile_respects_dba_and_rollback(tmp_path):
     overrides.write_text('')
     marker.touch()
     assert not read()
+
+
+def window():
+    samples = []
+    for i in range(11):
+        row = evidence(60 * i)
+        group = row['containers'][0]['cgroup']
+        group['cpu.stat'].update(nr_periods=600*i, nr_throttled=80*i)
+        group['memory.events'] = dict(oom=0, oom_kill=0, max=i)
+        group['memory.stat'] = dict(workingset_refault_file=i*100)
+        samples.append(dict(available=True, container_evidence=row,
+                            resources=dict(cpu_percent=20, memory_percent=30)))
+    return samples
+
+
+def test_only_sustained_pressure_with_recent_headroom_changes_budgets(tmp_path):
+    history = window()
+    assert policy.choose(history + [{}], 620, 'a') == dict(cpu=True, memory=True)
+    assert policy.choose(history, 900, 'a') == policy.BASE
+    assert policy.choose(history, 620, 'b') == policy.BASE
+    assert policy.choose(history[1:], 620, 'a') == policy.BASE
+    for i in range(7):
+        history[i]['container_evidence']['containers'][0]['cgroup']['cpu.stat']['nr_throttled'] = 0
+    assert policy.choose(history, 620, 'a') == dict(cpu=False, memory=True)
+    history[2]['resources']['memory_percent'] = 95
+    assert policy.choose(history, 620, 'a') == policy.BASE
+    path = tmp_path / 'bad.json'
+    path.write_text('[null]')
+    assert policy.select(path) == policy.BASE
+    with pytest.raises(ValueError):
+        policy.current(path)
+
+
+@pytest.mark.parametrize('ram,cores', [(8, 2), (30, 16), (128, 64)])
+def test_rebalance_preserves_workers_and_host_reserve(ram, cores):
+    total = ram * host_resources.GIB
+    base = host_resources.service_budgets(total, cores)
+    plan = host_resources.service_budgets(total, cores, dict(cpu=True, memory=True))
+    assert sum(row['cpus'] for row in plan.values()) <= cores * .90 + .001
+    assert sum(row['memory_bytes'] for row in plan.values()) <= total * .90
+    for role in ('web', 'transfer', 'statistics', 'controller', 'restore', 'audit', 'discovery'):
+        assert base[role] == plan[role]
+    if cores == 16:
+        assert plan['postgres'] == dict(cpus=4, memory_bytes=9 * host_resources.GIB)
+    if cores < 16:
+        assert base == plan

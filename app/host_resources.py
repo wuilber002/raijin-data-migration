@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+from app import postgres_rebalance
 
 MIB = 1024**2
 GIB = 1024**3
@@ -128,7 +129,8 @@ class Probe:
 
     def verify(self, role):
         sample = self.sample()
-        budget = service_budgets(sample.total_bytes, max(1, os.cpu_count() or 1))[role]
+        budget = service_budgets(sample.total_bytes, max(1, os.cpu_count() or 1),
+                                 postgres_rebalance.current())[role]
         result = self.verify_budget(budget, sample=sample)
         result['role'] = role
         return result
@@ -212,13 +214,19 @@ class Probe:
             raise Unavailable('RESOURCE_TELEMETRY_UNAVAILABLE') from error
 
 
-def service_budgets(total_bytes, cpus):
+def service_budgets(total_bytes, cpus, rebalance=None):
     """Finite ceilings, not promises of capacity or a host configuration write."""
     if (type(total_bytes) is not int or total_bytes < 8 * GIB or type(cpus) is not int or cpus < 1):
         raise Unavailable('RESOURCE_HOST_TOO_SMALL_FOR_DEFAULT_PROFILE')
+    memory, cpu = MEMORY_PERCENT.copy(), CPU_PERCENT.copy()
+    if rebalance and total_bytes >= 28 * GIB and cpus >= 16:
+        if rebalance['cpu']:
+            cpu.update(postgres=25, build=2.5, export=2.5)
+        if rebalance['memory']:
+            memory.update(postgres=30, build=6)
     return {role: dict(memory_bytes=int(total_bytes * percentage // 100 // MIB) * MIB,
-                       cpus=math.floor(cpus * CPU_PERCENT[role] * 100) / 10000)
-            for role, percentage in MEMORY_PERCENT.items()}
+                       cpus=math.floor(cpus * cpu[role] * 100) / 10000)
+            for role, percentage in memory.items()}
 
 
 def podman_arguments(budget, *, building=False):
@@ -250,7 +258,8 @@ def main():
             return 0
         sample = probe.sample()
         if args.action == 'budgets':
-            plans = service_budgets(sample.total_bytes, max(1, os.cpu_count() or 1))
+            plans = service_budgets(sample.total_bytes, max(1, os.cpu_count() or 1),
+                                    postgres_rebalance.current())
             print(json.dumps(plans if args.role is None else podman_arguments(plans[args.role], building=args.building)))
         else:
             reason = pressure(sample, resuming=True)

@@ -13,8 +13,8 @@ update_config=/etc/raijin-data-migration/update.env
 temporary_local_secrets_marker=/etc/raijin-data-migration/temporary-local-secrets
 bootstrap_complete=false
 source "$install_root/scripts/runtime-resource-limits.sh"
+# Fail before installing cleanup traps if the host cannot support finite budgets.
 raijin_resource_limits postgres
-postgres_resource_arguments=("${raijin_resource_arguments[@]}")
 
 service_version="${RAIJIN_SERVICE_VERSION:-$(tr -d '[:space:]' <"$install_root/VERSION")}"
 build_revision="${RAIJIN_BUILD_REVISION:-}"
@@ -212,6 +212,9 @@ fi
 if [[ "$postgres_secret_source" == local ]]; then
   install -o root -g root -m 0600 /dev/null "$temporary_local_secrets_marker"
 fi
+PYTHONPATH="$install_root" python3 -m app.postgres_rebalance
+raijin_resource_limits postgres
+postgres_resource_arguments=("${raijin_resource_arguments[@]}")
 postgres_profile="$(python3 "$install_root/app/postgres_profile.py" "${postgres_resource_arguments[1]}" "$data_root/postgres")"
 postgres_options=()
 postgres_statistics=false
