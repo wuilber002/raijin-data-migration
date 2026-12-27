@@ -6,6 +6,31 @@
   const apiCall = (...args) => window.api ? window.api(...args) : Promise.reject(new Error("Console API is not ready"));
   const uiText = (value, options) => window.t ? window.t(value, options) : value;
   const localTime = value => value ? new Date(value).toLocaleString(window.raijinLocale?.() || "pt-BR") : "—";
+  const accountErrors = new Map([
+    ["Username must be a supported lowercase username or email address", "account.invalidUser"],
+    ["Username already exists", "account.duplicate"],
+    ["Console user not found", "account.missing"],
+    ["Console session not found", "account.sessionMissing"],
+    ["First and last name are required", "authError.names"],
+    ["First and last name must be provided together", "authError.names"],
+    ["An administrator cannot disable their current account", "Você não pode desativar sua própria conta."],
+    ["An administrator cannot delete their own account", "Você não pode excluir sua própria conta."],
+    ["An administrator cannot revoke their current session", "Você não pode revogar a sessão atual."],
+    ["The internal administrator account cannot be deleted", "A conta administrativa interna não pode ser excluída."],
+    ["At least one enabled administrator must remain", "account.lastAdmin"],
+    ["Use a new enrollment from your profile to change your own MFA", "account.ownMfa"],
+  ]);
+  const accountError = error => window.raijinAuthError?.(error.message)
+    || [accountErrors.get(error.message) || "account.failed"];
+  const roleLabel = role => ["ADMIN","OPERATOR","VIEWER"].includes(role)
+    ? uiText("account." + role.toLowerCase()) : role;
+  const localizeRole = select => {
+    for (const option of select.options) {
+      const code = option.value;
+      option.value = code;
+      option.textContent = roleLabel(code);
+    }
+  };
   const roleRank = {VIEWER: 1, OPERATOR: 2, ADMIN: 3};
   // The migration screen builds several controls after the page is loaded
   // (waves, projects and source actions).  The API remains the authority,
@@ -708,10 +733,22 @@
     createUserModal.setAttribute("role", "dialog");
     createUserModal.setAttribute("aria-modal", "true");
     createUserModal.setAttribute("aria-labelledby", "console-create-user-title");
-    createUserModal.innerHTML = `<div class="modal-panel console-profile-panel"><div class="modal-header"><h2 id="console-create-user-title" data-console-i18n="Adicionar usuário"></h2><button type="button" class="secondary" data-close-create-user data-console-i18n="Fechar"></button></div><form id="console-create-user" class="console-create-user-form"><label class="field"><span data-console-i18n="Nome"></span><input name="first_name" autocomplete="given-name" maxlength="64" required></label><label class="field"><span data-console-i18n="Sobrenome"></span><input name="last_name" autocomplete="family-name" maxlength="64" required></label><label class="field"><span data-console-i18n="E-mail ou usuário"></span><input name="username" autocomplete="username" pattern="(?:[a-z][a-z0-9_.-]{2,63}|[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9-]+(?:\\.[a-z0-9-]+)+)" required></label><label class="field"><span data-console-i18n="Perfil de acesso"></span><select name="role"><option>VIEWER</option><option>OPERATOR</option><option>ADMIN</option></select></label><div class="field action"><span class="field-label" data-console-i18n="A senha temporária será gerada pela plataforma e exibida uma única vez."></span><button data-console-i18n="Adicionar usuário"></button></div></form><div id="console-create-user-result" class="hidden"></div></div>`;
+    createUserModal.innerHTML = `<div class="modal-panel console-profile-panel"><div class="modal-header"><h2 id="console-create-user-title" data-console-i18n="Adicionar usuário"></h2><button type="button" class="secondary" data-close-create-user data-console-i18n="Fechar"></button></div><form id="console-create-user" class="console-create-user-form"><label class="field"><span data-console-i18n="Nome"></span><input name="first_name" autocomplete="given-name" maxlength="64" required></label><label class="field"><span data-console-i18n="Sobrenome"></span><input name="last_name" autocomplete="family-name" maxlength="64" required></label><label class="field"><span data-console-i18n="E-mail ou usuário"></span><input name="username" autocomplete="username" pattern="(?:[a-z][a-z0-9_.\\-]{2,63}|[a-z0-9][a-z0-9._+\\-]{0,63}@[a-z0-9\\-]+(?:\\.[a-z0-9\\-]+)+)" required></label><label class="field"><span data-console-i18n="Perfil de acesso"></span><select name="role"><option>VIEWER</option><option>OPERATOR</option><option>ADMIN</option></select></label><div class="field action"><span class="field-label" data-console-i18n="A senha temporária será gerada pela plataforma e exibida uma única vez."></span><button data-console-i18n="Adicionar usuário"></button></div></form><div id="console-create-user-result" class="hidden"></div></div>`;
     document.body.append(createUserModal);
     applyAuthTranslations(createUserModal);
+    localizeRole(createUserModal.querySelector('[name="role"]'));
+    const createStatus = document.createElement("p");
+    createStatus.setAttribute("role","alert");
+    createStatus.className = "error";
+    createUserModal.querySelector("#console-create-user").after(createStatus);
+    const notices = new Map();
+    const accountNotice = (node, ...args) => {
+      if (args.length) notices.set(node,args);
+      else notices.delete(node);
+      node.textContent = args.length ? uiText(...args) : "";
+    };
     const resetCreateUserModal = () => {
+      accountNotice(createStatus);
       createUserModal.querySelector("#console-create-user").reset();
       const result = createUserModal.querySelector("#console-create-user-result");
       result.replaceChildren(); result.classList.add("hidden");
@@ -741,7 +778,7 @@
     const closeResetPasswordModal = () => {
       resetPasswordUser = null;
       resetPasswordModal.querySelector("#console-reset-user-password").reset();
-      resetPasswordModal.querySelector("#console-reset-user-password-status").textContent = "";
+      accountNotice(resetPasswordModal.querySelector("#console-reset-user-password-status"));
       if (window.closeModal) window.closeModal("#console-reset-user-password-modal");
       else resetPasswordModal.classList.add("hidden");
     };
@@ -759,11 +796,23 @@
     const closeEditUserModal = () => {
       editedUser = null;
       editUserModal.querySelector("#console-edit-user").reset();
-      editUserModal.querySelector("#console-edit-user-status").textContent = "";
+      accountNotice(editUserModal.querySelector("#console-edit-user-status"));
       if (window.closeModal) window.closeModal("#console-edit-user-modal");
       else editUserModal.classList.add("hidden");
     };
     editUserModal.querySelector("[data-cancel-edit-user]").addEventListener("click", closeEditUserModal);
+    for (const [modal, status] of [[createUserModal,createStatus],
+        [editUserModal,editUserModal.querySelector("#console-edit-user-status")],
+        [resetPasswordModal,resetPasswordModal.querySelector("#console-reset-user-password-status")]]) {
+      modal.addEventListener("invalid", event => {
+        event.preventDefault();
+        const field = event.target;
+        if (field !== field.form?.querySelector(":invalid")) return;
+        field.focus();
+        if (field.validity.tooShort) accountNotice(status,"authError.length",{amount:field.minLength});
+        else accountNotice(status, field.validity.patternMismatch ? "account.invalidUser" : "login.required");
+      }, true);
+    }
 
     const auditQuery = () => {
       const form = query("#console-audit-filter");
@@ -1290,6 +1339,7 @@
       stream.onerror = () => { stream?.close(); stream = null; poll(); };
     });
     let activeSessionCursor='',activeSessionBack=[],activeSessionPage=null,sessionHistoryData=null;
+    let renderedSessionCursor=null;
     const sessionTable = rows => `<table><thead><tr><th>${uiText("Usuário")}</th><th>${uiText("Última atividade")}</th><th>${uiText("Expira em")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${rows.map(row => `<tr><td>${escapeHtml(row.username)}</td><td>${localTime(row.last_seen_at)}</td><td>${localTime(row.expires_at)}</td><td>${row.revoked_at?`${uiText("Revogada")} (${escapeHtml(row.revoke_reason||"")})`:row.is_current?`<button type="button" disabled title="${escapeHtml(uiText("Você não pode revogar a sessão atual."))}">${uiText("Revogar")}</button>`:`<button type="button" data-session="${row.id}">${uiText("Revogar")}</button>`}</td></tr>`).join("")}</tbody></table>`;
     const renderSessionPagination=()=>{
       const node=query('#console-session-pagination');node.classList.remove('hidden');
@@ -1317,6 +1367,7 @@
     };
     const renderSessionRows=(data,history)=>{
       const node=query(history?'#console-session-history':'#console-active-sessions');
+      delete node.dataset.consoleI18n;
       node.innerHTML=data.items.length?sessionTable(data.items):`<p class="hint">${uiText(history?'Nenhuma sessão no histórico.':'Nenhuma sessão ativa.')}</p>`;
       if(data.read_model?.availability==='STALE'){
         const note=document.createElement('p');note.className='warning';note.setAttribute('role','status');
@@ -1333,14 +1384,14 @@
     };
     const activeSessionReader=window.RaijinPanelReads.create({
       path:()=>'/api/admin/sessions?active_only=true&limit=5'+(activeSessionCursor?'&after='+encodeURIComponent(activeSessionCursor):''),
-      target:'#console-active-sessions',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',activeSessionCursor]),
+      target:'#console-active-sessions',contextKey:()=>JSON.stringify([activeSessionCursor]),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:sessionResponse,fingerprint:data=>[data.items,data.total,data.next_cursor,data.read_model?.availability,data.read_model?.generation],
-      render:data=>{activeSessionPage=data;renderSessionRows(data,false)},
+      render:data=>{activeSessionPage=data;renderedSessionCursor=activeSessionCursor;renderSessionRows(data,false)},
     });
     const historySessionReader=window.RaijinPanelReads.create({
       path:()=>`/api/admin/sessions/history?page=${sessionHistoryPage}&page_size=5`,
-      target:'#console-session-history',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',sessionHistoryPage]),
+      target:'#console-session-history',contextKey:()=>JSON.stringify([sessionHistoryPage]),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:sessionResponse,fingerprint:data=>[data.items,data.total,data.page,data.total_pages,data.read_model?.availability,data.read_model?.generation],
       render:data=>{sessionHistoryData=data;sessionHistoryPage=data.page;renderSessionRows(data,true)},
@@ -1639,7 +1690,9 @@
       }
       }
       function renderUsers(users){
-      query("#console-users").innerHTML = `<table><thead><tr><th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>${uiText("Último login")}</th><th>MFA</th><th>${uiText("Papel")}</th><th aria-label="${uiText("Salvar")}"></th><th>${uiText("Ação")}</th></tr></thead><tbody>${users.map(user => {
+      const table = query("#console-users");
+      delete table.dataset.consoleI18n;
+      table.innerHTML = `<table><thead><tr><th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>${uiText("Último login")}</th><th>MFA</th><th>${uiText("Papel")}</th><th aria-label="${uiText("Salvar")}"></th><th>${uiText("Ação")}</th></tr></thead><tbody>${users.map(user => {
         const isCurrentUser = user.id === identity.user.id;
         const deleteReason = user.is_internal_admin ? uiText("A conta administrativa interna não pode ser excluída.")
           : isCurrentUser ? uiText("Você não pode excluir sua própria conta.") : "";
@@ -1650,7 +1703,7 @@
           : user.enabled ? uiText("Conta ativa") : uiText("Conta desativada");
         const enabledControl = `<label class="console-user-enabled-switch${isCurrentUser?" is-disabled":""}"><input data-field="enabled" type="checkbox"${user.enabled?" checked":""}${isCurrentUser?" disabled":""} aria-label="${escapeHtml(enabledLabel)}"><span aria-hidden="true"></span></label>`;
         return `<tr data-user="${user.id}"><td>${enabledControl}</td>
-        <td class="console-user-name">${escapeHtml(user.username)}${user.must_change_password?`<span class="console-user-warning">${uiText("troca de senha obrigatória")}</span>`:""}</td>
+        <td class="console-user-name"><span data-username>${escapeHtml(user.username)}</span>${user.must_change_password?`<span class="console-user-warning">${uiText("troca de senha obrigatória")}</span>`:""}</td>
         <td>${localTime(user.last_login_at)}</td>
         <td>${user.mfa_enabled ? `<button type="button" class="secondary" data-reset-mfa="${user.id}">${uiText("Redefinir MFA")}</button>` : uiText("Não configurado")}</td>
         <td><select data-field="role">${["VIEWER","OPERATOR","ADMIN"].map(role => `<option${role===user.role?" selected":""}>${role}</option>`).join("")}</select></td>
@@ -1663,6 +1716,40 @@
         container.append(RaijinActionMenu.create(entries, uiText("Ações do usuário")));
       });
       const usersById = new Map(users.map(user => [String(user.id), user]));
+      table.localizeRows = () => {
+        const headers = ["Ativa","Usuário","Último login","MFA","Papel","","Ação"];
+        table.querySelectorAll("th").forEach((cell,index) => {
+          if (headers[index]) cell.textContent = uiText(headers[index]);
+          else cell.setAttribute("aria-label",uiText("Salvar"));
+        });
+        table.querySelectorAll("tr[data-user]").forEach(row => {
+          const user = usersById.get(row.dataset.user);
+          window.raijinExplicitLocale?.(row.querySelector("[data-username]"));
+          const role = row.querySelector("select");
+          localizeRole(role);
+          role.setAttribute("aria-label",uiText("account.role",{username:user.username}));
+          row.cells[2].textContent = localTime(user.last_login_at);
+          if (!user.mfa_enabled) row.cells[3].textContent = uiText("Não configurado");
+          const enabled = row.querySelector("input");
+          enabled.setAttribute("aria-label",uiText(enabled.disabled ? "Você não pode desativar sua própria conta."
+            : enabled.checked ? "Conta ativa" : "Conta desativada"));
+          for (const [selector,key] of [[".console-user-warning","troca de senha obrigatória"],
+              ["[data-save-user]","Salvar"],["[data-reset-mfa]","Redefinir MFA"],
+              ["[data-edit-user]","Editar"],["[data-reset-user-password]","Trocar senha"],
+              [".console-user-actions button.danger","Excluir"]]) {
+            const control = row.querySelector(selector);
+            if (control) control.textContent = uiText(key);
+          }
+          const disabled = row.querySelector(".console-user-actions button.danger:disabled");
+          if (disabled) disabled.setAttribute("aria-label", uiText("Excluir") + ": " +
+            uiText(user.is_internal_admin ? "A conta administrativa interna não pode ser excluída." : "Você não pode excluir sua própria conta."));
+          const label = uiText("Ações do usuário");
+          row.querySelectorAll(".raijin-actions summary,.raijin-actions-panel").forEach(node => node.setAttribute("aria-label",label));
+          const trigger = row.querySelector(".raijin-actions summary");
+          if (trigger) trigger.dataset.popupText = label;
+        });
+      };
+      table.localizeRows();
       queryAll("#console-users [data-save-user]").forEach(button => {
         const row = button.closest("tr");
         const role = row.querySelector('[data-field="role"]');
@@ -1690,7 +1777,7 @@
             if (!enabled.disabled) enabled.setAttribute("aria-label", uiText(enabled.checked ? "Conta ativa" : "Conta desativada"));
             void (sessionTab==='history'?historySessionReader:activeSessionReader).load();
           } catch (error) {
-            window.say?.(error.message, true);
+            window.say?.(uiText(...accountError(error)), true);
           } finally {
             saving = false;
             syncSave();
@@ -1700,7 +1787,7 @@
       queryAll("[data-reset-user-password]").forEach(button => button.addEventListener("click", () => {
         resetPasswordUser = {id: button.dataset.resetUserPassword, username: button.dataset.resetUserUsername};
         resetPasswordModal.querySelector("#console-reset-user-password-user").textContent = `${uiText("Usuário")}: ${resetPasswordUser.username}`;
-        resetPasswordModal.querySelector("#console-reset-user-password-status").textContent = "";
+        accountNotice(resetPasswordModal.querySelector("#console-reset-user-password-status"));
         if (window.openModal) window.openModal("#console-reset-user-password-modal");
         else resetPasswordModal.classList.remove("hidden");
         resetPasswordModal.querySelector('[name="password"]').focus();
@@ -1713,21 +1800,25 @@
         form.first_name.value = name.shift() || "";
         form.last_name.value = name.join(" ");
         form.username.value = editedUser.email || editedUser.username;
-        editUserModal.querySelector("#console-edit-user-status").textContent = "";
+        accountNotice(editUserModal.querySelector("#console-edit-user-status"));
         if (window.openModal) window.openModal("#console-edit-user-modal");
         else editUserModal.classList.remove("hidden");
         form.first_name.focus();
       }));
       queryAll("[data-delete-user]").forEach(button => button.addEventListener("click", async () => {
-        const row = button.closest("tr");
-        const username = row.querySelector("td").textContent.split(" · ")[0];
+        const username = usersById.get(button.dataset.deleteUser)?.username;
+        if (!username) return;
         if (!window.confirm(uiText("Excluir {{username}} permanentemente? Todas as sessões, configurações de MFA e histórico de senhas deste usuário serão removidos. A auditoria será preservada.", {username}))) return;
-        await apiCall(`/api/admin/users/${button.dataset.deleteUser}`, {method:"DELETE"});
-        await render();
+        try {
+          await apiCall(`/api/admin/users/${button.dataset.deleteUser}`, {method:"DELETE"});
+          await render();
+        } catch (error) { window.say?.(uiText(...accountError(error)), true); }
       }));
       queryAll("[data-reset-mfa]").forEach(button => button.addEventListener("click", async () => {
         if (!window.confirm(uiText("Redefinir MFA deste usuário encerrará suas sessões. Continuar?"))) return;
-        await apiCall(`/api/admin/users/${button.dataset.resetMfa}/mfa/reset`, {method:"POST"}); await render();
+        try {
+          await apiCall(`/api/admin/users/${button.dataset.resetMfa}/mfa/reset`, {method:"POST"}); await render();
+        } catch (error) { window.say?.(uiText(...accountError(error)), true); }
       }));
       }
     };
@@ -2096,9 +2187,22 @@
     createUserModal.querySelector("#console-create-user").addEventListener("submit", async event => {
       event.preventDefault(); const form = event.currentTarget;
       const result = createUserModal.querySelector("#console-create-user-result");
-      const created = await apiCall("/api/admin/users", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({first_name:form.first_name.value, last_name:form.last_name.value, username:form.username.value, role:form.role.value})});
+      const submit = form.querySelector("button");
+      submit.disabled = true;
+      accountNotice(createStatus);
+      let created;
+      try {
+        created = await apiCall("/api/admin/users", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({first_name:form.first_name.value, last_name:form.last_name.value, username:form.username.value, role:form.role.value})});
+      } catch (error) {
+        accountNotice(createStatus, ...accountError(error));
+        return;
+      } finally { submit.disabled = false; }
       form.classList.add("hidden");
-      result.innerHTML = `<p class="ok"><strong>${escapeHtml(uiText("Usuário adicionado."))}</strong></p><p>${escapeHtml(uiText("Senha temporária — entregue-a ao usuário de forma segura; ela será exibida somente agora."))}</p><code class="console-temporary-password">${escapeHtml(created.temporary_password || "—")}</code><p><button type="button" class="secondary" data-close-created-user>${escapeHtml(uiText("Fechar"))}</button></p>`;
+      result.innerHTML = `<p class="ok"><strong data-console-i18n="Usuário adicionado."></strong></p><p data-console-i18n="Senha temporária — entregue-a ao usuário de forma segura; ela será exibida somente agora."></p><code class="console-temporary-password" data-console-i18n-aria-label="account.credential"></code><p><button type="button" class="secondary" data-close-created-user data-console-i18n="Fechar"></button></p>`;
+      const password = result.querySelector("code");
+      window.raijinExplicitLocale?.(password);
+      password.textContent = created.temporary_password || "—";
+      applyAuthTranslations(result);
       result.classList.remove("hidden");
       result.querySelector("[data-close-created-user]").addEventListener("click", closeCreateUserModal);
       await render();
@@ -2110,7 +2214,7 @@
       if (!resetPasswordUser) return;
       if (form.password.value !== form.confirmation.value) {
         status.className = "status error";
-        status.textContent = uiText("As senhas não coincidem.");
+        accountNotice(status,"As senhas não coincidem.");
         form.confirmation.focus();
         return;
       }
@@ -2122,7 +2226,7 @@
         await render();
       } catch (error) {
         status.className = "status error";
-        status.textContent = error.message;
+        accountNotice(status,...accountError(error));
       } finally { submit.disabled = false; }
     });
     editUserModal.querySelector("#console-edit-user").addEventListener("submit", async event => {
@@ -2138,7 +2242,7 @@
         await render();
       } catch (error) {
         status.className = "status error";
-        status.textContent = error.message;
+        accountNotice(status,...accountError(error));
       } finally { submit.disabled = false; }
     });
     timelineForm.addEventListener('submit',async event=>{
@@ -2204,6 +2308,16 @@
     query("#console-audit-filter").addEventListener("submit", async event => { event.preventDefault(); await render(); });
     document.addEventListener("raijin:language-changed", () => {
       applyAuthTranslations(card);
+      for (const modal of [createUserModal,editUserModal,resetPasswordModal]) applyAuthTranslations(modal);
+      localizeRole(createUserModal.querySelector('[name="role"]'));
+      for (const [node,args] of notices) accountNotice(node,...args);
+      if (resetPasswordUser) resetPasswordModal.querySelector("#console-reset-user-password-user").textContent =
+        `${uiText("Usuário")}: ${resetPasswordUser.username}`;
+      const usersSection = query("#console-users-section");
+      if (usersSection) {
+        applyAuthTranslations(usersSection);
+        query("#console-users").localizeRows?.();
+      }
       if (installedNotes) applyAuthTranslations(installedNotes);
       const updates=query('#console-update-section');
       if(updates)applyAuthTranslations(updates);
@@ -2221,6 +2335,11 @@
       localizeDiagnosticMessages();
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
       if(window.raijinUpdateSession?.active())return;
+      if (usersSection && settingsTopicModal?.contains(usersSection)) {
+        if (sessionHistoryData?.page === sessionHistoryPage && sessionTab === 'history') renderSessionRows(sessionHistoryData,true);
+        if (activeSessionPage && renderedSessionCursor === activeSessionCursor && sessionTab === 'active') renderSessionRows(activeSessionPage,false);
+        return;
+      }
       render().catch(() => {});
     });
     document.addEventListener("raijin:open-auth-audit", event => {

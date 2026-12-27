@@ -125,6 +125,111 @@ def test_profile_limit_hint_and_required_fields_keep_language_and_focus(shell):
     assert '14 caracteres' in page.inner_text('#console-profile-message')
 
 
+@pytest.fixture
+def accounts(shell):
+    page = shell
+    page.evaluate("""()=>{
+      window.calls=[];
+      window.confirm = text => {window.question=text;return false};
+      window.api = async (path,options={})=>{
+        calls.push([path,options.method || 'GET']);
+        if(path==='/api/auth/me') return {enabled:true,user:{id:1,role:'ADMIN',username:'demo'}};
+        if(path==='/api/admin/updates') return {state:'CURRENT',pending:false,current_revision:'test'};
+        if(path.startsWith('/api/admin/active-sessions') || path.startsWith('/api/admin/sessions'))
+          return {items:[],total:0,has_more:false};
+        if(path==='/api/admin/users' && options.method==='POST'){
+          const user = JSON.parse(options.body);
+          window.savedRole = user.role;
+          if(user.username==='existing') throw Error('Username already exists');
+          return {temporary_password:'Salvar'};
+        }
+        if(path==='/api/admin/users') return [{id:2,role:'VIEWER',username:'Fechar',display_name:'Test User',
+          must_change_password:true,enabled:true,last_login_at:'2026-12-24T14:00:00Z'}];
+        if(path==='/api/admin/users/2') throw Error('Display name contains invalid characters');
+        return {};
+      };
+    }""")
+    for script in ('console-panel-reads.js','action-menu.js','button-tooltips.js','console-auth-ui.js'):
+        page.add_script_tag(content=(STATIC/script).read_text())
+    page.wait_for_function("Boolean(window.raijinRefreshAdminSettings)")
+    page.evaluate("""()=>{
+      document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-users-section'));
+      document.querySelector('#settings-topic-modal').classList.remove('hidden');
+      return raijinRefreshAdminSettings();
+    }""")
+    page.locator('#console-users [data-user]').wait_for()
+    return page
+
+
+def test_admin_user_actions_preserve_drafts_and_identify_confirmed_user(accounts):
+    page=accounts
+    row=page.locator('#console-users [data-user]')
+    role=row.locator('select')
+    role.select_option('OPERATOR')
+    page.evaluate("setLanguage('en')")
+    assert role.input_value() == 'OPERATOR' and role.locator(':checked').inner_text() == 'Operator'
+    assert row.locator('[data-save-user]').is_enabled()
+    assert '12/24/2026' in row.inner_text() and 'Fechar' in row.inner_text()
+    row.locator('summary').click()
+    row.locator('[data-delete-user]').click()
+    assert 'Fechar' in page.evaluate('question')
+    row.locator('summary').click()
+    row.locator('[data-edit-user]').click()
+    edit = page.locator('#console-edit-user')
+    edit.locator('[name=first_name]').fill('Draft')
+    edit.locator('button[type=submit]').click()
+    page.get_by_text('The display name contains invalid characters.').wait_for()
+    page.evaluate("setLanguage('pt')")
+    assert 'inválidos' in page.inner_text('#console-edit-user-status')
+    assert edit.locator('[name=first_name]').input_value() == 'Draft'
+    page.click('[data-cancel-edit-user]')
+    row.locator('summary').click()
+    row.locator('[data-reset-user-password]').click()
+    reset=page.locator('#console-reset-user-password')
+    reset.locator('[name=password]').fill('example-password')
+    reset.locator('[name=confirmation]').fill('example-different')
+    reset.locator('button[type=submit]').click()
+    page.evaluate("setLanguage('en')")
+    assert 'do not match' in page.inner_text('#console-reset-user-password-status')
+    assert page.inner_text('#console-reset-user-password-user') == 'Username: Fechar'
+    assert page.evaluate("calls.filter(([p])=>p==='/api/admin/users').length") == 1
+    assert not page.evaluate("calls.some(([,method])=>method==='DELETE')")
+
+
+def test_create_account_keeps_role_code_and_does_not_translate_temporary_password(accounts):
+    page=accounts
+    page.click('#console-open-create-user')
+    form=page.locator('#console-create-user')
+    for name in ('first_name','last_name','username'):
+        form.locator(f'[name={name}]').fill('existing')
+    form.locator('select').select_option('OPERATOR')
+    username = form.locator('[name=username]')
+    username.fill('Bad username')
+    form.locator('button').click()
+    assert 'letras minúsculas' in page.inner_text('#console-create-user-modal')
+    page.evaluate("setLanguage('en')")
+    assert 'lowercase username' in page.inner_text('#console-create-user-modal')
+    assert not page.evaluate("calls.some(([,m])=>m==='POST')")
+    page.evaluate("setLanguage('pt')")
+    username.fill('first-last+test@a-b.example')
+    assert username.evaluate("input => input.validity.valid")
+    username.fill('existing')
+    form.locator('button').click()
+    page.get_by_text('Este nome de usuário já está em uso.').wait_for()
+    page.evaluate("setLanguage('en')")
+    assert 'already in use' in page.inner_text('#console-create-user-modal')
+    form.locator('[name=username]').fill('example')
+    form.locator('button').click()
+    page.locator('.console-temporary-password').wait_for()
+    assert page.evaluate('savedRole') == 'OPERATOR'
+    page.evaluate("setLanguage('pt')")
+    assert 'Usuário adicionado.' in page.inner_text('#console-create-user-result')
+    page.evaluate("setLanguage('en')")
+    assert page.inner_text('.console-temporary-password') == 'Salvar'
+    assert 'Temporary password' in page.inner_text('#console-create-user-result')
+    assert page.evaluate("calls.filter(([,m])=>m==='POST').length") == 2
+
+
 def test_header_status_and_queue_switch_retains_search_and_open_help(shell):
     page = shell
     page.evaluate("""()=>{

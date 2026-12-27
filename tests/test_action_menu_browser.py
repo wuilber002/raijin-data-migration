@@ -78,6 +78,7 @@ def test_menu_help_stays_visible_and_clear_of_actions(page, width, side):
 def test_user_menu_protects_internal_admin_and_save_tracks_pending_changes(page):
     page.add_script_tag(path='app/static/action-menu.js')
     source = Path('app/static/console-auth-ui.js').read_text()
+    helpers = source[source.index('  const accountErrors ='):source.index('  const roleRank =')]
     render = source[source.index('      function renderUsers(users)'):source.index('      queryAll("[data-reset-user-password]")')]
     page.evaluate("""() => {
       document.body.innerHTML='<div id="console-users"></div>';
@@ -91,7 +92,7 @@ def test_user_menu_protects_internal_admin_and_save_tracks_pending_changes(page)
         return {role:'OPERATOR',enabled:true,...payload};
       };
       window.say=(message,error)=>{window.saveError={message,error}};
-    """ + render + """}
+    """ + helpers + render + """}
       renderUsers([{id:1,username:'current',enabled:true,role:'ADMIN'},
                    {id:2,username:'admin',enabled:true,role:'ADMIN',is_internal_admin:true},
                    {id:3,username:'operator',enabled:true,role:'OPERATOR'}]);
@@ -125,7 +126,7 @@ def test_user_menu_protects_internal_admin_and_save_tracks_pending_changes(page)
     save.click()
     assert save.is_enabled()
     assert role.input_value() == 'VIEWER'
-    assert page.evaluate('saveError') == {'message': 'Save failed', 'error': True}
+    assert page.evaluate('saveError') == {'message': 'account.failed', 'error': True}
     page.evaluate('window.failSave=false')
     save.click()
     assert save.is_disabled()
