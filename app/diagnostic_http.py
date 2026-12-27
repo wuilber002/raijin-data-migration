@@ -4,10 +4,42 @@ from datetime import datetime, timezone
 import json
 import os
 import re
+import time
+import uuid
 from threading import Lock
 
 _errors = deque(maxlen=200)
 _lock = Lock()
+_instance = uuid.uuid4().hex
+
+
+def _resource_ids(params):
+    return {key: int(value) for key, value in params.items()
+            if key in ('source_id', 'wave_id', 'task_id', 'configuration_id', 'project_id')
+            and re.fullmatch(r'[0-9]{1,19}', str(value)) and 0 < int(value) < 2**63}
+
+
+def _rss():
+    try:
+        with open('/proc/self/statm', 'rb') as stream:
+            return int(stream.read(256).split()[1]) * os.sysconf('SC_PAGE_SIZE')
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def boundary(phase, request_id, *, template=None, scope=None, started=None):
+    """Write before execution: SIGKILL cannot run a finally block or flush a buffer."""
+    try:
+        event = dict(at=datetime.now(timezone.utc).isoformat(), phase=phase, instance=_instance,
+                     request_id=request_id, rss_bytes=_rss())
+        if scope is not None:
+            event.update(path=template, method=scope['method'], resource_ids=_resource_ids(scope['path_params']))
+        if started is not None:
+            event['elapsed_ms'] = round((time.monotonic()-started)*1000, 2)
+        os.write(1, ('HTTP_ACTIVITY '+json.dumps(event, separators=(',', ':'))+'\n').encode())
+    except (OSError, ValueError, KeyError, TypeError):
+        # Loss of the journal must never prevent admission or completion.
+        pass
 
 
 def record(request, status_code, elapsed_ms, request_id, error=None):
@@ -15,9 +47,7 @@ def record(request, status_code, elapsed_ms, request_id, error=None):
     path = getattr(route, 'path', '/api/[unmatched]')
     sample = dict(at=datetime.now(timezone.utc).isoformat(), request_id=request_id,
         method=request.method, path=path, status_code=status_code, elapsed_ms=elapsed_ms,
-        resource_ids={key:int(value) for key,value in request.path_params.items()
-            if key in ('source_id','wave_id','task_id','configuration_id','project_id')
-            and str(value).isascii() and str(value).isdigit() and 0<int(value)<2**63})
+        resource_ids=_resource_ids(request.path_params))
     sample.update(getattr(request.state, 'diagnostic_error', {}))
     if error is not None:
         sample['exception_type'] = type(error).__name__[:80]

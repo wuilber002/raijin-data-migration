@@ -118,6 +118,36 @@ def test_invalid_browser_context_never_blocks_upload_or_retains_payload():
     assert request.client_context==[]
 
 
+def test_activity_is_correlated_and_does_not_log_raw_input(http_runtime, capfd):
+    response = client_for('ADMIN').get('/api/sources/29/wave-configurations?key=private-key')
+    records = [json.loads(line.split(' ', 1)[1]) for line in capfd.readouterr().out.splitlines()
+               if line.startswith('HTTP_ACTIVITY ')]
+    assert [r['phase'] for r in records] == ['BEGIN', 'END']
+    assert {r['request_id'] for r in records} == {response.headers['x-raijin-request-id']}
+    assert len({r['instance'] for r in records}) == 1
+    assert records[0]['path'] == '/api/sources/{source_id}/wave-configurations'
+    assert records[0]['resource_ids'] == {'source_id': 29}
+    assert records[1]['elapsed_ms'] >= 0
+    assert 'private-key' not in json.dumps(records)
+
+
+def test_unexpected_exit_keeps_begin_without_a_finalizer():
+    import sys
+    # Simulate loss of the interpreter without sending a signal or touching the server.
+    result = subprocess.run([sys.executable, '-c', """
+import os
+from app import diagnostic_http
+diagnostic_http.boundary('BEGIN','a'*32,template='/api/waves/{wave_id}/cost-estimate',
+    scope={'method':'GET','path_params':{'wave_id':'149','key':'private'}})
+os._exit(7)
+"""], capture_output=True, check=False)
+    assert result.returncode == 7
+    assert result.stdout.startswith(b'HTTP_ACTIVITY ')
+    event = json.loads(result.stdout.split(b' ', 1)[1])
+    assert event['phase'] == 'BEGIN' and event['resource_ids'] == {'wave_id': 149}
+    assert b'private' not in result.stdout
+
+
 def test_http_validation_failure_is_correlatable_without_input_or_exception_text(http_runtime):
     engine,_=http_runtime
     client=client_for('ADMIN')

@@ -83,6 +83,13 @@ página de emergência, sem `telemetry_processes`, mantêm o log integral.
   mesma origem/perfil. É evidência opcional e não confiável do cliente, não
   confirmação do estado atual do servidor. Storage bloqueado/corrompido não
   impede uso da tela nem upload; sem histórico válido o bundle informa ausência.
+- Em `application-log.txt`, filtre `HTTP_ACTIVITY` e pareie `BEGIN` e `END` por
+  `instance` (processo) e `request_id`. O início registra método, rota parametrizada
+  e IDs numéricos permitidos antes do processamento; o fim inclui a duração até
+  a saída do handler, inclusive streaming. O RSS é do processo, não da requisição.
+  Um início sem fim perto de um OOM é um candidato, não prova de causalidade:
+  confira o intervalo coletado, a retenção e eventuais perdas no journal.
+  O mesmo evento pode aparecer no Podman e no journal. O fim não indica sucesso.
 - O buffer HTTP tem 200 falhas por processo; linhas `HTTP_DIAGNOSTIC` também
   seguem o journal existente e sobrevivem ao reinício conforme sua retenção.
   Não se retêm bodies, query strings, cookies, tokens, SQL, binds nem texto bruto

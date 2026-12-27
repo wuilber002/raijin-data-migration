@@ -1,14 +1,29 @@
 """Admission tracking at the HTTP route boundary, after authentication/RBAC."""
 
+import time
+
 from fastapi.routing import APIRoute
 from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 
-from app import maintenance
+from app import diagnostic_http, maintenance
 
 
 class MaintenanceRoute(APIRoute):
+    async def handle(self, scope, receive, send):
+        # Match only registered API operations after authentication. ASGI handle
+        # spans body streaming too, unlike the instant response headers arrive.
+        request_id = scope.get('state', {}).get('raijin_request_id')
+        if not request_id or not self.path.startswith('/api/') or scope['method'] not in self.methods:
+            return await super().handle(scope, receive, send)
+        started = time.monotonic()
+        diagnostic_http.boundary('BEGIN', request_id, template=self.path, scope=scope)
+        try:
+            await super().handle(scope, receive, send)
+        finally:
+            diagnostic_http.boundary('END', request_id, started=started)
+
     def get_route_handler(self):
         handler = super().get_route_handler()
 
