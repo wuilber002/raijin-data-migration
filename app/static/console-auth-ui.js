@@ -650,6 +650,7 @@
         <label class="field"><span data-console-i18n="Histórico de reutilização de senha"></span><input name="password_history_count" type="number" min="0" max="12" required></label>
         <span class="hint" data-console-i18n="Bloqueia a senha atual e esta quantidade de senhas anteriores (padrão: 3)."></span>
         <button data-console-i18n="Salvar política"></button>
+        <span role="status" class="hint"></span>
       </form>
       <hr>
       <h3 data-console-i18n="Inventário de bordo da Queue"></h3>
@@ -902,12 +903,48 @@
     let updateWorkflowResumed = false;
     let updateRestartDeadline = 0;
     let latestWebBindState = null;
+    const formatCount = value => Number(value).toLocaleString(window.raijinLocale?.() || 'pt-BR');
+    const localizeNetwork = () => {
+      const webBind = latestWebBindState;
+      const status = query("#console-web-bind-status");
+      const select = query("#console-web-bind").elements.host;
+      for (const option of select.options) {
+        if (option.value === "127.0.0.1") option.textContent = uiText("settingsAdmin.loopback");
+        if (option.value === "0.0.0.0") option.textContent = uiText("settingsAdmin.ipv4");
+      }
+      if (!webBind) return;
+      const activeWork = webBind.impact || {};
+      const activeWorkTotal = Number(activeWork.total || 0);
+      const activeWorkMessage = activeWorkTotal
+        ? uiText("Há {{count}} unidade(s) de trabalho ativa(s): {{transfers}} transferência(s), {{tasks}} tarefa(s) e {{discoveries}} discovery(s). Será necessário confirmar digitando a frase de manutenção.", {count:formatCount(activeWorkTotal), transfers:formatCount(activeWork.active_transfers || 0), tasks:formatCount(activeWork.running_tasks || 0), discoveries:formatCount(activeWork.running_discoveries || 0)})
+        : uiText("Nenhuma transferência, tarefa ou discovery em execução foi identificada.");
+      query("#console-web-bind-maintenance").textContent = `${uiText("Alterar o endpoint recria a rede Podman e todos os containers Raijin. A sessão atual será encerrada; workers ficarão temporariamente indisponíveis e retomarão o trabalho persistido após a validação do novo endpoint.")} ${activeWorkMessage}`;
+      if (status.dataset.consoleI18n) return;
+      const endpointResultMessage = {
+        RUNNING: uiText("A rede e os containers Raijin estão sendo recriados para o novo endpoint."),
+        SUCCEEDED: uiText("O endpoint foi aplicado, a rede e os containers foram recriados e o health check local foi aprovado. Reconecte-se usando o endpoint selecionado."),
+        ROLLED_BACK: uiText("O novo endpoint não passou no health check local. O endpoint anterior foi restaurado após a recriação da rede e dos containers."),
+        RECOVERY_FAILED: uiText("O novo endpoint não passou no health check local e o endpoint anterior não pôde ser restaurado automaticamente. Execute o procedimento de recuperação documentado."),
+      }[webBind.result?.status] || (webBind.result?.message ? uiText("settingsAdmin.unknown") : "");
+      status.textContent = webBind.locked ? uiText(webBind.lock_reason?.startsWith("Bootstrap") ? "settingsAdmin.bootstrap" : "settingsAdmin.locked") : (webBind.pending ? uiText("Solicitação de endpoint aguardando aplicação no host.") : endpointResultMessage);
+    };
     let webBindRedirectTimer = null;
     let sessionTab = "active";
     let sessionHistoryPage = 1;
     const updateWorkflowContent = updateModal.querySelector("#console-update-workflow-content");
     const webBindWorkflowContent = webBindWorkflowModal.querySelector("#console-web-bind-workflow-content");
+    const endpointErrors = new Map([
+      ["Console endpoint is locked until bootstrap is completed","settingsAdmin.bootstrap"],
+      ["Confirm network recreation before changing the console endpoint","settingsAdmin.confirmNetwork"],
+      ["Active work requires the network recreation confirmation phrase","settingsAdmin.activeWork"],
+      ["Trusted upstream addresses must be IPv4 /32","settingsAdmin.trusted"],
+      ["Non-loopback HTTP requires at least one trusted TLS terminator IPv4 /32","settingsAdmin.http"],
+      ["Trusted upstream addresses apply only to HTTP behind a TLS terminator","settingsAdmin.https"],
+      ["Host console endpoint control channel is unavailable","settingsAdmin.unavailable"],
+    ]);
+    let localizeBindStep = null;
     const closeWebBindWorkflow = () => {
+      localizeBindStep = null;
       clearInterval(webBindRedirectTimer); webBindRedirectTimer = null;
       if (window.closeModal) window.closeModal("#console-web-bind-workflow-modal");
       else webBindWorkflowModal.classList.add("hidden");
@@ -926,18 +963,37 @@
       const total = Number(impact.total || 0);
       const phrase = latestWebBindState?.confirmation_phrase || "RECREATE_NETWORK";
       const endpoint = `${configuration.transport}://${configuration.host}:${configuration.port}`;
-      const phraseField = total ? `<label class="field"><span>${escapeHtml(uiText("Frase de confirmação"))}</span><input id="console-web-bind-confirmation-phrase" autocomplete="off" spellcheck="false" required><small class="hint">${escapeHtml(uiText("Digite exatamente {{phrase}} para continuar.", {phrase}))}</small></label>` : "";
-      webBindWorkflowContent.innerHTML = `<p class="warning">${escapeHtml(uiText("Esta manutenção recriará a rede Podman e todos os containers Raijin. Sua sessão será encerrada e os workers ficarão temporariamente indisponíveis."))}</p><p>${escapeHtml(uiText("Novo endpoint"))}: <code>${escapeHtml(endpoint)}</code></p>${total ? `<p class="warning">${escapeHtml(uiText("Há {{count}} unidade(s) de trabalho ativa(s).", {count:total}))}</p>` : `<p class="hint">${escapeHtml(uiText("Nenhum trabalho ativo foi identificado."))}</p>`}<p class="hint">${escapeHtml(uiText("A operação continua em background. Em até um minuto a página será aberta novamente no novo endpoint."))}</p>${phraseField}<div class="modal-actions"><button type="button" class="secondary" id="console-web-bind-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-web-bind-workflow-confirm" data-console-i18n="Confirmar e aplicar"></button></div>`;
+      const phraseField = total ? `<label class="field"><span data-console-i18n="Frase de confirmação"></span>
+        <input id="console-web-bind-confirmation-phrase" autocomplete="off" spellcheck="false" required>
+        <small class="hint" data-phrase-hint></small></label><p role="alert" class="error"></p>` : "";
+      webBindWorkflowContent.innerHTML = `
+        <p class="warning" data-console-i18n="Esta manutenção recriará a rede Podman e todos os containers Raijin. Sua sessão será encerrada e os workers ficarão temporariamente indisponíveis."></p>
+        <p><span data-console-i18n="Novo endpoint"></span>: <code>${escapeHtml(endpoint)}</code></p>
+        <p data-impact class="${total?'warning':'hint'}"></p>
+        <p class="hint" data-console-i18n="A operação continua em background. Em até um minuto a página será aberta novamente no novo endpoint."></p>
+        ${phraseField}
+        <div class="modal-actions"><button type="button" class="secondary" id="console-web-bind-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-web-bind-workflow-confirm" data-console-i18n="Confirmar e aplicar"></button></div>`;
+      localizeBindStep = () => {
+        webBindWorkflowContent.querySelector('[data-impact]').textContent = total
+          ? uiText("Há {{count}} unidade(s) de trabalho ativa(s).",{count:formatCount(total)})
+          : uiText("Nenhum trabalho ativo foi identificado.");
+        if(total)webBindWorkflowContent.querySelector('[data-phrase-hint]').textContent =
+          uiText("Digite exatamente {{phrase}} para continuar.",{phrase});
+      };
+      localizeBindStep();
       applyAuthTranslations(webBindWorkflowContent);
       if (window.openModal) window.openModal("#console-web-bind-workflow-modal"); else webBindWorkflowModal.classList.remove("hidden");
       webBindWorkflowContent.querySelector("#console-web-bind-workflow-cancel").addEventListener("click", closeWebBindWorkflow);
       webBindWorkflowContent.querySelector("#console-web-bind-workflow-confirm").addEventListener("click", async event => {
         const phraseField = webBindWorkflowContent.querySelector("#console-web-bind-confirmation-phrase");
-        phraseField?.setCustomValidity("");
         const confirmationPhrase = phraseField?.value || "";
         if (total && confirmationPhrase !== phrase) {
-          phraseField.setCustomValidity(uiText("A frase de confirmação não confere. Nenhuma alteração foi feita.")); phraseField.reportValidity(); phraseField.focus(); return;
+          const note=webBindWorkflowContent.querySelector('[role=alert]');
+          note.dataset.consoleI18n="A frase de confirmação não confere. Nenhuma alteração foi feita.";
+          note.textContent=uiText(note.dataset.consoleI18n);
+          phraseField.focus(); return;
         }
+        localizeBindStep=null;
         event.currentTarget.disabled = true;
         webBindWorkflowContent.innerHTML = `<div class="console-web-bind-workflow-loading" role="status" aria-live="polite"><span class="console-web-bind-workflow-spinner" aria-hidden="true"></span><strong data-console-i18n="Aplicando configuração de endpoint em background…"></strong><small data-console-i18n="A rede e os containers serão recriados. A página será aberta novamente em até um minuto."></small><code class="console-web-bind-workflow-destination">${escapeHtml(endpointNavigationUrl(configuration))}</code><p id="console-web-bind-workflow-countdown"></p></div>`;
         applyAuthTranslations(webBindWorkflowContent);
@@ -945,15 +1001,21 @@
           await apiCall("/api/admin/web-bind", {method:"PUT", headers:{"content-type":"application/json"}, body:JSON.stringify({...configuration, confirm_network_recreation:true, confirmation_phrase:confirmationPhrase})});
           const destination = endpointNavigationUrl(configuration);
           const deadline = Date.now() + 60_000;
-          const countdown = () => {
+          localizeBindStep = () => {
             const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
             const label = webBindWorkflowContent.querySelector("#console-web-bind-workflow-countdown");
             if (label) label.textContent = uiText("Redirecionando para o novo endpoint em {{seconds}} segundo(s)…", {seconds});
-            if (!seconds) { clearInterval(webBindRedirectTimer); window.location.assign(destination); }
+          };
+          const countdown = () => {
+            localizeBindStep?.();
+            if (Date.now() >= deadline) { clearInterval(webBindRedirectTimer); window.location.assign(destination); }
           };
           countdown(); webBindRedirectTimer = window.setInterval(countdown, 1000);
         } catch (error) {
-          webBindWorkflowContent.innerHTML = `<p class="error">${escapeHtml(error.message)}</p><div class="modal-actions"><button type="button" class="secondary" id="console-web-bind-workflow-close" data-console-i18n="Fechar"></button></div>`;
+          webBindWorkflowContent.innerHTML = `<p class="error" role="alert"></p><div class="modal-actions"><button type="button" class="secondary" id="console-web-bind-workflow-close" data-console-i18n="Fechar"></button></div>`;
+          const invalidAddress = /does not appear to be an IPv4 or IPv6 network|has host bits set/.test(error.message);
+          webBindWorkflowContent.querySelector('[role=alert]').dataset.consoleI18n =
+            endpointErrors.get(error.message) || (invalidAddress ? "settingsAdmin.trusted" : "settingsAdmin.failed");
           applyAuthTranslations(webBindWorkflowContent);
           webBindWorkflowContent.querySelector("#console-web-bind-workflow-close").addEventListener("click", closeWebBindWorkflow);
         }
@@ -1542,24 +1604,32 @@
     });
     const authPolicyReader=window.RaijinPanelReads.create({
       path:'/api/admin/auth-settings',target:'#console-auth-policy',
-      contextKey:()=>window.raijinLocale?.()||'pt-BR',asyncPreparation:true,priority:2,
+      contextKey:()=>'auth-policy',asyncPreparation:true,priority:2,
       prepare:data=>{
         if(!data||!Number.isInteger(data.password_history_count)||data.password_history_count<0||data.password_history_count>12)
           throw Error(uiText('Resposta de política de autenticação incompatível.'));
         return data;
       },
-      render:data=>{query('#console-auth-policy').elements.password_history_count.value=data.password_history_count},
+      render:data=>{
+        const field=query('#console-auth-policy').elements.password_history_count;
+        field.defaultValue=data.password_history_count;
+        if (!field.dataset.dirty) field.value=field.defaultValue;
+      },
     });
     const timelineForm=query('#console-queue-timeline');
     const timelineReader=window.RaijinPanelReads.create({
       path:'/api/settings',target:'#console-queue-timeline',
-      contextKey:()=>window.raijinLocale?.()||'pt-BR',asyncPreparation:true,priority:2,
+      contextKey:()=>'queue-timeline',asyncPreparation:true,priority:2,
       prepare:data=>{
         const limit=data?.queue_timeline_wave_limit??10;
         if(!Number.isInteger(limit)||limit<1||limit>500)throw Error(uiText('Limite de waves inválido.'));
         return limit;
       },
-      render:limit=>{timelineForm.elements.queue_timeline_wave_limit.value=limit},
+      render:limit=>{
+        const field=timelineForm.elements.queue_timeline_wave_limit;
+        field.defaultValue=limit;
+        if (!field.dataset.dirty) field.value=field.defaultValue;
+      },
     });
     function adminReadNotice(selector,current){
       let node=null;
@@ -1567,6 +1637,7 @@
         if(!current())return;
         const target=query(selector);if(!target)return;
         if(!node){node=document.createElement('p');node.className='hint';node.setAttribute('role','status');target.before(node)}
+        node.dataset.consoleI18n=text;
         node.textContent=uiText(text);
       };
       const slow=window.setTimeout(()=>show('O carregamento está demorando; os dados serão exibidos quando disponíveis.'),120000);
@@ -1600,7 +1671,6 @@
         if(settingsTopicModal.contains(query('#console-audit-section')))void auditReader.load();
         if(settingsTopicModal.contains(query('#console-general-section'))){
           void authPolicyReader.load();
-          timelineForm.querySelector('[role=status]').textContent='';
           void timelineReader.load();
         }
       });
@@ -1650,7 +1720,8 @@
         const target=query('#console-users');if(!target)return;
         let note=query('#console-users-read-error');
         if(!note){note=document.createElement('p');note.id='console-users-read-error';note.className='warning';note.setAttribute('role','status');target.before(note)}
-        note.textContent=uiText('Não foi possível atualizar os usuários; dados anteriores foram preservados, quando disponíveis.');
+        note.dataset.consoleI18n='Não foi possível atualizar os usuários; dados anteriores foram preservados, quando disponíveis.';
+        note.textContent=uiText(note.dataset.consoleI18n);
       }).finally(()=>{
         if(render.usersPending!==flight)return;
         render.usersPending=null;
@@ -1688,7 +1759,9 @@
         flight.controller.abort();
         if(networkRead===networkReadEpoch&&!flight.queued){
           query('#console-web-bind').querySelectorAll('input, select, button').forEach(control=>{control.disabled=true});
-          query('#console-web-bind-status').textContent=uiText('Não foi possível consultar a configuração de rede. A alteração permanece desabilitada.');
+          const status=query('#console-web-bind-status');
+          status.dataset.consoleI18n='Não foi possível consultar a configuração de rede. A alteração permanece desabilitada.';
+          status.textContent=uiText(status.dataset.consoleI18n);
         }
         return;
       }finally{
@@ -1708,19 +1781,8 @@
       bindForm.host.value = webBind.host; bindForm.port.value = webBind.port; bindForm.transport.value = webBind.transport;
       bindForm.trusted_upstream_ips.value = (webBind.trusted_upstream_ips || []).join(",");
       bindForm.querySelectorAll("input, select, button").forEach(control => { control.disabled = Boolean(webBind.locked || webBind.pending); });
-      const activeWork = webBind.impact || {};
-      const activeWorkTotal = Number(activeWork.total || 0);
-      const activeWorkMessage = activeWorkTotal
-        ? uiText("Há {{count}} unidade(s) de trabalho ativa(s): {{transfers}} transferência(s), {{tasks}} tarefa(s) e {{discoveries}} discovery(s). Será necessário confirmar digitando a frase de manutenção.", {count:activeWorkTotal, transfers:Number(activeWork.active_transfers || 0), tasks:Number(activeWork.running_tasks || 0), discoveries:Number(activeWork.running_discoveries || 0)})
-        : uiText("Nenhuma transferência, tarefa ou discovery em execução foi identificada.");
-      query("#console-web-bind-maintenance").textContent = `${uiText("Alterar o endpoint recria a rede Podman e todos os containers Raijin. A sessão atual será encerrada; workers ficarão temporariamente indisponíveis e retomarão o trabalho persistido após a validação do novo endpoint.")} ${activeWorkMessage}`;
-      const endpointResultMessage = {
-        RUNNING: uiText("A rede e os containers Raijin estão sendo recriados para o novo endpoint."),
-        SUCCEEDED: uiText("O endpoint foi aplicado, a rede e os containers foram recriados e o health check local foi aprovado. Reconecte-se usando o endpoint selecionado."),
-        ROLLED_BACK: uiText("O novo endpoint não passou no health check local. O endpoint anterior foi restaurado após a recriação da rede e dos containers."),
-        RECOVERY_FAILED: uiText("O novo endpoint não passou no health check local e o endpoint anterior não pôde ser restaurado automaticamente. Execute o procedimento de recuperação documentado."),
-      }[webBind.result?.status] || webBind.result?.message || "";
-      query("#console-web-bind-status").textContent = webBind.locked ? uiText(webBind.lock_reason) : (webBind.pending ? uiText("Solicitação de endpoint aguardando aplicação no host.") : endpointResultMessage);
+      delete query("#console-web-bind-status").dataset.consoleI18n;
+      localizeNetwork();
       if(webBind.pending){clearTimeout(updateRefreshTimer);updateRefreshTimer=window.setTimeout(()=>render().catch(()=>{}),3000)}
       function renderUpdateStatus(updateState){
       const updatePending = Boolean(updateState.pending);
@@ -2345,25 +2407,40 @@
         accountNotice(status,...accountError(error));
       } finally { submit.disabled = false; }
     });
-    timelineForm.addEventListener('submit',async event=>{
-      event.preventDefault();
-      const field=timelineForm.elements.queue_timeline_wave_limit;
-      const button=timelineForm.querySelector('button');
-      const notice=timelineForm.querySelector('[role=status]');
-      button.disabled=field.disabled=true;
-      notice.textContent='';
-      try{
-        await apiCall('/api/admin/queue-timeline',{method:'PUT',headers:{'content-type':'application/json'},
-          body:JSON.stringify({queue_timeline_wave_limit:Number(field.value)})});
-        notice.textContent=uiText('Limite salvo.');
-      }catch(error){notice.textContent=error.message}
-      finally{button.disabled=field.disabled=false}
-    });
-    query("#console-auth-policy").addEventListener("submit", async event => {
-      event.preventDefault(); const form = event.currentTarget;
-      await apiCall("/api/admin/auth-settings", {method:"PUT", headers:{"content-type":"application/json"}, body:JSON.stringify({password_history_count:Number(form.password_history_count.value)})});
-      await render();
-    });
+    const bindNumericSetting = (form,reader,path,success) => {
+      const field=form.querySelector('input');
+      const button=form.querySelector('button');
+      const notice=form.querySelector('[role=status]');
+      field.addEventListener('input',()=>{
+        field.dataset.dirty='true';
+        accountNotice(notice);
+      });
+      field.addEventListener('invalid',event=>{
+        event.preventDefault();
+        accountNotice(notice,'settingsAdmin.range',{min:field.min,max:field.max});
+        field.focus();
+      });
+      form.addEventListener('submit',async event=>{
+        event.preventDefault();
+        if (button.disabled) return;
+        reader.reset();
+        button.disabled=field.disabled=true;
+        accountNotice(notice);
+        const value=Number(field.value);
+        try {
+          const saved=await apiCall(path,{method:'PUT',headers:{'content-type':'application/json'},
+            body:JSON.stringify({[field.name]:value})});
+          if (saved?.[field.name] !== value) throw Error();
+          field.defaultValue=String(value);
+          delete field.dataset.dirty;
+          accountNotice(notice,success);
+        } catch (error) {
+          accountNotice(notice,...(window.raijinAuthError?.(error.message) || ['settingsAdmin.failed']));
+        } finally { button.disabled=field.disabled=false; }
+      });
+    };
+    bindNumericSetting(timelineForm,timelineReader,'/api/admin/queue-timeline','Limite salvo.');
+    bindNumericSetting(query('#console-auth-policy'),authPolicyReader,'/api/admin/auth-settings','settingsAdmin.saved');
     query("#console-web-bind").addEventListener("submit", async event => {
       event.preventDefault(); const form = event.currentTarget;
       const trusted_upstream_ips = form.trusted_upstream_ips.value.split(",").map(value => value.trim()).filter(Boolean);
@@ -2412,6 +2489,15 @@
     document.addEventListener("raijin:language-changed", () => {
       applyAuthTranslations(card);
       const auditSection = query("#console-audit-section");
+      const generalSection = query("#console-general-section");
+      if (settingsTopicModal?.contains(generalSection)) {
+        applyAuthTranslations(generalSection);
+        const title = query('#settings-topic-modal-title');
+        if (title) title.textContent = generalSection.querySelector('h2').textContent;
+      }
+      localizeNetwork();
+      applyAuthTranslations(webBindWorkflowModal);
+      localizeBindStep?.();
       auditSection.querySelectorAll('[data-audit-time]').forEach(node => {
         node.textContent = localTime(node.dataset.auditTime);
       });
@@ -2446,7 +2532,8 @@
       if (telemetryDialog) applyAuthTranslations(telemetryDialog);
       localizeDiagnosticMessages();
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
-      if(window.raijinUpdateSession?.active() || settingsTopicModal?.contains(auditSection))return;
+      if(window.raijinUpdateSession?.active() || settingsTopicModal?.contains(auditSection)
+        || settingsTopicModal?.contains(generalSection))return;
       if (usersSection && settingsTopicModal?.contains(usersSection)) {
         localizeSessionControls(query("#console-active-sessions"));
         localizeSessionControls(query("#console-session-history"));

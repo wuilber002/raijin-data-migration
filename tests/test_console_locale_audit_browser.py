@@ -279,6 +279,98 @@ def test_audit_live_filter_and_event_codes(accounts):
     assert page.evaluate('auditCalls.length') == 2
 
 
+@pytest.fixture
+def general_settings(accounts):
+    page = accounts
+    page.evaluate("""()=>{
+      const previous=window.api;
+      window.generalReads=[];
+      window.saves=[];
+      window.api=async(path,options={})=>{
+        if(options.method==='PUT'){
+          saves.push(JSON.parse(options.body));
+          if(path==='/api/admin/web-bind')return new Promise((resolve,reject)=>{
+            window.finishBind=resolve;
+            window.failBind=()=>reject(Error('Trusted upstream addresses apply only to HTTP behind a TLS terminator'));
+          });
+          return saves.at(-1);
+        }
+        generalReads.push(path);
+        if(path==='/api/admin/auth-settings')return {password_history_count:3};
+        if(path==='/api/settings')return {queue_timeline_wave_limit:10};
+        if(path==='/api/admin/web-bind/addresses')return {addresses:[
+          {value:'127.0.0.1',label:'127.0.0.1 — Loopback only'},
+          {value:'0.0.0.0',label:'0.0.0.0 — All IPv4 interfaces'}]};
+        if(path==='/api/admin/web-bind')return {host:'127.0.0.1',port:1604,transport:'https',
+          locked:false,pending:false,impact:{total:1234,active_transfers:1234}};
+        return previous(path,options);
+      };
+      document.querySelector('#settings-topic-modal-content').replaceChildren(document.querySelector('#console-general-section'));
+      return raijinRefreshAdminSettings();
+    }""")
+    page.wait_for_function("document.querySelector('#console-auth-policy input').value==='3'")
+    return page
+
+
+def test_general_settings_preserve_drafts_and_localize_notices(general_settings):
+    page = general_settings
+    policy = page.locator('#console-auth-policy')
+    timeline = page.locator('#console-queue-timeline')
+    network = page.locator('#console-web-bind')
+    reads = page.evaluate("generalReads.length")
+    policy.locator('input').fill('13')
+    policy.locator('button').click()
+    timeline.locator('input').fill('17')
+    network.locator('[name=port]').fill('8081')
+    network.locator('[name=host]').select_option('0.0.0.0')
+    assert 'Todas as interfaces' in network.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'from 0 to 12' in policy.inner_text()
+    assert page.inner_text('#settings-topic-modal-title') == 'Console access'
+    assert 'All IPv4 interfaces' in network.inner_text()
+    assert '1,234' in page.inner_text('#console-web-bind-maintenance')
+    assert policy.locator('input').input_value() == '13'
+    policy.locator('input').fill('0')
+    policy.locator('button').click()
+    assert 'Policy saved' in policy.inner_text()
+    assert timeline.locator('input').input_value() == '17'
+    timeline.locator('button').click()
+    page.evaluate("setLanguage('pt')")
+    assert 'Política salva' in policy.inner_text()
+    assert 'Limite salvo' in timeline.inner_text()
+    assert '1.234' in page.inner_text('#console-web-bind-maintenance')
+    assert network.locator('[name=port]').input_value() == '8081'
+    assert network.locator('[name=host]').input_value() == '0.0.0.0'
+    assert page.evaluate("generalReads.length") == reads
+    assert page.evaluate("saves") == [{'password_history_count':0},{'queue_timeline_wave_limit':17}]
+
+
+@pytest.mark.parametrize('accepted',[False,True])
+def test_endpoint_confirmation_keeps_phrase_and_single_request(general_settings,accepted):
+    page = general_settings
+    page.click('#console-web-bind button')
+    panel = page.locator('#console-web-bind-workflow-modal')
+    phrase = panel.locator('input')
+    phrase.fill('RECREATE_')
+    confirm = panel.locator('#console-web-bind-workflow-confirm')
+    confirm.click()
+    assert page.evaluate("saves.length") == 0
+    page.evaluate("setLanguage('en')")
+    assert 'confirmation phrase does not match' in panel.inner_text()
+    assert phrase.input_value() == 'RECREATE_'
+    assert '1,234 active work' in panel.inner_text()
+    phrase.fill('RECREATE_NETWORK')
+    confirm.click()
+    page.evaluate("setLanguage('pt')")
+    assert 'Aplicando configuração' in panel.inner_text()
+    page.evaluate("finishBind({accepted:true})" if accepted else "failBind()")
+    assert ('Redirecionando' if accepted else 'IPs confiáveis') in panel.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert ('Redirecting' if accepted else 'Trusted upstream') in panel.inner_text()
+    assert page.evaluate("saves.length") == 1
+    assert page.evaluate("saves[0].confirmation_phrase") == 'RECREATE_NETWORK'
+
+
 def test_session_history_localizes_causes_and_expired_sessions_have_no_actions(accounts):
     page = accounts
     page.click('[data-session-tab=history]')
