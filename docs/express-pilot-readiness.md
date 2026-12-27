@@ -1586,6 +1586,13 @@ sample. One JSON document (up to 64 KiB) goes to stdout; diagnostics go to
 stderr. Do not use a TTY or merge the streams. If needed for [panel P95](#global-panel-p95),
 save the diagnostic ZIP immediately afterward, not after a later refresh.
 
+Two additional bounded, read-only PostgreSQL snapshots bracket the full
+605 seconds, including the half slots outside the first and last polls.
+They check the effective dispatch revision on the same snapshot as the
+redacted grants. An unrevoked record alone can be expired or belong to
+a different build, boot, maintenance generation or approved batch.
+The snapshots contain no object keys, grant fingerprints or credentials.
+
 - Exit 0: complete local measurements, **not** safe dispatch or approval.
   A measured negative reserve is still a valid observation.
 - Exit 1: keep the JSON. Check `dispatch.lanes` for open segments,
@@ -1616,6 +1623,24 @@ python3 -m app.express_lane_comparison --baseline base.json --pressure pressure.
 The same optional ZIP flags and comparison checks apply as for the
 separate reports below. A single capture always includes shadow and
 restore event evidence; never omit these to bypass a comparison failure.
+
+For integrated comparisons (`control_coverage=SCENARIO_EDGES`), inspect
+`scenarios.<label>.controls` and the top-level gaps:
+
+- A baseline needs inactive grants, no observed multipart reservation
+  and no Express work. A transfer-capable build with dispatch revoked is
+  allowed. A pilot needs the same effective dispatch revision on both
+  outer reads **and** at least one recorded Express dispatch. A pressure
+  run can be inactive or active; check its state before interpreting it.
+- Grant revisions must match on all four reads. Preparation must remain
+  inactive. A reservation can change during an active transfer. Edge
+  sampling does not prove that no transient reservation existed between
+  reads or that the operator approved the test.
+- Missing controls (including old captures), changed revisions, stale
+  grants or contradictory labels make the result incomplete. Refresh
+  cannot reconstruct controls. Keep the original measurements; deltas
+  are omitted for the affected scenario, or for every scenario if the
+  baseline is affected. Repeat the observation after resolving the cause.
 
 ### Delivery window report
 
@@ -1784,6 +1809,9 @@ separately authorized pilot. Labels are operator supplied, not proof of
 the switch state. Use one reader revision and boot, disjoint windows of
 equal length (up to one hour), no Express completions or dispatches in
 the baseline, and complete global reports (64 KiB per file).
+Separate reports return `control_coverage=NOT_MEASURED`: use these for
+metric analysis only, not to establish pilot or baseline control state.
+Do not mix them with integrated captures.
 
 Changes are scenario minus baseline by lane. Missing comparisons are
 null. Delivered throughput, dispatch occupancy and queued work describe

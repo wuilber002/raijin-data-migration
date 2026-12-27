@@ -14,6 +14,11 @@ from test_express_lane_comparison import scenario
 from test_restored_transfer_priority import queued, session
 
 
+def inactive():
+    return dict(preparation=dict(state='ABSENT', revision=0),
+                dispatch=dict(state='ABSENT', revision=0), multipart_reserved=False)
+
+
 @pytest.fixture
 def reader(monkeypatch):
     for module in (runtime_context, shadow):
@@ -65,7 +70,8 @@ def clock(reader, monkeypatch):
     monkeypatch.setattr(capture, 'now', now)
     monkeypatch.setattr(shadow, 'time', timer)
     monkeypatch.setattr(capture, 'time', timer)
-    monkeypatch.setattr(shadow.express_grant_observation, 'observe', lambda _: None)
+    monkeypatch.setattr(shadow.express_grant_observation, 'observe', lambda _: inactive())
+    monkeypatch.setattr(capture, 'control_point', lambda _: dict(grants=inactive(), active_dispatch_revision=None))
     monkeypatch.setattr(shadow, 'sample', sample)
     monkeypatch.setattr(capture.evidence, 'measure_backlog', backlog)
     monkeypatch.setattr(capture.evidence, 'measure', read(0))
@@ -75,6 +81,119 @@ def clock(reader, monkeypatch):
 
 def feed(monkeypatch, raw):
     monkeypatch.setattr(capture.sys, 'stdin', SimpleNamespace(buffer=BytesIO(raw)))
+
+
+def test_baseline_cannot_hide_a_grant_issued_and_revoked_between_polls(clock):
+    data = capture.capture(main.engine)
+    clock.elapsed += 10
+    pressure = capture.capture(main.engine)
+    data['shadow']['express_grants']['end'] = dict(
+        preparation=dict(state='ABSENT', revision=0), dispatch=dict(state='REVOKED', revision=2),
+        multipart_reserved=False)
+    result = comparison.compare(comparison.capture_reports(data),
+                                pressure=comparison.capture_reports(pressure))
+    assert result['status'] == 'INCOMPLETE'
+    assert 'baseline:CONTROL_CHANGED' in result['gaps']
+    assert not result['minimum_slack_change_seconds'] and not result['changes_from_baseline']
+    assert not result['restore_event_changes'] and 'pressure' in result['scenarios']
+
+
+def activate(data, *, effective=True):
+    observer = data['shadow']
+    observer['express_pilot_switch'] = dict(start=True, end=True)
+    for point in observer['express_grants'].values():
+        point['dispatch'] = dict(state='UNREVOKED', revision=3)
+    for key in ('before', 'after'):
+        point = observer['scenario_controls'][key]
+        point['grants']['dispatch'] = dict(state='UNREVOKED', revision=3)
+        point['active_dispatch_revision'] = 3 if effective else None
+
+
+@pytest.mark.parametrize('problem,reason', [
+    ('expired', 'DISPATCH_UNCONFIRMED'), ('missing', 'CONTROL_UNCONFIRMED'),
+    ('legacy', 'CONTROL_UNCONFIRMED'), ('reservation', 'RESERVATION_WITHOUT_DISPATCH'),
+    ('preparation', 'PREPARATION_NOT_INACTIVE'), ('switch', 'CONTROL_CHANGED'),
+    ('edge', 'CONTROL_WINDOW_UNCONFIRMED'),
+])
+def test_refresh_cannot_repair_live_grant_coverage(clock, monkeypatch, problem, reason):
+    data = capture.capture(main.engine)
+    observer = data['shadow']
+    if problem == 'expired':
+        activate(data, effective=False)
+    elif problem == 'missing':
+        observer['scenario_controls']['after'] = None
+    elif problem == 'legacy':
+        del observer['scenario_controls']
+    elif problem == 'reservation':
+        observer['express_grants']['end']['multipart_reserved'] = True
+    elif problem == 'preparation':
+        observer['express_preparation_switch'] = dict(start=True, end=True)
+    elif problem == 'switch':
+        observer['express_pilot_switch']['end'] = True
+    else:
+        observer['scenario_controls']['before_at'] = observer['start']
+    clock.elapsed += 10
+    pressure = capture.capture(main.engine)
+    monkeypatch.setattr(capture, 'control_point', lambda _: pytest.fail('Unexpected live read'))
+    refreshed = capture.capture(main.engine, data)
+    assert refreshed['shadow'] == observer
+    assert 'new observation' in capture.review(refreshed)
+    result = comparison.compare(comparison.capture_reports(refreshed),
+                                pressure=comparison.capture_reports(pressure))
+    assert result['status'] == 'INCOMPLETE' and f'baseline:{reason}' in result['gaps']
+
+
+def test_active_grant_and_pilot_dispatch_are_independent_requirements(clock):
+    base = capture.capture(main.engine)
+    clock.elapsed += 10
+    pilot = capture.capture(main.engine)
+
+    def compare():
+        return comparison.compare(comparison.capture_reports(base), pilot=comparison.capture_reports(pilot))
+
+    pilot['dispatch']['lanes']['EXPRESS'] = pilot['dispatch']['lanes']['RESTORED'].copy()
+    assert compare()['gaps'] == ['pilot:NO_ACTIVE_DISPATCH']
+    activate(pilot)
+    pilot['shadow']['express_grants']['end']['multipart_reserved'] = True
+    # The same transfer-capable build may have no runtime grant during the baseline.
+    base['shadow']['express_pilot_switch'] = dict(start=True, end=True)
+    result = compare()
+    assert result['status'] == 'COMPARED' and result['pilot_authorized'] is False
+    assert result['control_coverage'] == 'SCENARIO_EDGES'
+    assert result['scenarios']['baseline']['controls']['state'] == 'INACTIVE'
+    assert result['scenarios']['pilot']['controls']['state'] == 'ACTIVE'
+    activate(base)
+    assert compare()['gaps'] == ['baseline:ACTIVE_DISPATCH']
+
+
+def test_inactive_pressure_cannot_hide_express_occupancy_without_a_new_start(clock):
+    base = capture.capture(main.engine)
+    clock.elapsed += 10
+    pressure = capture.capture(main.engine)
+    pressure['dispatch']['lanes']['EXPRESS'] = dict(
+        pressure['dispatch']['lanes']['RESTORED'], dispatches=0, first_dispatches=0, redispatches=0,
+        wait_samples=0, p95_wait_s=None, max_wait_s=None, retry_returns=0)
+    result = comparison.compare(comparison.capture_reports(base), pressure=comparison.capture_reports(pressure))
+    assert not result['scenarios']['pressure']['express_dispatched']
+    assert result['scenarios']['pressure']['lanes']['EXPRESS']['mean_busy_workers'] > 0
+    assert result['gaps'] == ['pressure:NO_ACTIVE_DISPATCH']
+    assert not result['changes_from_baseline']
+
+
+def test_bad_pilot_does_not_hide_independent_pressure_measurements(clock):
+    base = capture.capture(main.engine)
+    clock.elapsed += 10
+    pilot = capture.capture(main.engine)
+    clock.elapsed += 10
+    pressure = capture.capture(main.engine)
+    result = comparison.compare(comparison.capture_reports(base),
+                                pilot=comparison.capture_reports(pilot),
+                                pressure=comparison.capture_reports(pressure))
+    assert result['status'] == 'INCOMPLETE'
+    assert set(result['changes_from_baseline']) == {'pressure'}
+    assert result['minimum_slack_change_seconds'] == {'pressure': 0}
+    with pytest.raises(ValueError, match='different control coverage'):
+        comparison.compare(comparison.capture_reports(base), pressure=scenario(2))
 
 
 def test_single_capture_cli_to_offline_comparison(clock, tmp_path, capsys):
@@ -88,8 +207,8 @@ def test_single_capture_cli_to_offline_comparison(clock, tmp_path, capsys):
         assert data['shadow']['polls'] == 121
         assert data['shadow']['poll_read_timing']['max_s'] == 0
         clock.elapsed += 10
-    assert clock.snapshots == [300, 912.5]
-    assert clock.polls[:121] == list(range(0, 601, 5))
+    assert clock.snapshots == [302.5, 917.5]
+    assert clock.polls[:121] == [2.5 + offset for offset in range(0, 601, 5)]
     assert len(clock.history) == 4 and clock.history[0][1:] == clock.history[1][1:]
     assert comparison.run(['--baseline', str(tmp_path/'baseline'), '--pressure', str(tmp_path/'pressure')]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -137,7 +256,7 @@ def test_capture_compares_with_optional_diagnostics(clock, tmp_path, capsys):
 
     args = []
     for hour, label in [(1, 'baseline'), (2, 'pressure')]:
-        clock.elapsed = (hour - 1) * 3600 + 2.5
+        clock.elapsed = (hour - 1) * 3600
         path = tmp_path/label
         path.write_text(json.dumps(capture.capture(main.engine)))
         args.extend(['--'+label, str(path), '--'+label+'-bundle', str(bundle(tmp_path, hour))])
@@ -155,6 +274,10 @@ def test_capture_compares_with_optional_diagnostics(clock, tmp_path, capsys):
     ('backlog.captured_at', '2026-12-25T01:03:00Z'),
     ('shadow.mode', 'LIVE'), ('shadow.polls', 120), ('dispatch.start', '2026-12-25T00:00:00Z'),
     ('delivery.pilot_authorized', True),
+    ('shadow.scenario_controls.before.active_dispatch_revision', True),
+    ('shadow.express_grants.start.dispatch.revision', False),
+    ('shadow.express_pilot_switch.start', 0),
+    ('shadow.scenario_controls.after.grants.multipart_reserved', 'private'),
 ])
 def test_invalid_input_never_triggers_historical_reads(clock, key, value, monkeypatch, tmp_path, capsys):
     data = capture.capture(main.engine)
@@ -217,16 +340,17 @@ def test_open_dispatch_refresh_uses_original_snapshot_on_postgres(session, reade
         wave_id=active.wave_id, started_at=now)
     session.add(segment)
     session.commit()
-    # Keep real SQL and the database clock for the queue and historical
-    # reports. Control only the three poll timestamps around the live
-    # midpoint so host scheduling cannot change the observer coverage.
-    middle = main.utcnow() - timedelta(seconds=1.25)
+    # Pin the edges around the real database midpoint. Simulate the poll
+    # and start times only; both controls and historical reads use real SQL.
+    middle = main.utcnow()
     stamps = iter(middle + timedelta(seconds=i) for i in (-2, 0, 2))
     sample = shadow.sample
 
     def poll(*args, **kwargs):
         return dict(sample(*args, **kwargs), at=next(stamps))
 
+    initial = [middle - timedelta(seconds=3)]
+    monkeypatch.setattr(capture, 'now', lambda: initial.pop() if initial else main.utcnow())
     monkeypatch.setattr(shadow, 'sample', poll)
     monkeypatch.setattr(shadow, 'time', SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
     statements = []
@@ -241,7 +365,7 @@ def test_open_dispatch_refresh_uses_original_snapshot_on_postgres(session, reade
     finally:
         event.remove(session.bind, 'before_cursor_execute', record)
     assert all(sql.startswith(('select ', 'set ', 'with ')) for sql in statements)
-    assert sum(sql.endswith('repeatable read read only') for sql in statements) == 8
+    assert sum(sql.endswith('repeatable read read only') for sql in statements) == 10
     raw = json.dumps(previous)
     assert 'private-' not in raw
     assert previous['shadow']['states'] == {'NO_CURRENT_POINT': 3}
@@ -257,6 +381,7 @@ def test_open_dispatch_refresh_uses_original_snapshot_on_postgres(session, reade
     assert result['backlog'] == previous['backlog'] and result['shadow'] == previous['shadow']
     _, (start, end), summary = comparison.scenario(comparison.capture_reports(result))
     assert (end-start).total_seconds() == 6
+    assert summary['controls'] == dict(state='INACTIVE', gaps=[])
     assert summary['lanes']['ORDINARY']['waiting_files'] == 1
     assert summary['restore_slack']['unavailable_polls'] == 3
     assert result['dispatch']['lanes']['ORDINARY']['busy_seconds'] == pytest.approx(

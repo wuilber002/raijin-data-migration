@@ -4,9 +4,12 @@ import json
 import sys
 import time
 
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app import express_delivery_evidence as evidence, express_lane_comparison as comparison
+from app import express_dispatch_control, express_grant_observation
 from app import express_shadow as shadow, runtime_context
 from app.console_read_models import now
 from app.express_calibration import stamp
@@ -17,6 +20,20 @@ def identity():
     return comparison.reader_identity(runtime_context.RAIJIN_BUILD_REVISION, runtime_context.boot_identity())
 
 
+def control_point(engine):
+    """Read effective dispatch and redacted records from the same snapshot."""
+    try:
+        with Session(engine) as session:
+            session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+            session.execute(text("SET LOCAL statement_timeout = '1500ms'"))
+            session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+            grants = express_grant_observation.snapshot(session.connection())
+            active = express_dispatch_control.active_revision(session)
+            return dict(grants=grants, active_dispatch_revision=active)
+    except SQLAlchemyError:
+        return None
+
+
 def observe(engine, reader):
     backlog = None
 
@@ -25,6 +42,11 @@ def observe(engine, reader):
         backlog = evidence.measure_backlog(engine)
         backlog.update(build_revision=reader[0], boot_id=reader[1])
 
+    # The history interval extends half a slot beyond each outer poll.
+    # Bracket the entire interval, not only the 600 seconds between polls.
+    before = control_point(engine)
+    before_at = now()
+    time.sleep(comparison.CAPTURE_INTERVAL / 2)
     report = shadow.collect(engine, comparison.CAPTURE_POLLS, comparison.CAPTURE_INTERVAL,
                             explain=True, on_midpoint=midpoint)
     start, end = comparison.capture_window(report)
@@ -33,6 +55,9 @@ def observe(engine, reader):
         raise ValueError('Observer clock changed')
     if remaining > 0:
         time.sleep(remaining)
+    after_at = now()
+    report['scenario_controls'] = dict(before_at=before_at.isoformat(), after_at=after_at.isoformat(),
+                                       before=before, after=control_point(engine))
     return dict(format=comparison.CAPTURE_FORMAT, pilot_authorized=False,
                 start=start.isoformat(), end=end.isoformat(), shadow=report,
                 backlog=backlog, delivery=None, dispatch=None)
@@ -69,6 +94,8 @@ def review(data):
     if data['backlog']['status'] != 'OBSERVED':
         return 'Review the backlog. A new observation is needed for a complete global snapshot.'
     observer = data['shadow']
+    if comparison.control_coverage(observer, stamp(data['start']), stamp(data['end']))['gaps']:
+        return 'Review Express controls. A new observation is needed; refresh cannot replace live evidence.'
     if (observer['diagnostics']['restore_slack']['unavailable_polls']
             or observer['diagnostics']['interrupted_poll_gaps'] or observer['poll_read_timing']['overruns']):
         return 'Review observer gaps. Historical refresh cannot recover missing restore measurements.'

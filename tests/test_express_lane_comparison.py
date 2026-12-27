@@ -47,7 +47,11 @@ def with_shadow(hour, minimum=30):
 
 def test_compare_actual_shadow_summaries_and_no_deadline():
     baseline = with_shadow(1)
+    # The poll edges of a separate shadow file do not bracket the full
+    # dispatch interval. Its metrics are not proof of a control state.
+    baseline[3]['express_grants'] = dict(start=None, end=None)
     result = comparison.compare(baseline, pressure=with_shadow(2, -5))
+    assert result['control_coverage'] == 'NOT_MEASURED'
     assert result['status'] == 'COMPARED' and result['pilot_authorized'] is False
     assert result['minimum_slack_change_seconds'] == {'pressure': -35}
     assert result['scenarios']['pressure']['restore_slack']['nonpositive_polls'] == 120

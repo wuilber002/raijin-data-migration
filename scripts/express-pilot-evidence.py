@@ -20,7 +20,7 @@ from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS, TTL,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
     critical_wave_breakdown, first_file_limits_match, limiting_rate_inputs, prepared_observation_tag,
-    protected_load, unique_fields,
+    grant_snapshot, protected_load, unique_fields,
 )
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -56,26 +56,6 @@ def bundle_runtime(path):
             raise ValueError('Invalid runtime evidence')
         metadata = json.loads(archive.read(matches[0]), object_pairs_hook=unique_fields)
     return metadata
-
-
-def grant_snapshot(value):
-    if value is None:
-        return None
-    controls = {'preparation', 'dispatch'}
-    if not isinstance(value, dict) or set(value) not in (controls, controls | {'multipart_reserved'}):
-        raise ValueError('Invalid grant snapshot')
-    if 'multipart_reserved' in value and type(value['multipart_reserved']) is not bool:
-        raise ValueError('Invalid multipart reservation flag')
-    for name in controls:
-        item = value[name]
-        if not isinstance(item, dict) or set(item) != {'state', 'revision'}:
-            raise ValueError('Invalid grant fields')
-        state, change = item['state'], item['revision']
-        if (state not in ('ABSENT', 'REVOKED', 'UNREVOKED', 'UNCONFIRMED')
-                or type(change) is not int or not 0 <= change < 2**63
-                or (state == 'ABSENT') != (change == 0)):
-            raise ValueError('Invalid grant state')
-    return value
 
 
 def grant_gaps(edges, bundle):

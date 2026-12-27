@@ -57,6 +57,24 @@ def pilot(first_batch, prepared, monkeypatch):
     return db, prepared, principal, post
 
 
+def test_scenario_snapshot_distinguishes_unrevoked_from_effective_dispatch(pilot, monkeypatch):
+    from app.express_scenario_capture import control_point
+
+    db, batch, _, post = pilot
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires a read-only PostgreSQL control snapshot')
+    assert control_point(db.bind)['active_dispatch_revision'] is None
+    assert post('authorize')['state'] == 'AUTHORIZED'
+    active = control_point(db.bind)
+    assert active['active_dispatch_revision'] == 1
+    assert active['grants']['dispatch'] == dict(state='UNREVOKED', revision=1)
+    assert batch.expected_candidate not in str(active) and batch.expected_fingerprint not in str(active)
+    later = main.utcnow() + timedelta(hours=2)
+    monkeypatch.setattr(control, '_now', lambda: later)
+    expired = control_point(db.bind)
+    assert expired['grants'] == active['grants'] and expired['active_dispatch_revision'] is None
+
+
 def test_dispatch_panel_reports_conflicts_without_exposing_another_scope(pilot, monkeypatch):
     from app.express_authorization import grants
     db, batch, _, post = pilot

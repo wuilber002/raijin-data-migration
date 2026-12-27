@@ -9,7 +9,7 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as CompressionError
 
 from app.express_calibration import stamp
-from app.express_sample_contract import MAX_RESTORE_EVENTS, unique_fields
+from app.express_sample_contract import MAX_RESTORE_EVENTS, grant_snapshot, unique_fields
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
@@ -148,6 +148,54 @@ def reader_identity(revision, boot):
     return revision, boot
 
 
+def control_coverage(observer, start, end):
+    """Check the two shadow samples and the outer edges of the history interval."""
+    coverage = observer.get('scenario_controls')
+    if coverage is None:
+        return dict(state='UNCONFIRMED', gaps=['CONTROL_UNCONFIRMED'])
+    _require(isinstance(coverage, dict) and set(coverage) == {'before', 'after', 'before_at', 'after_at'})
+    before, after = coverage['before'], coverage['after']
+    grants = observer['express_grants']
+    pilot, preparation = observer['express_pilot_switch'], observer['express_preparation_switch']
+    for pair in (grants, pilot, preparation):
+        _require(isinstance(pair, dict) and set(pair) == {'start', 'end'})
+    _require(all(type(flag) is bool for switch in (pilot, preparation) for flag in switch.values()))
+    for point in (before, after):
+        if point is not None:
+            _require(isinstance(point, dict) and set(point) == {'grants', 'active_dispatch_revision'})
+            active = point['active_dispatch_revision']
+            _require(active is None or 0 < _count(active) < 2**63)
+    samples = [grant_snapshot(edge and edge['grants']) for edge in (before, after)]
+    samples.extend(grant_snapshot(point) for point in grants.values())
+    if any(sample is None or 'multipart_reserved' not in sample for sample in samples):
+        return dict(state='UNCONFIRMED', gaps=['CONTROL_UNCONFIRMED'])
+    gaps = []
+    if not (0 <= (start-stamp(coverage['before_at'])).total_seconds() <= CAPTURE_INTERVAL
+            and 0 <= (stamp(coverage['after_at'])-end).total_seconds() <= CAPTURE_INTERVAL):
+        gaps.append('CONTROL_WINDOW_UNCONFIRMED')
+    # Revisions detect a grant issued and revoked between two inactive reads.
+    # A reservation, unlike a grant, can normally change during a pilot.
+    if (pilot['start'] != pilot['end'] or preparation['start'] != preparation['end']
+            or before['active_dispatch_revision'] != after['active_dispatch_revision']
+            or any(sample[k] != samples[0][k] for k in ('dispatch', 'preparation') for sample in samples[1:])):
+        gaps.append('CONTROL_CHANGED')
+    inactive = ('ABSENT', 'REVOKED')
+    if any(preparation.values()) or any(p['preparation']['state'] not in inactive for p in samples):
+        gaps.append('PREPARATION_NOT_INACTIVE')
+    dispatch = samples[0]['dispatch']
+    active = before['active_dispatch_revision']
+    if active is None and dispatch['state'] in inactive:
+        state = 'INACTIVE'
+        if any(p['multipart_reserved'] for p in samples):
+            gaps.append('RESERVATION_WITHOUT_DISPATCH')
+    elif (pilot['start'] and dispatch['state'] == 'UNREVOKED' and active == dispatch['revision']):
+        state = 'ACTIVE'
+    else:
+        state = 'UNCONFIRMED'
+        gaps.append('DISPATCH_UNCONFIRMED')
+    return dict(state='UNCONFIRMED' if gaps else state, gaps=gaps)
+
+
 def scenario(reports):
     deliveries, dispatches, backlog = reports[:3]
     _require(len(reports) in (3, 4))
@@ -192,6 +240,8 @@ def scenario(reports):
                        if row.get('waiting_files') and not row.get('first_dispatches')])
     if len(reports) == 4:
         summary['restore_slack'] = _restore_evidence(reports[3], (revision, boot), start, end)
+        if 'scenario_controls' in reports[3]:
+            summary['controls'] = control_coverage(reports[3], start, end)
     if 'restore_events' in dispatches:
         events = dispatches['restore_events']
         _require(events['status'] == 'COUNTED' and _count(events['unmatched']) == 0
@@ -270,6 +320,17 @@ def compare(baseline, *, pressure=None, pilot=None, bundles=None):
             continue
         try:
             identity, (start, end), summary = scenario(reports)
+            controls = summary.get('controls')
+            if label != 'baseline':
+                _require(('controls' in scenarios['baseline']) == (controls is not None), 'different control coverage')
+            if controls:
+                if label == 'baseline' and controls['state'] == 'ACTIVE':
+                    controls['gaps'].append('ACTIVE_DISPATCH')
+                if controls['state'] == 'INACTIVE' and (label == 'pilot' or any(
+                        'EXPRESS' in report['lanes'] for report in reports[:2])
+                        or {'WAITING', 'LEASED'} & reports[2]['lanes'].get('EXPRESS', {}).keys()):
+                    controls['gaps'].append('NO_ACTIVE_DISPATCH')
+                gaps.extend(f'{label}:{gap}' for gap in controls['gaps'])
             if bundles is not None:
                 http = _panel_window(bundles[label], identity, start, end)
                 summary['http'] = http
@@ -314,12 +375,18 @@ def compare(baseline, *, pressure=None, pilot=None, bundles=None):
                 gaps.append(f'{label}:INCOMPLETE_RESTORE_SLACK')
             windows.append((start, end))
             scenarios[label] = summary
+            # Keep raw measurements for investigation. A contaminated baseline
+            # invalidates every delta; a bad sibling only invalidates its own.
+            if label != 'baseline' and controls and (controls['gaps'] or scenarios['baseline']['controls']['gaps']):
+                for deltas in (changes, slack_changes, event_changes, panel_changes):
+                    deltas.pop(label, None)
         except IncompatibleEvidence as error:
             raise ValueError(f'{label}: {error}') from None
         except (TypeError, AttributeError, KeyError, OverflowError, ValueError, OSError,
                 BadZipFile, CompressionError, RuntimeError, EOFError):
             raise ValueError(f'{label}: invalid, incomplete or incompatible evidence') from None
     return dict(status='INCOMPLETE' if gaps else 'COMPARED', pilot_authorized=False, gaps=gaps,
+                control_coverage='SCENARIO_EDGES' if 'controls' in scenarios['baseline'] else 'NOT_MEASURED',
                 minimum_slack_change_seconds=slack_changes,
                 restore_event_changes=event_changes,
                 panel_p95_change_ms=panel_changes,
@@ -342,6 +409,10 @@ def capture_reports(data, *, refresh=False):
     _require((start, end) == capture_window(observer))
     _require(observer['polls'] == CAPTURE_POLLS and observer['poll_read_timing']['interval_s'] == CAPTURE_INTERVAL)
     _restore_evidence(observer, identity, start, end)
+    # Old integrated captures lack the two outer snapshots. Their metrics
+    # remain readable, but must never imply an inactive or active pilot.
+    control_coverage(observer, start, end)
+    observer = dict(observer, scenario_controls=observer.get('scenario_controls'))
     captured = stamp(backlog['captured_at'])
     _require(backlog['measurement'] == TYPES[2] and backlog['pilot_authorized'] is False
              and backlog['wave_id'] is None and start <= captured < end

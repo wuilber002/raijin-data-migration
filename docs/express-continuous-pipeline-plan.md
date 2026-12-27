@@ -10,6 +10,26 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Distinguish effective dispatch from observed traffic
+
+- EXPRESS-06.37 (isolated): reproduced a comparison accepting a baseline
+  with changed dispatch evidence but no Express start. The [integrated
+  scenario](express-pilot-readiness.md#one-capture-per-scenario) now
+  brackets the whole 605-second interval with two additional read-only
+  snapshots, checks grant revisions against both observer edges and
+  distinguishes an active runtime grant from an unrevoked but expired one.
+- An inactive baseline can use the same build as the pilot. A pilot
+  requires effective dispatch and observed work. A conflict keeps the
+  measured summaries but suppresses affected deltas. Historical refresh
+  cannot supply missing controls. Standalone metrics are not control evidence.
+- Tests exercised simulated 121-poll windows, conflicting grants and
+  occupancy carried into a window without a new start. Disposable
+  PostgreSQL 16 verified expiry, redaction and historical refresh with an
+  open segment. Across the regression and focused runs, 382 distinct
+  checks passed; two PostgreSQL-only checks skipped SQLite. No live
+  campaign evidence or authorization is implied.
+  UI-ASYNC acceptance, exact scope, rollback and pilot gates remain open.
+
 ### 2026-12-26 — Hold conflicting Express delivery evidence
 
 - EXPRESS-06.36 (isolated): reproduced selection of a restored object
