@@ -216,6 +216,14 @@ def test_p0_import_admin_confirms_and_revokes(console):
     page.locator('[data-p0-action="revoke"]').wait_for()
     listing = page.locator('#wave-configurations-list')
     assert 'Express priority' in listing.locator('.p0-crown').first.get_attribute('aria-label')
+    with m.SessionLocal.begin() as db:
+        db.execute(m.express_import.approvals.update().values(hold_reason='AWAITING_CAPACITY'))
+    page.evaluate("loadWaveConfigurations()")
+    listing.get_by_text('On hold: Waiting for capacity for the next wave').wait_for()
+    page.evaluate("setLanguage('pt')")
+    listing.get_by_text('Em espera: Aguardando capacidade para a próxima wave').wait_for()
+    assert 'AWAITING_CAPACITY' not in listing.inner_text()
+    page.evaluate("setLanguage('en')")
     listing.get_by_text('View parameters', exact=True).first.click()
     modal = page.locator('#wave-configuration-parameters-modal')
     assert modal.locator('dd[data-wave-description]').first.inner_text() == note
@@ -348,6 +356,9 @@ def test_wave_configuration_language_preserves_history_and_draft(console):
     assert 'to the list for validation' in tip.inner_text()
     page.locator('#dynamic-wave-form label:has(#dynamic-wave-size) .help').hover()
     assert '10 TB' in page.locator('#raijin-context-tooltip').inner_text()
+    # The fixture's bucket discovery notification can cover the parameters link.
+    for dismiss in page.locator('#notification-stack .notification-dismiss').all():
+        dismiss.click()
     listing.get_by_text('View parameters', exact=True).first.click()
     modal = page.locator('#wave-configuration-parameters-modal')
     modal.get_by_text('Original settings', exact=True).click()

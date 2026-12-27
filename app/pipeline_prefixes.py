@@ -19,21 +19,27 @@ class PrefixRequest(BaseModel):
     existing: list[str] = Field(default_factory=list, max_length=MAX_PREFIXES)
 
 
+class PrefixError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def parse(uri, bucket):
     path = uri.removeprefix('s3://')
     name, _, encoded = path.partition('/')
     if not uri.startswith('s3://') or not name or not encoded:
-        raise ValueError('Use s3://bucket/prefixo.')
+        raise PrefixError('INVALID_URI', 'Use s3://bucket/prefixo.')
     if name != bucket:
-        raise ValueError('Bucket diferente da source.')
+        raise PrefixError('WRONG_BUCKET', 'Bucket diferente da source.')
     if re.search(r'%(?![\da-fA-F]{2})', encoded):
-        raise ValueError('Codificação inválida na URI.')
+        raise PrefixError('INVALID_ENCODING', 'Codificação inválida na URI.')
     try:
         key = unquote(encoded, errors='strict')
     except UnicodeError:
-        raise ValueError('Codificação UTF-8 inválida.') from None
+        raise PrefixError('INVALID_UTF8', 'Codificação UTF-8 inválida.') from None
     if len(key.encode()) > 1024 or any(ord(c) < 32 for c in key):
-        raise ValueError('Prefixo inválido ou maior que 1024 bytes.')
+        raise PrefixError('INVALID_PREFIX', 'Prefixo inválido ou maior que 1024 bytes.')
     return key
 
 
@@ -75,19 +81,20 @@ def validate(session, source, request):
     lines = [(i, s.strip()) for i, s in enumerate(request.content.lstrip('\ufeff').splitlines(), 1)
              if s.strip() and not s.strip().startswith('#')]
     if not lines or len(lines)+len(request.existing) > MAX_PREFIXES:
-        raise HTTPException(422, f'Informe prefixos. Limite de {MAX_PREFIXES} por configuração.')
+        raise HTTPException(422, f'Informe prefixos. Limite de {MAX_PREFIXES} por configuração.',
+                            headers={'X-Raijin-Error-Code': 'PREFIX_COUNT_INVALID'})
     errors, entries = {}, []
     scope = tuple(m.source_prefix_values(source))
     for i, uri in [(0, u) for u in request.existing]+lines:
         try:
             key = parse(uri, source.s3_bucket)
             if not key.startswith(scope):
-                raise ValueError('Fora do escopo da source.')
+                raise PrefixError('OUT_OF_SCOPE', 'Fora do escopo da source.')
             entries.append((key, i, uri))
-        except ValueError as exc:
+        except PrefixError as exc:
             if not i:
-                raise HTTPException(422, str(exc)) from exc
-            errors[i] = str(exc)
+                raise HTTPException(422, str(exc), headers={'X-Raijin-Error-Code': 'PREFIX_' + exc.code}) from exc
+            errors[i] = dict(code=exc.code, reason=str(exc))
     # In lexical order all descendants immediately follow their ancestor.
     root = None
     for entry in sorted(entries):
@@ -97,7 +104,10 @@ def validate(session, source, request):
                 if item[1]:
                     reason = 'Duplicado' if key == root[0] else 'Sobreposição'
                     where = f'linha {other[1]}' if other[1] else 'lista atual'
-                    errors.setdefault(item[1], f'{reason}: {other[2]} ({where}).')
+                    errors.setdefault(item[1], dict(
+                        code='DUPLICATE' if key == root[0] else 'OVERLAP',
+                        reason=f'{reason}: {other[2]} ({where}).',
+                        conflicting_uri=other[2], conflicting_line=other[1]))
         else:
             root = entry
     obj = m.ObjectRecord
@@ -109,9 +119,9 @@ def validate(session, source, request):
         found = session.execute(select(*(expr for _, expr in batch))).one()
         for (i, _), exists in zip(batch, found):
             if not exists:
-                errors[i] = 'Não encontrado no discovery da source.'
+                errors[i] = dict(code='NOT_FOUND', reason='Não encontrado no discovery da source.')
     return dict(total=len(lines), accepted=[] if errors else [uri for _, uri in lines],
-                rejected=[dict(line=i, uri=uri, reason=errors[i]) for i, uri in lines if i in errors])
+                rejected=[dict(line=i, uri=uri, **errors[i]) for i, uri in lines if i in errors])
 
 
 def suggestions(session, source, query):

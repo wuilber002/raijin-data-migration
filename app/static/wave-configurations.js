@@ -726,8 +726,13 @@
       const reason=info.reason;
       lines.push('P0');
       if(info.revoked)lines.push(p0Text('revoked'));
-      else if(reason)lines.push(p0Text(reason==='RISK_APPROVAL_REQUIRED'?'risk':
-        reason==='AWAITING_OCI_RECEIPTS'?'receipts':'waiting',{reason}));
+      else if(reason==='AWAITING_OCI_RECEIPTS')lines.push(p0Text('receipts'));
+      else if(reason){
+        const label=window.t('expressImport.hold.'+reason,{
+          defaultValue:window.t('expressQueue.reason.'+reason,{defaultValue:reason})
+        });
+        lines.push(p0Text('waiting',{reason:label}));
+      }
     }
     if(item.source_blocked_by_run_id)
       lines.push(inc('history.blocked','Bloqueio/validação no pipeline #{{id}}',{id:item.source_blocked_by_run_id}));
