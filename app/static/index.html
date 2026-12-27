@@ -677,7 +677,7 @@
     <label class="field"><span>Estratégia de transferência</span><select id="wave-configuration-strategy"><option value="AS_OBJECTS_AVAILABLE">Assim que disponível</option><option value="AFTER_ALL_RESTORED">Após todos disponíveis</option></select></label>
     <div class="row"><button type="submit">Salvar configuração</button><button type="button" class="secondary" onclick="cancelWaveConfigurationEdit()">Cancelar edição</button></div>
   </form></section>
-  <section id="wave-creation-card" class="hidden"><div id="wave-creation-empty"><h2>Nova configuração</h2><p class="hint">Selecione uma origem.</p></div><div id="wave-creation-controls" class="hidden"><div class="wave-creation-header"><h2>Nova configuração</h2><select id="wave-creation-method" aria-label="Selecionar tipo de criação de ondas" title="Escolha como as ondas serão criadas" onchange="showWaveCreationMethod()"><option value="manual">Criar uma onda manualmente</option><option value="automatic">Criar todas automaticamente</option><option value="prefix">Criar automaticamente por prefixo</option><option value="priority-import">Importar lista de um arquivo</option><option value="import-pipeline" hidden>Pipeline contínuo</option><option value="dynamic">Pipeline contínuo</option></select><button id="wave-create-submit" type="button" onclick="submitSelectedWaveMethod()" disabled>Salvar nova configuração</button></div><p id="continuous-wave-creation-lock" class="hint hidden">Há um pipeline contínuo ativo. Novos pipelines entram em fila; os métodos avulsos ficam indisponíveis até a conclusão.</p><p id="continuous-pipeline-launch-status" class="hint hidden" role="status"></p>
+  <section id="wave-creation-card" class="hidden"><div id="wave-creation-empty"><h2>Nova configuração</h2><p class="hint">Selecione uma origem.</p></div><div id="wave-creation-controls" class="hidden"><div class="wave-creation-header"><h2>Nova configuração</h2><select id="wave-creation-method" aria-label="Selecionar tipo de criação de ondas" data-popup-text="Escolha como as ondas serão criadas" onchange="showWaveCreationMethod()"><option value="manual">Criar uma onda manualmente</option><option value="automatic">Criar todas automaticamente</option><option value="prefix">Criar automaticamente por prefixo</option><option value="priority-import">Importar lista de um arquivo</option><option value="import-pipeline" hidden>Pipeline contínuo</option><option value="dynamic">Pipeline contínuo</option></select><button id="wave-create-submit" type="button" onclick="submitSelectedWaveMethod()" disabled>Salvar nova configuração</button></div><p id="continuous-wave-creation-lock" class="hint hidden">Há um pipeline contínuo ativo. Novos pipelines entram em fila; os métodos avulsos ficam indisponíveis até a conclusão.</p><p id="continuous-pipeline-launch-status" class="hint hidden" role="status"></p>
     <p id="wave-creation-readiness" class="hint hidden" role="status" aria-live="polite"></p><button id="wave-creation-revalidate" type="button" class="secondary hidden" onclick="if(document.getElementById('wave-creation-method').value==='import-pipeline')previewImportPipelineFile();else previewPrioritizedWaveImport()">Revalidar lista</button>
     <div id="wave-method-manual" class="wave-method">
     <form id="wave-form" class="grid">
@@ -770,8 +770,8 @@
     <div class="pipeline-line">
       <input id="pipeline-key" list="pipeline-options" autocomplete="off" placeholder="Ex.: Smoke_test/">
       <datalist id="pipeline-options"></datalist>
-      <button id="pipeline-add" type="button" class="secondary" title="Adicionar prefixo">+</button>
-      <button type="button" class="secondary folder" title="Importar lista de prefixos" aria-label="Importar lista de prefixos" onclick="document.getElementById('pipeline-file').click()">📁</button>
+      <button id="pipeline-add" type="button" class="secondary" aria-label="Adicionar prefixo">+</button>
+      <button type="button" class="secondary folder" aria-label="Importar lista de prefixos" onclick="document.getElementById('pipeline-file').click()">📁</button>
       <input id="pipeline-file" type="file" accept=".txt,text/plain" hidden>
     </div>
     <div id="pipeline-list"></div>
@@ -781,7 +781,7 @@
       <label for="import-pipeline-file">Arquivo de objetos <span class="help" tabindex="0" data-help="Arquivo texto com uma URI s3://bucket/chave por linha. Ausentes no discovery podem ser excluídos somente após baixar o CSV obrigatório e registrar seu aceite. Objetos indisponíveis impedem a criação.">i</span></label>
       <div class="pipeline-line">
         <output id="pipeline-filename">Selecione um arquivo TXT de URIs S3</output>
-        <button type="button" class="secondary folder" title="Importar arquivo de objetos" aria-label="Importar arquivo de objetos" onclick="document.getElementById('import-pipeline-file').click()">📁</button>
+        <button type="button" class="secondary folder" aria-label="Importar arquivo de objetos" onclick="document.getElementById('import-pipeline-file').click()">📁</button>
         <input id="import-pipeline-file" type="file" accept=".txt,text/plain" required onchange="loadImportPipelineFile()" hidden>
       </div>
     </form>

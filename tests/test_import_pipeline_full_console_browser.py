@@ -190,6 +190,53 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+def test_wave_configuration_language_preserves_history_and_draft(console):
+    page, requests, errors, _, _ = console
+    page.set_default_timeout(7000)
+    page.evaluate("setLanguage('en')")
+    listing = page.locator('#wave-configurations-list')
+    listing.get_by_text('View parameters', exact=True).first.wait_for()
+    assert 'Continuous pipeline from file import' in listing.inner_text()
+    assert 'Created:' in listing.inner_text() and 'Files:' in listing.inner_text()
+    assert 'Cadastro:' not in listing.inner_text()
+    page.select_option('#pipeline-filter-type', 'prefixes')
+    page.locator('#pipeline-key').fill('draft/')
+    page.locator('#pipeline-add').focus()
+    tip = page.locator('#raijin-button-tooltip')
+    tip.get_by_text('Add prefix', exact=True).wait_for()
+    assert 'to the list for validation' in tip.inner_text()
+    page.locator('#dynamic-wave-form label:has(#dynamic-wave-size) .help').hover()
+    assert '10 TB' in page.locator('#raijin-context-tooltip').inner_text()
+    listing.get_by_text('View parameters', exact=True).first.click()
+    modal = page.locator('#wave-configuration-parameters-modal')
+    modal.get_by_text('Original settings', exact=True).click()
+    modal.get_by_text('View waves and their settings', exact=True).click()
+    history = modal.locator('details[data-configuration-waves]')
+    history.get_by_text('Created at:', exact=False).first.wait_for()
+    assert 'Maximum size per wave' in modal.inner_text()
+    def calls():
+        return [r['path'] for r in requests if '/wave-configurations' in r['path']]
+    before = calls()
+    page.evaluate("setLanguage('pt')")
+    assert 'Parâmetros da configuração #' in modal.inner_text()
+    assert 'Criada em:' in history.inner_text()
+    assert modal.locator('details[open]').count() == 2
+    page.evaluate("setLanguage('en')")
+    assert 'Created at:' in history.inner_text()
+    assert modal.locator('details[open]').count() == 2
+    modal.get_by_role('button', name='Close').click()
+    assert page.locator('#pipeline-key').input_value() == 'draft/'
+    assert before == calls() and not errors
+
+    page.route('**/api/sources/34/wave-configurations?*',
+               lambda route: route.fulfill(json={'items': [], 'next_before_id': None}))
+    page.evaluate('loadWaveConfigurations()')
+    listing.get_by_text('No configurations saved for this source.', exact=True).wait_for()
+    page.evaluate("setLanguage('pt')")
+    listing.get_by_text('Nenhuma configuração cadastrada para esta source.', exact=True).wait_for()
+    assert not errors
+
+
 def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
     page, requests, errors, _, _ = console
     with m.SessionLocal() as session:
@@ -218,6 +265,10 @@ def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
     status = page.locator('#wave-configuration-save-status')
     status.get_by_text('Enter a name of up to 64 characters', exact=False).wait_for()
     assert field.input_value() == '---'
+    page.evaluate("setLanguage('pt')")
+    assert 'Informe um nome de até 64 caracteres' in status.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'Enter a name of up to 64 characters' in status.inner_text()
 
     field.fill('Genesys')
     page.get_by_role('button', name='Save configuration', exact=True).click()

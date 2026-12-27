@@ -7,7 +7,8 @@ from pathlib import Path
 
 def test_operational_catalogs_have_matching_keys_and_interpolation():
     root = Path(__file__).resolve().parents[1] / 'app/static/locales'
-    prefixes = ('activeOperations.', 'backupSettings.', 'maintenanceUI.',
+    prefixes = ('activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
+                'expressPrep.', 'expressDispatch.',
                 'notificationCenter.', 'updateCancel.', 'queuedRestore.', 'transferLane.')
 
     def read(locale):

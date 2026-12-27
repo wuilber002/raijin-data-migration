@@ -3,7 +3,7 @@
   'use strict';
   const inc=(key,fallback,values={})=>window.t?.('incrementalConfig.'+key,values)
     ??fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
-  const ui=value=>window.uiText?.(value)??value;
+  const ui=value=>window.uiText?.(value)??(window.raijinLocale?.()==='en-US'?window.t?.(value):null)??value;
   const readFallback={
     loading:"Carregando configurações…",
     more:"Carregando mais configurações…",
@@ -388,11 +388,13 @@
     @media(prefers-reduced-motion:reduce){.wave-configuration-save-spinner,.wave-config-save-busy::before{animation:wave-config-save-pulse 1.6s ease-in-out infinite}}
   `;
   document.head.append(feedbackStyle);
+  let saveCopy=null;
   function saveFeedback(message, state='busy') {
     const status=el('wave-configuration-save-status');
     status.dataset.state=state;
     status.setAttribute('role',state==='error'?'alert':'status');
-    el('wave-configuration-save-message').textContent=message;
+    saveCopy=typeof message==='function'?message:()=>ui(message);
+    el('wave-configuration-save-message').textContent=saveCopy();
     status.classList.remove('hidden');
   }
   window.raijinWaveCreationFeedback = function(message, state='busy') {
@@ -403,6 +405,7 @@
     status.classList.remove('hidden');
   };
   function closeEditor() {
+    saveCopy=null;
     editing=null;
     el('wave-configuration-editor').classList.add('hidden');
     el('wave-configuration-save-status').classList.add('hidden');
@@ -560,25 +563,52 @@
   const originalSummary = loadSummary;
   loadSummary = async function(){try{await originalSummary();}finally{sync();syncSourceMenu();}};
 
-  function parametersMarkup(parameters) {
-    return `<dl>${Object.entries(parameters).filter(([key]) => labels[key]).map(([key,value]) => {
-      let text = value ?? 'Não registrado';
+  function parametersMarkup(parameters,set,includeReport=true) {
+    return `<dl data-parameter-set="${set}">${Object.entries(parameters).filter(([key]) => labels[key]).map(([key,value]) => {
+      let text = value ?? ui('Não registrado');
+      if(typeof value==='boolean')text=ui(value?'Sim':'Não');
       if(key==='pipeline_priority'&&value!=null)text='P'+value;
       if(key==='max_bytes') text = `${bytes(value)} (${value} bytes)`;
-      if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
+      if(['transfer_strategy','transfer_release_policy'].includes(key)) text = ui(value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis');
       if(key==='prefix'&&parameters.prefixes)return '<div class="wave-configuration-parameter"><dt>Prefixos S3</dt><dd>'+parameters.prefixes.map(uri=>escape(uri)).join('<br>')+'</dd></div>';
-      if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
-      if(key==='wave_name'&&!value) text = 'Padrão do método';
+      if((key==='prefix'||key==='storage_class')&&!value) text = ui('Todos');
+      if(key==='wave_name'&&!value) text = ui('Padrão do método');
       return `<div class="wave-configuration-parameter"><dt>${escape(ui(labels[key]))}</dt><dd>${key==='storage_class'&&value&&window.raijinStorageTierIcon ? window.raijinStorageTierIcon(value) : escape(String(text))}</dd></div>`;
-    }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
+    }).join('')}</dl>${includeReport&&parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
+  }
+  function renderParameterHeading(item) {
+    el('wave-configuration-parameters-title').textContent=inc('parameterTitle',"Parâmetros da configuração #{{id}}",{id:item.id});
+    el('wave-configuration-parameters-context').textContent=inc('parameterContext',"Source: {{source}} · {{mode}}",{source:currentSource()?.name||context,mode:ui(modes[item.mode]||item.mode)});
+  }
+  const waveHistoryRows=new WeakMap();
+  function waveHistoryMarkup(wave){
+    const strategy=ui(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis');
+    return `<b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(readCopy('waveCreated',{date:date(wave.created_at)}))}<br>${bytes(wave.max_bytes)} · ${escape(readCopy('days',{count:fmt(wave.restore_days)}))} · ${escape(wave.restore_tier)} · ${escape(strategy)}`;
+  }
+  function refreshParameterLanguage(){
+    const content=el('wave-configuration-parameters-content');
+    const history=content.querySelector('details[data-configuration-waves]');
+    if(!history)return;
+    const item=rows.find(row=>row.id===Number(history.dataset.configurationWaves));
+    if(!item)return;
+    renderParameterHeading(item);
+    // Keep both disclosures, the pagination cursor and any in-flight history request intact.
+    for(const set of ['parameters','initial_parameters']){
+      const node=content.querySelector(`dl[data-parameter-set="${set}"]`);
+      if(node)node.outerHTML=parametersMarkup(item[set],set,false);
+    }
+    for(const node of history.querySelectorAll('p')){
+      const wave=waveHistoryRows.get(node),copy=readingLabels.get(node);
+      if(wave)node.innerHTML=waveHistoryMarkup(wave);
+      else if(copy)readLabel(node,copy.key,copy.values);
+    }
   }
   function openConfigurationParameters(id) {
     const item=rows.find(row=>row.id===id);
     if(!item||!sameSource())return;
     parameterController?.abort();parameterController=null;
-    el('wave-configuration-parameters-title').textContent=inc('parameterTitle',"Parâmetros da configuração #{{id}}",{id:item.id});
-    el('wave-configuration-parameters-context').textContent=inc('parameterContext',"Source: {{source}} · {{mode}}",{source:currentSource()?.name||context,mode:ui(modes[item.mode]||item.mode)});
-    el('wave-configuration-parameters-content').innerHTML=`${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details>`;
+    renderParameterHeading(item);
+    el('wave-configuration-parameters-content').innerHTML=`${parametersMarkup(item.parameters,'parameters')}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters,'initial_parameters')}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details>`;
     openModal(parametersModalId);
   }
   function incrementalActions(item) {
@@ -621,14 +651,25 @@
       if(sameSource()&&source===context)say(error.message,true);
     }finally{creationRequests--;sync();}
   }
+  function configurationStatus(item) {
+    const lines=[ui(states[item.status]||item.status)];
+    if(item.source_blocked_by_run_id)
+      lines.push(inc('history.blocked','Bloqueio/validação no pipeline #{{id}}',{id:item.source_blocked_by_run_id}));
+    else if(item.queued_behind_run_id)
+      lines.push(inc('history.waiting','Aguarda pipeline #{{id}}',{id:item.queued_behind_run_id}));
+    else if(item.status==='QUEUED'&&item.scheduling_policy==='SOURCE_IMPORT_POOL')
+      lines.push(ui('Aguarda vaga/agendador da source'));
+    if(item.generation_completed_at)lines.push(ui('Última wave já criada'));
+    return lines.map(line=>escape(line)).join('<br>');
+  }
   function render() {
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
-      <td><b>#${item.id} · ${escape(ui(modes[item.mode]||item.mode))}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
+      <td><b>#${item.id} · ${escape(ui(modes[item.mode]||item.mode))}</b><br>${escape(inc('history.created','Cadastro: {{date}}',{date:date(item.created_at)}))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
-      <td>${escape(ui(states[item.status]||item.status))}${item.source_blocked_by_run_id?`<br>Bloqueio/validação no pipeline #${escape(item.source_blocked_by_run_id)}`:item.queued_behind_run_id?`<br>Aguarda pipeline #${escape(item.queued_behind_run_id)}`:item.status==='QUEUED'&&item.scheduling_policy==='SOURCE_IMPORT_POOL'?'<br>Aguarda vaga/agendador da source':''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
+      <td>${configurationStatus(item)}</td>
       <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>
       <td>${item.mode==='incremental'?incrementalActions(item):item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:item.can_edit===null&&canWrite()?'<span role="status">Edição não verificada</span>':'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
-    </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
+    </tr>`).join('')}</tbody></table>` : `<p>${escape(ui('Nenhuma configuração cadastrada para esta source.'))}</p>`;
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
     for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete],[data-incremental]'))button.disabled=!listTrusted||saving||Boolean(creationRequests)||!canWrite();
   }
@@ -797,6 +838,7 @@
     el('wave-configurations-source').textContent = `Source: ${currentSource()?.name||context}`;
     el('wave-creation-card').classList.add('hidden');
     el('wave-configuration-editor').classList.add('hidden');
+    localizeFilterHelp();
     openModal(modalId);void loadWaveConfigurations();
   };
   window.cancelWaveConfigurationEdit = function(){if(!saving)closeEditor();};
@@ -831,7 +873,7 @@
     const source=context,item=editing,unit=el('wave-configuration-unit').value;
     const maxBytes=Math.round(Number(el('wave-configuration-size').value)*{MB:1024**2,GB:1024**3,TB:1024**4}[unit]);
     if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>10*1024**4)return say('Informe um tamanho válido, até 10 TB por wave.',true);
-    const form=event.target,button=form.querySelector('[type=submit]'),label=button.textContent;
+    const form=event.target,button=form.querySelector('[type=submit]');
     const controls=[...form.querySelectorAll('input,select,button'),el('wave-configuration-new'),el('wave-configurations-refresh'),el('wave-configurations-more'),el('wave-configurations-cancel'),launch,
       ...el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]')];
     const disabled=new Map(controls.map(control=>[control,control.disabled]));
@@ -862,18 +904,18 @@
       if(sameSource()&&context===source){
         if(!confirmed&&error.invalidFields?.includes('wave_name')){
           const field=el('wave-configuration-base-name');
-          saveFeedback(inc('edit.invalidName','Informe um nome de até 64 caracteres com pelo menos uma letra ou um número, ou deixe o campo em branco.'),'error');
+          saveFeedback(()=>inc('edit.invalidName','Informe um nome de até 64 caracteres com pelo menos uma letra ou um número, ou deixe o campo em branco.'),'error');
           field.disabled=false;
           field.focus();
           return;
         }
-        const message=confirmed?'A gravação foi confirmada, mas a atualização da tela falhou. Atualize a lista para conferir.'
-          :`Não foi possível confirmar o salvamento: ${error.message} Atualize a lista para conferir antes de tentar novamente.`;
-        saveFeedback(message,'error');say(message,true);
+        const message=()=>confirmed?ui('A gravação foi confirmada, mas a atualização da tela falhou. Atualize a lista para conferir.')
+          :inc('edit.failed','Não foi possível confirmar o salvamento: {{details}} Atualize a lista para conferir antes de tentar novamente.',{details:ui(error.message)});
+        saveFeedback(message,'error');say(message(),true);
       }
     }
     finally {
-      clearTimeout(timer);saving=false;form.removeAttribute('aria-busy');button.classList.remove('wave-config-save-busy');button.textContent=label;
+      clearTimeout(timer);saving=false;form.removeAttribute('aria-busy');button.classList.remove('wave-config-save-busy');button.textContent='Salvar configuração';
       for(const [control,wasDisabled] of disabled)control.disabled=wasDisabled;
       sync();
     }
@@ -926,13 +968,27 @@
       }
     } finally {saving=false;sync();}
   }
+  function localizeFilterHelp(){
+    if(!window.RaijinButtonTooltips)return;
+    for(const [selector,key,title] of [
+      ['#pipeline-add','add','Adicionar prefixo'],
+      ['#pipeline-prefix-panel .folder','prefixes','Importar lista de prefixos'],
+      ['#pipeline-filename + .folder','objects','Importar arquivo de objetos'],
+    ]){
+      const button=document.querySelector(selector);
+      if(button)window.RaijinButtonTooltips.set(button,{title:ui(title),description:window.t('incrementalConfig.help.'+key)});
+    }
+  }
   document.addEventListener('raijin:language-changed',()=>{
     renderDispatch();
     renderPreparation();
     if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)
       el('wave-configuration-removal-message').textContent=removalCopy();
     if(!visible()||!sameSource())return;
+    localizeFilterHelp();
     if(editing)renderEditContext(editing);
+    if(editing&&saveCopy)el('wave-configuration-save-message').textContent=saveCopy();
+    refreshParameterLanguage();
     const list=el('wave-configurations-list'),focused=document.activeElement;
     for(const node of [list,el('wave-configurations-read-status')]){
       const copy=readingLabels.get(node);if(copy)readLabel(node,copy.key,copy.values);
@@ -981,15 +1037,23 @@
       if(!current())return;
       target.querySelector('[data-config-waves]')?.remove();
       target.querySelector('[data-config-waves-error]')?.remove();
-      const markup=(data.items||[]).map(wave=>`<p><b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(readCopy('waveCreated',{date:date(wave.created_at)}))}<br>${bytes(wave.max_bytes)} · ${escape(readCopy('days',{count:fmt(wave.restore_days)}))} · ${escape(wave.restore_tier)} · ${escape(ui(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis'))}</p>`).join('')||(!after?`<p>${escape(ui('Nenhuma wave criada.'))}</p>`:'');
-      if(!after)target.innerHTML=markup;else target.insertAdjacentHTML('beforeend',markup);
+      if(!after)target.replaceChildren();
+      for(const wave of data.items||[]){
+        const node=document.createElement('p');
+        waveHistoryRows.set(node,wave);
+        node.innerHTML=waveHistoryMarkup(wave);
+        target.append(node);
+      }
+      if(!after&&!data.items?.length)target.innerHTML='<p>Nenhuma wave criada.</p>';
       target.dataset.loaded='true';
       if(data.next_after_id)target.insertAdjacentHTML('beforeend',`<button type="button" class="secondary" data-config-waves="${id}" data-after-id="${data.next_after_id}">Mais waves</button>`);
     }catch(error){
       if(current()){
-        const message=`<p data-config-waves-error role="alert">${escape(readCopy('wavesError',{details:error.message}))}</p>`;
-        if(after){target.querySelector('[data-config-waves-error]')?.remove();target.insertAdjacentHTML('beforeend',message);if(more)more.disabled=false;}
-        else target.innerHTML=`${message}<button type="button" class="secondary" data-config-waves="${id}">Tentar novamente</button>`;
+        const message=document.createElement('p');
+        message.dataset.configWavesError='';message.setAttribute('role','alert');
+        readLabel(message,'wavesError',{details:error.message});
+        if(after){target.querySelector('[data-config-waves-error]')?.remove();target.append(message);if(more)more.disabled=false;}
+        else {target.replaceChildren(message);target.insertAdjacentHTML('beforeend',`<button type="button" class="secondary" data-config-waves="${id}">Tentar novamente</button>`);}
       }
     }finally{done();if(parameterController===controller)parameterController=null;delete target.dataset.loading;target.removeAttribute('aria-busy');}
   }
