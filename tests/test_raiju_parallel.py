@@ -405,6 +405,7 @@ def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatc
         )
     receipt = copy(lambda sizes: len(sizes) or 1)
     assert receipt is not None
+    assert receipt.reused_bytes == (0 if remote_change == "missing" else min(len(payload), confirmed * 4))
     dest.commit_multipart_upload.assert_called_once()
     assert sorted(number for upload_id, number in sent if upload_id == "second") == (
         list(range(1, 6)) if remote_change == "missing" else []
@@ -579,7 +580,9 @@ def test_parallel_copy(session, monkeypatch, mode, tiny_parts):
         dest.list_multipart_upload_parts.return_value = SimpleNamespace(
             headers={}, data=[{"partNumber": n, "size": 4, "etag": "other" if mode == "changed" else str(n)}
                               for n in (2, 3, 4)])
-    copy()
+    receipt = copy()
+    assert receipt.reused_bytes == (12 if mode in ("resume", "incremental") else 0)
+    assert receipt.size == len(data)
     session.refresh(obj)
     assert obj.state == main.ObjectState.TRANSFERRED
     assert obj.source_checksum == (None if mode in ("resume", "incremental") else hashlib.sha256(data).hexdigest())

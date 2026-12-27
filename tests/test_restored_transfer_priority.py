@@ -516,7 +516,8 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(start=lambda _initial: None, enabled=True))
     source, anchor, _, first_item = queued(session, 'prompt-settlement')
     for index in range(3):
-        queued(session, f'prompt-settlement-{index}', source=source)
+        _, _, record, queued_item = queued(session, f'prompt-settlement-{index}', source=source)
+        record.size_bytes = queued_item.size_bytes = 100
     task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
                      worker_id=worker.WORKER_ID, attempts=1)
     session.add(task)
@@ -535,9 +536,13 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     def complete(future):
         obj = session.get(main.ObjectRecord, pending[future])
         obj.state = main.ObjectState.TRANSFERRED
+        obj.delivery_integrity_status = 'OCI_ACCEPTED'
         obj.transferred_at = datetime.now(timezone.utc)
         session.flush()
-        future.set_result(None)
+        # The first completion exercises synchronous reconciliation without
+        # a receipt. Only later, measured deliveries may contribute bytes.
+        future.set_result(None if obj.id == first_item.object_id else
+                          worker.Delivery(obj.id, obj.size_bytes, obj.transferred_at, reused_bytes=90))
     real_claim = worker.claim_continuous_transfer_batch
     def claim(*args, **kwargs):
         claims.append(1)
@@ -546,6 +551,7 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
         if len(claims) == 3:
             session.expire_all()
             assert session.get(main.TransferQueueItem, first_item.id).state == main.TransferQueueState.TRANSFERRED
+            assert not any(observed_completed)
         return real_claim(*args, **kwargs)
     def wait_for_copy(futures, **_kwargs):
         wait_calls.append(1)
@@ -581,6 +587,7 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     assert len(claims) >= 3
     assert task.state == main.TaskState.SUCCEEDED
     assert any(value > 0 for value in observed_completed)
+    assert set(observed_completed) <= {0, 10, 20, 30}
     assert reports and reports[-1]['source_id'] == source.id
     assert reports[-1]['phases']['settle']['count'] >= 1
     assert reports[-1]['phases']['claim']['count'] >= 1
@@ -855,6 +862,95 @@ def test_fast_copy_during_initial_fill_returns_unstarted_leases(session, monkeyp
     worker.transfer_continuous(session, task, settings)
     assert len(submitted) == 3
     assert task.state == main.TaskState.SUCCEEDED
+
+
+def test_restart_counts_only_new_payload_in_lane_history_and_forecast(session, monkeypatch):
+    from app import restore_slack
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(main, "utcnow", lambda: now)
+    start = now - timedelta(seconds=20)
+    state = main.RuntimeLaneControlState(id=1, sample_at=start, sample_progress_json="{}")
+    session.add(state)
+    session.flush()
+    size = 56_383_550_000
+    delta = worker._completed_bytes_in_sample(
+        state, 1, size, start + timedelta(seconds=1), reused_bytes=55_000_000_000)
+    assert delta == 1_383_550_000
+    assert worker._completed_bytes_in_sample(state, 2, size, start, reused_bytes=size) == 0
+    assert worker._continuous_aggregate_rate_sample(
+        session, state, [], now=now, completed_bytes=delta) == (553.42, True)
+    session.flush()
+    assert state.observed_lane_mbps == 553.42
+    assert main.current_lane_rate(session, now)["transfer_live_mbps"] == 553.42
+    assert [p["mbps"] for p in main.transfer_throughput_history(session)["points"]] == [553.42]
+    assert [p.aggregate_mbps for p in restore_slack.recent_samples(session.connection())] == [553.42]
+    assert worker._continuous_operational_ceiling_mbps(session, 1000, now=now)[1] == 1
+
+
+def test_async_delivery_is_not_also_active_progress(session):
+    _, _, obj, item = queued(session, "late-finalizer")
+    now = datetime.now(timezone.utc)
+    obj.size_bytes = item.size_bytes = 100_000_000
+    item.state = main.TransferQueueState.LEASED
+    obj.state = main.ObjectState.TRANSFERRED
+    obj.transfer_started_at = now - timedelta(seconds=30)
+    obj.transfer_progress_at = obj.transferred_at = now
+    obj.transfer_progress_bytes = obj.size_bytes
+    state = main.RuntimeLaneControlState(id=1, sample_at=now - timedelta(seconds=20),
+                                         sample_progress_json='{"%s":50000000}' % obj.id)
+    session.add(state)
+    session.flush()
+    delta = worker._completed_bytes_in_sample(
+        state, obj.id, obj.size_bytes, obj.transfer_started_at, reused_bytes=30_000_000)
+    assert delta == 50_000_000
+    assert worker._continuous_aggregate_rate_sample(
+        session, state, [item.id], now=now, completed_bytes=delta) == (20.0, True)
+    assert state.sample_progress_json == "{}"
+    assert worker._continuous_aggregate_rate_sample(
+        session, state, [item.id], now=now + timedelta(seconds=20)) == (20.0, False)
+    session.flush()
+    assert session.scalar(select(main.RuntimeLaneMeasurement.active_workers)) == 0
+
+
+def test_restarted_object_requires_reconciled_progress_in_same_attempt(session):
+    _, _, obj, item = queued(session, "restart-progress")
+    now = datetime.now(timezone.utc)
+    obj.size_bytes = item.size_bytes = 100_000_000
+    item.state = main.TransferQueueState.LEASED
+    obj.state = main.ObjectState.TRANSFERRING
+    obj.transfer_progress_bytes = 30_000_000
+    obj.transfer_started_at = obj.transfer_progress_at = now - timedelta(seconds=5)
+    state = main.RuntimeLaneControlState(id=1, sample_at=now - timedelta(seconds=20),
+                                         sample_progress_json='{"%s":10000000}' % obj.id)
+    session.add(state)
+    session.flush()
+    assert worker._continuous_aggregate_rate_sample(session, state, [item.id], now=now) == (0, False)
+    obj.transfer_progress_at = now + timedelta(seconds=1)
+    obj.transfer_progress_bytes = 90_000_000
+    session.flush()
+    assert worker._continuous_aggregate_rate_sample(
+        session, state, [item.id], now=now + timedelta(seconds=1)) == (0, False)
+    assert state.observed_at is None
+    obj.transfer_progress_at = now + timedelta(seconds=21)
+    obj.transfer_progress_bytes = 95_000_000
+    session.flush()
+    assert worker._continuous_aggregate_rate_sample(
+        session, state, [item.id], now=now + timedelta(seconds=21)) == (2.0, True)
+
+
+def test_unknown_or_expired_lane_baseline_cannot_publish_new_capacity(session):
+    now = datetime.now(timezone.utc)
+    previous_at = now - timedelta(minutes=10)
+    for raw, age in [("[]", 20), ("bad", 20), ('{"1":-1}', 20), ("{}", 61), ("{}", -1)]:
+        state = main.RuntimeLaneControlState(sample_at=now - timedelta(seconds=age),
+            sample_progress_json=raw, observed_lane_mbps=500, observed_at=previous_at)
+        assert worker._continuous_aggregate_rate_sample(
+            session, state, [], now=now, completed_bytes=50_000_000_000) == (500, False)
+        assert state.observed_at == previous_at and state.sample_at == now
+        assert worker._completed_bytes_in_sample(
+            state, 2, 50_000_000_000, now - timedelta(seconds=1)) == 0
+    assert session.scalar(select(func.count(main.RuntimeLaneMeasurement.id))) == 0
 
 
 def test_completed_small_copy_rate_is_recorded_when_no_objects_remain_active(session):

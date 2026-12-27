@@ -17,6 +17,9 @@ class Delivery:
     object_id: int
     size: int
     transferred_at: datetime
+    # Only parts matched to both the remote upload and durable receipts.
+    # The full size remains the delivery and integrity contract.
+    reused_bytes: int = 0
 
 
 @dataclass(frozen=True)

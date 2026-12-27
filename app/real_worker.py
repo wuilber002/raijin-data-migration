@@ -3621,7 +3621,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         # Preserve the latest durable multipart progress until OCI has been
         # reconciled.  Restarting a Raiju must not make a resumed copy appear
         # to restart from zero in the operational UI.
-        obj.transfer_progress_at, obj.transfer_rate_mbps = utcnow(), 0
+        # Equal timestamps identify a startup heartbeat, not a reconciled
+        # byte counter. Keep the UI progress but do not sample it yet.
+        obj.transfer_progress_at, obj.transfer_rate_mbps = obj.transfer_started_at, 0
         worker_session.commit()
 
         args = {"Bucket": source_bucket, "Key": obj.object_key}
@@ -4147,7 +4149,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         obj.transfer_elapsed_seconds += max(0, time.monotonic() - elapsed_baseline)
         obj.state, obj.transferred_at = ObjectState.TRANSFERRED, utcnow()
         obj.transfer_progress_bytes, obj.transfer_progress_at, obj.transfer_rate_mbps = obj.size_bytes, utcnow(), 0
-        receipt = Delivery(object_id, obj.size_bytes, obj.transferred_at)
+        receipt = Delivery(object_id, obj.size_bytes, obj.transferred_at,
+                           reused_bytes=0 if direct else completed_bytes)
         try:
             worker_session.commit()
         except Exception as exc:
@@ -4384,6 +4387,20 @@ def _runtime_lane_control_state(session) -> RuntimeLaneControlState:
     return state
 
 
+def _lane_progress_baseline(state) -> dict[str, int] | None:
+    """A missing or corrupt snapshot is not an empty pre-dispatch window."""
+    if state.sample_at is None:
+        return None
+    try:
+        previous = json.loads(state.sample_progress_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(previous, dict) or any(
+            type(value) is not int or value < 0 for value in previous.values()):
+        return None
+    return previous
+
+
 def _continuous_aggregate_rate_sample(session, state: RuntimeLaneControlState,
                                       item_ids: list[int], *, now: datetime,
                                       completed_bytes: int = 0) -> tuple[float, bool]:
@@ -4399,39 +4416,39 @@ def _continuous_aggregate_rate_sample(session, state: RuntimeLaneControlState,
     previous_rate = float(state.observed_lane_mbps or 0)
     if not item_ids and not completed_bytes:
         return previous_rate, False
-    try:
-        previous = {str(key): max(0, int(value)) for key, value in json.loads(
-            state.sample_progress_json or "{}"
-        ).items()}
-    except (TypeError, ValueError):
-        previous = {}
+    previous = _lane_progress_baseline(state)
     # Measure every active Raiju, including work admitted by another source.
     # ``item_ids`` remains accepted for compatibility with the call site but is
     # deliberately not a controller boundary.
     rows = session.execute(select(
-        ObjectRecord.id, ObjectRecord.transfer_progress_bytes, ObjectRecord.transfer_progress_at,
+        ObjectRecord.id, ObjectRecord.transfer_progress_bytes, ObjectRecord.transfer_started_at,
     ).join(TransferQueueItem, TransferQueueItem.object_id == ObjectRecord.id).where(
         TransferQueueItem.state == TransferQueueState.LEASED,
+        # A durable delivery can remain leased until the async finalizer
+        # commits. Only settlement may count its last bytes.
+        ObjectRecord.state == ObjectState.TRANSFERRING,
         ObjectRecord.transfer_progress_at.is_not(None),
+        (ObjectRecord.transfer_started_at.is_(None)
+         | (ObjectRecord.transfer_progress_at > ObjectRecord.transfer_started_at)),
+        ObjectRecord.transfer_progress_bytes.between(0, ObjectRecord.size_bytes),
     )).all()
-    current = {str(int(object_id)): max(0, int(progress or 0))
-               for object_id, progress, _progress_at in rows}
+    current = {str(object_id): progress for object_id, progress, _started in rows}
     if not current and not completed_bytes:
         return previous_rate, False
-    if state.sample_at is None:
+    sample_at = _utc_timestamp(state.sample_at) if state.sample_at else None
+    elapsed = (now - sample_at).total_seconds() if sample_at else 0
+    if previous is None or elapsed < 0 or elapsed > 3 * LANE_RATE_SAMPLE_WINDOW_SECONDS:
         state.sample_at = now
         state.sample_progress_json = json.dumps(current, separators=(",", ":"))
         return previous_rate, False
-    # The local control-plane database is SQLite, which drops the UTC
-    # offset on a committed ``DateTime(timezone=True)`` value.  Never mix that
-    # reloaded value with the source-owned UTC clock used by the lane.
-    sample_at = _utc_timestamp(state.sample_at)
-    elapsed = max(0.0, (now - sample_at).total_seconds())
     if elapsed < LANE_RATE_SAMPLE_WINDOW_SECONDS:
         return previous_rate, False
     # A first appearance has no previous interval, so it cannot fabricate a
     # high lane rate. It becomes eligible on the next independent window.
-    delta = sum(max(0, value - previous[key]) for key, value in current.items() if key in previous)
+    # A retry may have the same object ID but a different recovered offset.
+    delta = sum(max(0, progress - previous[str(object_id)])
+                for object_id, progress, started in rows
+                if str(object_id) in previous and (not started or _utc_timestamp(started) < sample_at))
     delta += max(0, int(completed_bytes))
     if delta <= 0:
         # Roll the baseline even when no comparable object progressed.  In
@@ -4464,22 +4481,16 @@ def _continuous_aggregate_rate_sample(session, state: RuntimeLaneControlState,
     return rate, True
 
 
-def _completed_bytes_in_sample(state, object_id: int, size_bytes: int, started_at: datetime) -> int:
+def _completed_bytes_in_sample(state, object_id: int, size_bytes: int, started_at: datetime,
+                               *, reused_bytes: int = 0) -> int:
     """Conservative completed-byte contribution since the current baseline."""
-    if state.sample_at is None or started_at is None:
+    previous = _lane_progress_baseline(state)
+    if previous is None or started_at is None or not 0 <= reused_bytes <= size_bytes:
         return 0
-    try:
-        previous = json.loads(state.sample_progress_json or '{}')
-        if not isinstance(previous, dict):
-            return 0
-        key = str(int(object_id))
-        if key in previous:
-            return max(0, int(size_bytes) - max(0, int(previous[key])))
-        if _utc_timestamp(started_at) >= _utc_timestamp(state.sample_at):
-            return max(0, int(size_bytes))
-    except (TypeError, ValueError, OverflowError):
+    key = str(object_id)
+    if key not in previous and _utc_timestamp(started_at) < _utc_timestamp(state.sample_at):
         return 0
-    return 0
+    return max(0, size_bytes - max(previous.get(key, 0), reused_bytes))
 
 
 def _continuous_operational_ceiling_mbps(session, configured_or_source: float | int,
@@ -6285,7 +6296,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             timing.started_in_shared_slot()
         return started
 
-    def _settle(item_id: int, error: Exception | None, token, object_id, express: bool) -> None:
+    def account_delivery(delivery: Delivery, started_at: datetime) -> None:
+        completed_window_bytes.setdefault(delivery.object_id, _completed_bytes_in_sample(
+            autoscale_state, delivery.object_id, delivery.size, started_at,
+            reused_bytes=delivery.reused_bytes))
+
+    def _settle(item_id: int, error: Exception | None, token, object_id, express: bool,
+                delivery: Delivery | None) -> None:
         session.expire_all()
         unconfirmed = isinstance(error, ExpressReceiptUnconfirmed)
         source_mismatch = isinstance(error, IncrementalSourceMismatch) or (
@@ -6301,6 +6318,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         if unconfirmed:
             current = session.get(ObjectRecord, object_id, with_for_update=True)
             if error.matches(current):
+                delivery = error.receipt
                 error = None
             elif not current or not current.multipart_upload_marker:
                 # Conflicting evidence: leave the lease for reconciliation.
@@ -6335,8 +6353,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 copy_retry.save_policy(item, retry_policy)
             if segment:
                 segment.exit_reason = "OCI delivery accepted with cryptographic evidence"
-                completed_window_bytes.setdefault(obj.id, _completed_bytes_in_sample(
-                    autoscale_state, obj.id, int(obj.size_bytes or 0), segment.started_at))
+                if (isinstance(delivery, Delivery) and delivery.object_id == obj.id
+                        and delivery.size == obj.size_bytes):
+                    account_delivery(delivery, segment.started_at)
         elif isinstance(error, ExpressMultipartWindowClosed):
             release_express_window_at_checkpoint(item, obj)
             from app import express_decisions
@@ -6432,14 +6451,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             if delivery.object_id != object_id:
                 raise RuntimeError("Mismatched Raiju delivery")
             bandwidth_plan.unregister(object_id)
-            completed_window_bytes.setdefault(object_id, _completed_bytes_in_sample(
-                autoscale_state, object_id, delivery.size, started))
+            account_delivery(delivery, started)
             deliveries[item_id] = (token, delivery, utcnow())
         else:
             # Serialize mixed outcomes for the same dispatch batch.
             finalizer.drain()
             session.flush()
-            timing.call('settle', _settle, item_id, error, token, object_id, express)
+            timing.call('settle', _settle, item_id, error, token, object_id, express, delivery)
         settled_ids.append(item_id)
 
     def commit_settlements():
