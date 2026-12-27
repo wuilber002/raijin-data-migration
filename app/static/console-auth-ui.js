@@ -323,6 +323,7 @@
     const webAuthenticationEnabled = Boolean(identity.enabled);
     const consoleRole = webAuthenticationEnabled ? identity.user.role : "ADMIN";
     window.raijinConsoleRole = consoleRole;
+    window.raijinUpdateDiagnostic = updateDiagnostic;
     document.dispatchEvent(new CustomEvent('raijin:auth-ready'));
     applyNavigationRoleVisibility();
     markMigrationMutationControls(document);
@@ -1237,14 +1238,17 @@
       }
       return known(message);
     }
-    const showUpdateWorkflow = state => {
-      latestUpdateState = {...(latestUpdateState || {}), ...state};
+    let workflowSnapshot=null, cancellationRequest=null;
+    const showUpdateWorkflow = (state,languageOnly=false) => {
+      if (!languageOnly) latestUpdateState = {...(latestUpdateState || {}), ...state};
       if(window.raijinUpdateSession?.active())return;
+      workflowSnapshot=state;
+      const focused=languageOnly && updateWorkflowContent.contains(document.activeElement) ? document.activeElement.id : '';
       const progress = updateWorkflowProgress(state);
       const finalSuccess = state.state === "SUCCEEDED";
       const cancelled = state.state === "CANCELLED";
       const finalFailure = ["FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state);
-      if (finalSuccess || finalFailure || cancelled) updateWorkflowLocked = false;
+      if (!languageOnly && (finalSuccess || finalFailure || cancelled)) updateWorkflowLocked = false;
       const reconnecting = state.state === "RECONNECTING";
       const diagnostic = updateDiagnostic(state.message);
       const message = reconnecting ? (diagnostic || uiText("Reconectando à plataforma…")) : ({
@@ -1271,20 +1275,33 @@
       updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
       if(['VALIDATING','DRAINING','BACKING_UP'].includes(state.state)&&updateWorkflowRequestId){
         const cancel=document.createElement('button'); cancel.type='button';cancel.className='secondary';
-        cancel.textContent=uiText(state.cancel_requested?'Cancelamento solicitado — aguardando o host':'Cancelar atualização e manter manutenção');
-        cancel.disabled=Boolean(state.cancel_requested);
+        cancel.id='console-update-request-cancellation';
+        const requestId=updateWorkflowRequestId;
+        const requested=state.cancel_requested||cancellationRequest===requestId;
+        cancel.textContent=uiText(requested?'Cancelamento solicitado — aguardando o host':'Cancelar atualização e manter manutenção');
+        cancel.disabled=Boolean(requested);
+        updateHelp(cancel,'cancelHelp');
         cancel.addEventListener('click',async()=>{
           if(!await window.ask(uiText('Solicitar cancelamento no próximo ponto seguro? Backup em curso não será interrompido. A manutenção continuará ativa.')))return;
+          if(requestId!==updateWorkflowRequestId||cancellationRequest===requestId||!cancel.isConnected)return;
+          cancellationRequest=requestId;
           cancel.disabled=true;
           try{
-            await apiCall('/api/admin/updates/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:updateWorkflowRequestId})});
-            cancel.textContent=uiText('Cancelamento solicitado — aguardando o host');
-          }catch(error){window.say?.(updateDiagnostic(error.message),true);}
+            await apiCall('/api/admin/updates/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:requestId})});
+          }catch(error){
+            if(cancellationRequest===requestId)cancellationRequest=null;
+            window.say?.(()=>updateDiagnostic(error.message),true);
+          }
+          if(requestId===updateWorkflowRequestId && updateWorkflowActive && updateWorkflowContent.querySelector('#console-update-request-cancellation'))
+            showUpdateWorkflow(workflowSnapshot,true);
         });
         updateWorkflowContent.append(cancel);
       }
-      if(finalSuccess||finalFailure)void window.raijinMaintenance?.refresh();
+      if(!languageOnly && (finalSuccess||finalFailure))void window.raijinMaintenance?.refresh();
       applyAuthTranslations(updateModal);
+      updateHelp(updateModal.querySelector('#console-update-workflow-close'),'resultHelp');
+      updateHelp(updateModal.querySelector('#console-update-workflow-logout'),'logoutHelp');
+      if(focused)document.getElementById(focused)?.focus({preventScroll:true});
       updateModal.querySelector("#console-update-workflow-close")?.addEventListener("click", () => {
         updateWorkflowActive = false; updateWorkflowLocked = false; clearTimeout(updateWorkflowPollTimer);
         updateWorkflowStream?.close(); updateWorkflowStream = null;
@@ -1388,11 +1405,11 @@
     const openUpdateConfirmation = async () => {
       let maintenancePreview;
       try { maintenancePreview=await apiCall('/api/admin/maintenance/preview'); }
-      catch(error) { window.say?.(uiText('updateFlow.previewError',{reason:updateDiagnostic(error.message)}),true); return; }
+      catch(error) { window.say?.(()=>uiText('updateFlow.previewError',{reason:updateDiagnostic(error.message)}),true); return; }
       updateWorkflowActive = true; updateWorkflowLocked = false;
       const confirmLabel=maintenancePreview.active
         ?window.t('updateCancel.installDuringMaintenance'):uiText('Entrar em manutenção e atualizar');
-      updateWorkflowContent.innerHTML = `<p>A atualização bloqueará novas operações, aguardará checkpoints seguros, criará um backup e reiniciará a plataforma. O backlog será preservado e a retomada será manual em Configurações → Manutenção. Sua sessão será encerrada.</p><p>Estratégia desta confirmação: manutenção global e reinício controlado, mesmo se os arquivos forem elegíveis para rollout seletivo.</p><p><strong>${uiText("Revisão disponível")}:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></p>${updateImpactMarkup(latestUpdateState?.impact, false)}${window.raijinMaintenance?.previewMarkup(maintenancePreview)||''}<div class="modal-actions"><button type="button" class="secondary" id="console-update-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-update-workflow-confirm" ${maintenancePreview.capability_ready?'':'disabled'}>${escapeHtml(confirmLabel)}</button></div>`;
+      updateWorkflowContent.innerHTML = `<p>A atualização bloqueará novas operações, aguardará checkpoints seguros, criará um backup e reiniciará a plataforma. O backlog será preservado e a retomada será manual em Configurações → Manutenção. Sua sessão será encerrada.</p><p>Estratégia desta confirmação: manutenção global e reinício controlado, mesmo se os arquivos forem elegíveis para rollout seletivo.</p><p><strong><span data-console-i18n="Revisão disponível">${uiText("Revisão disponível")}</span>:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></p>${updateImpactMarkup(latestUpdateState?.impact, false)}${window.raijinMaintenance?.previewMarkup(maintenancePreview)||''}<div class="modal-actions"><button type="button" class="secondary" id="console-update-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-update-workflow-confirm" ${maintenancePreview.capability_ready?'':'disabled'}>${escapeHtml(confirmLabel)}</button></div>`;
       updateModal.querySelector("h2").dataset.consoleI18n = "Confirme a instalação da atualização";
       const impact=latestUpdateState?.impact;
       localizeConfirmation=()=>{
@@ -1400,6 +1417,8 @@
         if(!button)return;
         applyAuthTranslations(updateModal);
         button.textContent=maintenancePreview.active?uiText('updateCancel.installDuringMaintenance'):uiText('Entrar em manutenção e atualizar');
+        updateHelp(button,'confirmHelp');
+        updateHelp(updateWorkflowContent.querySelector('#console-update-workflow-cancel'),'dismissHelp');
         const panel=updateWorkflowContent.querySelector('.console-update-impact');
         if(panel)panel.outerHTML=updateImpactMarkup(impact);
         const preview=updateWorkflowContent.querySelector('.maintenance-preview');
@@ -1411,6 +1430,8 @@
         }
       };
       applyAuthTranslations(updateModal);
+      updateHelp(updateWorkflowContent.querySelector('#console-update-workflow-confirm'),'confirmHelp');
+      updateHelp(updateWorkflowContent.querySelector('#console-update-workflow-cancel'),'dismissHelp');
       if (window.openModal) window.openModal("#console-update-workflow-modal"); else updateModal.classList.remove("hidden");
       updateModal.querySelector("#console-update-workflow-cancel").addEventListener("click", () => {
         localizeConfirmation=null;
@@ -2611,7 +2632,7 @@
       const telemetryDialog = query("#console-diagnostic-telemetry");
       if (telemetryDialog) applyAuthTranslations(telemetryDialog);
       localizeDiagnosticMessages();
-      if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
+      if (workflowSnapshot && !updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(workflowSnapshot,true);
       if(window.raijinUpdateSession?.active() || settingsTopicModal?.contains(auditSection)
         || settingsTopicModal?.contains(generalSection) || settingsTopicModal?.contains(applicationLogs))return;
       if (usersSection && settingsTopicModal?.contains(usersSection)) {

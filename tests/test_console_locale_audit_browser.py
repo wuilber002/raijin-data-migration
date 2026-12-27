@@ -143,6 +143,98 @@ def test_update_revision_switch_keeps_authorization_and_pending_check(updates):
     assert page.evaluate("calls.filter(c=>c[1]==='POST')")==[['/api/admin/updates/check','POST']]
 
 
+def test_update_rejection_keeps_host_checkpoint_details_in_both_dialogs(updates):
+    page=updates
+    page.evaluate("""()=>{
+      window.update={state:'REJECTED',request_id:'failure-1',pending:false,
+        message:'A manutenção permanece ativa. Não foi possível comprovar repouso no prazo: Aguardando confirmação de repouso: raiju.'};
+      const api=window.api;
+      window.api=async path=>{
+        if(path!=='/api/maintenance')return api(path);
+        calls.push([path,'GET']);
+        return {active:true,state:'ERROR_PAUSED',generation:3,execution_id:'exec',update_result:window.update,
+          execution:{actor:'admin',reason:window.reason||'Platform update',created_at:'2026-12-27T11:00:00Z'}};
+      };
+      sessionStorage.setItem('raijin-update-request-id','failure-1');
+    }""")
+    page.add_script_tag(path=str(STATIC/'maintenance-ui.js'))
+    page.evaluate('raijinRefreshAdminSettings()')
+    close=page.locator('#console-update-workflow-close')
+    close.wait_for()
+    close.focus()
+    page.wait_for_function("document.querySelector('#console-maintenance-section')?.innerText.includes('REJECTED')")
+    before=page.evaluate('calls.length')
+    for lang, message in [('en','Waiting for checkpoint confirmation: raiju'),
+                          ('pt','Aguardando confirmação de repouso: raiju')]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        for selector in ('#console-update-workflow-content','#console-maintenance-section','#console-update-status'):
+            assert message in page.locator(selector).text_content()
+        reason='Platform update' if lang=='en' else 'Atualização da plataforma'
+        assert reason in page.locator('#console-maintenance-section').text_content()
+        assert close.evaluate('node=>node===document.activeElement')
+        assert page.evaluate('calls.length')==before
+    close.click()
+    assert page.locator('#raijin-maintenance-banner').is_visible()
+    page.evaluate("window.reason='Salvar';raijinMaintenance.refresh()")
+    assert 'Salvar' in page.locator('#console-maintenance-section').text_content()
+    page.evaluate("setLanguage('en')")
+    assert 'Salvar' in page.locator('#console-maintenance-section').text_content()
+
+
+def test_update_confirmation_preserves_preview_and_pending_cancellation(updates):
+    page=updates
+    page.evaluate("""()=>{
+      const api=window.api;
+      window.ask=async()=>true;
+      window.api=async(path,options={})=>{
+        if(path==='/api/admin/maintenance/preview') {
+          calls.push([path,'GET']);
+          return {active:true,capability_ready:true,categories:{
+            discovery:{count_lower_bound:1,items:[{id:7,checkpoint_pages_completed:1234,
+              checkpoint_objects_observed:5678}]}}};
+        }
+        if(path==='/api/admin/updates/apply'){
+          calls.push([path,'POST']);
+          window.update={state:'BACKING_UP',pending:true,request_id:'mock-update'};
+          return {request_id:window.update.request_id};
+        }
+        if(path==='/api/admin/updates/cancel'){
+          calls.push([path,'POST']);
+          return new Promise(resolve=>window.finishCancel=resolve);
+        }
+        if(path==='/api/maintenance')return {active:false,state:'NORMAL'};
+        return api(path,options);
+      };
+    }""")
+    page.add_script_tag(path=str(STATIC/'maintenance-ui.js'))
+    page.locator('#console-update-check').click()
+    page.evaluate('finishCheck()')
+    page.locator('#console-update-apply').click()
+    dialog=page.locator('#console-update-workflow-content')
+    dialog.locator('details summary').click()
+    before=page.evaluate('calls.length')
+    confirm=dialog.locator('#console-update-workflow-confirm')
+    confirm.focus()
+    page.evaluate("setLanguage('en')")
+    assert '1,234' in dialog.locator('details[open]').inner_text()
+    assert 'Install update during maintenance' in confirm.inner_text()
+    assert 'backup' in confirm.get_attribute('data-tooltip-description')
+    assert 'Available revision' in dialog.inner_text()
+    assert page.evaluate('calls.length')==before
+    confirm.click()
+    cancel=dialog.locator('#console-update-request-cancellation')
+    cancel.click()
+    page.wait_for_function("typeof finishCancel==='function'")
+    page.evaluate("setLanguage('pt')")
+    assert cancel.is_disabled()
+    assert 'Cancelamento solicitado' in cancel.inner_text()
+    page.evaluate("finishCancel({});setLanguage('en')")
+    assert cancel.is_disabled()
+    assert 'Cancellation requested' in cancel.inner_text()
+    assert page.evaluate("calls.filter(c=>c[1]==='POST').map(c=>c[0])")==[
+        '/api/admin/updates/check','/api/admin/updates/apply','/api/admin/updates/cancel']
+
+
 def test_backup_dialog_preserves_job_evidence_drafts_and_scheduler_scope(shell):
     page = shell
     page.evaluate("""() => {

@@ -1,4 +1,12 @@
 {
+  "maintenanceUI.platformUpdate": "Atualização da plataforma",
+  "Manutenção solicitada pelo administrador": "Manutenção solicitada pelo administrador",
+  "Manutenção administrativa via CLI": "Manutenção administrativa via CLI",
+  "updateFlow.confirmHelp": "Instalar a revisão aprovada após os checkpoints seguros e o backup. A manutenção continuará ativa.",
+  "updateFlow.dismissHelp": "Voltar sem solicitar a instalação.",
+  "updateFlow.cancelHelp": "Solicitar cancelamento em um checkpoint seguro sem encerrar a manutenção.",
+  "updateFlow.logoutHelp": "Entrar novamente para continuar após o reinício da plataforma.",
+  "updateFlow.resultHelp": "Fechar este resultado sem alterar o estado da manutenção.",
   "updateFlow.notesHelp": "Exibir as notas da última atualização instalada.",
   "updateFlow.closeNotes": "Voltar às atualizações da plataforma.",
   "updateFlow.checkHelp": "Verificar se há uma revisão aprovada sem instalá-la.",

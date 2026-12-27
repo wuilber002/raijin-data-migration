@@ -1,4 +1,12 @@
 {
+  "maintenanceUI.platformUpdate": "Platform update",
+  "Manutenção solicitada pelo administrador": "Maintenance requested by an administrator",
+  "Manutenção administrativa via CLI": "Administrative maintenance via CLI",
+  "updateFlow.confirmHelp": "Install the approved revision after safe checkpoints and backup. Maintenance stays active.",
+  "updateFlow.dismissHelp": "Return without requesting an installation.",
+  "updateFlow.cancelHelp": "Request cancellation at a safe checkpoint without releasing maintenance.",
+  "updateFlow.logoutHelp": "Sign in again to continue after the platform restarts.",
+  "updateFlow.resultHelp": "Close this result without changing the maintenance state.",
   "updateFlow.notesHelp": "Show the release notes for the last installed update.",
   "updateFlow.closeNotes": "Return to platform updates.",
   "updateFlow.checkHelp": "Check for an approved revision without installing it.",
