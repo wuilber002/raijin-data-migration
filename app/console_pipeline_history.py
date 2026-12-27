@@ -411,10 +411,10 @@ def read(session,source,*,after='',limit=None,load_page=None):
         # Check the whole requested page, including missing points. A failed
         # job must not disappear behind another run waiting for inputs.
         jobs = facts.panel_jobs.c
-        attempts = connection.scalar(select(func.max(jobs.attempts)).where(
+        attempts = connection.scalar(select(jobs.attempts).where(
             jobs.tenant_id == current['tenant_id'], jobs.family == RUN_FAMILY,
             jobs.scope_id.in_([run.id for run in runs])
-        )) if runs else None
+        ).order_by(jobs.attempts.desc().nulls_last()).limit(1)) if runs else None
         if len(points)!=len(runs) or header['total_runs']<len(runs):
             if attempts:
                 raise rm.ProjectionUnavailable('Falha ao consolidar o histórico; nova tentativa agendada.')

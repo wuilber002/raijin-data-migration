@@ -721,10 +721,12 @@ def test_history_metadata_mismatch_never_claims_freshness_or_allows_promotion(re
         point=history.json.loads(original)
         point['metadata_revision']='0'*64
         writer.execute(update(rm.snapshots).where(*condition).values(payload_json=rm.dumps(point)))
-    monkeypatch.setattr(main.console_read_admission,'try_admit',
-        lambda *_:pytest.fail('Unexpected operational fallback'))
     def read():
-        with factory() as session:
+        # Only a dashboard fallback is forbidden. Explicit promotion must
+        # still acquire a comparison slot through the real admission path.
+        with monkeypatch.context() as patch, factory() as session:
+            patch.setattr(main.console_read_admission,'try_admit',
+                lambda *_:pytest.fail('Unexpected operational fallback'))
             if backend=='pipeline_postgres':
                 session.execute(text('SET TRANSACTION READ ONLY'))
             return main.source_pipeline_history(source,session,limit=20,operational=True,managed_read=True)
