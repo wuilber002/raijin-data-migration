@@ -503,6 +503,8 @@
     if(imported&&!imports)return blocked('IMPORT_VALIDATOR_UNAVAILABLE','A validação do import não foi carregada. Feche o modal e recarregue a página.');
     const state=imports?.status?.()||(imports?.blocked?.()?blocked('PREVIEW_REQUIRED','Revalide a lista antes de salvar.'):{blocked:false,code:'READY',message:''});
     if(imported&&!state.blocked){
+      if(el('wave-creation-method').value==='import-pipeline'&&el('import-pipeline-priority')?.value==='0')
+        return blocked('P0_PREVIEW_ONLY',window.t('expressImport.previewOnly'));
       const form=el(el('wave-creation-method').value==='import-pipeline'?'dynamic-wave-form':'priority-import-wave-form');
       const payload=el('wave-creation-method').value==='import-pipeline'?importPipelinePayload():prioritizedWaveImportPayload();
       if(!payload.max_bytes||payload.max_bytes>10*1024**4||[...form.elements].some(control=>control.willValidate&&!control.validity.valid))return blocked('INVALID_PARAMETERS','Revise os parâmetros: tamanho válido até 10 TB por wave e retenção entre 1 e 30 dias.');
@@ -975,6 +977,7 @@
     }
   }
   document.addEventListener('raijin:language-changed',()=>{
+    if(el('import-pipeline-priority')?.value==='0')sync();
     renderDispatch();
     renderPreparation();
     if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)

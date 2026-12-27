@@ -2380,6 +2380,8 @@ class AutomaticWaveCreate(wave_configurations.NamedWaveConfiguration):
 
 class PrioritizedWaveImport(wave_configurations.NamedWaveConfiguration):
     """A plain-text, ordered list of S3 URIs selected for priority waves."""
+    # Omission preserves source priority. Never coerce False to priority zero.
+    pipeline_priority: int | None = Field(default=None, strict=True, ge=0, le=0)
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
     discovery_draft_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -19899,6 +19901,8 @@ def retry_import_discovery(source_id: int,draft_id: str,request: FastAPIRequest,
 @app.post("/api/sources/{source_id}/waves/prioritized-import", status_code=201)
 def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImport,
                                     session: Session = Depends(get_session), request: FastAPIRequest = None) -> dict:
+    if payload.pipeline_priority is not None:
+        raise HTTPException(422, 'P0 requires a continuous import pipeline.')
     if payload.discovery_draft_id:raise HTTPException(422,'Exact-key discovery drafts are reserved for continuous import pipelines')
     source = active_source_or_409(session, source_id)
     require_ad_hoc_wave_admission(session, source)
@@ -19950,6 +19954,9 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     transaction; connection errors and ordinary business conflicts are not safe
     to replay. The route's maintenance admission covers the whole request.
     """
+    if payload.pipeline_priority == 0:
+        raise HTTPException(409, 'P0 import is preview-only.',
+                            headers={'X-Raijin-Error-Code': 'P0_PREVIEW_ONLY'})
     for attempt in range(3):
         try:
             return _create_import_continuous_pipeline_once(source_id, payload, session, request)

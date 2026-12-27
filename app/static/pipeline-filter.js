@@ -11,6 +11,15 @@
   const message=(key,values)=>window.t('pipelinePrefix.'+key,values);
   const count=(key,n)=>message(key,{countLabel:Number(n).toLocaleString(window.raijinLocale())});
   let resultLabels=[];
+  const priority=el('import-pipeline-priority');
+  if(priority){
+    bindLabel(el('import-priority-label'),()=>window.t('expressImport.priority'));
+    bindLabel(priority.options[0],()=>window.t('expressImport.source'));
+    priority.addEventListener('change',()=>{
+      sync();
+      if(importPipelineContent)previewImportPipelineFile();
+    });
+  }
   const pruneLabels=()=>{resultLabels=resultLabels.filter(({element})=>element.isConnected)};
   function bindLabel(element,read,attribute=null){
     if(!attribute)window.raijinExplicitLocale?.(element);
@@ -57,6 +66,7 @@
   }
   function render(){
     const importing=method.value==='import-pipeline';
+    if(!importing&&priority)priority.value='source';
     if(importing){enabled.checked=true;type.value='objects'}
     else if(type.value==='objects'){enabled.checked=false;type.value=''}
     type.disabled=!enabled.checked;
@@ -77,6 +87,7 @@
     inlineHint:message=>validating||pending||message===emptyHint||message===type.options[0].text};
   enabled.onchange=type.onchange=switchFilter;
   document.addEventListener('raijin:wave-draft-reset',()=>{
+    if(priority)priority.value='source';
     clear();cache.clear();entries=[];input.value='';list.replaceChildren();
     enabled.checked=false;type.disabled=true;type.value='';
     el('pipeline-filename').textContent='Selecione um arquivo TXT de URIs S3';

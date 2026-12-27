@@ -48,6 +48,22 @@ def imported(session, source, objects, **options):
     return run,config.configuration_for_run(session,run)
 
 
+def test_continuous_p0_preview_cannot_fall_back_to_regular_import(inventory):
+    session, source, objects = inventory
+    options = dict(content=f's3://{source.s3_bucket}/{objects[0].object_key}',
+                   max_bytes=100, restore_days=3, restore_tier='STANDARD')
+    for value in (False, '0', 1, -1):
+        with pytest.raises(ValidationError):
+            m.PrioritizedWaveImport(**options, pipeline_priority=value)
+    payload = m.PrioritizedWaveImport(**options, pipeline_priority=0)
+    for handler in (m.create_import_continuous_pipeline, m.create_prioritized_import_waves):
+        with pytest.raises(HTTPException) as error:
+            handler(source.id, payload, session)
+        assert error.value.status_code in {409, 422}
+    assert session.scalar(select(func.count()).select_from(m.DynamicPipelineRun)) == 0
+    assert objects[0].wave_id is None
+
+
 def dynamic(session, source, **options):
     response=m.create_dynamic_waves(source.id,m.DynamicWaveCreate(
         max_bytes=10,restore_days=4,restore_tier='BULK',**options),session)

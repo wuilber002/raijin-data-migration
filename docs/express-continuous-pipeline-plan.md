@@ -61,7 +61,14 @@ não são a fila de entregas desta evolução.
    Respeitar revogação e expiração, sem renovação implícita. Arquivos
    descobertos depois não herdam autorização de restore.
 
-### Parâmetros iniciais propostos para validação
+### Parâmetros iniciais aprovados em 27/12/2026
+
+- O operador confirmou que os dois arquivos DEEP_ARCHIVE estão livres no
+  inventário. Revalidar na prévia e na reserva, sem presumir exclusividade.
+- Autorizar a cópia até a expiração real da restauração de cada arquivo.
+  Para classes sem expiração, usar prazo separado (padrão do piloto: 1 h
+  após disponibilidade). Expiração desconhecida quando obrigatória não
+  equivale a classe sem expiração. Não renovar por reinício ou nova leitura.
 
 - Começar com uma wave P0 ativa **globalmente**, além da regra por
   configuração. Verificar concorrência entre duas configurações antes de

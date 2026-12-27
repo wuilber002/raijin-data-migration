@@ -1,4 +1,7 @@
 {
+  "expressImport.priority": "Prioridade da pipeline",
+  "expressImport.source": "Prioridade da origem",
+  "expressImport.previewOnly": "P0 disponível apenas para prévia. Nenhuma wave, restauração ou transferência será iniciada.",
   "updateFlow.transferQueue": "Fila de transferências: {{amount}} unidade(s) de trabalho ativa(s)",
   "updateFlow.discoveryQueue": "Fila de discovery: {{amount}} job(s) ativo(s)",
   "updateFlow.tasks": "Tarefas de restore/controle: {{amount}}",

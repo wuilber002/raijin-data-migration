@@ -190,6 +190,28 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+def test_p0_import_priority_is_preview_only_in_both_languages(console):
+    page, requests, errors, _, _ = console
+    priority = page.locator('#import-pipeline-priority')
+    assert priority.input_value() == 'source'
+    priority.select_option('0')
+    upload(page)
+    assert page.evaluate("importPipelinePayload().pipeline_priority") == 0
+    notice = page.locator('#wave-creation-readiness')
+    notice.get_by_text('P0 disponível apenas', exact=False).wait_for()
+    assert page.locator('#wave-create-submit').is_disabled()
+    page.evaluate("setLanguage('en')")
+    assert priority.input_value() == '0'
+    assert 'preview only' in notice.inner_text()
+    assert 'Pipeline priority' in page.locator('#import-priority-label').inner_text()
+    page.select_option('#pipeline-filter-type', 'prefixes')
+    page.select_option('#pipeline-filter-type', 'objects')
+    assert priority.input_value() == 'source'
+    assert not page.evaluate("'pipeline_priority' in importPipelinePayload()")
+    assert not errors
+    assert not any(r['path'].endswith('/waves/import-pipeline') for r in requests)
+
+
 def test_wave_configuration_language_preserves_history_and_draft(console):
     page, requests, errors, _, _ = console
     page.set_default_timeout(7000)

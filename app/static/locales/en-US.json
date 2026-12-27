@@ -1,4 +1,7 @@
 {
+  "expressImport.priority": "Pipeline priority",
+  "expressImport.source": "Source priority",
+  "expressImport.previewOnly": "P0 is available for preview only. No wave, restore or transfer will start.",
   "updateFlow.transferQueue": "Transfer queue: {{amount}} active work item(s)",
   "updateFlow.discoveryQueue": "Discovery queue: {{amount}} active job(s)",
   "updateFlow.tasks": "Restore/control tasks: {{amount}}",
