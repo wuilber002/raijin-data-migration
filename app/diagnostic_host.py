@@ -194,13 +194,20 @@ def postgres_sample(run=subprocess.run):
                  extract(epoch from clock_timestamp()) AS observed,
                  extract(epoch from stats_reset) AS reset, blks_read, blks_hit,
                  temp_files, temp_bytes, deadlocks, xact_commit, xact_rollback,
-                 io.*
+                 io.*, churn.*
           FROM pg_stat_database CROSS JOIN (
             SELECT sum(reads) AS io_reads, sum(evictions) AS io_evictions,
                    sum(reads) FILTER (WHERE context='bulkread') AS bulk_reads,
                    extract(epoch from max(stats_reset)) AS io_reset
             FROM pg_stat_io WHERE object='relation'
-          ) io WHERE datname=current_database()
+          ) io CROSS JOIN (
+            SELECT coalesce(max(n_dead_tup::float8 / n_live_tup), 0) AS dead_ratio,
+                   coalesce(max(n_mod_since_analyze::float8 / n_live_tup), 0) AS modified_ratio
+            FROM pg_stat_user_tables
+            WHERE schemaname='public' AND n_live_tup >= 1000000
+              AND relname IN ('objects','transfer_queue_items','console_read_facts',
+                              'console_read_contributions','console_inventory_live')
+          ) churn WHERE datname=current_database()
         ) t
     """
     try:
@@ -211,7 +218,7 @@ def postgres_sample(run=subprocess.run):
         if len(result.stdout) > 2048:
             return None
         row = json.loads(result.stdout.decode('ascii'))
-        fields = COUNTERS + ('started', 'observed', 'reset', 'io_reset')
+        fields = COUNTERS + ('started', 'observed', 'reset', 'io_reset', 'dead_ratio', 'modified_ratio')
         if not isinstance(row, dict) or any(type(row.get(k)) not in (int, float)
                 and not (k in ('reset', 'io_reset') and row.get(k) is None) for k in fields):
             return None

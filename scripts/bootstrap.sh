@@ -215,7 +215,7 @@ fi
 PYTHONPATH="$install_root" python3 -m app.postgres_rebalance
 raijin_resource_limits postgres
 postgres_resource_arguments=("${raijin_resource_arguments[@]}")
-postgres_profile="$(python3 "$install_root/app/postgres_profile.py" "${postgres_resource_arguments[1]}" "$data_root/postgres")"
+postgres_profile="$(PYTHONPATH="$install_root" python3 -m app.postgres_profile "${postgres_resource_arguments[1]}" "$data_root/postgres")"
 postgres_options=()
 postgres_statistics=false
 while IFS= read -r setting; do

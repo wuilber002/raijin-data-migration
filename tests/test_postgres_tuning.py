@@ -10,7 +10,8 @@ from app import diagnostic_host as host
 
 def evidence(n):
     stat = dict.fromkeys(('usage_usec', 'nr_periods', 'nr_throttled', 'throttled_usec'), n)
-    row = dict(dict.fromkeys(host.COUNTERS, n), started=1, observed=n, reset=None, io_reset=2)
+    row = dict(dict.fromkeys(host.COUNTERS, n), started=1, observed=n, reset=None, io_reset=2,
+               dead_ratio=0, modified_ratio=0)
     return dict(boot_id='a', postgres=row, containers=[
         dict(name='raijin-postgres', started_at='now', cgroup={'cpu.stat': stat})])
 
@@ -31,7 +32,8 @@ def test_probe_is_read_only_and_rejects_missing_evidence():
     row = evidence(100)['postgres']
     def run(args, **options):
         assert options['timeout'] == 3 and 'default_transaction_read_only=on' in args[3]
-        assert 'pg_stat_io' in args[-1] and 'objects' not in args[-1]
+        assert 'pg_stat_io' in args[-1] and 'pg_stat_user_tables' in args[-1]
+        assert 'FROM objects' not in args[-1] and 'JOIN objects' not in args[-1]
         return SimpleNamespace(stdout=json.dumps(dict(row, private='SECRET')).encode())
     assert host.postgres_sample(run) == row
     row.pop('blks_hit')
@@ -82,13 +84,13 @@ def window():
 
 def test_only_sustained_pressure_with_recent_headroom_changes_budgets(tmp_path):
     history = window()
-    assert policy.choose(history + [{}], 620, 'a') == dict(cpu=True, memory=True)
+    assert policy.choose(history + [{}], 620, 'a') == dict(policy.BASE, cpu=True, memory=True)
     assert policy.choose(history, 900, 'a') == policy.BASE
     assert policy.choose(history, 620, 'b') == policy.BASE
     assert policy.choose(history[1:], 620, 'a') == policy.BASE
     for i in range(7):
         history[i]['container_evidence']['containers'][0]['cgroup']['cpu.stat']['nr_throttled'] = 0
-    assert policy.choose(history, 620, 'a') == dict(cpu=False, memory=True)
+    assert policy.choose(history, 620, 'a') == dict(policy.BASE, memory=True)
     history[2]['resources']['memory_percent'] = 95
     assert policy.choose(history, 620, 'a') == policy.BASE
     path = tmp_path / 'bad.json'
@@ -111,3 +113,20 @@ def test_rebalance_preserves_workers_and_host_reserve(ram, cores):
         assert plan['postgres'] == dict(cpus=4, memory_bytes=9 * host_resources.GIB)
     if cores < 16:
         assert base == plan
+
+
+def test_autovacuum_requires_sustained_churn_and_preserves_local_settings(tmp_path):
+    history = window()
+    for row in history[-7:]:
+        row['container_evidence']['postgres'].update(dead_ratio=.18, modified_ratio=.08)
+    assert not policy.choose(history, 620, 'a')['vacuum']
+    history[-8]['container_evidence']['postgres'].update(dead_ratio=.1, modified_ratio=.05)
+    plan = policy.choose(history, 620, 'a')
+    assert plan['vacuum'] and plan['analyze']
+    def settings(size):
+        return profile.managed_settings(size * host_resources.GIB, tmp_path, tmp_path/'off', plan)
+    assert 'autovacuum_vacuum_scale_factor' not in settings(4)
+    assert settings(8)['autovacuum_vacuum_scale_factor'] == '0.10'
+    assert settings(8)['autovacuum_analyze_scale_factor'] == '0.05'
+    (tmp_path/'postgresql.conf').write_text('autovacuum_vacuum_scale_factor = 0.08')
+    assert 'autovacuum_vacuum_scale_factor' not in settings(8)

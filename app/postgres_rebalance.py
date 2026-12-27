@@ -11,7 +11,7 @@ from app.postgres_profile import DISABLE
 # Keep the decision OUTSIDE the worker-writable status mount.
 DECISION = Path('/run/raijin-postgres-budget.json')
 HISTORY = Path('/run/raijin-data-migration/status-history.json')
-BASE = dict(cpu=False, memory=False)
+BASE = dict(cpu=False, memory=False, vacuum=False, analyze=False)
 
 
 def choose(history, now, boot_id):
@@ -23,7 +23,7 @@ def choose(history, now, boot_id):
     samples = samples[-11:]
     if len(samples) < 11 or not boot_id:
         return BASE
-    throttled = pressure = 0
+    throttled = pressure = vacuum = analyze = 0
     previous = last = None
     for sample in samples:
         evidence = sample['container_evidence']
@@ -40,6 +40,8 @@ def choose(history, now, boot_id):
             if not delta or not 40 <= delta['seconds'] <= 100 or not delta.get('cpu'):
                 return BASE
             cpu = delta['cpu']
+            vacuum += evidence['postgres'].get('dead_ratio', 0) >= .10
+            analyze += evidence['postgres'].get('modified_ratio', 0) >= .05
             if cpu['nr_periods'] >= 100 and cpu['nr_throttled'] >= cpu['nr_periods'] * .10:
                 throttled += 1
             if (group['memory.events']['max'] > last['memory.events']['max']
@@ -49,7 +51,7 @@ def choose(history, now, boot_id):
         previous, last = evidence, group
     if not 0 <= now - previous['postgres']['observed'] <= 180:
         return BASE
-    return dict(cpu=throttled >= 6, memory=pressure >= 6)
+    return dict(cpu=throttled >= 6, memory=pressure >= 6, vacuum=vacuum >= 8, analyze=analyze >= 8)
 
 
 def select(path=HISTORY, disable=DISABLE):

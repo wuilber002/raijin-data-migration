@@ -20,11 +20,16 @@ def settings(limit):
                 shared_preload_libraries='pg_stat_statements')
 
 
-def managed_settings(limit, data, disable=DISABLE):
+def managed_settings(limit, data, disable=DISABLE, policy=None):
     """Leave existing DBA overrides alone; never parse include trees or copy their contents."""
     values = settings(limit)
     if os.path.lexists(str(disable)):
         return {}
+    if policy and limit >= 7 * 1024 * MIB:
+        if policy['vacuum']:
+            values['autovacuum_vacuum_scale_factor'] = '0.10'
+        if policy['analyze']:
+            values['autovacuum_analyze_scale_factor'] = '0.05'
     for name in ('postgresql.conf', 'postgresql.auto.conf'):
         path = data / name
         if not os.path.lexists(str(path)):
@@ -50,5 +55,6 @@ def managed_settings(limit, data, disable=DISABLE):
 
 
 if __name__ == '__main__':
-    for key, value in managed_settings(int(sys.argv[1]), Path(sys.argv[2])).items():
+    from app.postgres_rebalance import current
+    for key, value in managed_settings(int(sys.argv[1]), Path(sys.argv[2]), policy=current()).items():
         print('%s=%s' % (key, value))
