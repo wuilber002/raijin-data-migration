@@ -78,6 +78,55 @@ def run(inv):
     w.submit_restore(inv.session, inv.task, inv.settings)
 
 
+def _express_wave(inv, monkeypatch, responses):
+    from app import express_import as p
+    db = inv.session
+    inv.add(len(responses))
+    records = list(db.scalars(select(m.ObjectRecord).order_by(m.ObjectRecord.id)))
+    pipeline = m.DynamicPipelineRun(source_id=inv.source.id, planner_version=p.PLANNER)
+    db.add(pipeline)
+    db.flush()
+    config = m.wave_configurations.record(db, inv.source, 'import-pipeline', {}, run=pipeline)
+    inv.wave.pipeline_run_id = pipeline.id
+    inv.wave.creation_configuration_id = config.id
+    inv.wave.planner_mode = 'P0_IMPORT'
+    db.execute(p.active.insert().values(slot=1, wave_id=inv.wave.id, run_id=pipeline.id))
+    db.execute(p.approvals.insert().values(run_id=pipeline.id, source_id=inv.source.id,
+        configuration_id=config.id, revision=config.revision, scope='a'*64, actor_id=1, created_at=w.utcnow()))
+    for i, obj in enumerate(records):
+        obj.etag = 'tag'
+        db.add(m.ImportPipelineItem(pipeline_run_id=pipeline.id, object_id=obj.id, sequence=i+1, wave_id=inv.wave.id))
+        db.execute(p.members.insert().values(run_id=pipeline.id, object_id=obj.id, identity=p.identity(inv.source,obj)))
+    db.commit()
+    answers = {obj.object_key:dict(ETag='tag', ContentLength=1, VersionId=obj.version_id,
+                                  StorageClass=obj.storage_class, **reply)
+               for obj,reply in zip(records,responses)}
+    s3, batch, account = w.aws_clients()
+    s3.head_object = lambda **kw:answers[kw['Key']]
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args: (s3,batch,account))
+    return records
+
+
+def test_p0_mixed_existing_copy_and_new_restore(inventory, monkeypatch):
+    inv=inventory
+    current, archived = _express_wave(inv, monkeypatch, [
+        dict(Restore='ongoing-request="false", expiry-date="Sun, 01 Jan 2040 00:00:00 GMT"'), {}])
+    run(inv)
+    inv.session.expire_all()
+    assert current.state=='RESTORED' and current.restore_expires_at.year==2040
+    assert archived.state=='RESTORE_REQUESTED'
+    assert len(inv.requests)==1
+    assert list(inv.session.scalars(select(m.RestoreObjectResult.object_id)))==[archived.id]
+
+
+def test_p0_in_progress_no_duplicate(inventory, monkeypatch):
+    inv=inventory
+    _express_wave(inv, monkeypatch, [dict(Restore='ongoing-request="true"')])
+    with pytest.raises(prep.ImportEvidenceHeld, match='P0_IN_PROGRESS'):
+        run(inv)
+    assert not inv.requests and not inv.uploads
+
+
 def test_unaligned_route_blocks_new_restore_calls_before_any_aws_io(inventory, monkeypatch):
     inv=inventory;inv.add(2)
     inv.source.aws_bucket_region=None;inv.session.commit()

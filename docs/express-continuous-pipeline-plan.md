@@ -97,7 +97,11 @@ publicação não implica implantação ou aceite):
   isolada da fila normal. Esquema 173 sem autorizações iniciais. Oito
   testes de prévia e reserva em SQLite/PostgreSQL. A criação pela API
   permanece bloqueada até a integração das proteções de execução.
-- [ ] P0-02B — classificação e restore dos objetos.
+- [x] P0-02B — classificação por HEAD da revisão reservada antes do Batch.
+  Evidência incerta ou restore em andamento suspende a preparação para
+  reconsulta, sem repetir o pedido. Oito casos simulados e seis testes de
+  preparação em SQLite/PostgreSQL (incluindo lote misto). Não é aceite AWS.
+  A execução continua bloqueada até P0-03.
 - [ ] P0-03A — planejamento por capacidade e política de volume.
 - [ ] P0-03B — sequência condicionada aos recibos OCI.
 - [ ] P0-03C — despacho prioritário, proteção das janelas e retomada.

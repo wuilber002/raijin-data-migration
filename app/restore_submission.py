@@ -33,6 +33,10 @@ class ExpressCapacityHeld(SubmissionHeld):
     """A not-yet-issued temporary restore needs a fresh capacity decision."""
 
 
+class ImportEvidenceHeld(SubmissionHeld):
+    """Recheck an existing S3 restore without issuing another one."""
+
+
 class ExpressScopeHeld(SubmissionHeld):
     """The current build cannot prepare this frozen Express wave."""
 
@@ -46,6 +50,9 @@ def release_region_held(session, task, worker):
 def release_submission_held(session, task, worker, error):
     if isinstance(error, RegionRouteHeld):
         release_region_held(session, task, worker)
+    elif isinstance(error, ImportEvidenceHeld):
+        _park_submission(session, task, worker, str(error), timedelta(minutes=2),
+                         event_kind='P0_RESTORE_CHECK_PENDING')
     elif isinstance(error, ExpressScopeHeld):
         _park_submission(session, task, worker, 'PILOT_SCOPE_UNVERIFIED', timedelta(seconds=30))
     elif isinstance(error, ExpressCapacityHeld):
@@ -127,6 +134,7 @@ def _check(session, task, worker):
     from app import express_priority, main as m
     status = session.execute(select(m.Task.state, m.Task.worker_id, m.Wave.status,
         m.Source.archived_at, m.MigrationProject.status, m.Task.kind,
+        m.Wave.planner_mode,
         express_priority.active_owner(m.Source, m.MigrationProject).label('active_owner'),
         express_priority.requires_window(m.Task.wave_id).label('express')).select_from(m.Task)
         .join(m.Wave).join(m.Source).outerjoin(m.MigrationProject)
@@ -144,6 +152,9 @@ def _check(session, task, worker):
         raise SubmissionHeld('Restore preparation held by durable execution policy')
     if worker.worker_shutdown_requested():
         raise worker.GracefulWorkerShutdown('Sei shutdown requested at restore preparation checkpoint')
+    if status.planner_mode == 'P0_IMPORT':
+        from app.express_import_restore import guard
+        guard(session, task.wave_id)
     if status.express:
         if status.kind != 'PREPARE_STANDARD' or task.kind != status.kind:
             raise worker.RestoreSubmissionError('preparation checkpoint', 'Express waves cannot request restore')
@@ -382,9 +393,24 @@ def submit(session, task, settings, worker):
                     source_id=source.id, wave_id=wave.id)
                 _save(session, task, context, progress, worker)
                 continue
-            objects = [SimpleNamespace(**row) for row in packet]
+            reused = set()
+            if wave.planner_mode == 'P0_IMPORT':
+                from app.express_import_restore import classify_page
+                objects = list(session.scalars(select(m.ObjectRecord).where(
+                    m.ObjectRecord.wave_id == wave.id, m.ObjectRecord.state == 'WAVE_ASSIGNED',
+                    m.ObjectRecord.id.in_([row['id'] for row in packet]))
+                    .order_by(m.ObjectRecord.id).execution_options(populate_existing=True)))
+                if len(objects) != len(packet):
+                    raise ExpressScopeHeld('P0_SELECTION_CHANGED')
+                def checkpoint():
+                    _check(session, task, worker)
+                    _check_region_before_cloud(session, source.id)
+                reused = classify_page(session, wave, source, objects, lambda: cloud(context)[0],
+                                       worker, checkpoint)
+            else:
+                objects = [SimpleNamespace(**row) for row in packet]
             tiered = [obj for obj in objects if str(obj.storage_class or '').upper() == 'INTELLIGENT_TIERING']
-            if tiered:
+            if tiered and wave.planner_mode != 'P0_IMPORT':
                 _check_region_before_cloud(session, source.id)
                 try:
                     observed, metrics = worker.classify_intelligent_tiering_access(
@@ -401,7 +427,7 @@ def submit(session, task, settings, worker):
                     progress['classified'][key] += int(metrics[key])
             grouped = {family: [] for family in FAMILIES}
             for obj in objects:
-                if worker.object_requires_restore(obj):
+                if obj.id not in reused and worker.object_requires_restore(obj):
                     grouped['INTELLIGENT_TIERING' if worker.intelligent_tiering_archive_object(obj) else 'GLACIER'].append(obj)
                 else:
                     progress['direct_objects'] += 1
