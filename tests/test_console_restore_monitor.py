@@ -200,7 +200,7 @@ def test_all_states_exact_integer_counts_and_bytes_pages_without_live_inventory_
             if result['page']==result['total_pages']:break
             page+=1
     finally:event.remove(engine,'before_cursor_execute',observe)
-    assert ids==[waves[i] for i in (1,2,3,5)]
+    assert ids==[waves[i] for i in (1,5,2,3)]
     assert not any(token in sql for sql in statements for token in ('from objects','join objects',
         'from transfer_queue_items','from console_read_cells','from console_read_contributions','sum(',
         'from tasks','from events','from restore_attempts','from transfer_lane_segments'))
@@ -289,7 +289,7 @@ def test_lifecycle_pages_use_indexed_receipts_and_compensate_error_only_correcti
         session.add(main.TransferLaneSegment(wave_id=waves[6],source_id=source,queue_item_id=lane_item.id,
             started_at=rm.now(),bytes_transferred=0,object_count=0))
         session.commit();task_id=empty_error.id
-        expected=[waves[10],waves[12],waves[11],*waves[:7],waves[13]]
+        expected=[waves[10],waves[12],waves[11],waves[13],*waves[:7]]
     settle(engine)
     with engine.connect() as connection:
         assert monitor.compare(connection,rm.state(connection),project)['matches']
@@ -419,7 +419,7 @@ def test_global_wave_counts_are_independent_of_page_and_match_projection(fixture
         with factory() as session:
             overview=main.restore_monitor(session=session,overview=True)
             assert overview['page_size']==(128 if projected else 5)
-            assert overview['total_pages']==(1 if projected else 2)
+            assert overview['total_pages']==1 and overview['total_items']==4
             rows=[]
             for page in (1,2):
                 result=main.restore_monitor(session=session,page=page)
@@ -427,7 +427,54 @@ def test_global_wave_counts_are_independent_of_page_and_match_projection(fixture
                 assert result['page']==page
                 assert (result['restoring_waves'],result['available_waves'])==(3,3)
                 assert result['restore_max_slots']==4
-            assert overview['items']==rows[:overview['page_size']]
+            assert overview['items']==rows[:4]
+            assert [row['wave_name'] for row in overview['items']]==['count-0','count-2','count-4','count-8']
+
+
+def test_transfer_deadlines_and_overview_filter_precede_pagination(fixture):
+    engine,factory,project,source=fixture
+    now=rm.now()
+    with factory() as session:
+        for name,status,items in [
+            ('standard','TRANSFER_DRAINING',[('READY',None)]),
+            ('paused','PAUSED',[('READY',1)]),
+            ('failed','RESTORE_REQUEST_FAILED',[('AVAILABLE',1)]),
+            ('complete','COMPLETED',[]),('verified','VERIFIED',[]),
+            ('scheduled','RESTORE_SCHEDULED',[]),('waiting','RESTORING',[]),
+            ('retry','TRANSFER_DRAINING',[('RETRY_WAIT',1)]),
+            ('partial','RESTORING',[('AVAILABLE',8)]),
+            ('resume','TRANSFER_DRAINING',[('MULTIPART_RESUME',8)]),
+            ('copy','TRANSFERRING',[('LEASED',4)]),
+            ('mixed','RESTORE_DRAINING',[('READY',12),('RETRY_WAIT',2)]),
+            ('untimed','RESTORED',[('READY',None)]),
+            ('partial-failure','TRANSFER_DRAINING',[('READY',None),('FAILED',None)])]:
+            wave=main.Wave(source_id=source,name=name,status=status,max_bytes=100,
+                restore_days=3,restore_tier='BULK',poll_count=1)
+            session.add(wave);session.flush()
+            for state,hours in items:
+                expiry=now+timedelta(hours=hours) if hours else None
+                obj=main.ObjectRecord(source_id=source,wave_id=wave.id,object_key=f'{name}-{state}',
+                    size_bytes=1,state='FAILED' if state=='FAILED' else 'RESTORED',
+                    storage_class='GLACIER' if hours else 'STANDARD',
+                    restore_requested_at=now if hours else None,restore_expires_at=expiry)
+                session.add(obj);session.flush()
+                session.add(main.TransferQueueItem(source_id=source,wave_id=wave.id,object_id=obj.id,
+                    size_bytes=1,state=state,restore_expires_at=expiry))
+        session.commit()
+    available=['mixed','copy','partial','resume','standard','untimed']
+    others=['partial-failure','retry','waiting','scheduled','complete','verified','paused','failed']
+    for projected in (False,True):
+        if projected:
+            settle(engine,max_turns=300)
+            promote(engine,0)
+        with factory() as session:
+            for overview,expected in [(True,available),(False,available+others)]:
+                def page(number):
+                    return main.restore_monitor(session=session,page=number,overview=overview)
+                first=page(1)
+                assert first['total_items']==len(expected)
+                pages=[first]+[page(n) for n in range(2,first['total_pages']+1)]
+                assert [row['wave_name'] for p in pages for row in p['items']]==expected
 
 
 def test_tier_reference_rejects_swapped_bytes_even_when_wave_total_matches(fixture):

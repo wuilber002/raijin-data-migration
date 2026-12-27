@@ -775,7 +775,7 @@ def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     p.set_default_timeout(7000)
     reads=[]
     waves=[dict(wave_id=i,wave_name=f'Batch <{i}>',project_name=f'Project {7-i}',
-                status='PAUSED' if i<6 else 'TRANSFER_DRAINING',total_bytes=i*1024,total_files=7-i,
+                status='RESTORING' if i<6 else 'TRANSFER_DRAINING',total_bytes=i*1024,total_files=7-i,
                 tier_totals={'GLACIER':dict(objects=6-i,bytes=1024*(i-1)), 'STANDARD':dict(objects=1,bytes=1024)},
                 expiry_clock=dict(has_restore=i>1,expires_at=f'2026-12-0{7-i}T00:00:00Z'))
            for i in range(1,7)]
@@ -803,8 +803,18 @@ def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     first.wait_for()
     assert '#6 Batch <6>' in first.inner_text() and 'GLACIER' in first.inner_text()
     assert 'Tamanho por tier' in modal.inner_text()
+    icon=modal.locator('h2 .help')
+    popup=p.locator('#raijin-context-tooltip')
+    icon.focus()
+    assert 'pausadas manualmente' in popup.inner_text()
+    assert 'prontos para retomada' in popup.inner_text()
     p.evaluate("setLanguage('en')")
     assert 'Size by tier' in modal.inner_text()
+    icon.hover()
+    assert 'manually paused' in popup.inner_text()
+    assert 'already copying' in popup.inner_text()
+    assert icon.get_attribute('aria-label') == icon.get_attribute('data-popup-text')
+    assert not icon.get_attribute('title')
     headers=modal.locator('th')
     for index,identity in enumerate([6,1,6,1,6,1]):
         header=headers.nth(index)

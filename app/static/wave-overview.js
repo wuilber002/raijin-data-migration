@@ -84,7 +84,10 @@
     write(note, [stale && copy('stale'), count, rows?.length && copy('totals')].filter(Boolean).join(' · '));
   }
   function draw(reset = false) {
-    write(modal.querySelector('h2'), copy('title'));
+    write(modal.querySelector('#monitor-overview-title'), copy('title'));
+    const help = modal.querySelector('h2 .help');
+    help.dataset.popupText = copy('help');
+    help.setAttribute('aria-label', copy('help'));
     write(close, window.t('Fechar'));
     write(refresh, window.t('Atualizar'));
     for (const {key, th, button} of headers) {

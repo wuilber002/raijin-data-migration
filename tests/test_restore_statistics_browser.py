@@ -553,7 +553,7 @@ def test_raiju_partial_snapshot_keeps_slots_and_distinguishes_missing_details_fr
     }""")
     panel = page.locator('.raiju-progress')
     cards = panel.locator('.raiju-card')
-    assert cards.locator('b').all_inner_texts() == ['Raiju 1', 'Raiju 2', 'Raiju 3', 'Raiju 4']
+    assert cards.locator('b').all_text_contents() == ['Raiju 1#5', 'Raiju 2', 'Raiju 3#7', 'Raiju 4']
     assert '3 em cópia agora · 1 livre' in panel.locator('.lane-raijus').inner_text()
     assert panel.locator('.idle').all_inner_texts() == ['Raiju 4']
     assert 'First' in cards.first.locator('.help').get_attribute('data-popup-text')

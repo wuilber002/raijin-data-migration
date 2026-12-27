@@ -9924,55 +9924,14 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     # Only the snapshot reader can safely batch more than five waves. The
     # legacy path below keeps its indexed aggregate and admission bounds.
     persisted = console_restore_monitor.read(session, project_id=project_id, page=page,
-                                             limit=128 if overview else limit)
+                                             limit=128 if overview else limit, overview=overview)
     # Read only the persisted ceiling; never run adaptive admission on a dashboard read.
     ceiling = session.scalar(select(RuntimeSettings.dynamic_restore_max_slots).where(RuntimeSettings.id == 1))
     if persisted is not None:
         return {**persisted, "restore_max_slots": ceiling}
     if managed_read and not console_read_admission.try_admit(session, 'restore-monitor', project_id or 0):
         return console_read_admission.pending()
-    transferring = ("TRANSFERRING", "TRANSFER_DRAINING", "RESTORE_DRAINING")
-    restoring = ("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING", "RESTORED")
-    scheduled = ("RESTORE_SCHEDULED", "READY_FOR_RESTORE")
-    copying = select(TransferQueueItem.id).where(TransferQueueItem.wave_id == Wave.id,
-        TransferQueueItem.state == "LEASED").exists()
-    # A ready/cancelled, never claimed task is not evidence of processing.
-    # These indexed historical receipts survive a pause/failure/restart; do
-    # not scan millions of objects merely to decide which waves to display.
-    attempted = or_(
-        # A previous completed-only acknowledgement is itself durable
-        # lifecycle evidence if this wave is subsequently reopened/paused.
-        Wave.restore_monitor_dismissed_at.is_not(None),
-        Wave.restore_observed_at.is_not(None), Wave.first_restore_available_at.is_not(None),
-        Wave.transfer_observed_started_at.is_not(None), Wave.transfer_observed_completed_at.is_not(None),
-        Wave.restore_reapproval_detected_at.is_not(None), Wave.batch_job_id.is_not(None),
-        Wave.poll_count > 0, copying,
-        select(Task.id).where(Task.wave_id == Wave.id, or_(
-            Task.attempts > 0, Task.failure_count > 0, Task.error.is_not(None),
-            Task.state.in_(("RUNNING", "SUCCEEDED", "FAILED")))).exists(),
-        select(RestoreAttempt.id).where(RestoreAttempt.wave_id == Wave.id).exists(),
-        select(TransferLaneSegment.id).where(TransferLaneSegment.wave_id == Wave.id).exists(),
-        select(Event.id).where(Event.wave_id == Wave.id, Event.kind.in_((
-            "BATCH_RESTORE_SUBMITTED", "RESTORE_REQUEST_ACCEPTED", "RESTORE_REQUEST_FAILED",
-            "CONTINUOUS_TRANSFER_SETUP_FAILED", "TASK_FAILED_PERMANENTLY",
-            "RESTORE_OBJECTS_RELEASED", "RESTORE_AVAILABLE", "CONTINUOUS_WAVE_COMPLETED",
-        ))).exists(),
-    )
-    priority = case((or_(Wave.status.in_(transferring), and_(Wave.status.in_(restoring), copying)), 0), (Wave.status.in_(restoring), 1),
-        (Wave.status.in_(scheduled), 2), (Wave.status.in_(("COMPLETED", "VERIFIED")), 4), else_=3)
-    eligible = select(Wave.id.label("wave_id"),
-        func.row_number().over(order_by=(priority, Wave.id)).label("position"),
-        func.count().over().label("total"),
-        *console_restore_monitor.wave_counters(Wave.__table__, Source.__table__),
-    ).select_from(Wave).join(Source).where(
-        Source.migration_project_id == project.id if project else True,
-        # Reassimilated waves are history, not interrupted work. Exclude
-        # them before window counts/paging, even if processing receipts exist.
-        Wave.status != "SUPERSEDED",
-        or_(Wave.status.in_(transferring + restoring + scheduled + ("COMPLETED", "VERIFIED")), attempted),
-        # A reprocessed wave must reappear even after an earlier dismissal.
-        or_(Wave.status != "COMPLETED", Wave.restore_monitor_dismissed_at.is_(None)),
-    ).cte("restore_monitor_page")
+    eligible = console_restore_monitor.navigation(project_id, overview=overview)
     offset = (page - 1) * limit
     # Count and page membership share ONE SQL snapshot. If the last page
     # shrinks after a dismissal, return the new last page, never a blank flash.
@@ -9997,7 +9956,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
             "project_name": project_name,
             "source_id": source.id, "source_name": source.name, "status": wave.status,
             "operational_state": wave.status, "planned_restore_at": wave.planned_restore_at,
-            "operational_state_since": wave.transfer_observed_started_at if wave.status in transferring + ("RESTORED",) else None,
+            "operational_state_since": wave.transfer_observed_started_at if wave.status in console_restore_monitor.TRANSFERRING + ("RESTORED",) else None,
             "restore": {"requested_at": wave.restore_observed_at},
             "can_dismiss": wave.status == "COMPLETED",
             **restore_monitor_totals.monitor_fields(totals.get(wave.id, {}), console_restore_monitor.FIELDS)}

@@ -92,16 +92,24 @@ def prepare_upgrade(connection):
         .values(cursor_id=0, done=False))
 
 
-def policy(wave, *, tenant=None):
+TRANSFERRING = ('TRANSFERRING', 'TRANSFER_DRAINING', 'RESTORE_DRAINING')
+RESTORING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING', 'RESTORED')
+SCHEDULED = ('RESTORE_SCHEDULED', 'READY_FOR_RESTORE')
+FINISHED = ('COMPLETED', 'VERIFIED')
+READY = ('AVAILABLE', 'READY', 'MULTIPART_RESUME')
+
+
+def policy(wave, *, tenant=None, overview=False):
     """Same lifecycle rules over original receipts or indexed applied facts.
 
     The original branch is only for the legacy reader/admin comparison. The
     promoted reader cannot reach it: its tenant always selects derived seeks.
     """
+    from app import main
     if tenant is None:
-        from app import main
-        copying=select(main.TransferQueueItem.id).where(main.TransferQueueItem.wave_id==wave.c.id,
-            main.TransferQueueItem.state=='LEASED').exists()
+        items = main.TransferQueueItem.__table__
+        scope = (items.c.wave_id == wave.c.id,)
+        expires = items.c.restore_expires_at
         receipts=(select(main.Task.id).where(main.Task.wave_id==wave.c.id,or_(main.Task.attempts>0,
             main.Task.failure_count>0,main.Task.error.is_not(None),
             main.Task.state.in_(('RUNNING','SUCCEEDED','FAILED')))).exists(),
@@ -113,52 +121,58 @@ def policy(wave, *, tenant=None):
         def receipt(kinds, *conditions):
             return select(index.c.entity_id).where(index.c.tenant_id==tenant,index.c.entity_type.in_(kinds),
                 index.c.wave_id==wave.c.id,*conditions).exists()
-        copying=receipt(('transfer_queue_items',),index.c.state=='LEASED')
+        items = index
+        scope = (index.c.tenant_id == tenant, index.c.entity_type == 'transfer_queue_items',
+                 index.c.wave_id == wave.c.id)
+        expires = index.c.expires_at
         receipts=(receipt((NAV_TASKS,'restore_attempts','transfer_lane_segments',NAV_EVENT_FACTS)),)
-    transferring=('TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING')
-    restoring=('RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','RESTORED')
-    scheduled=('RESTORE_SCHEDULED','READY_FOR_RESTORE')
+    source = main.Source.__table__
+    work = select(items.c.wave_id).where(*scope).correlate(wave)
+    copying = work.where(items.c.state == 'LEASED').exists()
+    ready = work.where(items.c.state.in_(READY)).exists()
+    active = and_(source.c.archived_at.is_(None), wave.c.status.in_(TRANSFERRING + RESTORING))
+    transferable = and_(active, or_(ready, copying))
     attempted=or_(wave.c.restore_monitor_dismissed_at.is_not(None),wave.c.restore_observed_at.is_not(None),
         wave.c.first_restore_available_at.is_not(None),wave.c.transfer_observed_started_at.is_not(None),
         wave.c.transfer_observed_completed_at.is_not(None),wave.c.restore_reapproval_detected_at.is_not(None),
         wave.c.batch_job_id.is_not(None),wave.c.poll_count>0,copying,*receipts)
     eligible=and_(wave.c.status!='SUPERSEDED',
-        or_(wave.c.status.in_(transferring+restoring+scheduled+('COMPLETED','VERIFIED')),attempted),
+        or_(wave.c.status.in_(TRANSFERRING + RESTORING + SCHEDULED + FINISHED),attempted),
         or_(wave.c.status!='COMPLETED',wave.c.restore_monitor_dismissed_at.is_(None)))
-    priority=case((or_(wave.c.status.in_(transferring),and_(wave.c.status.in_(restoring),copying)),0),
-        (wave.c.status.in_(restoring),1),(wave.c.status.in_(scheduled),2),
-        (wave.c.status.in_(('COMPLETED','VERIFIED')),4),else_=3)
-    return eligible,priority
+    if overview:
+        # A wave can still be draining when one of its copies has failed.
+        eligible = and_(transferable, ~work.where(items.c.state == 'FAILED').exists())
+    # A retry alone does not make a wave transferable. Its pending deadline
+    # still matters when another file in the same wave can move.
+    deadline = select(expires).where(*scope, expires.is_not(None),
+        items.c.state.in_(READY + ('LEASED', 'RETRY_WAIT'))).order_by(expires).limit(1).correlate(wave)
+    priority = case((transferable, 0), (wave.c.status.in_(TRANSFERRING), 1),
+        (wave.c.status.in_(RESTORING), 2), (wave.c.status.in_(SCHEDULED), 3),
+        (wave.c.status.in_(FINISHED), 4), else_=5)
+    return eligible, priority, case((transferable, deadline.scalar_subquery())), and_(active, ready)
 
 
-def wave_counters(wave, source, tenant=None):
-    """Count waves before paging; one indexed existence check, not a file count."""
+def navigation(project, tenant=None, *, overview=False):
+    """Rank the entire visible set before paging, without reading object inventory."""
     from app import main
+    wave, source = main.Wave.__table__, main.Source.__table__
+    eligible, priority, deadline, available = policy(wave, tenant=tenant, overview=overview)
     restoring = wave.c.status.in_(('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED',
                                    'RESTORING', 'RESTORE_DRAINING'))
-    ready = ('AVAILABLE', 'READY', 'MULTIPART_RESUME')
-    if tenant is None:
-        items = main.TransferQueueItem.__table__
-        work = select(items.c.id).where(items.c.wave_id == wave.c.id, items.c.state.in_(ready))
-    else:
-        items = facts.facts
-        work = select(items.c.entity_id).where(items.c.tenant_id == tenant,
-            items.c.entity_type == 'transfer_queue_items', items.c.wave_id == wave.c.id,
-            items.c.state.in_(ready))
-    active = and_(source.c.archived_at.is_(None), or_(restoring,
-        wave.c.status.in_(('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING'))))
-    available = case((active, work.exists()), else_=False)
-    return (func.count(case((restoring, 1))).over().label('restoring_waves'),
-            func.count(case((available, 1))).over().label('available_waves'))
+    order = (priority, deadline.asc().nulls_last(), wave.c.id)
+    return select(wave.c.id.label('wave_id'), func.row_number().over(order_by=order).label('position'),
+        func.count().over().label('total'),
+        func.count(case((restoring, 1))).over().label('restoring_waves'),
+        func.count(case((available, 1))).over().label('available_waves')
+    ).select_from(wave).join(source, source.c.id == wave.c.source_id).where(
+        source.c.migration_project_id == project if project is not None else True,
+        eligible).cte('monitor_navigation')
 
 
-def page_rows(connection, project, tenant, page, limit):
+def page_rows(connection, project, tenant, page, limit, *, overview=False):
     from app import main
     wave,source=main.Wave.__table__,main.Source.__table__
-    eligible,priority=policy(wave,tenant=tenant)
-    ranked=select(wave.c.id.label('wave_id'),func.row_number().over(order_by=(priority,wave.c.id)).label('position'),
-        func.count().over().label('total'),*wave_counters(wave,source,tenant)).join(source,source.c.id==wave.c.source_id).where(
-            source.c.migration_project_id==project if project is not None else True,eligible).cte('monitor_navigation')
+    ranked = navigation(project, tenant, overview=overview)
     offset=(page-1)*limit
     start=case((ranked.c.total<=offset,ranked.c.total-((ranked.c.total-1)%limit+1)),else_=offset)
     return list(connection.execute(select(wave.c.id,wave.c.source_id,wave.c.name,wave.c.status,
@@ -340,7 +354,7 @@ def build(view, identity):
         _fail()
 
 
-def read(session, *, project_id=None, page=1, limit=5):
+def read(session, *, project_id=None, page=1, limit=5, overview=False):
     """Never query objects/queue/ledger/cells or write from a request."""
     from app import main, console_read_models as rm, console_read_panels as panels
     connection=session.connection()
@@ -356,7 +370,7 @@ def read(session, *, project_id=None, page=1, limit=5):
             _fail()
         if not current['baseline_complete'] or not approved(connection,current,project_id or 0,independent=independent):
             _fail()
-        rows=page_rows(connection,project_id,current['tenant_id'],page,limit)
+        rows=page_rows(connection,project_id,current['tenant_id'],page,limit,overview=overview)
         total=int(rows[0]['total']) if rows else 0
         current_page=(int(rows[0]['position'])-1)//limit+1 if rows else 1
         ids=[row['id'] for row in rows]
@@ -512,8 +526,8 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
                 raise rm.ProjectionUnavailable(timeout_message) from None
             raise
     wave,source,objects=main.Wave.__table__,main.Source.__table__,main.ObjectRecord.__table__
-    native_eligible,native_priority=policy(wave)
-    derived_eligible,derived_priority=policy(wave,tenant=current['tenant_id'])
+    native_eligible,native_priority,native_expiry,native_ready=policy(wave)
+    derived_eligible,derived_priority,derived_expiry,derived_ready=policy(wave,tenant=current['tenant_id'])
     table=rm.snapshots
     checked=used=after=0
     matches=True
@@ -527,7 +541,9 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
         while True:
             rows=list(query(select(wave.c.id,wave.c.source_id,wave.c.status,
                 native_eligible.label('native_eligible'),derived_eligible.label('derived_eligible'),
-                native_priority.label('native_priority'),derived_priority.label('derived_priority'))
+                native_priority.label('native_priority'),derived_priority.label('derived_priority'),
+                native_expiry.label('native_expiry'),derived_expiry.label('derived_expiry'),
+                native_ready.label('native_ready'),derived_ready.label('derived_ready'))
                 .join(source,source.c.id==wave.c.source_id)
                 .where(source.c.migration_project_id==project if project else True,wave.c.id>after)
                 .order_by(wave.c.id).limit(25)).mappings())
@@ -545,6 +561,7 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
                 _reference_groups(lambda statement: query(statement).mappings(), objects, ids))
             for row in rows:
                 matches=matches and row['native_eligible']==row['derived_eligible'] and row['native_priority']==row['derived_priority']
+                matches=matches and row['native_expiry']==row['derived_expiry'] and row['native_ready']==row['derived_ready']
                 value=values[row['id']]
                 expected=counts.get(row['id'],{})
                 reference={key:int(expected.get(key,0)) for key in FIELDS}

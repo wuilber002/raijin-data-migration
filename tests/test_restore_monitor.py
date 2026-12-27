@@ -122,7 +122,7 @@ def test_pagination_covers_every_wave_without_silent_limit_and_rejects_invalid_c
         assert len(data['items'])<=5
         if page==data['total_pages']:break
         page+=1
-    assert found==[samples['waves'][i] for i in (3,2,0,1,4,5,7)]
+    assert found==[samples['waves'][i] for i in (3,2,7,0,1,4,5)]
     assert len(set(found))==7
     for query in ('page=-1','page=2147483648','page=0','page=no','limit=25','limit=0'):
         assert client.get('/api/restore-monitor?'+query).status_code==422
@@ -172,7 +172,7 @@ def test_inactive_states_require_real_attempts_not_merely_created_or_cancelled_t
         session.commit()
     client=client_for('VIEWER')
     result=client.get(f"/api/restore-monitor?project_id={samples['project']}").json()
-    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,5,7)]
+    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,7,5)]
     with main.SessionLocal() as session:
         session.get(main.Wave,samples['waves'][4]).transfer_observed_started_at=main.utcnow()
         session.commit()
@@ -322,7 +322,7 @@ def test_failure_event_alone_preserves_a_previously_attempted_paused_wave(sample
         session.add(main.Event(wave_id=samples['waves'][0],kind='WAVE_CREATED',message='not processing'))
         session.commit()
     result=client_for('VIEWER').get(f"/api/restore-monitor?project_id={samples['project']}").json()
-    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,4,7)]
+    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,7,4)]
 
 
 def test_active_copy_in_restoring_wave_has_transfer_priority(samples):
