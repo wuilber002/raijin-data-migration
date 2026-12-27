@@ -20853,11 +20853,18 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
         *([DynamicPipelineRun.source_id==_source_id] if _source_id is not None else []),
     ).order_by(DynamicPipelineRun.source_id,
+        case((DynamicPipelineRun.planner_version == express_import.PLANNER, 0), else_=1),
         wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id)))
     for run in runs:
         if run.source.migration_project and run.source.migration_project.status == "PAUSED":
             continue
-        if not wave_configurations.admit_run(session, run):
+        imported = run.planner_version == express_import.PLANNER
+        if imported:
+            from app import express_import_sequence
+            owner = express_import_sequence.scheduled_wave(session, run)
+            if owner is None:
+                continue
+        elif not wave_configurations.admit_run(session, run):
             continue
         # A failed wave is a durable operator decision point.  Do not consume
         # additional restore windows or costs by marching later waves forward
@@ -20885,7 +20892,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             run.source_id,(available_backlog_seconds,0.0))
         # At most two restore slots may belong to the source import pool,
         # regardless of the number of independently configured file lists.
-        waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
+        waves = [owner] if imported else list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
             Wave.planned_restore_at, Wave.id
         )))
         if import_pipeline_run(run) and any(wave.status == "PAUSED" for wave in waves):
@@ -21030,9 +21037,11 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             backlog_at_first_file = max(0.0, projected_backlog_seconds - max(
                 0.0, restore_lead_seconds - projected_at_seconds
             ))
+            is_future_restore = bool(wave.planned_restore_at and
+                utc_timestamp(wave.planned_restore_at) > utc_timestamp(scheduler_now))
             if backlog_at_first_file >= maximum_buffer and not continuity_deadline_due:
                 blocked_older_waves.append(wave)
-                if not (wave.planned_restore_at and wave.planned_restore_at > scheduler_now):
+                if not is_future_restore:
                     record_restore_deferral(
                         wave,
                         f"projected lane stock at first availability is already at the maximum buffer "
@@ -21059,14 +21068,13 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             if (post_release_backlog_seconds > maximum_buffer
                     and not oversized_seed and not continuity_override):
                 blocked_older_waves.append(wave)
-                if not (wave.planned_restore_at and wave.planned_restore_at > scheduler_now):
+                if not is_future_restore:
                     record_restore_deferral(
                         wave,
                         f"adding its projected work would exceed the maximum lane buffer "
                         f"({format_duration(post_release_backlog_seconds)} > {format_duration(maximum_buffer)})",
                     )
                 continue
-            is_future_restore = bool(wave.planned_restore_at and wave.planned_restore_at > scheduler_now)
             # Size-aware planning may find that a later, smaller wave fits
             # while an earlier indivisible wave exceeds the safety ceiling.
             # Such overtaking is allowed only as a hard anti-idleness action,
@@ -21095,10 +21103,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             ).limit(1))
             if exists is not None:
                 continue
-            protect_express = express_priority.protect_restores(session)
+            protect_express = imported or express_priority.protect_restores(session)
             preflight = global_restore_expiry_preflight(
                 session, wave, restore_lead_seconds=restore_lead_seconds,
-                now=now or queue_now, temporary_only=protect_express,
+                now=now or queue_now, temporary_only=protect_express and not imported,
             )
             requires_temporary_restore = preflight.get("requires_temporary_restore", True)
             if not preflight["safe"] and requires_temporary_restore:
@@ -21119,10 +21127,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 # an already healthy buffer.  When continuity is threatened,
                 # submission remains the least-worst action and the durable
                 # event above makes the global capacity shortfall explicit.
-                if backlog_at_first_file >= minimum_buffer and not continuity_deadline_due:
+                if imported or (backlog_at_first_file >= minimum_buffer and not continuity_deadline_due):
                     record_restore_deferral(wave, f"global expiry preflight rejected admission: {preflight_reason}")
                     continue
-            if protect_express and requires_temporary_restore:
+            if imported or (protect_express and requires_temporary_restore):
                 from app import express_admission
                 verdict = express_admission.preflight(session, wave, preflight.get('candidate_bytes'),
                                                        continuity_deadline_due, legacy_safe=preflight['safe'])

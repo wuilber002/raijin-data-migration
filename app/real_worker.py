@@ -7395,6 +7395,11 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
             ).order_by(DynamicPipelineRun.source_id,
                 wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id))):
                 controller_checkpoint()
+                from app import express_import, express_import_sequence
+                if run.planner_version == express_import.PLANNER:
+                    express_import_sequence.advance(session, run, settings)
+                    session.commit()
+                    continue
                 if not wave_configurations.admit_run(session, run):
                     # Admission takes the source fence even when it refuses
                     # work. End this run's transaction before another source

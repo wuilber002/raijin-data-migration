@@ -157,6 +157,40 @@ def test_copy_deadline_restarts_do_not_renew_and_revocation_stops_it(inventory, 
     assert not auth.authority(db,wave,obj,at)
 
 
+@pytest.mark.parametrize('tier', ['STANDARD', 'DEEP_ARCHIVE'])
+def test_controller_releases_only_authorized_wave_once(inventory, monkeypatch, tier):
+    from app import express_import_sequence as sequence, real_worker as worker
+    from test_express_priority import snapshot
+    db, source, objects = inventory
+    source.migration_project = m.MigrationProject(name='test-project')
+    for obj in objects[:2]:
+        obj.storage_class, obj.etag = tier, 'test'
+    db.add(m.RuntimeLaneControlState(id=1, approved_workers=1, effective_worker_cap=1))
+    db.commit()
+    data = request_for(source, objects[:2])
+    scope = m.preview_prioritized_wave_import(source.id, data, session=db)['express']['scope']
+    run = m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *_a, **kw: snapshot(m.utcnow()))
+    settings = m.runtime_settings(db)
+    wave = sequence.advance(db, run, settings)
+    db.commit()
+    assert wave is not None
+    monkeypatch.setattr(m, 'global_restore_expiry_preflight', lambda *a, **kw: dict(safe=True, candidate_bytes=12))
+    if tier == 'DEEP_ARCHIVE':
+        with monkeypatch.context() as hold:
+            hold.setattr(m.express_priority, 'published', lambda *_a, **kw: None)
+            assert worker.release_dynamic_restore_horizon(db, settings) == 0
+            assert not db.query(m.Task).filter_by(wave_id=wave.id).count()
+    worker.release_dynamic_restore_horizon(db, settings)
+    worker.release_dynamic_restore_horizon(db, settings)
+    task = db.query(m.Task).filter_by(wave_id=wave.id).one()
+    assert task.kind == ('PREPARE_STANDARD' if tier == 'STANDARD' else 'SUBMIT_BATCH_RESTORE')
+    if tier == 'STANDARD':
+        assert db.scalar(m.select(m.Task.id).where(m.Task.id == task.id,
+            m.express_priority.standard_preparable(m.Task.wave_id, db))) == task.id
+    assert not wave.batch_job_id
+
+
 def test_reservation_rechecks_version_before_writing(inventory):
     db, source, objects = inventory
     data = request_for(source, objects[:2])

@@ -41,7 +41,7 @@ def wave_filters(run):
     from app import main as m
     imports=select(m.DynamicPipelineRun.id).where(m.DynamicPipelineRun.source_id==run.source_id,
         m.DynamicPipelineRun.scheduled_restores.is_(True),
-        m.DynamicPipelineRun.planner_version==m.IMPORT_PIPELINE_PLANNER_VERSION,
+        m.DynamicPipelineRun.planner_version.in_((m.IMPORT_PIPELINE_PLANNER_VERSION, m.express_import.PLANNER)),
         m.DynamicPipelineRun.status!='HISTORICAL')
     return (m.Wave.source_id==run.source_id,m.Wave.pipeline_run_id.in_(imports))
 

@@ -125,7 +125,10 @@ publicação não implica implantação ou aceite):
   o primeiro pedido pago, mesmo após reiniciar com manifesto pronto.
   A urgência da fila não dispensa o orçamento P0. Testes com provedores
   simulados em SQLite e PostgreSQL, sem pedidos reais.
-- [ ] P0-03C — controlador e liberação pela interface.
+- [x] P0-03C.5 — conectar o controlador à wave global autorizada, mantendo
+  cotas de projeto e de restore. Dois ciclos em SQLite e PostgreSQL geram
+  uma única tarefa, com espera por orçamento para DEEP_ARCHIVE.
+- [ ] P0-03C — aprovação, revogação e liberação pela interface.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
 
 | ID | Estado | Entrega e critério de conclusão |

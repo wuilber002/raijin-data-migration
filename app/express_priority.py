@@ -373,11 +373,17 @@ def standard_preparable(wave_id, session=None, *, express_only=False):
     if express_only:
         return (ui_build() and permitted and approved is not None and approved.max_objects == 1
                 and wave_id.in_(_approved_waves(approved, preparation=True)))
+    eligible = ordinary(wave_id)
+    if ui_build() and session is not None:
+        from app import express_import as p
+        eligible = or_(eligible, wave_id.in_(select(p.active.c.wave_id)
+            .join(p.approvals, p.active.c.run_id == p.approvals.c.run_id)
+            .where(p.active.c.slot == 1, p.approvals.c.revoked_at.is_(None))))
     if not permitted:
-        return ordinary(wave_id)
+        return eligible
     if approved is None:
         return True
-    return or_(ordinary(wave_id), wave_id.in_(_approved_waves(approved, preparation=True)))
+    return or_(eligible, wave_id.in_(_approved_waves(approved, preparation=True)))
 
 
 def dispatchable(queue, session=None, *, now=None):

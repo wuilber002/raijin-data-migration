@@ -34,6 +34,30 @@ def delivered(session, source, run, wave):
         for o, q, frozen in records)
 
 
+def scheduled_wave(session, run):
+    """The global owner alone can enter the shared restore scheduler."""
+    from app import main as m, wave_configurations as config
+    from app.express_import_restore import guard
+    from app.restore_submission import ExpressScopeHeld
+    source = config.lock_source(session, run.source_id)
+    session.refresh(run)
+    if (source.archived_at or source.status == 'PAUSED' or not source.migration_project
+            or source.migration_project.archived_at or source.migration_project.status == 'PAUSED'
+            or m.continuous_transfer_drain_requested(session, source.id)):
+        return None
+    wave = session.scalar(select(m.Wave).join(p.active, p.active.c.wave_id == m.Wave.id)
+        .where(p.active.c.slot == 1, p.active.c.run_id == run.id,
+               m.Wave.status == 'RESTORE_SCHEDULED', m.Wave.restore_reapproval_required.is_(False),
+               m.Wave.batch_job_id.is_(None)).execution_options(populate_existing=True))
+    if not wave:
+        return None
+    try:
+        guard(session, wave.id)
+    except ExpressScopeHeld:
+        return None
+    return wave
+
+
 def advance(session, run, settings):
     """Controller transaction. A locked settings row serializes the empty-slot race."""
     from app import main as m, wave_configurations as config
