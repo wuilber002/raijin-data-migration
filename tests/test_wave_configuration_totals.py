@@ -64,7 +64,21 @@ def test_persisted_list_avoids_inventory_aggregates_for_legacy_import(inventory)
     statements = []
 
     def capture_sql(_conn, _cursor, statement, _parameters, _context, _many):
-        statements.append(statement.lower())
+        sql = ' '.join(statement.lower().split())
+        # Express verifies singleton membership with COUNT over two LIMIT 2
+        # subqueries. This is not an aggregate over the inventory. Keep
+        # rejecting unbounded counts, extra aggregates and payload loads.
+        if 'express_preparation_control' in sql and ' as previous_held' in sql:
+            assert sql.count('count(') == sql.count('count(*)') == 2
+            assert 'sum(' not in sql and 'objects.object_key' not in sql
+            assert 'from import_pipeline_items where import_pipeline_items.pipeline_run_id =' in sql
+            assert 'from incremental_batch_runs where incremental_batch_runs.job_id =' in sql
+            from sqlalchemy.sql import visitors, Select
+            queries = visitors.iterate(_context.compiled.statement)
+            limits = [q._limit for q in queries if isinstance(q, Select) and q._limit_clause is not None]
+            assert limits == [2, 2]
+            return
+        statements.append(sql)
 
     event.listen(session.bind, 'before_cursor_execute', capture_sql)
     try:
@@ -387,6 +401,31 @@ def test_count_timeout_rolls_back_the_snapshot_and_preserves_parameters(inventor
     assert error.value.status_code == 503
     assert config.parameters_json == original
     assert session.scalar(select(m.Source.id).where(m.Source.id == source.id)) == source.id
+
+
+@pytest.mark.parametrize('session', ['postgres'], indirect=True)
+def test_dynamic_configuration_waits_for_a_slot_without_loading_objects(inventory):
+    from sqlalchemy.orm import Session
+    session, source, _ = inventory
+    run, config = dynamic(session, source)
+    run.status = 'SCHEDULED'
+    session.commit()
+    source_id, config_id = source.id, config.id
+    session.expunge_all()
+    def reject_inventory(_session, entity):
+        assert not isinstance(entity, m.ObjectRecord)
+    event.listen(session, 'loaded_as_persistent', reject_inventory)
+    def read():
+        return m.list_wave_configurations(source_id, None, 50, session, managed_read=True,
+                                          persisted_only=True, incremental_first=True)
+    with Session(session.bind) as first, Session(session.bind) as second:
+        assert m.console_read_admission.try_admit(first, 'operations', 1)
+        assert m.console_read_admission.try_admit(second, 'operations', 2)
+        assert read().status_code == 202
+        session.rollback()
+        first.rollback()
+        assert read()['items'][0]['id'] == config_id
+        session.rollback()
 
 
 @pytest.mark.parametrize('session', ['postgres'], indirect=True)
