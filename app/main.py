@@ -18393,7 +18393,7 @@ def parse_prioritized_wave_import(content: str, expected_bucket: str) -> tuple[l
     return keys, duplicates
 
 
-def _preview_import_rows(session, source_id, keys, discovery_draft_id):
+def _preview_import_rows(session, source_id, keys, discovery_draft_id, *, express=False):
     """Read-only projection: never use these rows for assignment or locking."""
     pending = select(ImportPipelineItem.id).join(DynamicPipelineRun).where(
         ImportPipelineItem.object_id == ObjectRecord.id,
@@ -18405,6 +18405,7 @@ def _preview_import_rows(session, source_id, keys, discovery_draft_id):
         ObjectRecord.id, ObjectRecord.object_key, ObjectRecord.size_bytes,
         ObjectRecord.state, ObjectRecord.wave_id, ObjectRecord.storage_class,
         ObjectRecord.version_id, ObjectRecord.etag, reserved.label("reserved"),
+        *([ObjectRecord.archive_status, ObjectRecord.destination_object_key] if express else []),
     ).where(ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True),
             ObjectRecord.object_key.in_(keys)))
 
@@ -18414,7 +18415,8 @@ _ImportEntry = TypeVar("_ImportEntry", bound=ObjectRecord | Row)
 
 def prioritized_wave_import_selection(session: Session, source_id: int, keys: list[str], *,
                                       storage_class: str = "", lock: bool = False,
-                                      discovery_draft_id: str | None = None, preview_only: bool = False
+                                      discovery_draft_id: str | None = None, preview_only: bool = False,
+                                      express: bool = False
                                       ) -> tuple[list[ObjectRecord | Row], list[str], list[ObjectRecord | Row], list[ObjectRecord | Row]]:
     """Return eligible objects in file order plus missing, unavailable and class-mismatched entries."""
     if lock and preview_only:
@@ -18424,7 +18426,9 @@ def prioritized_wave_import_selection(session: Session, source_id: int, keys: li
     for start in range(0, len(keys), PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK):
         if preview_only:
             batch = keys[start:start + PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK]
-            for row in _preview_import_rows(session, source_id, batch, discovery_draft_id):
+            for row in _preview_import_rows(session, source_id, batch, discovery_draft_id, express=express):
+                if express and row.object_key in rows_by_key:
+                    raise HTTPException(409, 'P0_AMBIGUOUS_REVISION')
                 rows_by_key[row.object_key] = row
                 if row.reserved:
                     reserved.add(row.id)
@@ -19863,6 +19867,9 @@ def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImpo
         source = active_source_or_409(session, source_id)
         require_non_overlapping_source_scope(session, source)
         import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
+        if payload.pipeline_priority == 0:
+            from app import managed_import_preview
+            return managed_import_preview.calculate(session, source, payload)
         return prioritized_wave_import_response(prioritized_wave_import_preview(session, source, payload))
     except DBAPIError as error:
         code=getattr(error.orig,'sqlstate',None) or getattr(error.orig,'pgcode',None)

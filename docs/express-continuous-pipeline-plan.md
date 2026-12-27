@@ -88,8 +88,11 @@ de upload. P0-05 e P0-06 não bloqueiam o caso real.
 Ordem de desenvolvimento (cada entrega deve registrar revisão e testes;
 publicação não implica implantação ou aceite):
 
-- [ ] P0-01A — prioridade na importação contínua, sem ativação prematura.
-- [ ] P0-01B — prévia vinculada às URIs e à rota.
+- [x] P0-01A — `d86ab599` na main: prioridade na importação contínua, sem
+  ativação prematura. 59 testes locais e 1 cenário Chromium EN/PT passaram.
+- [x] P0-01B — prévia vinculada às URIs e à rota. 18 testes locais e 1
+  cenário Chromium EN/PT passaram. A prévia reutiliza a consulta em blocos,
+  sem leitura por item, e limita os exemplos de versões e destinos a 10.
 - [ ] P0-02A — coexistência e reserva sem duplicidade.
 - [ ] P0-02B — classificação e restore dos objetos.
 - [ ] P0-03A — planejamento por capacidade e política de volume.
@@ -99,7 +102,7 @@ publicação não implica implantação ou aceite):
 
 | ID | Estado | Entrega e critério de conclusão |
 | --- | --- | --- |
-| P0-01 | Próxima | Prioridade P0 na pipeline contínua por importação. Prévia das duas URIs, versões, classes, destino e volumes; duplicatas e itens ausentes identificados. |
+| P0-01 | Prévia validada localmente | Prioridade P0 na pipeline contínua por importação. Prévia das duas URIs, versões, classes, destino e volumes; duplicatas e itens ausentes identificados. |
 | P0-02 | Pendente | Restore por objeto conforme classe e disponibilidade. Testar DEEP_ARCHIVE, Intelligent-Tiering, lote misto, pedido em andamento e arquivo já disponível. |
 | P0-03 | Pendente | Planejamento conservador e convivência com pipeline ativa. Testar limites abaixo, igual e acima de 1 TB, arquivo maior, disputa pelo mesmo objeto, revogação e retomada. Com duas waves, comprovar que a segunda permanece bloqueada até o último recibo válido da primeira, inclusive após reinício. |
 | P0-04 | Aguardando P0-01 a P0-03 e autorização operacional | Aceite assistido: dois arquivos DEEP_ARCHIVE em uma wave se couberem com segurança, ou em sequência. Registrar 2/2 entregas confirmadas no OCI, sem duplicações, perda de checkpoints ou expirações atribuíveis à P0, com progresso da pipeline normal. |

@@ -70,7 +70,8 @@ class _JsonArrayDigest:
 
 
 def calculate(session,source,payload,*,deadline=None):
-    from app import main
+    from app import express_import, main
+    express = express_import.Preview(source, payload) if payload.pipeline_priority == 0 else None
     # Preserve the same draft validation as the legacy planning function.
     main.import_discovery.validate(session,source,payload)
     keys,duplicates=main.parse_prioritized_wave_import(payload.content,source.s3_bucket)
@@ -84,7 +85,7 @@ def calculate(session,source,payload,*,deadline=None):
             raise HTTPException(503,detail='A prévia excedeu o orçamento de leitura; reduza a lista e tente novamente.')
         selected,missing,unavailable,filtered=main.prioritized_wave_import_selection(session,source.id,
             keys[offset:offset+main.PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK],storage_class=selected_class,
-            discovery_draft_id=payload.discovery_draft_id,preview_only=True)
+            discovery_draft_id=payload.discovery_draft_id,preview_only=True,express=express is not None)
         for key in missing:
             missing_count+=1;missing_hash.add(key)
             if len(missing_examples)<10:missing_examples.append(key)
@@ -95,6 +96,8 @@ def calculate(session,source,payload,*,deadline=None):
             filtered_count+=1
             if len(filtered_examples)<10:filtered_examples.append(dict(key=row.object_key,storage_class=row.storage_class or 'UNKNOWN'))
         for row in selected:
+            if express:
+                express.add(row)
             objects+=1;total_bytes+=row.size_bytes
             accepted_hash.add([row.id,row.object_key,row.version_id,row.etag,int(row.size_bytes or 0)])
             storage_class=str(row.storage_class or 'UNKNOWN').upper()
@@ -110,9 +113,12 @@ def calculate(session,source,payload,*,deadline=None):
         if deadline is not None and time.monotonic()>=deadline:
             raise HTTPException(503,detail='A prévia excedeu o orçamento de leitura; reduza a lista e tente novamente.')
     if current_nonempty:waves+=1
-    return dict(objects=objects,bytes=total_bytes,estimated_waves=waves,
+    result = dict(objects=objects,bytes=total_bytes,estimated_waves=waves,
         storage_classes=[dict(storage_class=name,**value) for name,value in sorted(classes.items())],
         oversized_objects=oversized,duplicates_ignored=duplicates,missing=missing_count,
         missing_digest=missing_hash.finish(),accepted_digest=accepted_hash.finish(),missing_examples=missing_examples,
         unavailable=unavailable_count,unavailable_examples=unavailable_examples,
         filtered_out=filtered_count,filtered_out_examples=filtered_examples)
+    if express:
+        result['express'] = express.result(result)
+    return result

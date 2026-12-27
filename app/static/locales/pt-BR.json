@@ -1,4 +1,8 @@
 {
+  "expressImport.restore": "P0 · Restauração necessária segundo o inventário: {{countLabel}} arquivo(s) · {{size}} · Bucket OCI: {{bucket}}",
+  "expressImport.items": "Versões e destinos ({{shown}} de {{total}})",
+  "expressImport.version": "Versão: {{version}}",
+  "expressImport.incomplete": "A P0 exige a lista completa. Resolva os arquivos ausentes, filtrados ou indisponíveis antes de confirmar.",
   "expressImport.priority": "Prioridade da pipeline",
   "expressImport.source": "Prioridade da origem",
   "expressImport.previewOnly": "P0 disponível apenas para prévia. Nenhuma wave, restauração ou transferência será iniciada.",

@@ -199,10 +199,14 @@ def test_p0_import_priority_is_preview_only_in_both_languages(console):
     assert page.evaluate("importPipelinePayload().pipeline_priority") == 0
     notice = page.locator('#wave-creation-readiness')
     notice.get_by_text('P0 disponível apenas', exact=False).wait_for()
+    preview = page.locator('#import-pipeline-wave-preview')
+    assert 'Versões e destinos (10 de 1.288)' in preview.inner_text()
     assert page.locator('#wave-create-submit').is_disabled()
     page.evaluate("setLanguage('en')")
     assert priority.input_value() == '0'
     assert 'preview only' in notice.inner_text()
+    assert 'Versions and destinations (10 of 1,288)' in preview.inner_text()
+    assert 'OCI bucket: target' in preview.inner_text()
     assert 'Pipeline priority' in page.locator('#import-priority-label').inner_text()
     page.select_option('#pipeline-filter-type', 'prefixes')
     page.select_option('#pipeline-filter-type', 'objects')
