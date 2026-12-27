@@ -6,6 +6,48 @@ it does not resolve an operation still in flight. The dispatcher now passes
 the gate for P0 multipart anchor and borrowed slots, under the disabled flag.
 That wiring is not approval to flip the flag.
 
+## RC1 read-only handoff
+
+The frozen observer release is `release/express-one-file-rc1`. Record
+its full commit ID. Confirm the installed revision on the VM matches
+it before collecting evidence. Do not deploy or enable a different
+build to bypass a hold. No candidate? Stop here. Do not repeat the
+generic shadow run. Use only a private, approved, single-file prefix.
+
+1. On the VM, prepare the [private proposal](#check-the-proposed-file-before-creating-a-batch)
+   in a restricted directory. Verify the project, source, exact STANDARD
+   file revision (>16 MiB) and expected OCI route independently. Use the
+   optional inventory lookup only if necessary. Do not share the proposal.
+2. Run this once from that directory for an **unprepared** file. Use a
+   fresh output path. No cloud request or database write is needed.
+
+   ```sh
+   sudo podman exec -e PYTHONPATH=/app raijin-app python3 -c \
+     'from app.runtime_context import RAIJIN_BUILD_REVISION; print(RAIJIN_BUILD_REVISION)'
+   ```
+
+   Only if the revision matches and both controls are off:
+
+   ```sh
+   sudo podman exec -i -e PYTHONPATH=/app raijin-app \
+     python3 -m app.express_first_file --observe < candidate.json > express-shadow.json
+   ```
+
+3. On exit 1 or 2, stop and run the standalone local check to identify
+   the hold. On exit 0, generate the normal diagnostic bundle immediately
+   on the same boot and revision. Review the observer JSON and bundle in
+   an authorized environment; do not attach the raw proposal or credentials.
+
+   ```sh
+   python3 scripts/express-pilot-evidence.py express-shadow.json BUNDLE.zip --express-only
+   ```
+
+4. Review the actual candidate, not the reference file. A completed run
+   is not a capacity pass. Stop if evidence is missing, stale, inconsistent,
+   or does not show sustained safe capacity. This command does not validate
+   UI-ASYNC, rollback or authorization. Record them separately in the
+   [operational checklist](#operational-evidence-still-required).
+
 ## Dispatcher contract and remaining validation
 
 **Manual recovery:** Express P0 is STANDARD-only. Do not reprocess a
@@ -982,8 +1024,11 @@ revoked one-file artifact, check:
   status still says `TRANSFER_DRAINING`. Refresh after resolving the hold;
   lifting a hold does not renew a revoked grant.
 - `DELIVERY_RECORDED`: both the queue and object record a completed
-  delivery. Retained audit history is expected. This is local evidence,
-  not a new check at OCI; no new grant should be issued.
+  delivery. The local multipart receipt must include a verification
+  timestamp no later than object completion and a canonical Base64
+  SHA-256 digest (32 bytes, without the OCI part-count suffix). Retained
+  audit history is expected. This is a structural check, not a new check
+  at OCI; no new grant should be issued.
 
 Neither the panel nor a successful structural check replaces the
 independent batch, part receipt, lease and restore-capacity checks.
@@ -1067,6 +1112,11 @@ The separate `multipart_evidence` field describes only the local record:
   completed multipart delivery and no working part rows remain. The part
   width and audit JSON can outlive the upload. This is not an audit of
   the JSON, a fresh OCI check or authority to release a reservation.
+- `INCOMPLETE_DELIVERY_RECEIPT` means both sides report completion but
+  the accepted multipart receipt has missing, late or malformed evidence.
+  Keep the wave on hold. Do not grant a replacement batch, edit timestamps,
+  or restart the upload. Reconcile the original evidence independently.
+  The delivery report excludes these P0 files as `UNCONFIRMED_RECEIPT`.
 - `ORPHANED_PART_EVIDENCE` means nonzero transfer progress, a part width,
   legacy part data or saved part rows remain without an upload ID or
   marker. A byte count alone is not a receipt. Preserve it. Do not

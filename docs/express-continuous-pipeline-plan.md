@@ -10,6 +10,56 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — One-file release scope freeze
+
+The following four milestones are the delivery queue. The detailed history
+below is evidence, not a request to reopen completed work. Only fix a
+reproducible blocker to the current milestone. No new UI, scheduling
+features, speculative recovery, or unrelated hardening in this candidate.
+
+1. **Receipt integrity (EXPRESS-04.14ad, local checks passed).** A paused wave must not complete,
+   nor a replacement dispatch be admitted, on incomplete delivery evidence.
+   Validate the same rejection in operator SQL and delivery measurements.
+2. **Disabled candidate (scope frozen).** Freeze the exact release on
+   `release/express-one-file-rc1`. Review only: no preparation grant,
+   dispatch, cloud probe, database edits or automatic rollout. The target
+   is one approved STANDARD multipart file, larger than 16 MiB, in one
+   non-root handoff prefix of `grar-migracao-final-genesis`. Reconfirm
+   project/source IDs (previously 2/71), key revision, bytes and OCI route
+   on the VM. No archive case, generic bucket scan or second object.
+3. **Operational verification — pending.** Require all rows below. Only
+   then request explicit approval for the separate preparation and
+   single-file dispatch steps. The disabled candidate is not a transfer
+   build. A revision or scope change invalidates evidence bound to it.
+4. **Expansion — pending a separate decision.** Compare baseline, pilot
+   and restore pressure. Require exactly one confirmed delivery, intact
+   checkpoints, no duplicate copies, Express restores or attributable
+   expirations, and normal work resuming. Confirm Raiju occupancy, retry
+   and wait times, throughput and panel latency. The singleton grant is
+   not authorization for a batch. Review limits and implementation for
+   a small bounded batch before continuous use; never loop grants to
+   bypass the one-file restriction.
+
+| Required evidence | Acceptance before live dispatch |
+| --- | --- |
+| Scope and capacity (01, 02, 04) | [Private first-file check](express-pilot-readiness.md#check-the-proposed-file-before-creating-a-batch) and bound observation, paired with a bundle on the same boot and build. Real stable `WOULD_FIT` across distinct measurements after accounting for restores and leases. No stale or uncertain evidence. |
+| Calibration and recovery (02A, 03) | Validate cadence, reserve, final-copy and commit timings under representative load and interruptions. Check ordinary work, restore protection and resumption under contention. An uncertain OCI outcome remains held, never inferred from elapsed time. |
+| Reversal (06) | [Isolated service rehearsal](express-pilot-readiness.md#operational-evidence-still-required) on compatible schema, before/after discovery cursor and parked multipart captures, worker acknowledgements and return to normal work. Local process tests alone do not pass this gate. |
+| UI-ASYNC and operations (05) | [VDI acceptance](ui-async-delivery-tracker.md): all six global panels equivalent, changes published within 30 s, HTTP P95 below 500 ms under concurrent use, no recurring consolidation timeouts. |
+| Operator | Verify exact route, approved artifact, one-object byte ceiling, disabled rollback artifact, attendance and stop conditions. [Separate approvals](express-pilot-readiness.md#approval-gates-for-one-real-batch) remain mandatory. Stop on changed identity, pressure, uncertain receipts or lost visibility; preserve checkpoints and reservations. |
+
+Do not repeat an unbound 50 GB capture. For the minimum read-only
+handoff and stop criteria see the [RC1 procedure](express-pilot-readiness.md#rc1-read-only-handoff).
+
+Evidence for `9d3a7c3b` on top of `73ef5fd7`: 17 focused cases passed
+with SQLite and disposable PostgreSQL 16, no skips in the final run.
+Coverage: paused completion, revoked handoff, retained audit parts,
+targeted operator SQL, delivery and dispatch measurements, 30,000-file
+synthetic backlog, and the read-only first-file CLI and observation.
+Two earlier report timeouts were addressed by suppressing JIT within the
+report transaction only. The 250 ms statement cap remained in effect.
+No service rollout, cloud request, production measurement or grant.
+
 ### 2026-12-26 — Prevent a fresh upload over orphaned progress
 
 - EXPRESS-02A.3d.27 (isolated): reproduced reauthorization, false
@@ -3270,6 +3320,9 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       previous dispatch while its worker or upload is unresolved.
 - [x] EXPRESS-04.14ac (isolated) — include the previous dispatch hold
       in first-file, bundle and scenario evidence after revocation.
+- [x] EXPRESS-04.14ad (isolated) — require a complete local multipart
+      receipt for completion and replacement. Report invalid receipts
+      separately from confirmed deliveries.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer
