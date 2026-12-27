@@ -168,6 +168,13 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     file_requests = []
     health.on("pageerror", lambda error: errors.append(str(error)))
     root = Path("app/static").resolve()
+    queue = {"project_id": None, "waves": [], "continuous_lane": {
+        "worker_capacity": 16, "active_items": 5, "idle_workers": 11,
+        "workers": [{"slot": slot, "state": "TRANSFERRING", "source_id": 23,
+                     "source_name": "Lab", "priority_band": "NORMAL", "rate_mbps": 286.33}
+                    for slot in range(1, 6)],
+        "copying_sources": [{"project_name": "Study", "source_name": "Lab", "files": 5}],
+    }}
 
     def route_request(route):
         path = urlsplit(route.request.url).path
@@ -197,7 +204,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/maintenance": {"active": False, "state": "NORMAL"},
                 "/api/migration-projects": [], "/api/operational-alerts": {"items": []},
                 "/api/active-operations": {"items": [], "limit_per_kind": 20},
-                "/api/transfer-queue": {"project_id": None, "waves": [], "continuous_lane": {}},
+                "/api/transfer-queue": queue,
                 "/api/restore-monitor": {"project_id": None, "items": [], "page": 1, "page_size": 5,
                                          "total_pages": 1, "total_items": 0},
                 "/api/discovery-queue": [], "/api/deep-audits": {"audits": [], "queue_paused": False},
@@ -294,9 +301,10 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     trigger.click()
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     health.keyboard.press('Escape')
-    for language, label, controls in [
-        ('en', 'VM CPU', ['Refresh now', 'Auto refresh', 'Interval']),
-        ('pt', 'CPU da VM', ['Atualizar agora', 'Atualização automática', 'Intervalo']),
+    health.evaluate("queue=>renderTransferQueue(queue,{refreshMonitor:false})", queue)
+    for language, label, controls, summary, speed in [
+        ('en', 'VM CPU', ['Refresh now', 'Auto refresh', 'Interval'], 'Active sources', '286.33 Mbps'),
+        ('pt', 'CPU da VM', ['Atualizar agora', 'Atualização automática', 'Intervalo'], 'Origens em cópia', '286,33 Mbps'),
     ]:
         health.evaluate("""async language => {
           await setLanguage(language);
@@ -304,6 +312,10 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         }""", language)
         assert health.locator('#activity .activity-metric').count() == 6
         assert health.locator('#activity .activity-title-label').first.inner_text() == label
+        lane = health.locator('.raikou-shin-domain .raiju-progress')
+        assert lane.locator('.raiju-sources h5').inner_text() == summary
+        assert lane.locator('.copying').count() == 5 and lane.locator('.idle').count() == 11
+        assert lane.locator('.copying .raiju-stat').last.inner_text() == speed
         actions = health.locator('.activity-actions')
         assert actions.locator('button.secondary,.activity-auto-refresh-label,.field span').all_inner_texts() == controls
         assert actions.locator('select').input_value() == '30'
