@@ -342,12 +342,14 @@ WITH pending AS (
              WHEN s.continuous_transfer_drain_requested OR project.continuous_transfer_drain_requested
                OR EXISTS (SELECT 1 FROM runtime_settings WHERE continuous_transfer_drain_requested)
                THEN 'DRAINING'
-             WHEN q.retry_at > :at THEN 'RETRY_SCHEDULED'
-             WHEN q.available_at > :at THEN 'NOT_YET_AVAILABLE'
-             WHEN q.state = 'AVAILABLE' OR o.state <> 'RESTORED' THEN 'NOT_READY'
              WHEN p.priority = 0 AND (b.job_id IS DISTINCT FROM :approved_job
                     OR q.project_id IS DISTINCT FROM s.migration_project_id
                     OR EXISTS (SELECT 1 FROM express_multipart_window_reservations)) THEN 'PILOT_HELD'
+             WHEN p.priority = 0 AND greatest(q.available_at, q.retry_at) >= :dispatch_expires_at
+               THEN 'OUTSIDE_DISPATCH_WINDOW'
+             WHEN q.retry_at > :at THEN 'RETRY_SCHEDULED'
+             WHEN q.available_at > :at THEN 'NOT_YET_AVAILABLE'
+             WHEN q.state = 'AVAILABLE' OR o.state <> 'RESTORED' THEN 'NOT_READY'
              ELSE 'WAITING'
            END AS reason
       FROM pending q
@@ -391,15 +393,16 @@ def measure_backlog(engine, *, wave_id=None):
         # A persisted grant alone cannot establish that the frozen batch
         # still matches. Check the single approved scope once per snapshot.
         approval = control.artifact()
-        job = None
-        if (approval and control.active_revision(session) is not None
-                and approval.matches(session, propagate_database_error=True)):
-            job = approval.job_id
+        window = control.active_window(session) if approval else None
+        if window and not approval.matches(session, propagate_database_error=True):
+            window = None
         # One server cursor, one repeatable-read snapshot. Bound each FETCH
         # by the existing statement timeout and the entire read by a deadline.
         deadline = monotonic() + BACKLOG_BUDGET_SECONDS
         with session.execute(query.execution_options(yield_per=BACKLOG_PAGE),
-                             dict(at=captured, wave_id=wave_id, approved_job=job,
+                             dict(at=captured, wave_id=wave_id,
+                                  approved_job=approval.job_id if window else None,
+                                  dispatch_expires_at=window.expires_at if window else None,
                                   object_limit=MAX_BACKLOG + 1)) as result:
             return _summarize_backlog(result.partitions(BACKLOG_PAGE), captured, wave_id, deadline)
 

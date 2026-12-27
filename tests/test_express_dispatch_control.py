@@ -303,7 +303,9 @@ def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
     db, batch, _, post = pilot
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
-    assert post('authorize')['state'] == 'AUTHORIZED'
+    grant = post('authorize')
+    assert grant['state'] == 'AUTHORIZED'
+    expiry = grant['expires_at']
     settings = main.runtime_settings(db)
     real_worker.release_dynamic_restore_horizon(db, settings)
     task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
@@ -318,6 +320,21 @@ def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
         return set(report['lanes']['EXPRESS'])
 
     assert reasons() == {'WAITING'}
+    original = item.available_at
+    item.available_at = expiry - timedelta(microseconds=1)
+    assert reasons() == {'NOT_YET_AVAILABLE'}
+    item.available_at = expiry
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.state = 'RETRY_WAIT'
+    item.retry_at = expiry - timedelta(microseconds=1)
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.available_at = original
+    assert reasons() == {'RETRY_SCHEDULED'}
+    item.retry_at = expiry
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.retry_at = expiry + timedelta(seconds=1)
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.retry_at, item.state = None, 'READY'
     source.destination_prefix = 'drift/'
     assert reasons() == {'PILOT_HELD'}
     source.destination_prefix = batch.route
@@ -333,6 +350,8 @@ def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
         setattr(owner, field, None)
         assert reasons() == {'WAITING'}
     post('revoke', 1)
+    assert reasons() == {'PILOT_HELD'}
+    item.available_at = expiry
     assert reasons() == {'PILOT_HELD'}
     db.refresh(item)
     assert item.state == 'READY' and not item.lease_token and not item.attempts

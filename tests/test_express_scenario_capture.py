@@ -166,6 +166,28 @@ def test_active_grant_and_pilot_dispatch_are_independent_requirements(clock):
     assert compare()['gaps'] == ['baseline:ACTIVE_DISPATCH']
 
 
+def test_outside_window_requires_an_active_grant_and_never_counts_as_waiting(clock):
+    base = capture.capture(main.engine)
+    clock.elapsed += 10
+    pressure = capture.capture(main.engine)
+    lanes = pressure['backlog']['lanes']
+    lanes['EXPRESS'] = {'OUTSIDE_DISPATCH_WINDOW': lanes['RESTORED'].pop('DRAINING')}
+
+    def compare():
+        return comparison.compare(comparison.capture_reports(base), pressure=comparison.capture_reports(pressure))
+
+    assert compare()['gaps'] == ['pressure:NO_ACTIVE_DISPATCH']
+    activate(pressure)
+    result = compare()
+    assert not result['gaps']
+    express = result['scenarios']['pressure']['lanes']['EXPRESS']
+    assert express['outside_dispatch_window_files'] == express['other_pending_files'] == 2
+    assert express['waiting_files'] == 0 and express['waiting_due_p95_s'] is None
+    lanes['RESTORED'].update(lanes.pop('EXPRESS'))
+    with pytest.raises(ValueError):
+        compare()
+
+
 def test_inactive_pressure_cannot_hide_express_occupancy_without_a_new_start(clock):
     base = capture.capture(main.engine)
     clock.elapsed += 10

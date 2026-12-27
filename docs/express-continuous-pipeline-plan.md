@@ -10,6 +10,19 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Distinguish first releases outside the Express grant
+
+- EXPRESS-06.39 (isolated): the read-only PostgreSQL snapshot reported
+  ordinary future availability at the exact end of a grant. It now uses
+  the same exclusive cutoff as EXPRESS-03.39 for both release clocks.
+  A revoked or mismatched grant remains a hold, not an automatic retry.
+- Tested a release one microsecond before expiry, equality, later retry,
+  mixed clocks, scope drift and revocation. Offline comparison keeps
+  out-of-window files outside due-time percentiles, detects inconsistent
+  inactive controls and rejects this reason on non-Express lanes.
+- No changes to admission, grants or live transfers. UI-ASYNC acceptance,
+  exact pilot scope and separate authorization remain outstanding.
+
 ### 2026-12-26 — Limit future restore pressure to the current dispatch window
 
 - EXPRESS-03.39 (isolated): four SQLite/PostgreSQL reproductions

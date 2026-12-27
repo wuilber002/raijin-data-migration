@@ -24,7 +24,7 @@ RESTORE_COUNTERS = ('batch_submissions', 'deadline_reapprovals', 'other_reapprov
                     'other_individual_results')
 BACKLOG_REASONS = {'WAITING', 'LEASED', 'EXPIRED', 'REAPPROVAL_REQUIRED', 'MAINTENANCE_HOLD',
                    'ARCHIVED', 'PAUSED', 'DRAINING', 'RETRY_SCHEDULED', 'NOT_YET_AVAILABLE',
-                   'NOT_READY', 'PILOT_HELD'}
+                   'NOT_READY', 'PILOT_HELD', 'OUTSIDE_DISPATCH_WINDOW'}
 
 
 class IncompatibleEvidence(ValueError):
@@ -94,8 +94,9 @@ def _dispatch(group, seconds):
                 retry_returns=_count(group['retry_returns']), checkpoint_holds=_count(group['checkpoint_holds']))
 
 
-def _pending(groups):
+def _pending(groups, lane):
     _require(isinstance(groups, dict) and groups and set(groups) <= BACKLOG_REASONS)
+    _require(lane == 'EXPRESS' or not {'PILOT_HELD', 'OUTSIDE_DISPATCH_WINDOW'}.intersection(groups))
     total = 0
     for reason, group in groups.items():
         _require(_count(group['files']) > 0)
@@ -107,10 +108,13 @@ def _pending(groups):
         else:
             _require(group['p95_due_s'] is None and group['max_due_s'] is None)
     waiting = groups.get('WAITING', {})
-    return dict(waiting_files=waiting.get('files', 0), waiting_bytes=waiting.get('bytes', 0),
-                expired_pending_files=groups.get('EXPIRED', {}).get('files', 0),
-                other_pending_files=total-waiting.get('files', 0),
-                waiting_due_p95_s=waiting.get('p95_due_s'), waiting_due_max_s=waiting.get('max_due_s'))
+    metrics = dict(waiting_files=waiting.get('files', 0), waiting_bytes=waiting.get('bytes', 0),
+                   expired_pending_files=groups.get('EXPIRED', {}).get('files', 0),
+                   other_pending_files=total-waiting.get('files', 0),
+                   waiting_due_p95_s=waiting.get('p95_due_s'), waiting_due_max_s=waiting.get('max_due_s'))
+    if lane == 'EXPRESS':
+        metrics['outside_dispatch_window_files'] = groups.get('OUTSIDE_DISPATCH_WINDOW', {}).get('files', 0)
+    return metrics
 
 
 def _restore_evidence(report, identity, start, end):
@@ -238,7 +242,7 @@ def scenario(reports):
         if lane in dispatches['lanes']:
             metrics.update(_dispatch(dispatches['lanes'][lane], seconds))
         if lane in backlog['lanes']:
-            metrics.update(_pending(backlog['lanes'][lane]))
+            metrics.update(_pending(backlog['lanes'][lane], lane))
         if metrics:
             lanes[lane] = metrics
     _require(sum(row.get('waiting_files', 0) + row.get('other_pending_files', 0)
@@ -340,7 +344,8 @@ def compare(baseline, *, pressure=None, pilot=None, bundles=None):
                     controls['gaps'].append('ACTIVE_DISPATCH')
                 if controls['state'] == 'INACTIVE' and (label == 'pilot' or any(
                         'EXPRESS' in report['lanes'] for report in reports[:2])
-                        or {'WAITING', 'LEASED'} & reports[2]['lanes'].get('EXPRESS', {}).keys()):
+                        or {'WAITING', 'LEASED', 'OUTSIDE_DISPATCH_WINDOW'}.intersection(
+                            reports[2]['lanes'].get('EXPRESS', {}))):
                     controls['gaps'].append('NO_ACTIVE_DISPATCH')
                 gaps.extend(f'{label}:{gap}' for gap in controls['gaps'])
             if bundles is not None:

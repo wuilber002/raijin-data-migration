@@ -1818,7 +1818,14 @@ times as a global count. This command is not part of screen refresh.
   by lane and one current condition. It includes recorded holds, future
   availability, scheduled retries and reservations. An inactive pilot,
   scope mismatch or outstanding global multipart reservation keeps an
-  otherwise due Express item in `PILOT_HELD`.
+  Express item in `PILOT_HELD`, even if a retry is scheduled.
+- `OUTSIDE_DISPATCH_WINDOW` means an otherwise unheld Express item's
+  availability or retry is at or after the current authorization deadline.
+  Waiting for that timer alone cannot release the file under this grant.
+  Review the approved scope and schedule before considering a separate
+  authorization. Do not reset the retry or infer a restore expiry. The
+  comparison's `outside_dispatch_window_files` is a subset of
+  `other_pending_files`, not extra work or an eligible wait.
 - `max_age_s` runs from enqueue. Only `WAITING` reports `p95_due_s` and
   `max_due_s`, measured from the latest of enqueue, availability and
   scheduled retry. They include earlier pauses. WAITING does not prove
