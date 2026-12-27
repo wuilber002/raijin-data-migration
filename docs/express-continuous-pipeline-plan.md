@@ -10,6 +10,17 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Hand off the historical deadline to first-file observation
+
+- EXPRESS-01.3f: reconciled the five wave subtotals against the historical
+  cumulative volume. The model deadline is identified; calibration remains
+  open. The next observation needs changed restore pressure and a specific
+  STANDARD file, not another unbound 50 GB simulation.
+- Updated the VM procedure to distinguish a proposal from an already
+  prepared wave. Observer, first-file and offline evidence regression:
+  278 passed locally, 19 PostgreSQL-dependent cases skipped. Documentation
+  only; no new VM sample, pilot activation, UI-ASYNC acceptance or cloud I/O.
+
 ### 2026-12-26 — Distinguish effective dispatch from observed traffic
 
 - EXPRESS-06.37 (isolated): reproduced a comparison accepting a baseline
@@ -1228,7 +1239,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 | Entrega | Situação | Próxima evidência |
 |---|---|---|
-| 1. Folga de restores | Publicada em observação | Coleta `--explain` para calibrar a janela crítica |
+| 1. Folga de restores | Janela crítica identificada; sem folga comprovada | Observar o primeiro arquivo STANDARD após mudança na carga de restores |
 | 2. Despacho P0 | Publicado, piloto desativado | Ensaio autorizado sob carga real |
 | 2a. P0 multipart por janela | Reserva ligada ao ciclo multipart em ensaio; sem despacho real | Obter evidência operacional de encerramento e confirmar a margem de drenagem |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
@@ -1309,7 +1320,7 @@ Esse bundle antecede a coleta de 24/12 às 03:14 UTC: não combinar os
 dois como se fossem simultâneos nem usar o P95 de quatro leituras como
 aceite do painel.
 
-Referência mais recente disponível localmente, ainda sem aceite:
+Referência anterior da UI-ASYNC, ainda sem aceite:
 `20261224T210030Z-0ef815a5ce9e` (revisão `72cdb3f6`), janela de
 20:50:30–21:00:30 UTC. Os seis snapshots estavam presentes e compatíveis.
 Apenas `operations` global tinha promoção registrada: 37 respostas
@@ -1324,9 +1335,10 @@ equivalência entre leitores, publicação em até 30 s nem desempenho dos
 cinco leitores persistidos não exercitados. Não promover rotas com base
 nessa coleta. O aceite da UI-ASYNC continua adiado para o trabalho do P0.
 
-Próxima coleta: manter P0 desligado, executar o observador com
-`--count 121 --interval 5 --explain` durante transferências reais e gerar
-um bundle na mesma VM e revisão assim que ele terminar. Para aproveitar
+Próxima coleta: manter preparação e despacho desligados. Aguardar mudança
+na carga de restores e identificar o primeiro arquivo STANDARD no prefixo
+combinado. Seguir a [coleta vinculada ao arquivo](#coleta-na-vm-sem-habilitar-o-p0);
+não repetir a simulação genérica de 50 GB. Para aproveitar
 a janela também na UI-ASYNC, registrar os painéis globais efetivamente
 exercitados e seus leitores; não promover rotas só para completar essa
 coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
@@ -1699,7 +1711,7 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       review checks protected load, file cost, age and expiry. A production
       observation and an approved pilot remain separate requirements.
 
-- [ ] EXPRESS-01.3f — identificar a janela que limita a admissão, sem habilitar
+- [x] EXPRESS-01.3f — identificar a janela que limita a admissão, sem habilitar
       o piloto. A coleta de 24/12/2026 (03:14–03:24 UTC) teve 121 leituras:
       89 `AT_RISK`, 21 `EXPIRED`, 11 `NO_ESTIMATE` e nenhuma `STABLE`.
       O P95 de primeira observação foi 12,75 s, com 23 medições vistas no
@@ -1763,13 +1775,25 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com
       1 TB em restore pendente durante a queda de vazão, usando o snapshot
       gerado pelo consolidador. O claim continuou vetado até duas medições
-      saudáveis. Ainda falta a amostra da VM para identificar a janela real.
+      saudáveis.
+
+      VM evidence (observation only): paired report and bundle
+      `20261225T211743Z-b4a9f8ca11d3`, build `a2c308f4`. At 21:12:21 UTC
+      on Dec 25, the limiting model deadline was Dec 29 00:00 UTC.
+      Wave #144 and the restored portion of #145 contributed
+      8,606,287,628,878 bytes at that deadline. Including earlier deadlines,
+      five waves (#140, #143–145, #147) accounted for 17,037,685,537,488
+      restored and 7,682,130,608,635 pending bytes. At 446.229 Mbps the
+      published shortfall was 177,519 seconds. This identifies the historical
+      constraint only: 118 at-risk and three expired **budget** readings,
+      no stable run, and less than 600 seconds of coverage. It does not
+      establish object expiry, calibration or capacity for a real file.
 
       Após a coleta, guardar a última linha JSON como `express-shadow.json`.
       Gerar o bundle na mesma VM e revisão, no fim da janela dos testes.
       Para triagem conjunta, sem conexão com a VM:
 
-      `python3 scripts/express-pilot-evidence.py express-shadow.json bundle.zip`
+      `python3 scripts/express-pilot-evidence.py express-shadow.json bundle.zip --express-only`
 
       O bloco `lane_cadence` já aplica o recorte da observação; não precisa
       rodar o calibrador separado. Se o bundle anteceder o fim da coleta,
@@ -1895,13 +1919,21 @@ sudo podman exec -e PYTHONPATH=/app raijin-app python3 -c \
 Usar uma revisão aprovada que inclua o diagnóstico atual. Se o módulo ou
 `--explain` não estiver disponível, registrar a revisão e planejar uma
 atualização normal; não misturar arquivos Python de revisões diferentes.
-Na VM, executar o observador e salvar a saída em um arquivo novo ou que
-possa ser sobrescrito:
+Para um arquivo já reservado em uma wave ainda não iniciada, usar o
+[procedimento após preparação](express-pilot-readiness.md#repeating-the-observation-after-preparation)
+em vez do comando abaixo. Não repetir discovery.
+
+Antes da preparação, validar localmente o
+[primeiro arquivo e a rota](express-pilot-readiness.md#check-the-proposed-file-before-creating-a-batch).
+Usar somente o relatório privado aprovado nas verificações locais, gerado
+na mesma revisão e inicialização da VM, não o JSON original do candidato.
+Usar um caminho de saída novo. Se a validação ou a coleta falhar, parar;
+não substituir por uma observação sem vínculo.
 
 ```bash
-sudo podman exec -e PYTHONPATH=/app raijin-app \
+sudo podman exec -i -e PYTHONPATH=/app raijin-app \
   python3 -m app.express_shadow --count 121 --interval 5 --explain \
-  > express-shadow.json
+  --candidate-report < first-file-check.json > express-shadow.json
 ```
 
 A coleta dura cerca de 10 minutos. Manter o limite de banda e a revisão
@@ -1922,7 +1954,7 @@ assim: isso ainda permite analisar a folga do P0. Não promover rotas,
 forçar requisições sem cache ou iniciar um restore só para gerar amostras.
 Logo ao terminar, gerar o [bundle pela console](diagnostic-bundle.md#telemetria-opcional-em-logs-da-aplicação)
 na mesma VM, sem reiniciar a aplicação ou instalar outra revisão.
-Enviar o JSON e o ZIP original. Esta coleta é somente observação, não o
+Enviar apenas `express-shadow.json` e o ZIP original. Esta coleta é somente observação, não o
 aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
 
 - [x] Comparar também o tamanho exato do primeiro arquivo proposto:
