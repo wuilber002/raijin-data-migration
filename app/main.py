@@ -3080,6 +3080,21 @@ def create_schema() -> None:
     # backend before touching its isolated schema. Operations may still be
     # disabled while the following provider emulator phases are being implemented.
     cloud_backend.readiness(require_operations=False)
+    from app import api_restart
+    receipt = api_restart.container_receipt(engine)
+    if receipt and receipt.exists():
+        api_restart.verify(engine, receipt)
+        ensure_console_auth_bootstrap()
+        migrate_legacy_mfa_authenticators()
+    else:
+        prepare_application_schema()
+        if receipt:
+            api_restart.record(engine, receipt)
+    platform_uptime.begin(app, SessionLocal)
+    start_console_change_listener()
+
+
+def prepare_application_schema() -> None:
     # Production schema changes are versioned and serialized by the explicit
     # migrator. The startup call is intentionally idempotent for development
     # and direct execution; managed runtime invokes the same migrator before
@@ -3305,10 +3320,13 @@ def create_schema() -> None:
         for column, sql_type in {"migration_project_id": "BIGINT"}.items():
             if column not in existing_event_columns:
                 connection.execute(text(f"ALTER TABLE events ADD COLUMN {column} {sql_type}"))
-        connection.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_objects_source_destination_key_id "
-            "ON objects (source_id, destination_object_key, id)"
-        ))
+        # PostgreSQL takes a write-blocking ShareLock even for a no-op
+        # CREATE INDEX IF NOT EXISTS. Avoid the DDL on existing installations.
+        if not inspect(connection).has_index("objects", "ix_objects_source_destination_key_id"):
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_objects_source_destination_key_id "
+                "ON objects (source_id, destination_object_key, id)"
+            ))
         for column, sql_type in {
             "priority_details_json": "TEXT NOT NULL DEFAULT '{}'",
             "last_dispatched_at": "TIMESTAMP WITH TIME ZONE",
@@ -3503,8 +3521,6 @@ def create_schema() -> None:
                          f"Pipeline run {run.id} now separates the AWS service window from operational safety",
                          source_id=run.source_id)
             session.commit()
-    platform_uptime.begin(app, SessionLocal)
-    start_console_change_listener()
 
 
 @app.on_event("shutdown")

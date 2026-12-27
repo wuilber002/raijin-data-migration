@@ -209,6 +209,7 @@ fi
       fi
       podman run -d --name raijin-app --replace --restart unless-stopped \
       "${restart_context[@]}" \
+      -e RAIJIN_MANAGED_WEB=1 \
       "${web_resource_arguments[@]}" \
       --network "$network" -p "$RAIJIN_WEB_BIND_PUBLISH" \
  \
