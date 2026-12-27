@@ -30,3 +30,34 @@ def test_background_point_and_pending_expiry(session):
     stats.advance(session.get_bind(), now=now+timedelta(seconds=1))
     metric = session.scalar(select(stats.points.c.metrics))
     assert metric["completed_at"] is None and metric["failed_objects"] == 1
+
+
+def test_page_reads_only_owned_metadata_and_points(session):
+    source, wave, obj, item = queued(session, "bounded")
+    item.state = "LEASED"
+    config = m.WaveCreationConfiguration(source_id=source.id, mode="manual",
+        parameters_json='{"description":"old","current_description":"new"}')
+    session.add(config)
+    session.flush()
+    wave.creation_configuration_id = config.id
+    session.commit()
+    page = lambda: m.list_wave_heads(source.id, session, limit=10, page=1)[0]
+    pending = page()
+    assert pending["statistics"] == "PENDING" and "bytes" not in pending
+    session.commit()
+    stats.advance(session.get_bind())
+    statements = []
+    event.listen(session.get_bind(), "before_cursor_execute",
+        lambda conn, cursor, statement, *args: statements.append(statement.lower()))
+    point = page()
+    assert point["statistics"] == "CURRENT" and point["is_transferring"]
+    assert point["configuration_description"] == "new" and point["transferred_bytes"] == 0
+    assert len(statements) <= 3
+    assert not any("from objects" in sql or "transfer_queue_items" in sql for sql in statements)
+    wave.status = "PAUSED"
+    session.commit()
+    stale = page()
+    assert stale["statistics"] == "STALE" and not stale["is_transferring"]
+    assert stale["observed_at"] == point["observed_at"] and stale["status"] == "PAUSED"
+    session.execute(stats.points.update().values(source_id=source.id+1))
+    assert page()["statistics"] == "PENDING"

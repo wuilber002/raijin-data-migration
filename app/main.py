@@ -22279,7 +22279,7 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
         page = min(page, max(1, (total + limit - 1) // limit))
         query = query.where(Wave.source_id == source_id).order_by(
             Wave.id.desc()).offset((page - 1) * limit).limit(limit)
-        return [dict(row, total_waves=total) for row in session.execute(query).mappings()]
+        return source_wave_statistics.page(session, query.add_columns(Wave.source_id, Wave.created_at), total)
     if ordered:
         query = query.where(Wave.source_id == source_id).order_by(Wave.id)
         if limit is not None:

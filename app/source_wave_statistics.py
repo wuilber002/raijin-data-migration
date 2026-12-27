@@ -1,5 +1,6 @@
 """Operational counters prepared by Kei, independent of UI reader promotion."""
 from datetime import datetime, timedelta, timezone
+import json
 
 from sqlalchemy import (BigInteger, Column, DateTime, Integer, JSON, MetaData, String,
                         Table, case, func, select, text, true)
@@ -96,3 +97,44 @@ def advance(engine, *, now=None):
             connection.execute(points.insert().values(wave_id=wave.id, **values))
         else:
             connection.execute(points.update().where(p.wave_id == wave.id).values(**values))
+
+
+def page(session, query, total):
+    """Join only the ten selected identities; never load manifests or inventory."""
+    from app.main import WaveCreationConfiguration as config, WaveRecoverySnapshot as history
+    heads = query.subquery()
+    h, p = heads.c, points.c
+    statement = select(heads, p.metrics, p.observed_at, p.next_check, p.failures,
+        p.status.label("sample_status"), history.wave_id.label("historical"),
+        func.substr(config.parameters_json, 1, 16385).label("parameters")
+    ).outerjoin(points, (p.wave_id == h.id) & (p.source_id == h.source_id) & (p.created_at == h.created_at)
+    ).outerjoin(config, (config.id == h.creation_configuration_id) & (config.source_id == h.source_id)
+    ).outerjoin(history, history.wave_id == h.id).order_by(h.id.desc())
+    return [_row(dict(row), total, datetime.now(timezone.utc)) for row in session.execute(statement).mappings()]
+
+
+def _row(row, total, now):
+    raw = row.pop("parameters") or "{}"
+    try:
+        parameters = json.loads(raw) if len(raw) <= 16384 else {}
+    except (ValueError, RecursionError):
+        parameters = {}
+    if isinstance(parameters, dict):
+        description = parameters.get("current_description", parameters.get("description"))
+        if isinstance(description, str):
+            row["configuration_description"] = description[:500]
+    metrics = row.pop("metrics")
+    due = row.pop("next_check")
+    failed = bool(row.pop("failures"))
+    sampled = row.pop("sample_status")
+    if row.pop("historical") is not None or row["status"] == "SUPERSEDED":
+        row.update(status="SUPERSEDED", observed_at=None, statistics="HISTORICAL")
+    elif not metrics:
+        row["statistics"] = "UNAVAILABLE" if failed else "PENDING"
+    else:
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=timezone.utc)
+        stale = failed or sampled != row["status"] or now > due + timedelta(seconds=45)
+        row.update(metrics, statistics="STALE" if stale else "CURRENT")
+        row["is_transferring"] = not stale and row["status"] not in QUIET and metrics["copying"] > 0
+    return dict(row, total_waves=total)
