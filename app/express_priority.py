@@ -383,21 +383,28 @@ def standard_preparable(wave_id, session=None, *, express_only=False):
 def dispatchable(queue, session=None, *, now=None):
     """Omit now only to schedule future work. This never authorizes a claim."""
     permitted, approved = dispatch_scope(session)
-    if not permitted:
-        return ordinary(queue.wave_id)
     from app.express_window_reservation import multipart_reserved
+    from app import main, express_import_authority
 
     # Match candidate() before counting slots or paging dispatcher tasks.
     # A recovered lease is not settlement, even for a zero-byte commit.
     # Keep ordinary work visible on the same source during this hold.
     window_free = ~multipart_reserved()
+    eligible = ordinary(queue.wave_id)
+    if session is not None and ui_build():
+        imported = express_import_authority.scheduled(queue, now or main.utcnow())
+        if now is not None:
+            imported &= release_time(queue) <= now
+        eligible = or_(eligible, window_free & imported)
+    if not permitted:
+        return eligible
     if approved is None:
         return or_(ordinary(queue.wave_id), window_free)
     scoped = (window_free & (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
               & queue.wave_id.in_(_approved_waves(approved)) & scoped_multipart(queue))
     if now is not None:
         scoped &= queue.available_at <= now
-    return or_(ordinary(queue.wave_id), scoped)
+    return or_(eligible, scoped)
 
 
 def publication_query(generation, version, computed_at):
@@ -625,6 +632,11 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     """One P0 object at a time. Never promote another object from the same source."""
     if not source_ids:
         return None
+    if ui_build():
+        from app import express_import_authority
+        imported = express_import_authority.candidate(session, source_ids, now, claim=claim, holds=holds)
+        if imported is not None:
+            return imported
     permitted, approved = dispatch_scope(session, lock=claim)
     if not permitted:
         return None
@@ -747,14 +759,15 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     return None
 
 
-def shared_capacity(session, snapshot, candidate, now, *, claim=False, part_bytes=None, checked_buffer=None):
+def shared_capacity(session, snapshot, candidate, now, *, claim=False, part_bytes=None, checked_buffer=None,
+                    import_deadline=None):
     try:
-        return _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buffer)
+        return _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buffer, import_deadline)
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
         return 'UNKNOWN_BUDGET'
 
 
-def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buffer):
+def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buffer, import_deadline=None):
     """Check one physical lane. A claimant must lease in the same transaction.
 
     Advisory callers never lock. A competing claimant skips the controller,
@@ -817,9 +830,18 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
     queue = main.TransferQueueItem
     active = select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
     if part_bytes is not None:
-        approved = dispatch_scope(session)[1] if ui_build() else APPROVED_BATCH
-        if not dispatch_capable() or approved is None:
-            return 'PILOT_SCOPE_UNVERIFIED'
+        if import_deadline is not None:
+            from app.express_import_authority import authority
+            wave = session.get(main.Wave, candidate.wave_id)
+            obj = session.get(main.ObjectRecord, candidate.object_id)
+            if (not ui_build() or not wave or not obj
+                    or authority(session, wave, obj, now) != import_deadline):
+                return 'SCOPE_CHANGED'
+            until = min(until, import_deadline)
+        else:
+            approved = dispatch_scope(session)[1] if ui_build() else APPROVED_BATCH
+            if not dispatch_capable() or approved is None:
+                return 'PILOT_SCOPE_UNVERIFIED'
         # Protect the gap between leasing an item and reserving the first
         # window, as well as the time between successive grants.
         is_express = ~ordinary(queue.wave_id)
@@ -871,7 +893,7 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
         initial = fit(max(timestamp(now), main.utcnow()))
         if initial != 'WOULD_FIT':
             return initial
-        if not approved.matches_item(session, candidate):
+        if import_deadline is None and not approved.matches_item(session, candidate):
             return 'PILOT_SCOPE_UNVERIFIED'
     # Read the current cap and physical measurements after the potentially
     # expensive live risk / scope checks. Never extend the caller's budget.

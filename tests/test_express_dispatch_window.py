@@ -229,6 +229,40 @@ def archive_dispatch(dispatch, monkeypatch):
     return sessions, source, item, gate, s3, dest, at
 
 
+def test_import_claim_with_ordinary_peer_and_without_pilot(archive_dispatch, monkeypatch):
+    from app import express_dispatch_control, express_import as p
+    sessions, source, item, _, _, _, at = archive_dispatch
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    monkeypatch.setattr(express_dispatch_control, 'active_window', lambda *a, **kw: None)
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    with sessions() as db:
+        src = db.get(main.Source, source.id)
+        _, _, _, peer = queued(db, 'peer', source=src)
+        q = db.get(main.TransferQueueItem, item.id)
+        obj = db.get(main.ObjectRecord, q.object_id)
+        q.state, q.lease_token, q.lease_expires_at = 'READY', None, None
+        q.available_at = peer.available_at = at
+        obj.state = 'RESTORED'
+        db.commit()
+        assert worker._continuous_ready_item_count(db, src.id, at) == 2
+        assert priority.candidate(db, {src.id}, at) == q
+        q.retry_at = at + timedelta(minutes=1)
+        db.commit()
+        assert priority.candidate(db, {src.id}, at) is None
+        q.retry_at = None
+        db.execute(p.approvals.update().values(revoked_at=at))
+        db.commit()
+        assert worker._continuous_ready_item_count(db, src.id, at) == 1
+        assert priority.candidate(db, {src.id}, at) is None
+        db.execute(p.approvals.update().values(revoked_at=None))
+        db.commit()
+        task = db.scalar(select(main.Task).where(main.Task.wave_id == q.wave_id))
+        assert worker.claim_continuous_transfer_batch(db, src, main.runtime_settings(db), task, max_items=1) == [q]
+        assert peer.state == 'READY'
+        db.commit()
+        assert worker.express_dispatch_options(db, q, src)['express_window'].import_run_id
+
+
 def test_import_rechecks_archive_member_before_each_part(archive_dispatch):
     from app import express_import as p
     sessions, _, _, gate, _, _, at = archive_dispatch

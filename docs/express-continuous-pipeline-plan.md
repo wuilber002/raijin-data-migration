@@ -118,7 +118,10 @@ publicação não implica implantação ou aceite):
   revalidar o vínculo antes de cada escrita. PostgreSQL com S3/OCI
   simulados: arquivo curto, restore ausente e revogação durante a leitura.
   Não habilita seleção pelo despachante ou criação na API.
-- [ ] P0-03C — despacho prioritário, proteção das janelas e retomada.
+- [x] P0-03C.3 — seleção de um arquivo autorizado por vez, sem elevar a
+  prioridade da source. Teste com fila comum concorrente, espera de retry
+  e revogação, sem autorização do piloto antigo, em SQLite e PostgreSQL.
+- [ ] P0-03C — admissão do restore, controlador e liberação pela interface.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
 
 | ID | Estado | Entrega e critério de conclusão |

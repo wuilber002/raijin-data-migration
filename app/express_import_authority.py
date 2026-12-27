@@ -8,6 +8,79 @@ from app import express_import as p
 COPY_STATES = ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING', 'RESTORE_DRAINING')
 
 
+def scheduled(queue, now):
+    """A cheap dispatcher filter, not permission to lease or issue a write."""
+    slot, a, b = p.active.c, p.approvals.c, p.members.c
+    return queue.wave_id.in_(select(slot.wave_id).join(p.approvals, a.run_id == slot.run_id)
+        .where(slot.slot == 1, a.revoked_at.is_(None))) & select(b.object_id).join(
+            p.active, slot.run_id == b.run_id).where(slot.wave_id == queue.wave_id,
+                b.object_id == queue.object_id, b.available_at <= now, b.expires_at > now).exists()
+
+
+def candidate(session, source_ids, now, *, claim, holds):
+    """Only the active import can borrow a single slot; never promote its source."""
+    from app import main as m, express_priority as priority, express_decisions
+    from app.express_window_reservation import reservation
+    q, w, o, s, project = m.TransferQueueItem, m.Wave, m.ObjectRecord, m.Source, m.MigrationProject
+    slot = p.active.c
+    current = session.scalar(select(slot.wave_id).where(slot.slot == 1))
+    if not current:
+        return None
+    query = (select(q, w, o, s).select_from(q).join(w, w.id == q.wave_id)
+        .join(o, o.id == q.object_id).join(s, s.id == w.source_id)
+        .join(project, project.id == s.migration_project_id)
+        .where(q.wave_id == current, q.source_id.in_(source_ids), q.source_id == s.id,
+               q.project_id == project.id, w.status.in_(COPY_STATES), w.planner_mode == 'P0_IMPORT',
+               q.state.in_(('READY', 'RETRY_WAIT', 'MULTIPART_RESUME')),
+               priority.release_time(q) <= now, scheduled(q, now), o.state == 'RESTORED',
+               q.restore_expires_at.is_not_distinct_from(o.restore_expires_at),
+               q.size_bytes == o.size_bytes, q.size_bytes > 0, priority.no_delivery_evidence(o, q),
+               priority.multipart_ready(o), priority.active_owner(s, project),
+               s.continuous_transfer_drain_requested.is_(False),
+               project.continuous_transfer_drain_requested.is_(False),
+               m.source_region_aligned_condition(), ~select(reservation.c.id).exists())
+        .order_by(q.restore_expires_at.asc().nulls_last(), q.available_at, q.id).limit(1))
+    if claim:
+        query = query.with_for_update(of=(q, w, o, s, project), skip_locked=True)
+    row = session.execute(query.execution_options(populate_existing=True)).first()
+    if not row:
+        return None
+    item, wave, obj, source = row
+
+    def hold(reason):
+        decision = (wave.id, item.id, reason, m.utcnow())
+        if claim:
+            express_decisions.record(session, *decision)
+        elif holds is not None:
+            holds.append(decision)
+
+    deadline = authority(session, wave, obj, now, lock=claim)
+    if not deadline:
+        return hold('SCOPE_CHANGED')
+    if m.aws_auth_blocker.is_blocked(session, source):
+        return hold('AUTH_BLOCKED')
+    settings = priority.live_risk_settings(session)
+    if not settings or settings.continuous_transfer_drain_requested:
+        return hold('DRAINING' if settings else 'NO_SETTINGS')
+    if not claim and priority.risk_pending(session, settings, now):
+        return hold('RESTORE_RISK')
+    point = priority.published(session, claim=claim)
+    if not point:
+        return hold('UNAVAILABLE')
+    size = priority._part_charge(obj, settings)
+    if not size:
+        return hold('UNKNOWN_SIZE')
+    reason = priority.shared_capacity(session, point, item, now, claim=claim, part_bytes=size,
+        checked_buffer=settings.continuous_transfer_min_buffer_seconds, import_deadline=deadline)
+    if reason != 'WOULD_FIT':
+        return hold(reason)
+    if authority(session, wave, obj, m.utcnow()) != deadline:
+        return hold('SCOPE_CHANGED')
+    if claim:
+        item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
+    return item
+
+
 def dispatch(session, item_id, token, run_id, now, *, lock=False):
     """The lease, wave, frozen member and copy deadline must agree at issuance."""
     from app import main as m
