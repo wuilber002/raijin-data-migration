@@ -1075,6 +1075,7 @@
   "migrationCost.tooltipMissing": "{{count}} tarifa(s) ausente(s); o subtotal inclui apenas itens precificados.",
   "migrationCost.tooltipFull": "Todas as tarifas necessárias foram encontradas.",
   "migrationCost.tooltipOpen": "Clique para abrir a estimativa detalhada.",
+  "migrationCost.tooltipUnpublished": "Sem estimativa salva. Clique para solicitar o cálculo detalhado.",
   "migrationCost.tooltipIdle": "Passe o mouse ou mova o foco para ver o resumo do custo, ou clique para abrir os detalhes.",
   "migrationCost.tooltipWaiting": "Aguardando estimativa…",
   "migrationCost.tooltipError": "Estimativa indisponível: {{details}}",

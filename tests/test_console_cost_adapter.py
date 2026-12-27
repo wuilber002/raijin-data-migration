@@ -63,6 +63,23 @@ def cost_model(request, monkeypatch):
         engine.dispose()
 
 
+def test_hints_never_scan_and_legacy_costs_stream_columns(cost_model):
+    statements = []
+    def capture(_conn, _cur, sql, _params, ctx, _many):
+        if 'from objects' in sql.lower():
+            statements.append((sql.lower(), ctx.execution_options.get('yield_per')))
+
+    with Session(cost_model) as session:
+        event.listen(session.connection(), 'before_cursor_execute', capture)
+        for hint in (main.get_wave_cost_estimate(1, session, persisted_only=True, managed_read=True),
+                     main.get_source_cost_estimate(1, session, summary_only=True, persisted_only=True, managed_read=True)):
+            assert hint == {'summary_available': False}
+        assert not statements
+        assert 'totals' in main.get_source_cost_estimate(1, session)
+        assert all('objects.object_key' not in sql for sql, _ in statements)
+        assert [size for sql, size in statements if 'objects.archive_status' in sql] == [512]*3
+
+
 @pytest.mark.parametrize('configured', [False, True])
 def test_wave_source_and_project_monetary_output_matches_reference_without_inventory_queries(cost_model, configured):
     if configured:

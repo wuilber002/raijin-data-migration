@@ -3490,7 +3490,7 @@ const costTooltipResults=new WeakMap();
 function refreshCostTooltip(button){
   const result=costTooltipResults.get(button);
   button.dataset.costHelp=costTooltipFlights.has(button)?t('migrationCost.tooltipWaiting')
-    :button.dataset.costLoaded==='true'&&result?.data?costTooltip(result.data)
+    :button.dataset.costLoaded==='true'&&result?.data?(result.data.summary_available===false?t('migrationCost.tooltipUnpublished'):costTooltip(result.data))
     :result?.error?t('migrationCost.tooltipError',{details:result.error}):t('migrationCost.tooltipIdle');
 }
 const costTooltipFlights=new Map();
@@ -3506,7 +3506,8 @@ async function loadCostTooltip(button,path,context){
   const controller=new AbortController();
   costTooltipResults.delete(button);costTooltipFlights.set(button,controller);refreshCostTooltip(button);
   try{
-    const data=await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,priority:2});
+    const hintPath=path+(path.includes('?')?'&':'?')+'persisted_only=true';
+    const data=await window.RaijinPanelReads.fetchLong(hintPath,{signal:controller.signal,managedRead:true,priority:2});
     if(controller.signal.aborted||!button.isConnected||!context())return;
     costTooltipResults.set(button,{data});button.dataset.costLoaded='true';
   }catch(error){

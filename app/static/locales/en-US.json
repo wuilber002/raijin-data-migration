@@ -1086,6 +1086,7 @@
   "migrationCost.tooltipFull": "All required rates were found.",
   "migrationCost.tooltipOpen": "Select to open the detailed estimate.",
   "migrationCost.tooltipIdle": "Hover or focus for a cost summary, or select to open the details.",
+  "migrationCost.tooltipUnpublished": "No saved estimate. Select to request the detailed calculation.",
   "migrationCost.tooltipWaiting": "Waiting for estimate…",
   "migrationCost.tooltipError": "Estimate unavailable: {{details}}",
   "migrationCost.observedNote": "Observed until transfer, known expiration, or the current time. This does not replace the estimate for the requested retention period.",
