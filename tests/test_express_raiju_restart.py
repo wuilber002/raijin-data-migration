@@ -728,6 +728,8 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
         assert worker.reconcile_restored_transfer_lane(db, settings) == 0
         turn('revoked', ([], 0, 0))
         assert parked() == saved
+        from app.express_dispatch_control import previous_dispatch_held
+        assert db.scalar(select(previous_dispatch_held()))
         assert post('authorize', 2)['revision'] == 3
         assert express_priority.dispatch_revision(db) == 3
         # Revocation drained the previous dispatcher. Let the controller,
@@ -751,6 +753,9 @@ def test_urgent_restore_preempts_scoped_upload_then_raiju_resumes(
     assert not db.scalar(select(main.MultipartCheckpointPart.part_number))
     turn('idle', ([], 0, 0))
     assert cold.attempts == hot.attempts == 1
+    if arrival == 'revoke':
+        assert post('revoke', 3)['revision'] == 4
+        assert not db.scalar(select(previous_dispatch_held()))
     if arrival == 'arrival':
         from app.express_delivery_evidence import measure, measure_dispatches
 

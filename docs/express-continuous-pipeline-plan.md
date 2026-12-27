@@ -10,6 +10,96 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Prevent a fresh upload over orphaned progress
+
+- EXPRESS-02A.3d.27 (isolated): reproduced reauthorization, false
+  restore pressure and an attempted second upload against a simulator
+  when bytes remained without an upload identity. Require zero progress
+  for a fresh checkpoint, including the atomic marker write, the final
+  preflight and the conditional attachment of a delayed upload ID.
+- Focused SQLite/PostgreSQL 16 checks reproduced the hold at all three
+  creation boundaries, preserved the original evidence and admitted the
+  healthy peer. The simulated live multipart and short-tail resumptions
+  still passed. No new reads per file or provider requests.
+- The targeted operator query reports orphaned evidence. Do not clear
+  progress manually. This cannot establish remote settlement or release
+  a reservation, and does not enable Express in the normal build.
+
+### 2026-12-26 — Observe the handoff after revocation
+
+- EXPRESS-04.14ac (isolated): report the previous dispatch hold in
+  shadow and bundle snapshots without projecting object or job IDs.
+  Refuse a bound first-file observation if that handoff is unresolved.
+  Legacy revoked decisions without this check require fresh evidence.
+- SQLite and disposable PostgreSQL verified a held marker without a
+  reservation, missing membership, and a completed handoff. Offline
+  reviews distinguish held, changed and unknown observations and suppress
+  scenario deltas without comparable controls. No worker or cloud action.
+- The exact first file and prefix, UI-ASYNC acceptance, capacity,
+  rollback and explicit pilot approvals remain outstanding.
+
+### 2026-12-26 — Preserve prior dispatch evidence across source changes
+
+- EXPRESS-04.14ab (isolated): reproduced both preparation and a new
+  dispatch accepting a different source after a revoked one-file grant
+  left a creation marker without an upload ID or a lane reservation.
+  Both now check the previous grant's single member before replacement.
+  The original transfer may still use its independent resume checks.
+- SQLite and PostgreSQL cases cover a missing link, a delayed marker,
+  an expired but unreleased lease, a partial receipt and completion with
+  retained audit JSON. The preparation scope is suspended on a late
+  hold. Both panels show a warning in EN-US and PT-BR. Revoking an
+  existing decision remains independent of checkpoint reads.
+- The PostgreSQL Raiju restart rehearsal with simulated providers
+  confirmed that the previous upload held replacement across revocation.
+  The urgent restore ran first. Reauthorizing the same batch sent only
+  the final byte, committed once and cleared this check after revocation.
+- This does not settle an ambiguous OCI call, reconstruct an overwritten
+  grant, authorize a pilot or change the normal release's switches.
+
+### 2026-12-26 — Distinguish first releases outside the Express grant
+
+- EXPRESS-06.39 (isolated): the read-only PostgreSQL snapshot reported
+  ordinary future availability at the exact end of a grant. It now uses
+  the same exclusive cutoff as EXPRESS-03.39 for both release clocks.
+  A revoked or mismatched grant remains a hold, not an automatic retry.
+- Tested a release one microsecond before expiry, equality, later retry,
+  mixed clocks, scope drift and revocation. Offline comparison keeps
+  out-of-window files outside due-time percentiles, detects inconsistent
+  inactive controls and rejects this reason on non-Express lanes.
+- No changes to admission, grants or live transfers. UI-ASYNC acceptance,
+  exact pilot scope and separate authorization remain outstanding.
+
+### 2026-12-26 — Limit future restore pressure to the current dispatch window
+
+- EXPRESS-03.39 (isolated): four SQLite/PostgreSQL reproductions
+  deferred a new temporary restore for a P0 file unavailable until
+  authorization expiry. Both the initial and locked checks now use
+  the validated grant's exclusive deadline for availability and retry.
+  The aggregate uses that same cutoff. The tests still charge a release
+  one microsecond before expiry, detect a renewal across the barrier,
+  hold on a failed control read, and protect live and unresolved work.
+- Sei reused one manifest and issued one simulated job after the retry
+  moved to the cutoff. The parked file retained its schedule and attempts.
+  Focused regression: 64 passed, two SQLite variants skipped for PostgreSQL
+  locks. Separate expanded checks: four grant-boundary cases and ten
+  simulated Sei cases passed across SQLite and PostgreSQL 16.
+  No change to the pilot switches, existing jobs, or provider requests.
+  See the [admission rehearsal](express-pilot-readiness.md).
+
+### 2026-12-26 — Recheck the first-file proposal after observation
+
+- EXPRESS-04.14aa (isolated): the original shadow input was a prior
+  preflight, so a local ownership change could go unnoticed even when
+  the request fingerprint stayed the same. The integrated observer
+  now checks both edges without holding a connection between polls.
+  A PostgreSQL rehearsal shortened only the polling loop. Two exact-key
+  lookups, no writes, and a redacted offline review succeeded. Inventory
+  registration during sampling and a new drain both withheld the result.
+  The reviewer rejected malformed or out-of-window review metadata.
+- This is not live pilot evidence. The approved prefix, exact file and
+  route, operational window and all existing gates remain outstanding.
+
 ### 2026-12-26 — Account for assisted Express completion without a second copy
 
 - EXPRESS-06.38 (isolated): after a simulated lost commit response, the
@@ -1944,15 +2034,16 @@ em vez do comando abaixo. Não repetir discovery.
 
 Antes da preparação, validar localmente o
 [primeiro arquivo e a rota](express-pilot-readiness.md#check-the-proposed-file-before-creating-a-batch).
-Usar somente o relatório privado aprovado nas verificações locais, gerado
-na mesma revisão e inicialização da VM, não o JSON original do candidato.
+Usar a mesma proposta privada do primeiro arquivo. A coleta repete a
+verificação local antes e depois da amostragem. Para conferir também a
+identidade anterior, adicionar `--expected-fingerprint HEX` com o valor
+do relatório privado. Não enviar a proposta nem esse relatório.
 Usar um caminho de saída novo. Se a validação ou a coleta falhar, parar;
 não substituir por uma observação sem vínculo.
 
 ```bash
 sudo podman exec -i -e PYTHONPATH=/app raijin-app \
-  python3 -m app.express_shadow --count 121 --interval 5 --explain \
-  --candidate-report < first-file-check.json > express-shadow.json
+  python3 -m app.express_first_file --observe < candidate.json > express-shadow.json
 ```
 
 A coleta dura cerca de 10 minutos. Manter o limite de banda e a revisão
@@ -2481,6 +2572,8 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   was 73.77 ms for 40 boundary reads (eight statements each) and
   341.49 ms for 40 scoped checks with four siblings and 100 objects.
   Not production timing, provider verification or pilot authorization.
+- [x] EXPRESS-02A.3d.27 (isolated) — reject nonzero progress without an
+  upload identity through admission, reissue, creation and inspection.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
@@ -2896,6 +2989,8 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Run the admission and retry horizon cases in test_express_priority,
       test_express_admission and test_restore_preparation. No pilot switch
       or provider changes.
+- [x] EXPRESS-03.39 (isolated) — exclude unclaimed releases outside the
+      current dispatch grant from new temporary restore pressure.
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
       Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.
@@ -3169,6 +3264,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Check again before listing, when reserving the file, on frozen
       scope review and at the SDK boundary. Keep the pending upload
       intact. Verify redaction and EN-US/PT-BR warnings.
+- [x] EXPRESS-04.14aa (isolated) — verify local eligibility and control
+      continuity at the edges of the proposed first-file observation.
+- [x] EXPRESS-04.14ab (isolated) — a new scope cannot replace the
+      previous dispatch while its worker or upload is unresolved.
+- [x] EXPRESS-04.14ac (isolated) — include the previous dispatch hold
+      in first-file, bundle and scenario evidence after revocation.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

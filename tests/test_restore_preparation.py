@@ -378,8 +378,9 @@ def scheduled_pilot(inv, monkeypatch):
                         lambda *a, **kw: {'candidate_bytes': 3, 'safe': True})
 
 
-def test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity(inventory, monkeypatch):
-    from app import express_priority
+@pytest.mark.parametrize('release', ['confirmed_parts', 'retry_at_grant_expiry'])
+def test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity(inventory, monkeypatch, release):
+    from app import express_dispatch_control as control, express_priority
     from app.express_pilot_scope import ApprovedBatch
     from test_express_priority import pilot, snapshot
 
@@ -406,18 +407,28 @@ def test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity(inven
     item.state = 'MULTIPART_RESUME'
     obj.multipart_upload_marker, obj.multipart_part_size = 'marker', part
     obj.transfer_progress_bytes = 93 * part
+    expires_at = now + control.TTL
+    if release == 'retry_at_grant_expiry':
+        monkeypatch.setattr(control, 'active_window', lambda *_a, **_kw: control.DispatchWindow(1, expires_at))
+        item.retry_at = expires_at - timedelta(seconds=1)
     db.commit()
     with pytest.raises(prep.ExpressCapacityHeld, match='EXPRESS_PRESSURE') as held:
         run(inv)
     prep.release_submission_held(db, inv.task, w, held.value)
     assert not inv.requests and inv.task.attempts == inv.task.failure_count == 0
-    db.add_all(m.MultipartCheckpointPart(object_id=obj.id, part_number=n, size_bytes=part,
-               etag='etag', checksum_sha256=w.sha256_b64(b'test')) for n in range(1, 94))
+    if release == 'confirmed_parts':
+        db.add_all(m.MultipartCheckpointPart(object_id=obj.id, part_number=n, size_bytes=part,
+                   etag='etag', checksum_sha256=w.sha256_b64(b'test')) for n in range(1, 94))
+    else:
+        item.retry_at = expires_at
     inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
     db.commit()
     run(inv)
     assert inv.task.state == 'SUCCEEDED' and item.state == 'MULTIPART_RESUME'
     assert len(inv.uploads) == len(inv.requests) == len(inv.jobs) == 1
+    if release == 'retry_at_grant_expiry':
+        assert m.utc_timestamp(item.retry_at) == expires_at
+        assert not item.attempts and not item.lease_token
 
 
 def test_sei_waits_for_uncovered_reconciled_parts_before_issuing_restore(inventory, monkeypatch):

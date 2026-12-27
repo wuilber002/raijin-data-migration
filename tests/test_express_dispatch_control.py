@@ -57,6 +57,78 @@ def pilot(first_batch, prepared, monkeypatch):
     return db, prepared, principal, post
 
 
+def previous_dispatch(db):
+    """A different source was revoked after saving an upload creation marker."""
+    from app.incremental_pipeline import batch_runs
+    from test_restored_transfer_priority import queued
+
+    source, wave, obj, item = queued(db, 'previous-private')
+    run = main.DynamicPipelineRun(source_id=source.id)
+    db.add(run)
+    db.flush()
+    wave.pipeline_run_id = run.id
+    db.add(main.ImportPipelineItem(pipeline_run_id=run.id, object_id=obj.id, sequence=1, wave_id=wave.id))
+    db.execute(batch_runs.insert().values(run_id=run.id, job_id=9001, priority=0))
+    stamp = main.utcnow() - timedelta(hours=2)
+    db.execute(control.dispatch_control.insert().values(id=1, revision=2, source_id=source.id,
+        job_id=9001, build='b'*40, boot='old-boot', generation=0, candidate='c'*64,
+        fingerprint='d'*64, issued_at=stamp, expires_at=stamp + timedelta(hours=1),
+        revoked_at=stamp + timedelta(minutes=30)))
+    obj.multipart_upload_marker = 'private-marker'
+    item.state = 'MULTIPART_RESUME'
+    db.commit()
+    return obj, item
+
+
+def test_new_batch_cannot_replace_unsettled_dispatch(pilot):
+    from app.express_grant_observation import GrantConflict, bundle_snapshot, observe, require_inactive
+
+    db, batch, _, post = pilot
+    obj, item = previous_dispatch(db)
+    point = observe(db.bind)
+    assert point['previous_dispatch_held'] is True and point['multipart_reserved'] is False
+    assert bundle_snapshot(db) == point and 'private' not in str(point)
+    with pytest.raises(GrantConflict):
+        require_inactive(point)
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 2)
+    db.rollback()
+    panel = control.status(db, batch.source_id)
+    assert panel['state'] == 'PREVIOUS_DISPATCH_HELD' and 'private' not in str(panel)
+    assert obj.multipart_upload_marker == 'private-marker'
+    assert db.scalar(select(control.dispatch_control.c.job_id)) == 9001
+    assert not db.scalar(select(windows.reservation.c.id))
+    assert not db.scalar(select(main.ConsoleAuthAuditEvent.id))
+
+    obj.multipart_upload_marker = None
+    item.state = 'LEASED'
+    item.lease_token = 'private-lease'
+    item.lease_expires_at = main.utcnow() - timedelta(hours=1)
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 2)
+    db.rollback()
+    assert control.status(db, batch.source_id)['state'] == 'PREVIOUS_DISPATCH_HELD'
+
+    # A complete receipt can retain audit JSON without holding the lane.
+    item.lease_token = item.lease_expires_at = None
+    item.state = obj.state = 'TRANSFERRED'
+    item.transferred_at = obj.transferred_at = main.utcnow()
+    obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
+    obj.multipart_upload_marker = None
+    obj.multipart_parts_json = '{"1":"retained-audit-history"}'
+    db.commit()
+    assert control.status(db, batch.source_id)['state'] == 'PREVIOUS_DISPATCH_HELD'
+    obj.delivery_integrity_verified_at = obj.transferred_at
+    obj.delivery_integrity_checksum = 'private-checksum'
+    db.commit()
+    clear = observe(db.bind)
+    assert clear == dict(point, previous_dispatch_held=False)
+    require_inactive(clear)
+    assert control.status(db, batch.source_id)['state'] == 'REVOKED'
+    assert post('authorize', 2)['state'] == 'AUTHORIZED'
+
+
 def test_scenario_snapshot_distinguishes_unrevoked_from_effective_dispatch(pilot, monkeypatch):
     from app.express_scenario_capture import control_point
 
@@ -303,7 +375,9 @@ def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
     db, batch, _, post = pilot
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
-    assert post('authorize')['state'] == 'AUTHORIZED'
+    grant = post('authorize')
+    assert grant['state'] == 'AUTHORIZED'
+    expiry = grant['expires_at']
     settings = main.runtime_settings(db)
     real_worker.release_dynamic_restore_horizon(db, settings)
     task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
@@ -318,6 +392,21 @@ def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
         return set(report['lanes']['EXPRESS'])
 
     assert reasons() == {'WAITING'}
+    original = item.available_at
+    item.available_at = expiry - timedelta(microseconds=1)
+    assert reasons() == {'NOT_YET_AVAILABLE'}
+    item.available_at = expiry
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.state = 'RETRY_WAIT'
+    item.retry_at = expiry - timedelta(microseconds=1)
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.available_at = original
+    assert reasons() == {'RETRY_SCHEDULED'}
+    item.retry_at = expiry
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.retry_at = expiry + timedelta(seconds=1)
+    assert reasons() == {'OUTSIDE_DISPATCH_WINDOW'}
+    item.retry_at, item.state = None, 'READY'
     source.destination_prefix = 'drift/'
     assert reasons() == {'PILOT_HELD'}
     source.destination_prefix = batch.route
@@ -334,8 +423,81 @@ def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
         assert reasons() == {'WAITING'}
     post('revoke', 1)
     assert reasons() == {'PILOT_HELD'}
+    item.available_at = expiry
+    assert reasons() == {'PILOT_HELD'}
     db.refresh(item)
     assert item.state == 'READY' and not item.lease_token and not item.attempts
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
+@pytest.mark.parametrize('clock', ['available_at', 'retry_at'])
+def test_restore_pressure_stops_at_dispatch_expiry(pilot, monkeypatch, clock):
+    from app import express_admission as admission
+
+    db, batch, _, post = pilot
+    settings = main.runtime_settings(db)
+    expiry = post('authorize')['expires_at']
+    real_worker.release_dynamic_restore_horizon(db, settings)
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, real_worker)
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    now = main.utcnow()
+    point = snapshot(now)
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(priority, 'published', lambda *_, **__: point)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    item.state, item.available_at, item.retry_at = 'RETRY_WAIT', now, now
+    archive = main.Wave(restore_days=1)
+
+    def pressure():
+        db.commit()
+        return admission.preflight(db, archive, 8_250_000_000_000, False).reason
+
+    setattr(item, clock, expiry - timedelta(microseconds=1))
+    assert pressure() == 'EXPRESS_PRESSURE'
+    setattr(item, clock, expiry)
+    assert pressure() == 'NO_EXPRESS'
+    setattr(item, clock, expiry + timedelta(seconds=1))
+    assert pressure() == 'NO_EXPRESS'
+    # An operator can renew while Sei waits for the lane barrier. The
+    # second query must use the new cutoff, not the pre-lock decision.
+    prior = control.active_window(db)
+    extended = control.DispatchWindow(prior.revision + 2, expiry + timedelta(minutes=1))
+    with monkeypatch.context() as changed:
+        reads = iter([prior, extended])
+        changed.setattr(control, 'active_window', lambda _: next(reads))
+        assert pressure() == 'EXPRESS_DEMAND_CHANGED'
+    with monkeypatch.context() as changed:
+        from sqlalchemy.exc import OperationalError
+
+        def unavailable(_):
+            raise OperationalError(None, None, RuntimeError('grant read failed'))
+
+        changed.setattr(control, 'active_window', unavailable)
+        assert pressure() == 'PILOT_SCOPE_UNVERIFIED'
+    assert item.state == 'RETRY_WAIT' and not item.attempts and not item.lease_token
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    assert batch.matches(db)
+    # The operator may explicitly renew the same dispatch later. Only that
+    # new decision puts this retry back inside the authorized interval.
+    monkeypatch.setattr(control, '_now', lambda: now + timedelta(minutes=2))
+    assert post('revoke', 1)['state'] == 'REVOKED'
+    assert post('authorize', 2)['expires_at'] > expiry + timedelta(seconds=1)
+    assert pressure() == 'EXPRESS_PRESSURE'
+    assert post('revoke', 3)['state'] == 'REVOKED'
+    assert pressure() == 'NO_EXPRESS'
+    # Neither revocation nor a future retry releases already committed work.
+    item.state, item.lease_token = 'LEASED', 'live'
+    item.lease_expires_at = now + timedelta(minutes=3)
+    assert pressure() == 'RESTORE_RISK'
+    item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
+    db.execute(windows.reservation.insert().values(id=1, token='e'*32, item_id=item.id,
+        lease_token='live', part_count=1, reserved_bytes=item.size_bytes, valid_until=now))
+    assert pressure() == 'RESTORE_RISK'
+    assert db.scalar(select(windows.reservation.c.token)) == 'e'*32
     assert not db.scalar(select(main.RestoreAttempt.id))
 
 
@@ -498,17 +660,19 @@ def test_new_authorization_cannot_revive_an_old_dispatcher(leased):
 
 
 @pytest.mark.parametrize('invalid', ['lost_create', 'missing_marker', 'missing_width', 'orphaned_parts',
-                                     'queue_timestamp', 'prior_receipt'])
+                                     'queue_timestamp', 'prior_receipt', 'orphaned_progress'])
 def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
     db, post, _, _ = leased
     batch = control.artifact()
     item = db.scalars(select(main.TransferQueueItem)).one()
     obj = db.get(main.ObjectRecord, item.object_id)
     item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
-    if invalid in ('lost_create', 'orphaned_parts'):
+    if invalid in ('lost_create', 'orphaned_parts', 'orphaned_progress'):
         obj.multipart_upload_id = obj.multipart_part_size = None
-    if invalid in ('missing_marker', 'orphaned_parts'):
+    if invalid in ('missing_marker', 'orphaned_parts', 'orphaned_progress'):
         obj.multipart_upload_marker = None
+    if invalid == 'orphaned_progress':
+        obj.transfer_progress_bytes = 4096
     if invalid == 'missing_width':
         obj.multipart_part_size = None
     if invalid == 'orphaned_parts':
@@ -519,7 +683,7 @@ def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
         obj.delivery_integrity_status = 'OCI_PREEXISTING'
     db.commit()
     checkpoint = (obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size,
-                  obj.multipart_parts_json)
+                  obj.multipart_parts_json, obj.transfer_progress_bytes)
     post('revoke', 3)
     with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
         post('authorize', 4)
@@ -528,7 +692,7 @@ def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
     assert panel['state'] == 'CHECKPOINT_HELD' and panel['revision'] == 4
     assert 'private' not in str(panel) and not priority.dispatch_permitted(db)
     assert (obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size,
-            obj.multipart_parts_json) == checkpoint
+            obj.multipart_parts_json, obj.transfer_progress_bytes) == checkpoint
 
 
 def test_reauthorization_distinguishes_completed_delivery_from_orphaned_parts(leased):

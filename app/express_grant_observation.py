@@ -4,20 +4,22 @@ from datetime import datetime, timezone
 from sqlalchemy import case, func, literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.express_sample_contract import previous_dispatch_hold
+
 
 class GrantConflict(Exception):
     """A bound observation requires inactive controls and no lane reservation."""
 
 
 def require_inactive(point):
-    if not point or point.get('multipart_reserved') is not False or any(
+    if previous_dispatch_hold(point) is not False or point.get('multipart_reserved') is not False or any(
             point[kind]['state'] not in ('ABSENT', 'REVOKED') for kind in ('preparation', 'dispatch')):
         raise GrantConflict
 
 
 def snapshot(connection):
     from app.express_authorization import grants
-    from app.express_dispatch_control import dispatch_control
+    from app.express_dispatch_control import dispatch_control, previous_dispatch_held
     from app.express_window_reservation import multipart_reserved
 
     p, d = grants.c, dispatch_control.c
@@ -30,7 +32,7 @@ def snapshot(connection):
         case((d.revoked_at.is_(None), 'UNREVOKED'),
              (d.revoked_at.between(d.issued_at, now), 'REVOKED'),
              else_='UNCONFIRMED'),
-        multipart_reserved(),
+        multipart_reserved(), previous_dispatch_held(),
     ).select_from(anchor.outerjoin(grants, p.id == anchor.c.id)
                         .outerjoin(dispatch_control, d.id == anchor.c.id))).one()
 
@@ -39,8 +41,11 @@ def snapshot(connection):
             return dict(state='ABSENT', revision=0)
         return dict(state=state, revision=revision)
 
-    return dict(preparation=control(row[0], 'REVOKED' if row[1] else 'UNREVOKED'),
-                dispatch=control(row[2], row[3]), multipart_reserved=row[4])
+    result = dict(preparation=control(row[0], 'REVOKED' if row[1] else 'UNREVOKED'),
+                  dispatch=control(row[2], row[3]), multipart_reserved=row[4])
+    if result['dispatch']['state'] == 'REVOKED':
+        result['previous_dispatch_held'] = row[5]
+    return result
 
 
 def observe(engine):

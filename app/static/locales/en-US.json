@@ -42,6 +42,8 @@
   "expressDispatch.incompatibleIndex": "P0 is on hold. The restore protection index is invalid or incompatible. Ask an administrator to inspect it.",
   "expressDispatch.unknownIndex": "P0 is on hold. Could not verify the restore protection index. Refresh the list.",
   "expressDispatch.PREPARATION_PENDING": "Revoke the previous preparation authorization before authorizing a transfer, even if it has expired.",
+  "expressDispatch.PREVIOUS_DISPATCH_HELD": "Check the previous Express transfer before authorizing a new batch. Its worker or upload may still be active. Preserve all checkpoints.",
+  "expressPrep.PREVIOUS_DISPATCH_HELD": "Check the previous Express transfer before preparing another file. Its worker or upload may still be active. Preserve all checkpoints.",
   "expressDispatch.MULTIPART_PENDING": "An Express multipart reservation is still open. Check the previous transfer before authorizing another one.",
   "expressDispatch.CHECKPOINT_HELD": "Raijin could not verify the multipart checkpoint. Check the previous upload before reauthorizing. Do not clear the checkpoint or start another upload.",
   "expressDispatch.OTHER_BATCH": "A different batch still has a transfer authorization. Revoke it using the original approved release.",

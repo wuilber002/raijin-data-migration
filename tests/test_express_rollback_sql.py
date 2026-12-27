@@ -229,6 +229,12 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
         db.commit()
         result = read(default, item.id)
         assert result['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE' and 'private-' not in repr(result)
+        obj.multipart_parts_json = '{}'
+        obj.transfer_progress_bytes = 4096
+        db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE'
+        obj.multipart_parts_json = '{"1":"private-retained-history"}'
+        obj.transfer_progress_bytes = obj.size_bytes
         obj.multipart_part_size = DIRECT_SHA_LIMIT
         obj.state = item.state = 'TRANSFERRED'
         obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
@@ -254,6 +260,7 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
         obj.delivery_integrity_algorithm = obj.delivery_integrity_status = None
         obj.multipart_part_size = None
         obj.multipart_parts_json = '{}'
+        obj.transfer_progress_bytes = 0
         db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=DIRECT_SHA_LIMIT,
                                            etag='private-etag', checksum_sha256='private-checksum'))
         db.commit()

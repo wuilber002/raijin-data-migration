@@ -20,7 +20,7 @@ from app.express_sample_contract import (
     DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS, TTL,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
     critical_wave_breakdown, first_file_limits_match, limiting_rate_inputs, prepared_observation_tag,
-    grant_snapshot, protected_load, unique_fields,
+    grant_snapshot, previous_dispatch_hold, protected_load, unique_fields,
 )
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -62,18 +62,24 @@ def grant_gaps(edges, bundle):
     # Revisions change on both issue and revoke. Equal terminal states
     # alone would miss a grant issued and revoked between two samples.
     gaps = {}
-    flags = [(point or {}).get('multipart_reserved') for point in (*edges.values(), bundle)]
-    reservation = []
-    if None in flags:
-        reservation.append('UNCONFIRMED')
-    if True in flags:
-        reservation.append('RESERVED')
-    if True in flags and False in flags:
-        reservation.append('CHANGED')
-    if reservation:
-        gaps['multipart_reservation'] = reservation
+    snapshots = (*edges.values(), bundle)
+
+    def check_hold(key, flags, held):
+        reasons = []
+        if None in flags:
+            reasons.append('UNCONFIRMED')
+        if True in flags:
+            reasons.append(held)
+        if True in flags and False in flags:
+            reasons.append('CHANGED')
+        if reasons:
+            gaps[key] = reasons
+
+    check_hold('multipart_reservation', [(p or {}).get('multipart_reserved') for p in snapshots], 'RESERVED')
+    if any(p and p['dispatch']['state'] == 'REVOKED' for p in snapshots):
+        check_hold('previous_dispatch', [previous_dispatch_hold(p) for p in snapshots], 'HELD')
     for kind in ('preparation', 'dispatch'):
-        points = [edge[kind] if edge is not None else None for edge in (*edges.values(), bundle)]
+        points = [edge[kind] if edge is not None else None for edge in snapshots]
         reasons = []
         if any(not point or point['state'] == 'UNCONFIRMED' for point in points):
             reasons.append('UNCONFIRMED')
@@ -508,6 +514,20 @@ def observer_evidence(path):
                                    or any(type(value) is not bool for value in switch.values())):
             raise ValueError('Invalid observer switch evidence')
         switches[key] = switch
+    if candidate is not None and 'local_review' in diagnostics['candidate_file']:
+        review = diagnostics['candidate_file']['local_review']
+        if (not isinstance(review, dict) or set(review) != {'state', 'before', 'after'}
+                or review['state'] not in ('NEW', 'AVAILABLE')
+                or not candidate['multipart_size_eligible'] or candidate['size_bytes'] > 10 * 1024**4
+                or not isinstance(tag, str) or not re.fullmatch('[0-9a-f]{64}', tag)
+                or prepared_tag is not None or grant_gaps(edges, edges['end'])
+                or any(switches[k] != dict(start=False, end=False)
+                       for k in ('express_pilot_switch', 'express_preparation_switch'))):
+            raise ValueError('Invalid local first-file review')
+        before, after = instant(review['before']), instant(review['after'])
+        if not before <= start <= end <= after:
+            raise ValueError('First-file review does not bracket observation')
+        candidate['local_review'] = dict(state=review['state'], before=before.isoformat(), after=after.isoformat())
     read_timing = data.get('poll_read_timing')
     if read_timing is not None:
         if not isinstance(read_timing, dict) or set(read_timing) != {

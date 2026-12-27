@@ -42,6 +42,8 @@
   "expressPrep.REVOKE_ONLY": "O estado da preparação está incompleto. Só é possível revogar a autorização existente. Uma listagem em andamento pode terminar.",
   "expressPrep.CONTROL_UNAVAILABLE": "Verificações da preparação indisponíveis. Atualize a lista antes de preparar um arquivo.",
   "expressDispatch.PREPARATION_PENDING": "Revogue a autorização de preparação anterior antes de autorizar a transferência, mesmo que ela tenha expirado.",
+  "expressDispatch.PREVIOUS_DISPATCH_HELD": "Verifique a transferência Express anterior antes de autorizar outro lote. O worker ou o upload pode continuar ativo. Preserve todos os checkpoints.",
+  "expressPrep.PREVIOUS_DISPATCH_HELD": "Verifique a transferência Express anterior antes de preparar outro arquivo. O worker ou o upload pode continuar ativo. Preserve todos os checkpoints.",
   "expressDispatch.MULTIPART_PENDING": "Há uma reserva multipart do Express em aberto. Verifique a transferência anterior antes de autorizar outra.",
   "expressDispatch.CHECKPOINT_HELD": "O Raijin não conseguiu validar o checkpoint multipart. Verifique o envio anterior antes de autorizar novamente. Não apague o checkpoint nem inicie outro envio.",
   "expressDispatch.OTHER_BATCH": "Outro lote ainda tem uma autorização de transferência. Revogue-a usando a versão aprovada para o lote original.",

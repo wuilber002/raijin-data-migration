@@ -47,6 +47,8 @@ def inactive_grants(revision=0):
 @pytest.mark.parametrize('first,last,polls', [
     (None, None, 0),
     (dict(inactive_grants(), multipart_reserved=True), None, 0),
+    (dict(inactive_grants(), dispatch=dict(state='REVOKED', revision=2), previous_dispatch_held=True), None, 0),
+    (dict(inactive_grants(), dispatch=dict(state='REVOKED', revision=2)), None, 0),
     (dict(inactive_grants(), multipart_reserved=None), None, 0),
     (inactive_grants(), dict(inactive_grants(), multipart_reserved=True), 1),
     (dict(inactive_grants(), dispatch=dict(state='UNREVOKED', revision=1)), None, 0),
@@ -520,7 +522,10 @@ def test_observe_persisted_grants_even_without_a_current_budget(request, backend
     assert report['states'] == {'NO_CURRENT_POINT': 1}
     for edge, state, revision in [('start', 'UNREVOKED', 1), ('end', 'REVOKED', 2)]:
         point = dict(state=state, revision=revision)
-        assert report['express_grants'][edge] == dict(preparation=point, dispatch=point, multipart_reserved=False)
+        expected = dict(preparation=point, dispatch=point, multipart_reserved=False)
+        if state == 'REVOKED':
+            expected['previous_dispatch_held'] = True  # No matching job membership.
+        assert report['express_grants'][edge] == expected
     for stamp in (now+timedelta(hours=2), now-timedelta(hours=4)):
         with factory.begin() as db:
             db.execute(dispatch_control.update().values(revoked_at=stamp))

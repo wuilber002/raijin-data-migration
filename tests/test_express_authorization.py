@@ -125,13 +125,30 @@ def test_recheck_and_revoke(enabled, monkeypatch):
     assert len(evidence) == 2 and all('private' not in row.detail_json for row in evidence)
 
 
+def test_new_preparation_cannot_bypass_unsettled_dispatch(enabled):
+    from test_express_dispatch_control import previous_dispatch
+
+    db, source, post, body, _ = enabled
+    obj, item = previous_dispatch(db)
+    with pytest.raises(HTTPException, match='EXPRESS_PREVIOUS_DISPATCH_HELD'):
+        post('authorize', **body)
+    db.rollback()
+    panel = control.status(db, source.id)
+    assert panel['state'] == 'PREVIOUS_DISPATCH_HELD' and 'private' not in str(panel)
+    assert not db.scalar(select(control.grants.c.id))
+    assert obj.multipart_upload_marker == 'private-marker'
+    assert item.state == 'MULTIPART_RESUME'
+
+
 def test_preparation_requires_dispatch_revocation_even_after_expiry(enabled):
     from datetime import timedelta
     from app.express_dispatch_control import dispatch_control
+    from test_restored_transfer_priority import queued
 
     db, source, post, body, _ = enabled
+    previous, wave, obj, _ = queued(db, 'previous')
     stamp = main.utcnow() - timedelta(hours=2)
-    db.execute(dispatch_control.insert().values(id=1, revision=1, source_id=source.id+1,
+    db.execute(dispatch_control.insert().values(id=1, revision=1, source_id=previous.id,
         job_id=1, build='b'*40, boot='old-boot', generation=0, candidate='c'*64,
         fingerprint='d'*64, issued_at=stamp, expires_at=stamp + timedelta(hours=1)))
     db.commit()
@@ -142,8 +159,25 @@ def test_preparation_requires_dispatch_revocation_even_after_expiry(enabled):
     assert not db.scalar(select(control.grants.c.id))
     db.execute(dispatch_control.update().values(revision=2, revoked_at=main.utcnow()))
     db.commit()
+    assert control.status(db, source.id)['state'] == 'PREVIOUS_DISPATCH_HELD'
+    with pytest.raises(HTTPException, match='EXPRESS_PREVIOUS_DISPATCH_HELD'):
+        post('authorize', **body)
+    db.rollback()
+    run = main.DynamicPipelineRun(source_id=previous.id)
+    db.add(run)
+    db.flush()
+    wave.pipeline_run_id = run.id
+    db.add(main.ImportPipelineItem(pipeline_run_id=run.id, object_id=obj.id, sequence=1, wave_id=wave.id))
+    db.execute(inc.batch_runs.insert().values(run_id=run.id, job_id=1, priority=0))
+    db.commit()
     assert control.status(db, source.id)['state'] == 'OFF'
     assert post('authorize', **body)['state'] == 'AUTHORIZED'
+    obj.multipart_upload_marker = 'late-marker'
+    db.commit()
+    assert control.status(db, source.id)['state'] == 'REVOKE_ONLY'
+    assert priority.preparation_scope(db, lock=True) is None
+    assert post('revoke', revision=1, build=body['build'], confirm=True)['state'] == 'OFF'
+    assert control.status(db, source.id)['state'] == 'PREVIOUS_DISPATCH_HELD'
 
 
 @pytest.mark.parametrize('authorized', [False, True])

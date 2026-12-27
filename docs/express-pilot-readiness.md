@@ -137,6 +137,17 @@ Raiju must still reconcile the upload before reusing any part.
 Rehearse with `test_restore_pressure_counts_only_checkpointed_resume_remainder`
 and `test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity`.
 
+For a scoped pilot, a queued file can delay a **new** temporary restore
+only if both availability and any retry are strictly before the current
+dispatch authorization expires. A retry at the exact expiry cannot run.
+Never advance the retry or assume a renewal. After an explicit reissue
+the next preflight uses the new deadline. A failed control read holds the
+decision; a live lease or unresolved part reservation still consumes
+capacity even after revocation. This rule does not cancel existing jobs
+or permit a transfer. Rehearse with
+`test_restore_pressure_stops_at_dispatch_expiry` and the
+`retry_at_grant_expiry` case in `test_restore_preparation.py`.
+
 To reproduce the reopened-part handoff, use the disposable loopback
 `maintenance_test` database and `RAIJIN_TEST_POSTGRES_URL` described below.
 Run `python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and reconciled_parts_hold' -rs`
@@ -694,6 +705,26 @@ transfer can still finish its own work. Revocation remains available and
 does not clear a reservation. Inspect the lane as described below before
 requesting another grant. Refresh after reconciliation.
 
+**Previous dispatch held (`PREVIOUS_DISPATCH_HELD`).** A revoked
+transfer can still own a worker or upload even when the lane has no
+part reservation. In particular, a marker saved before CreateMultipartUpload
+without a returned upload ID is not proof that nothing happened.
+This blocks preparation and replacement of the dispatch decision for
+another batch, including on another source. If preparation was already
+authorized, its scope is withheld and the operator can still revoke it.
+The original artifact retains its own checkpoint and reauthorization
+rules; a valid parked upload must resume there, not under a new job.
+
+Review the original grant, queue lease, membership and upload evidence
+read-only. Missing or ambiguous membership, incomplete receipts and
+unreleased leases (including expired ones) require investigation. A
+clean, unstarted object or matching local completion records with a
+verified multipart receipt and no active checkpoint can clear this
+particular check. Retained audit JSON alone does not block a completed
+delivery. This check covers the most recent recorded dispatch, not
+earlier overwritten decisions or remote OCI state. Do not clear a
+marker, replace a job or restart an upload to bypass it.
+
 If a preparation or dispatch panel times out reading dependent metadata,
 Raijin retries **only the decision read**, under the same PostgreSQL
 limits (100 ms lock, 250 ms statement, or less if already restricted).
@@ -942,8 +973,8 @@ so a lock on either table cannot roll back the revocation. For the same
 revoked one-file artifact, check:
 
 - `CHECKPOINT_HELD`: inspect the exact item read-only. Missing upload
-  identity, a creation marker without a reply, orphaned parts or invalid
-  part geometry can all prevent a new grant. Do not start a second upload.
+  identity, a creation marker without a reply, orphaned parts or progress,
+  or invalid part geometry can prevent a new grant. Do not start a second upload.
 - `LIFECYCLE_HELD`: the previous grant is revoked. Check the project and
   source, the pipeline and wave, and the global, project and source drain
   settings. Only a scheduled or in-progress run without a completion
@@ -1036,8 +1067,9 @@ The separate `multipart_evidence` field describes only the local record:
   completed multipart delivery and no working part rows remain. The part
   width and audit JSON can outlive the upload. This is not an audit of
   the JSON, a fresh OCI check or authority to release a reservation.
-- `ORPHANED_PART_EVIDENCE` means a part width, legacy part data or saved
-  part rows remain without an upload ID or marker. Preserve them. Do not
+- `ORPHANED_PART_EVIDENCE` means nonzero transfer progress, a part width,
+  legacy part data or saved part rows remain without an upload ID or
+  marker. A byte count alone is not a receipt. Preserve it. Do not
   create a new upload or clear the evidence to unblock the queue.
 - `PART_LIMIT_EXCEEDED` means the frozen part width would need more than
   10,000 parts for the recorded size. Do not resize an existing upload.
@@ -1066,24 +1098,39 @@ threshold without identifying the individual keys. With
 fingerprint is printed.
 This does not replace the other gates or authorize preparing a live batch.
 
-For the first file, keep the successful local check private and use
-its output, **not** the original candidate JSON. Use a fresh output
-path for each run and check the exit status before proceeding.
+For the first file, keep the successful standalone check private for
+the later scope comparison. On an observer build, use the same private
+proposal as input to the integrated check below. Add
+`--expected-fingerprint HEX` to pin the previous candidate fingerprint.
+Use a new output path for each run and check the exit status.
 
 ```sh
 sudo podman exec -i -e PYTHONPATH=/app raijin-app \
-  python3 -m app.express_shadow --count 121 --interval 5 --explain \
-  --candidate-report < first-file-check.json > express-shadow.json
+  python3 -m app.express_first_file --observe < candidate.json > express-shadow.json
 ```
 
-The report must come from the same build and VM boot. For either bound
+The command checks the route and exact key in separate read-only
+transactions before and after 121 polls at five-second intervals. The
+report contains a correlation tag and `candidate_file.local_review`
+(local state and two timestamps), not the key or fingerprint. This
+checks the two endpoints, not continuous availability or cloud state.
+Exit 0 means the observation completed, even if capacity was unsafe.
+Exit 1 means the initial check held or the final evidence changed.
+Exit 2 means invalid input or an unavailable check. On either failure
+discard the output and repeat the standalone check to review the hold.
+Do not combine this mode with `--inventory-only`.
+
+For historical diagnostics, `express_shadow --explain --candidate-report`
+still accepts the redacted standalone report on stdin. It does not
+repeat the preflight and provides no `local_review`. The report must
+come from the same build and VM boot. For any bound
 input, the collector requires an observer build before sampling and again
 before emitting the tagged result. A configured scope or approval alone
 is enough to refuse the run, even if the effective switches are off.
 On refusal, discard the empty output and check the installed artifact;
 do not substitute an unbound simulation. The collector
 uses the exact byte count and derives a correlation tag from that size
-and the proposed request. It does not repeat the preflight. For general
+and the proposed request. For general
 simulations only, use `--candidate-bytes BYTES` instead of
 `--candidate-report`. Either mode adds a separate `candidate_file`
 summary and preserves the standard 50 GB comparison. It reads neither
@@ -1448,12 +1495,20 @@ expired and zero-byte commit reservations, `CHANGED` means the readings
 disagree, and `UNCONFIRMED` includes older captures without the flag.
 Stop and inspect the lane read-only with `scripts/inspect-express-window.sql`.
 Never release a hold based on a timeout or on the absence of grants.
-This flag does not cover orphaned creation markers or prove continuous
-inactivity between readings.
+The reservation flag alone does not cover orphaned creation markers.
 
-Bound observations (`--candidate-report` or `--prepared-scope`) stop
-before polling when either decision is unknown or unrevoked or the lane
-reservation is present or unknown, and discard
+For a revoked dispatch also require `previous_dispatch_held: false` at
+all three readings. `operational_checklist.previous_dispatch` reports
+`HELD` for an unresolved last dispatch (including ambiguous membership,
+an upload marker or an unreleased lease), `CHANGED` for conflicting
+values and `UNCONFIRMED` for missing evidence. Inspect the original
+batch before considering a different scope. This is not an inventory
+of all uploads. A held or unknown handoff also prevents comparing a
+scenario as an inactive baseline.
+
+Bound observations (`--observe`, `--candidate-report` or `--prepared-scope`) stop
+before polling when either decision is unknown or unrevoked, the previous
+handoff is unresolved, or the lane reservation is present or unknown, and discard
 the result if the final read differs or fails. Unbound diagnostics remain
 available. These observations neither prove uninterrupted inactivity nor
 replace the worker, rollback, UI-ASYNC or explicit authorization gates.
@@ -1497,8 +1552,8 @@ even if it names the correct revision.
 
 1. **Observe with the pilot disabled.** After the restore backlog changes,
    record the installed revision and run the shadow collector for ten
-   minutes at five-second intervals. Use `--explain --candidate-report`
-   with the successful first-file check on stdin. For an already
+   minutes at five-second intervals. Use `express_first_file --observe`
+   with the private first-file proposal on stdin. For an already
    prepared but unstarted wave, follow [the repeat procedure](#repeating-the-observation-after-preparation)
    instead. Generate the diagnostic
    bundle immediately afterward on the same boot and revision. Run
@@ -1792,7 +1847,14 @@ times as a global count. This command is not part of screen refresh.
   by lane and one current condition. It includes recorded holds, future
   availability, scheduled retries and reservations. An inactive pilot,
   scope mismatch or outstanding global multipart reservation keeps an
-  otherwise due Express item in `PILOT_HELD`.
+  Express item in `PILOT_HELD`, even if a retry is scheduled.
+- `OUTSIDE_DISPATCH_WINDOW` means an otherwise unheld Express item's
+  availability or retry is at or after the current authorization deadline.
+  Waiting for that timer alone cannot release the file under this grant.
+  Review the approved scope and schedule before considering a separate
+  authorization. Do not reset the retry or infer a restore expiry. The
+  comparison's `outside_dispatch_window_files` is a subset of
+  `other_pending_files`, not extra work or an eligible wait.
 - `max_age_s` runs from enqueue. Only `WAITING` reports `p95_due_s` and
   `max_due_s`, measured from the latest of enqueue, availability and
   scheduled retry. They include earlier pauses. WAITING does not prove

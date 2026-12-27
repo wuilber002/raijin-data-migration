@@ -114,7 +114,8 @@ SELECT q.id AS queue_item_id, q.wave_id, q.state AS queue_state,
                  AND NOT EXISTS (SELECT 1 FROM multipart_checkpoint_parts k WHERE k.object_id = o.id)
                 THEN 'LOCAL_DELIVERY_RECORDED'
             WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
-                 AND (o.multipart_part_size IS NOT NULL OR o.multipart_parts_json IS DISTINCT FROM '{}'
+                 AND (o.transfer_progress_bytes IS DISTINCT FROM 0
+                      OR o.multipart_part_size IS NOT NULL OR o.multipart_parts_json IS DISTINCT FROM '{}'
                       OR EXISTS (SELECT 1 FROM multipart_checkpoint_parts k WHERE k.object_id = o.id))
                 THEN 'ORPHANED_PART_EVIDENCE'
             WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
