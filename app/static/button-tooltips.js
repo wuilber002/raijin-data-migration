@@ -133,7 +133,13 @@
   tooltip.addEventListener('mouseleave',event => {
     if (!hovered?.contains(event.relatedTarget)) { hovered = null; select(); }
   });
-  document.addEventListener('focusin',event => { focused = target(event.target); dismissed = null; select(); });
+  document.addEventListener('focusin',event => {
+    focused = target(event.target);
+    // Keyboard focus on another action takes precedence over a parked pointer.
+    if (focused && focused !== hovered) hovered = null;
+    dismissed = null;
+    select();
+  });
   document.addEventListener('focusout',event => { if (target(event.target) === focused) { focused = null; select(); } });
   document.addEventListener('keydown',event => { if (event.key === 'Escape') { dismissed = owner; hide(); } });
   window.addEventListener('blur',() => { hovered = focused = null; hide(); });

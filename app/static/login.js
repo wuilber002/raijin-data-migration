@@ -10,79 +10,107 @@
       ||(['tasks','events'].includes(kind)?scope!=='0':scope==='0'))return '/';
     return `/?export=${kind}&scope_id=${scope}`;
   })();
-  const portuguese = (navigator.language || "").toLowerCase().startsWith("pt");
   const form = document.getElementById("login");
-  document.querySelectorAll(".pt").forEach(element => { element.style.display = portuguese ? "" : "none"; });
-  document.querySelectorAll(".en").forEach(element => {
-    element.style.display = portuguese ? "none" : (element.tagName === "P" ? "block" : "inline");
-  });
+  const picker = document.getElementById("login-language");
+  const tr = key => window.t('login.' + key);
+  const message = () => document.getElementById("message");
+  let notice = [];
+  const showMessage = (...args) => {
+    notice = args;
+    message().textContent = args.length ? window.t(...args) : "";
+  };
+  const showError = (error, fallback) => {
+    if (error.message === "login-service-unavailable") return showMessage("authError.unavailable");
+    if (error.message === "password-mismatch") return showMessage("authError.mismatch");
+    showMessage(...window.raijinAuthError(error.message, fallback));
+  };
   let csrf = "";
   let changingPassword = false;
   let mfaChallenge = "";
   let mfaEnrollment = false;
-  const passwordControl = (name, label, autocomplete) => `<label>${label}<span class="password-control"><input name="${name}" type="password" autocomplete="${autocomplete}" minlength="14" required><button type="button" class="password-visibility-toggle" aria-pressed="false"><span class="password-eye" aria-hidden="true"></span></button></span></label>`;
+  const passwordControl = name => `<label><span data-login="${name === "password" ? "newPassword" : "confirm"}"></span><span class="password-control"><input name="${name}" type="password" autocomplete="new-password" minlength="14" required><button type="button" class="password-visibility-toggle" aria-pressed="false"><span class="password-eye" aria-hidden="true"></span></button></span></label>`;
   const installPasswordVisibilityControls = () => {
     form.querySelectorAll(".password-visibility-toggle").forEach(button => {
-      const input = button.closest(".password-control")?.querySelector("input");
-      if (!input || button.dataset.ready) return;
-      button.dataset.ready = "true";
+      const input = button.closest(".password-control").querySelector("input");
       const update = () => {
         const visible = input.type === "text";
+        const title = tr(visible ? "hide" : "show");
         button.setAttribute("aria-pressed", String(visible));
-        button.setAttribute("aria-label", visible
-          ? (portuguese ? "Ocultar senha" : "Hide password")
-          : (portuguese ? "Exibir senha" : "Show password"));
-        button.title = button.getAttribute("aria-label");
+        button.setAttribute("aria-label", title);
+        window.RaijinButtonTooltips.set(button, {title, description:tr(visible ? "hideHelp" : "showHelp")});
       };
-      button.addEventListener("click", () => { input.type = input.type === "password" ? "text" : "password"; update(); input.focus(); });
+      button.onclick = () => { input.type = input.type === "password" ? "text" : "password"; update(); input.focus(); };
       update();
     });
   };
+  const translateForm = () => {
+    document.title = tr("title");
+    picker.value = window.raijinLocale() === "en-US" ? "en" : "pt";
+    picker.setAttribute("aria-label", tr("language"));
+    document.querySelectorAll(".card [data-login]").forEach(node => { node.textContent = tr(node.dataset.login); });
+    const qr = form.querySelector(".mfa-qr");
+    if (qr) qr.alt = tr("qr");
+    installPasswordVisibilityControls();
+    showMessage(...notice);
+  };
+  document.addEventListener("raijin:language-changed", translateForm);
+  picker.addEventListener("change", () => window.setLanguage(picker.value));
+  form.addEventListener("invalid", event => {
+    event.preventDefault();
+    const field = form.querySelector(":invalid");
+    if (field !== event.target) return;
+    field.focus();
+    if (field.validity.valueMissing) showMessage("login.required");
+    else if (field.validity.tooShort) showMessage("authError.length", {amount:field.minLength});
+    else showMessage("authError.code");
+  }, true);
   const responseError = async response => {
     let detail = "";
-    try { detail = (await response.json()).detail || ""; } catch (_) { /* use a generic fallback */ }
-    const error = new Error(detail || "request-failed");
-    throw error;
+    try { detail = (await response.json()).detail; } catch (_) { /* use the localized fallback */ }
+    throw new Error(typeof detail === "string" ? detail : "");
   };
   const rememberCsrf = value => { csrf = value || ""; sessionStorage.setItem("raijin_csrf", csrf); };
-  const message = () => document.getElementById("message");
+  const step = (intro, fields, actions) => {
+    document.getElementById("login-instructions").dataset.login = intro;
+    form.innerHTML = fields + '<p id="message" role="alert"></p>' + actions;
+    notice = [];
+    translateForm();
+  };
+  const codeField = '<label><span data-login="code"></span><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label>';
   const showChangePassword = () => {
     changingPassword = true;
-    document.querySelector(".card p")?.replaceChildren(portuguese ? "Defina uma nova senha para continuar." : "Set a new password to continue.");
-    form.innerHTML = `${passwordControl("password", portuguese ? "Nova senha" : "New password", "new-password")}${passwordControl("confirmation", portuguese ? "Confirmar senha" : "Confirm password", "new-password")}<p id="message" role="alert"></p><button type="submit">${portuguese ? "Alterar senha" : "Change password"}</button>`;
-    installPasswordVisibilityControls();
+    step("change", passwordControl("password") + passwordControl("confirmation"),
+      '<button type="submit" data-login="changeAction"></button>');
   };
-  const showMfa = () => {
-    mfaChallenge = mfaChallenge || "";
-    document.querySelector(".card p")?.replaceChildren(portuguese ? "Informe o código de seis dígitos do seu autenticador." : "Enter the six-digit code from your authenticator.");
-    form.innerHTML = `<label>${portuguese ? "Código de autenticação" : "Authentication code"}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label><p id="message" role="alert"></p><button type="submit">${portuguese ? "Verificar código" : "Verify code"}</button>`;
-  };
+  const showMfa = () => step("verify", codeField, '<button type="submit" data-login="verifyAction"></button>');
   const showMfaRecommendation = () => {
     changingPassword = false; mfaChallenge = ""; mfaEnrollment = false;
-    document.querySelector(".card p")?.replaceChildren(portuguese ? "Proteja esta conta administrativa com autenticação em duas etapas." : "Protect this administrative account with two-step authentication.");
-    form.innerHTML = `<p>${portuguese ? "Você pode configurar agora usando um aplicativo autenticador ou continuar e configurar depois no seu perfil." : "You can set it up now with an authenticator app, or continue and configure it later from your profile."}</p><p id="message" role="alert"></p><button type="button" id="mfa-enroll-now">${portuguese ? "Configurar autenticação em duas etapas" : "Set up two-step authentication"}</button><button type="button" id="mfa-skip" class="secondary">${portuguese ? "Pular por enquanto" : "Skip for now"}</button>`;
+    step("recommend", '<p data-login="recommendHelp"></p>',
+      '<button type="button" id="mfa-enroll-now" data-login="setup"></button><button type="button" id="mfa-skip" class="secondary" data-login="skip"></button>');
     form.querySelector("#mfa-skip").addEventListener("click", () => location.assign(destination));
     form.querySelector("#mfa-enroll-now").addEventListener("click", startMfaEnrollment);
   };
   const startMfaEnrollment = async () => {
     const button = form.querySelector("#mfa-enroll-now");
-    if (button) button.disabled = true;
-    message().textContent = "";
+    button.disabled = true;
+    showMessage();
     try {
       const response = await fetch("/api/auth/mfa/enrollment", {method:"POST", headers:{"x-raijin-csrf-token":csrf}});
       if (!response.ok) await responseError(response);
       const data = await response.json(); mfaEnrollment = true;
-      document.querySelector(".card p")?.replaceChildren(portuguese ? "Escaneie o QR Code e confirme o código de seis dígitos do autenticador." : "Scan the QR Code and confirm the six-digit code from your authenticator.");
-      form.innerHTML = `<label>${portuguese ? "Chave de configuração" : "Setup key"}<input name="mfa_secret" readonly value="${data.secret}"></label><img class="mfa-qr" src="${data.qr_code_url}?v=${Date.now()}" alt="${portuguese ? "QR Code para configurar o autenticador" : "QR Code to set up the authenticator"}"><label>${portuguese ? "Código de autenticação" : "Authentication code"}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label><p id="message" role="alert"></p><button type="submit">${portuguese ? "Ativar autenticação em duas etapas" : "Enable two-step authentication"}</button><button type="button" id="mfa-enroll-skip" class="secondary">${portuguese ? "Pular por enquanto" : "Skip for now"}</button>`;
+      step("scan", '<label><span data-login="setupKey"></span><input name="mfa_secret" readonly></label><img class="mfa-qr">' + codeField,
+        '<button type="submit" data-login="activate"></button><button type="button" id="mfa-enroll-skip" class="secondary" data-login="skip"></button>');
+      form.elements.mfa_secret.value = data.secret;
+      form.querySelector(".mfa-qr").src = data.qr_code_url + "?v=" + Date.now();
       form.querySelector("#mfa-enroll-skip").addEventListener("click", () => location.assign(destination));
     } catch (error) {
-      message().textContent = error.message || (portuguese ? "Não foi possível iniciar a configuração." : "Unable to start setup.");
-    } finally { if (button) button.disabled = false; }
+      showError(error, "setup");
+    } finally { button.disabled = false; }
   };
   const showRecoveryCodes = codes => {
     mfaEnrollment = false;
-    document.querySelector(".card p")?.replaceChildren(portuguese ? "Guarde estes códigos de recuperação em local seguro. Eles não serão exibidos novamente." : "Store these recovery codes securely. They will not be shown again.");
-    form.innerHTML = `<code class="recovery-codes">${codes.join("  ")}</code><p id="message" role="alert"></p><button type="button" id="mfa-complete">${portuguese ? "Continuar para a console" : "Continue to console"}</button>`;
+    step("recovery", '<code class="recovery-codes"></code>', '<button type="button" id="mfa-complete" data-login="continue"></button>');
+    form.querySelector(".recovery-codes").textContent = codes.join("  ");
     form.querySelector("#mfa-complete").addEventListener("click", () => location.assign(destination));
   };
   const waitForLoginApi = async () => {
@@ -108,7 +136,7 @@
   };
   form.addEventListener("submit", async event => {
     event.preventDefault(); event.stopImmediatePropagation();
-    const button = form.querySelector('button[type="submit"]'); button.disabled = true; message().textContent = "";
+    const button = form.querySelector('button[type="submit"]'); button.disabled = true; showMessage();
     try {
       if (changingPassword) {
         if (form.password.value !== form.confirmation.value) throw new Error("password-mismatch");
@@ -136,7 +164,7 @@
       try {
         response = await sendLogin();
       } catch (_) {
-        message().textContent = portuguese ? "Raijin ainda está reiniciando. Aguardando o serviço de login…" : "Raijin is still restarting. Waiting for the sign-in service…";
+        showMessage("login.restart");
         const ready = await waitForLoginApi();
         if (!ready) throw new Error("login-service-unavailable");
         // A lost response may still have created a valid session. Avoid a
@@ -146,23 +174,18 @@
         catch (_) { throw new Error("login-service-unavailable"); }
         if (currentSession.ok) { finishLogin(await currentSession.json()); return; }
         if (currentSession.status !== 401) throw new Error("login-service-unavailable");
-        message().textContent = portuguese ? "Serviço disponível. Concluindo o login…" : "Service available. Completing sign-in…";
+        showMessage("login.available");
         try { response = await sendLogin(); }
         catch (_) { throw new Error("login-service-unavailable"); }
       }
       if (!response.ok) await responseError(response);
       finishLogin(await response.json());
     } catch (error) {
-      if (error.message === "login-service-unavailable") {
-        message().textContent = portuguese ? "O serviço de login ainda está indisponível. Tente novamente em instantes." : "The sign-in service is still unavailable. Try again shortly.";
-      } else message().textContent = error.message === "password-mismatch"
-        ? (portuguese ? "As senhas não coincidem." : "Passwords do not match.")
-        : (error.message && error.message !== "request-failed" ? error.message
-          : (changingPassword ? (portuguese ? "Não foi possível alterar a senha." : "Unable to change the password.") : (portuguese ? "Não foi possível autenticar com essas credenciais." : "Unable to authenticate with these credentials.")));
+      showError(error, changingPassword ? "password" : mfaChallenge || mfaEnrollment ? "verify" : "signIn");
     }
     finally { button.disabled = false; }
   }, true);
-  installPasswordVisibilityControls();
+  translateForm();
   (async () => {
     try {
       const response = await fetch("/api/auth/me", {cache: "no-store"});

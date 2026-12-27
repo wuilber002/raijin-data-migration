@@ -11,6 +11,7 @@ customer data, IDs, storage classes, protocol codes or log contents.
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |
 | Migrations | In review | Static project and source controls, pipeline history, inventory filters, report headings and task controls. Check dynamic creation, reports, exports, audit and recovery. |
-| Login and accounts | Pending | Sign-in, password change, MFA, profile, users, sessions and errors. |
+| Sign-in | Checked | test_console_export_login_browser.py loads the served document with no console session. Covers live language switching, password visibility and keyboard hint, required fields, password change and reuse, challenge, enrollment, recovery codes, protected returns and update overlay. The two catalogs are filtered once per process; no extra API calls or access to protected asset routes. |
+| Accounts | Pending | Profile, users, sessions, access policies, audit and errors. |
 | Operational dialogs | Pending | Backups, logs, diagnostics, updates, maintenance, notifications and About. |
 | Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths. |

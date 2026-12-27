@@ -71,7 +71,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, selectinload, sessionmaker
 
 from app.cloud_backends import backend_for
-from app.console_assets import version_console_assets
+from app.console_assets import login_assets, version_console_assets
 from app.update_readiness import COMPONENTS as UPDATE_COMPONENTS, heartbeat_ready as update_heartbeat_ready, heartbeat_components as update_heartbeat_components
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
@@ -6677,7 +6677,9 @@ def login_page() -> HTMLResponse:
         # Version the login controller as well so newly added authentication UI
         # controls never render without their matching behavior after a rollout.
         content = page.read().replace("</body>", f'<script src="/static/login.js?v={RAIJIN_BUILD_REVISION}"></script></body>')
-        return HTMLResponse(version_console_assets(content, RAIJIN_BUILD_REVISION), headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        content = version_console_assets(content, RAIJIN_BUILD_REVISION)
+        return HTMLResponse(content.replace('<!-- login-assets -->', login_assets()),
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @app.post("/api/auth/login")

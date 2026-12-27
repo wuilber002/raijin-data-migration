@@ -2,11 +2,10 @@
   const STORAGE_KEY = 'raijin-ui-language';
   const localeFor = value => value === 'en' ? 'en-US' : 'pt-BR';
   const loginPage = location.pathname === '/login';
-  // Login has its own bilingual auth flow; only the persisted update
-  // overlay uses the console catalog there.
-  if (loginPage && !window.raijinUpdateSession?.active()) return;
-  let language = localStorage.getItem(STORAGE_KEY) === 'en' ? 'en' : 'pt';
-  window.raijinI18nReady = window.i18next.use(window.i18nextHttpBackend).init({
+  const embedded = document.getElementById('login-locales');
+  const saved = localStorage.getItem(STORAGE_KEY);
+  let language = saved === 'en' || (!saved && loginPage && !/^pt/i.test(navigator.language)) ? 'en' : 'pt';
+  const options = {
     lng: localeFor(language), fallbackLng: 'pt-BR',
     // The catalog is regional (en-US/pt-BR).  Do not also request the
     // non-existent parent catalog (en), which adds failed requests during
@@ -15,7 +14,11 @@
     backend: {loadPath: '/static/locales/{{lng}}.json'},
     interpolation: {escapeValue: false}, returnNull: false,
     keySeparator: false, nsSeparator: false
-  }).then(result => { if (language === 'en') applyLanguage(); return result; });
+  };
+  const ready = embedded
+    ? window.i18next.init({...options, resources:JSON.parse(embedded.textContent), initAsync:false})
+    : window.i18next.use(window.i18nextHttpBackend).init(options);
+  window.raijinI18nReady = ready.then(result => { if (language === 'en') applyLanguage(); return result; });
   let translating = false;
   const textSources = new WeakMap();
   const attributeSources = new WeakMap();
@@ -98,7 +101,7 @@
   };
   const applyLanguage = () => {
     translating = true;
-    if(!loginPage||window.raijinUpdateSession?.active())document.documentElement.lang = localeFor(language);
+    document.documentElement.lang = localeFor(language);
     // Each modal is already a direct child of body. Translating it again via
     // the former second selector multiplied the work during a page refresh.
     document.querySelectorAll('body > :not(script)').forEach(localizeElement);
@@ -135,6 +138,26 @@
   window.raijinLocale = () => localeFor(language);
   window.raijinExplicitLocale = element => explicitSources.add(element);
   window.t = (key, values) => window.i18next?.t(key, values) || key;
+  // Keep the key, not the rendered string, so a visible error can switch languages.
+  const authErrors = new Map([
+    ['Invalid username or password', 'credentials'],
+    ['Authentication temporarily unavailable', 'unavailable'],
+    ['Authentication required', 'session'],
+    ['MFA challenge is invalid or expired', 'challenge'],
+    ['Invalid authentication code', 'code'],
+    ['A maximum of two authenticators is allowed', 'limit'],
+    ['Start MFA enrollment before confirming it', 'enrollment'],
+    ['Current password is invalid', 'current'],
+    ['Password must not be empty or start/end with whitespace', 'whitespace'],
+    ['Password is too common; choose a unique passphrase', 'common'],
+  ]);
+  window.raijinAuthError = (detail, fallback) => {
+    const length = /^Password must contain at least (\d+) characters$/.exec(detail);
+    const history = /^New password must differ from the current password and the last (\d+) password\(s\)$/.exec(detail);
+    if (length || history) return [length ? 'authError.length' : 'authError.history', {amount:(length || history)[1]}];
+    const key = authErrors.get(detail) || fallback;
+    return key ? ['authError.' + key] : null;
+  };
   window.uiText = text => language === 'en' ? translate(text) : text;
   window.setLanguage = async value => { language = value === 'en' ? 'en' : 'pt'; localStorage.setItem(STORAGE_KEY, language); await window.raijinI18nReady; await window.i18next.changeLanguage(localeFor(language)); applyLanguage(); document.querySelector('#language-menu-options')?.classList.add('hidden'); document.querySelector('#language-trigger')?.setAttribute('aria-expanded', 'false'); document.dispatchEvent(new CustomEvent('raijin:language-changed')); };
   window.toggleLanguageMenu = event => { event?.stopPropagation(); const menu = document.querySelector('#language-menu-options'), trigger = document.querySelector('#language-trigger'); if (!menu || !trigger) return; const open = menu.classList.contains('hidden'); if (open) window.closeRaijinMenus(menu); menu.classList.toggle('hidden', !open); trigger.setAttribute('aria-expanded', String(open)); };
