@@ -9,11 +9,23 @@ from test_copy_retry_browser import production_styles
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
 
 
+def setup_console(page, html='<html><body></body></html>'):
+    static = Path('app/static')
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body=html))
+    page.goto('http://raijin.test/')
+    page.add_script_tag(content=(static / 'vendor/i18next-26.0.0.min.js').read_text())
+    page.evaluate("""catalogs=>{
+      window.i18nextHttpBackend={type:'backend',init(){},read(lang,ns,done){done(null,catalogs[lang])}};
+    }""", {lang: json.loads((static / f'locales/{lang}.json').read_text()) for lang in ('en-US','pt-BR')})
+    page.add_script_tag(content=(static / 'i18n.js').read_text())
+    page.evaluate("setLanguage('pt')")
+
+
 def test_auth_preview_waits_and_ignores_response_after_close():
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
-        page.set_content('<html><body></body></html>')
+        setup_console(page)
         page.evaluate('''()=>{window.fmt=String;window.escape=String;window.say=()=>{};window.calls=0;window.retry=null;
           window.openModal=id=>document.querySelector(id).classList.remove('hidden');
           window.closeModal=id=>document.querySelector(id).classList.add('hidden');Math.random=()=>0;
@@ -39,7 +51,7 @@ def test_auth_preview_preserves_previous_data_but_disables_stale_unlock():
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
-        page.set_content('<html><body></body></html>')
+        setup_console(page)
         page.evaluate('''()=>{window.fmt=String;window.escape=String;window.say=()=>{};window.calls=[];
           window.openModal=id=>document.querySelector(id).classList.remove('hidden');
           window.closeModal=id=>document.querySelector(id).classList.add('hidden');
@@ -68,7 +80,7 @@ def test_identity_check_available_without_incident_and_never_unlocks():
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True)
         page=browser.new_page()
-        page.set_content('<html><body></body></html>')
+        setup_console(page)
         page.evaluate('''() => {
           window.calls=[];window.fmt=String;window.escape=String;window.say=()=>{};
           window.openModal=id=>document.querySelector(id).classList.remove('hidden');
@@ -83,15 +95,32 @@ def test_identity_check_available_without_incident_and_never_unlocks():
         page.get_by_text('Nenhum contexto de autenticação bloqueado nesta conexão.').wait_for()
         page.get_by_role('button',name='Testar autenticação').click()
         page.get_by_text('us-east-1: identidade confirmada').wait_for()
+        page.evaluate("setLanguage('en')")
+        page.get_by_text('us-east-1: identity confirmed').wait_for()
+        page.get_by_text('No authentication contexts are blocked for this connection.').wait_for()
         assert page.evaluate("window.calls.filter(x=>x.method==='POST')") == [
             {'path':'/api/aws-connections/3/test-identity','method':'POST'}]
         page.evaluate('''() => { window.api=async()=>({status:'FAILED',regions:[{
           region:'us-east-1',status:'FAILED',reason:'AccessDenied',
-          aws_message:'AWS recusou <img src=x onerror=alert(1)>',aws_request_id:'request-123'}]}); }''')
-        page.get_by_role('button',name='Testar autenticação').click()
+          aws_message:'AWS recusou <img src=x onerror=alert(1)>',aws_message_truncated:true,aws_request_id:'request-123'},
+          {region:'us-east-2',status:'ACCOUNT_MISMATCH'},{region:'us-west-2',status:'NOT_TESTED'}]}); }''')
+        page.get_by_role('button',name='Test authentication').click()
+        result = page.locator('[data-auth-identity-result]')
+        page.get_by_text('us-east-1: failed (AccessDenied)', exact=False).wait_for()
+        assert 'AWS message: AWS recusou' in result.inner_text()
+        assert '[truncated]' in result.inner_text() and 'AWS request ID: request-123' in result.inner_text()
+        assert 'account mismatch' in result.inner_text() and 'not tested (time limit reached)' in result.inner_text()
+        page.evaluate("setLanguage('pt')")
+        assert 'Mensagem AWS: AWS recusou' in result.inner_text() and '[truncada]' in result.inner_text()
         page.get_by_text('AWS recusou <img src=x onerror=alert(1)>', exact=False).wait_for()
         assert page.locator('[data-auth-identity-result] img').count() == 0
         assert 'request-123' in page.locator('[data-auth-identity-result]').inner_text()
+        page.evaluate("""() => { window.api=async()=>({
+            status:'FAILED',reason:'SECRET_ACCOUNT_MISMATCH',regions:[]}); }""")
+        page.get_by_role('button',name='Testar autenticação').click()
+        page.get_by_text('O Secret OCI não corresponde à conta AWS esperada.', exact=False).wait_for()
+        page.evaluate("setLanguage('en')")
+        assert 'The OCI secret does not match the expected AWS account.' in result.inner_text()
         browser.close()
 
 
@@ -101,11 +130,11 @@ def test_auth_block_modal_requires_consent_uses_json_and_refresh_after_failure(t
     styles=production_styles(shell)
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True)
-        page=browser.new_page(viewport=dict(width=1200,height=900))
+        page=browser.new_page(viewport=dict(width=1200,height=900),timezone_id='UTC')
         errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
-        page.set_content(f'<html><head><style>{styles}</style></head><body><div id="aws-connections"></div></body></html>')
+        setup_console(page, f'<html><head><style>{styles}</style></head><body><div id="aws-connections"></div></body></html>')
         page.evaluate('''() => {
-          window.calls=[]; window.fmt=String; window.notifications=[];
+          window.calls=[]; window.fmt=n=>n.toLocaleString(raijinLocale()); window.notifications=[];
           window.$=selector=>document.querySelector(selector);window.awsConnections=[];
           window.renderAwsConnectionOptions=()=>{};window.renderAwsSecrets=()=>{};
           window.consoleRoleDenied=()=>false;
@@ -118,12 +147,12 @@ def test_auth_block_modal_requires_consent_uses_json_and_refresh_after_failure(t
             if(path==='/api/aws-connections')return [{id:1,label:'Multiomics',aws_account_id:'123456789012',
               auth_blocked_contexts:window.unlocked?0:1,regions:[],sources:1}];
             if(options.method==='POST'){
-              if(window.failPost)throw new Error('Incidente mudou');
+              if(window.failPost)throw new Error('Validação falhou; bloqueio mantido: AccessDenied');
               window.unlocked=true;return {state:'CLEARED'};
             }
             return {items:window.unlocked?[]:[{
               context_key:'a'.repeat(64),incident_id:'b'.repeat(32),source_id:38,
-              aws_region:'us-east-1',error_code:'InvalidClientTokenId',failure_count:2,
+              aws_region:'us-east-1',error_code:'InvalidClientTokenId',failure_count:2345,
               operation:'AssumeRole',last_failure_at:'2026-12-04T20:14:00Z',source_count:1,
               sources:[{id:38,name:'aamo <img src=x onerror=alert(1)>'}]}],more:false};
           };
@@ -139,6 +168,20 @@ def test_auth_block_modal_requires_consent_uses_json_and_refresh_after_failure(t
         assert not page.evaluate("window.calls.some(call=>call.options.method==='POST')")
         consent=page.get_by_label('Corrigi a causa',exact=False)
         consent.check();assert submit.is_enabled()
+        before = page.evaluate('calls.length')
+        page.evaluate("setLanguage('en')")
+        assert page.get_by_role('button',name='AWS authentication blocks',exact=True).count() == 1
+        assert 'Authentication blocked (1)' in page.locator('#aws-connections').inner_text()
+        assert page.get_by_label('I fixed the cause',exact=False).is_checked()
+        assert page.get_by_role('button',name='Validate credentials and unblock').is_enabled()
+        assert 'Affected sources: #38 aamo <img' in page.locator('#aws-auth-blocks-content').inner_text()
+        incident = page.locator('#aws-auth-blocks-content .hint')
+        assert 'Failures in this incident: 2,345' in incident.inner_text()
+        assert '12/4/2026' in incident.inner_text()
+        page.evaluate("setLanguage('pt')")
+        assert 'Falhas observadas neste incidente: 2.345' in incident.inner_text()
+        assert '04/12/2026' in incident.inner_text()
+        assert consent.is_checked() and submit.is_enabled() and page.evaluate('calls.length') == before
         for width in [1200,390]:
             page.set_viewport_size(dict(width=width,height=900))
             layout=consent.evaluate('''input=>{
@@ -152,6 +195,9 @@ def test_auth_block_modal_requires_consent_uses_json_and_refresh_after_failure(t
             page.screenshot(path=str(tmp_path/f'aws-auth-blocks-{width}.png'))
         page.evaluate('window.failPost=true');submit.click()
         page.get_by_text('Não foi possível confirmar o desbloqueio:',exact=False).wait_for()
+        page.evaluate("setLanguage('en')")
+        assert 'The block remains in place: AccessDenied' in page.locator('#aws-auth-blocks-message').inner_text()
+        page.evaluate("setLanguage('pt')")
         assert submit.is_disabled() and consent.is_disabled()
         page.get_by_role('button',name='Atualizar prévia',exact=True).click()
         consent.check();page.evaluate('window.failPost=false');submit.click()
