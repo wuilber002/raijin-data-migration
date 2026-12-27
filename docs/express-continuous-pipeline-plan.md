@@ -93,7 +93,10 @@ publicação não implica implantação ou aceite):
 - [x] P0-01B — prévia vinculada às URIs e à rota. 18 testes locais e 1
   cenário Chromium EN/PT passaram. A prévia reutiliza a consulta em blocos,
   sem leitura por item, e limita os exemplos de versões e destinos a 10.
-- [ ] P0-02A — coexistência e reserva sem duplicidade.
+- [x] P0-02A — reserva interna vinculada à revisão, à rota e ao operador,
+  isolada da fila normal. Esquema 173 sem autorizações iniciais. Oito
+  testes de prévia e reserva em SQLite/PostgreSQL. A criação pela API
+  permanece bloqueada até a integração das proteções de execução.
 - [ ] P0-02B — classificação e restore dos objetos.
 - [ ] P0-03A — planejamento por capacidade e política de volume.
 - [ ] P0-03B — sequência condicionada aos recibos OCI.

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 172
+PRODUCTION_SCHEMA_VERSION = 173
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -183,6 +183,7 @@ MIGRATION_DESCRIPTIONS = {
     170: "Store a revocable single-file Express preparation grant",
     171: "Fence Express dispatch by revision, boot and maintenance generation",
     172: "Freeze one verified Express file for separate UI dispatch approval",
+    173: "Reserve continuous P0 imports and track one global wave without seeding authority",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2585,6 +2586,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (172, :description, :checksum)"
             ), {"description": description, "checksum": migration_checksum(172, description)})
             revision = 172
+        if revision < 173:
+            from app.express_import import metadata as express_import_tables
+            express_import_tables.create_all(connection, checkfirst=True)
+            description = MIGRATION_DESCRIPTIONS[173]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (173, :description, :checksum)"
+            ), {"description": description, "checksum": migration_checksum(173, description)})
+            revision = 173
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

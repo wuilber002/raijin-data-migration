@@ -88,7 +88,7 @@ def blocker(session,run):
     validation remains local to its owner, enforced by the existing releaser.
     """
     from app import main as m
-    if not m.import_pipeline_run(run):return None
+    if run.planner_version != m.IMPORT_PIPELINE_PLANNER_VERSION:return None
     model=m.DynamicPipelineRun
     return session.scalar(blocker_query(run.source_id,run.queue_position or run.id,run.id)
         .order_by(ordering.rank(model.__table__),model.id).limit(1))

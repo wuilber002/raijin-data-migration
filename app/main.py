@@ -365,7 +365,9 @@ console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
 from app import express_priority, incremental_pipeline, express_decisions
-from app import express_authorization
+from app import express_authorization, express_import
+for table in express_import.metadata.sorted_tables:
+    table.to_metadata(Base.metadata)
 from app import express_dispatch_control, express_restore_index
 express_dispatch_control.dispatch_control.to_metadata(Base.metadata)
 express_dispatch_control.prepared_file.to_metadata(Base.metadata)
@@ -3636,7 +3638,7 @@ def continuous_pipeline_needs_next_wave(session: Session, source_id: int,
 
 
 def import_pipeline_run(run: DynamicPipelineRun) -> bool:
-    return run.planner_version == IMPORT_PIPELINE_PLANNER_VERSION
+    return run.planner_version in (IMPORT_PIPELINE_PLANNER_VERSION, express_import.PLANNER)
 
 
 RESTORE_VALIDATION_ACCEPTED_STATUSES = frozenset({
@@ -3658,6 +3660,9 @@ def pipeline_remaining_object_count(session: Session, run: DynamicPipelineRun) -
 
 def refresh_dynamic_pipeline_run(session: Session, run: DynamicPipelineRun) -> str:
     """Derive and persist the durable lifecycle of one dynamic pipeline run."""
+    if run.planner_version == express_import.PLANNER:
+        # The dedicated scheduler requires per-object OCI delivery evidence.
+        return run.status
     if run.status == "HISTORICAL":
         return run.status
     if wave_configurations.predecessor(session, run) is not None and run.status != "COMPLETED":
@@ -18441,10 +18446,12 @@ def prioritized_wave_import_selection(session: Session, source_id: int, keys: li
             ObjectRecord.source_id == source_id,
             ObjectRecord.is_current_revision.is_(True),
             ObjectRecord.object_key.in_(keys[start:start + PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK]),
-        )
+        ).execution_options(populate_existing=lock)
         if lock:
             query = query.with_for_update(skip_locked=True)
         for row in session.scalars(query):
+            if express and row.object_key in rows_by_key:
+                raise HTTPException(409, 'P0_AMBIGUOUS_REVISION')
             rows_by_key[row.object_key] = row
     selected: list[ObjectRecord | Row] = []
     missing: list[str] = []
@@ -18506,7 +18513,8 @@ def prioritized_wave_import_preview(session: Session, source: Source, payload: P
     selected_class = require_discovered_storage_class(session, source.id, payload.storage_class)
     selected, missing, unavailable, filtered_out = prioritized_wave_import_selection(
         session, source.id, keys, storage_class=selected_class, lock=lock,
-        discovery_draft_id=payload.discovery_draft_id, preview_only=preview_only
+        discovery_draft_id=payload.discovery_draft_id, preview_only=preview_only,
+        express=payload.pipeline_priority == 0
     )
     groups, oversized = prioritized_wave_import_groups(selected, payload.max_bytes)
     storage_classes: dict[str, dict[str, int]] = {}
@@ -20066,6 +20074,8 @@ def _reject_express_detachment() -> None:
 
 def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRun) -> dict:
     """Reject ambiguous AWS outcomes before returning objects to a new plan."""
+    if run.planner_version == express_import.PLANNER:
+        _reject_express_detachment()
     blockers: list[str] = []
     recovery = session.get(PipelineRecovery, run.id)
     if recovery:

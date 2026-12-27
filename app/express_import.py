@@ -1,7 +1,50 @@
 """Inventory-only scope for continuous P0 file imports; no cloud requests."""
+import hashlib
+import json
+
 from fastapi import HTTPException
+from sqlalchemy import BigInteger, Column, DateTime, Integer, MetaData, String, Table, select
 
 from app.managed_import_preview import _JsonArrayDigest
+
+PLANNER = 'v1-p0-import'
+TB = 10**12
+metadata = MetaData()
+approvals = Table('express_import_approvals', metadata,
+    Column('run_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('source_id', BigInteger, nullable=False),
+    Column('configuration_id', BigInteger, nullable=False, unique=True),
+    Column('revision', Integer, nullable=False),
+    Column('scope', String(64), nullable=False),
+    Column('actor_id', BigInteger, nullable=False),
+    Column('created_at', DateTime(timezone=True), nullable=False),
+    Column('revoked_at', DateTime(timezone=True)),
+    Column('revoked_by', BigInteger),
+    Column('hold_reason', String(64)),
+    Column('risk_scope', String(64)),
+    Column('risk_actor', BigInteger),
+    Column('risk_at', DateTime(timezone=True)))
+members = Table('express_import_members', metadata,
+    Column('run_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('object_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('identity', String(64), nullable=False),
+    Column('available_at', DateTime(timezone=True)),
+    Column('expires_at', DateTime(timezone=True)))
+active = Table('express_import_active_wave', metadata,
+    Column('slot', Integer, primary_key=True, autoincrement=False),
+    Column('run_id', BigInteger, nullable=False, unique=True),
+    Column('wave_id', BigInteger, nullable=False, unique=True))
+
+
+def identity(source, obj):
+    from app import main as m
+    fields = [source.id, source.migration_project_id, source.s3_bucket,
+              source.aws_connection_id, source.aws_connection_region_id,
+              source.aws_region, source.aws_bucket_region, source.aws_endpoint_snapshot_json,
+              source.destination_bucket, source.destination_prefix, source.destination_identity_copy,
+              obj.id, obj.object_key, obj.version_id, obj.etag, obj.size_bytes,
+              obj.storage_class, m.object_destination_key(obj)]
+    return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode()).hexdigest()
 
 
 class Preview:
@@ -27,8 +70,7 @@ class Preview:
         if (not obj.object_key.startswith(self.prefixes) or obj.object_key.startswith('/')
                 or destination != m.resolve_destination_object_key(self.source, obj.object_key)):
             raise HTTPException(409, 'P0_ROUTE_CHANGED')
-        self.digest.add([obj.id, obj.object_key, obj.version_id, obj.etag, obj.size_bytes,
-                         obj.storage_class, obj.archive_status, destination])
+        self.digest.add([identity(self.source, obj), obj.archive_status])
         if m.object_requires_restore(obj):
             self.restore_count += 1
             self.restore_bytes += obj.size_bytes
@@ -44,3 +86,56 @@ class Preview:
                     destination_prefix=self.source.destination_prefix,
                     restore_objects=self.restore_count, restore_bytes=self.restore_bytes,
                     examples=self.examples)
+
+
+def reserve(session, source_id, payload, *, actor_id, scope):
+    """Reserve a complete, explicitly previewed import. Caller commits or rolls back."""
+    from app import main as m, wave_configurations as configs
+    from app.express_preparation import destination_route_conflict
+
+    source = configs.lock_source(session, source_id, nowait=True)
+    m.active_source_or_409(session, source_id)
+    m.require_source_region_alignment(source)
+    m.require_non_overlapping_source_scope(session, source)
+    if (payload.pipeline_priority != 0 or type(actor_id) is not int or actor_id <= 0
+            or not scope or payload.accept_missing or payload.missing_report_id
+            or payload.discovery_draft_id or payload.storage_class
+            or payload.transfer_release_policy != 'AS_OBJECTS_AVAILABLE'
+            or not source.destination_bucket or destination_route_conflict(session, source)
+            or source.status in ('DISCOVERING', 'DISCOVERY_QUEUED', 'PAUSED')
+            or m.continuous_transfer_drain_requested(session, source_id)):
+        raise HTTPException(409, 'P0_IMPORT_HELD')
+    plan = m.prioritized_wave_import_preview(session, source, payload, lock=True)
+    objects = plan['objects']
+    if not objects or plan['missing'] or plan['unavailable'] or plan['filtered_out']:
+        raise HTTPException(409, 'P0_SELECTION_CHANGED')
+    current = Preview(source, payload)
+    for obj in objects:
+        current.add(obj)
+    if current.digest.finish() != scope:
+        raise HTTPException(409, 'P0_SELECTION_CHANGED')
+    settings = m.runtime_settings(session)
+    run = m.DynamicPipelineRun(
+        source_id=source_id, planner_version=PLANNER, status='SCHEDULED',
+        target_max_bytes=payload.max_bytes, target_transfer_seconds=payload.restore_days * 21600,
+        max_objects=m.DYNAMIC_PLATFORM_MAX_OBJECTS, restore_horizon_waves=1,
+        restore_safety_seconds=settings.dynamic_restore_safety_seconds,
+        restore_days=payload.restore_days, restore_tier=payload.restore_tier,
+        transfer_strategy='AS_OBJECTS_AVAILABLE', scheduled_restores=True,
+        discovery_generation=int(source.discovery_generation or 0))
+    session.add(run)
+    session.flush()
+    config = configs.record(session, source, 'import-pipeline', payload, run=run,
+                            imported=len(objects), total_objects=len(objects), total_size_bytes=plan['bytes'])
+    session.execute(approvals.insert().values(run_id=run.id, source_id=source_id,
+        configuration_id=config.id, revision=config.revision, scope=scope,
+        actor_id=actor_id, created_at=m.utcnow()))
+    session.execute(m.ImportPipelineItem.__table__.insert(), [
+        dict(pipeline_run_id=run.id, object_id=obj.id, sequence=i)
+        for i, obj in enumerate(objects, 1)])
+    session.execute(members.insert(), [dict(run_id=run.id, object_id=obj.id,
+        identity=identity(source, obj)) for obj in objects])
+    m.record_event(session, 'P0_IMPORT_APPROVED',
+                   f'Run #{run.id}: {len(objects)} exact revisions approved by #{actor_id}.',
+                   source_id=source_id)
+    return run

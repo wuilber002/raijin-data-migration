@@ -67,6 +67,8 @@ def lock_source(session, source_id, *, nowait=False, allow_reference_inserts=Fal
 
 def predecessor(session, run):
     from app import main as m
+    if run.planner_version == m.express_import.PLANNER:
+        return None
     return session.scalar(_predecessor_query(run.source_id, run.queue_position or run.id, run.id,
                                              m.import_pipeline_run(run)))
 
@@ -76,6 +78,7 @@ def _predecessor_query(source_id, rank, identity, imported):
     position=ordering.rank(m.DynamicPipelineRun.__table__)
     query=select(m.DynamicPipelineRun.id).where(
         m.DynamicPipelineRun.source_id == source_id,
+        m.DynamicPipelineRun.planner_version.is_distinct_from(m.express_import.PLANNER),
         or_(position<rank,and_(position==rank,m.DynamicPipelineRun.id<identity)),
         m.DynamicPipelineRun.scheduled_restores.is_(True),
         m.DynamicPipelineRun.status.not_in(TERMINAL),
@@ -123,6 +126,9 @@ def admit_run(session, run, *, allow_reference_inserts=False, preparation_job_id
     if session.scalar(select(m.DynamicPipelineRun.id).where(m.DynamicPipelineRun.id == run.id)) is None:
         return False
     session.refresh(run)
+    if run.planner_version == m.express_import.PLANNER:
+        # The regular FIFO scheduler must never materialize a reserved P0.
+        return False
     if source.archived_at or run.status in TERMINAL or (source.migration_project and source.migration_project.status=='PAUSED'):
         return False
     config = configuration_for_run(session, run)
@@ -283,7 +289,8 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
     # Existing terminal runs need no inventory probe. Legacy active runs are
     # checked again under lock on edit; merely reading this list never mutates.
     closed = bool(run and (run.generation_completed_at or run.status in TERMINAL))
-    continuous = bool(run and run.scheduled_restores and config.mode in {"dynamic", "import-pipeline"})
+    express = bool(run and run.planner_version == m.express_import.PLANNER)
+    continuous = bool(not express and run and run.scheduled_restores and config.mode in {"dynamic", "import-pipeline"})
     eligible = bool(continuous and not closed and not source.archived_at)
     editable = (None if eligible and defer_editability else
                 bool(eligible and remaining(session, run)))
@@ -326,8 +333,8 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
                        if config.mode == m.incremental_pipeline.MODE else "GENERATED"),
             "queued_behind_run_id": queued_behind, "can_edit": editable,
             "source_blocked_by_run_id":pool_blocker,
-            "scheduling_policy":"SOURCE_IMPORT_POOL" if run and m.import_pipeline_run(run) else "SOURCE_FIFO",
-            "can_delete": queued and not source.archived_at,
+            "scheduling_policy":"EXPRESS_IMPORT" if express else "SOURCE_IMPORT_POOL" if run and m.import_pipeline_run(run) else "SOURCE_FIFO",
+            "can_delete": not express and queued and not source.archived_at,
             "generation_completed_at": (run.generation_completed_at if run else
                                         None if config.mode == m.incremental_pipeline.MODE else config.created_at),
             "read_only_reason": ("Only continuous pipelines can be edited" if not continuous else
@@ -355,6 +362,8 @@ def edit(session, source_id, config_id, payload):
     if payload.revision != config.revision:
         raise HTTPException(409, "Configuration changed; refresh before editing")
     run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
+    if run and run.planner_version == m.express_import.PLANNER:
+        raise HTTPException(409, "P0_IMPORT_HELD")
     if run is None or not run.scheduled_restores or config.mode not in {"dynamic", "import-pipeline"} or run.status in TERMINAL or run.generation_completed_at or not remaining(session, run):
         raise HTTPException(409, "Only continuous configurations with waves still to create can be edited")
     previous_name = custom_wave_name(config)

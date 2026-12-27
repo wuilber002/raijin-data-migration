@@ -52,3 +52,35 @@ def test_mixed_preview_uses_archive_status(inventory):
     db.commit()
     result = m.preview_prioritized_wave_import(source.id, request_for(source, [a,b]), session=db)
     assert result['objects'] == 2 and result['express']['restore_objects'] == 1
+
+
+def test_reserve_beside_active_import_isolated_from_fifo(inventory):
+    from test_wave_configurations import imported
+    db, source, objects = inventory
+    normal, _ = imported(db, source, objects[2:5])
+    data = request_for(source, objects[:2])
+    scope = m.preview_prioritized_wave_import(source.id, data, session=db)['express']['scope']
+    run = m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
+    db.commit()
+    assert m.wave_configurations.predecessor(db, run) is None
+    assert not m.wave_configurations.admit_run(db, run)
+    config = m.wave_configurations.configuration_for_run(db, run)
+    info = m.wave_configurations.describe(db, config, source)
+    assert not info['can_edit'] and not info['can_delete']
+    assert db.query(m.ImportPipelineItem).filter_by(pipeline_run_id=run.id).count() == 2
+    assert not db.query(m.Wave).filter_by(pipeline_run_id=run.id).count()
+    assert normal.status != 'HISTORICAL'
+    with pytest.raises(HTTPException):
+        m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
+    db.rollback()
+
+
+def test_reservation_rechecks_version_before_writing(inventory):
+    db, source, objects = inventory
+    data = request_for(source, objects[:2])
+    scope = m.preview_prioritized_wave_import(source.id, data, session=db)['express']['scope']
+    objects[1].version_id = 'changed'
+    db.commit()
+    with pytest.raises(HTTPException, match='P0_SELECTION_CHANGED'):
+        m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
+    assert not db.query(m.ImportPipelineItem).count()
