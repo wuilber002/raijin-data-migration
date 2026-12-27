@@ -561,6 +561,37 @@ def test_noop_preserves_dom_and_only_changed_activity_repaints(health):
     assert "backup-one" in health.locator("#postgres-backup-inventory").inner_text()
 
 
+def test_backup_inventory_language_switch_keeps_page_and_distinguishes_unknown_values(health):
+    health.evaluate("""() => {
+      document.body.insertAdjacentHTML('beforeend','<div id="view-dashboard" class="view active"></div>');
+      const inventory=host.postgres_backup_inventory;
+      inventory.items=Array.from({length:10},()=>inventory.items[0]);
+      inventory.items.push({name:'Fechar',reason:'daily',modified_at:'invalid',size_bytes:null},
+        {name:'empty.dump',reason:'update',size_bytes:0,format_ok:false});
+      inventory.headroom={state:'WARNING',database_size_bytes:0};
+      inventory.truncated=true;
+      inventory.total_bytes=null;
+      inventory.count=12;
+      return RaijinHealthPanels.refreshHost();
+    }""")
+    health.locator('#postgres-backup-last').click()
+    count = health.evaluate('calls.length')
+    section = health.locator('#postgres-backup-inventory')
+    for locale, unknown, invalid, daily, margin, warning in [
+            ('en-US', 'Unavailable', 'Invalid format', 'Daily', 'headroom: low', 'does not prove recoverability'),
+            ('pt-BR', 'Indisponível', 'Formato inválido', 'Diário', 'backup: baixa', 'não comprova restaurabilidade')]:
+        health.evaluate("""locale=>{
+          window.raijinLocale=()=>locale;
+          document.dispatchEvent(new Event('raijin:language-changed'));
+        }""", locale)
+        assert section.locator('tbody tr').first.locator('td').all_text_contents() == ['Fechar', daily, '—', '—', unknown]
+        assert section.locator('tbody tr').last.locator('td').all_text_contents()[-2:] == ['0 KiB', invalid]
+        assert warning in section.inner_text() and margin in section.inner_text()
+        assert '12 · —' in section.inner_text()
+        assert health.locator('#postgres-backup-page').inner_text() == '2/2'
+        assert health.evaluate('calls.length') == count
+
+
 def test_backup_pagination_preserves_page_without_network(health):
     health.add_style_tag(content='#postgres-backup-list tbody tr{height:48px}')
     health.evaluate("""() => {

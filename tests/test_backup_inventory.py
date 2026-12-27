@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -40,7 +41,10 @@ def test_host_status_exposes_backup_inventory_without_claiming_restore_proof():
     assert '"postgres_backup_inventory":%s' in host
     assert "backup-inventory.py" in host
     assert "postgresBackupInventoryMarkup" in page
-    assert "não comprova restaurabilidade" in page
+    assert "label('free'," in page
+    for locale, warning in [('pt-BR', 'não comprova restaurabilidade'), ('en-US', 'does not prove recoverability')]:
+        catalog = SCRIPT.parents[1] / "app/static/locales" / (locale + ".json")
+        assert warning in json.loads(catalog.read_text(encoding="utf-8"))["backupInventory.free"]
 
 
 def test_backup_headroom_matches_precheck_and_warns_before_failure():

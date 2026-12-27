@@ -192,6 +192,7 @@
       const oldViewport = node.querySelector('#postgres-backup-list');
       if (oldViewport) pagination.get(oldViewport)?.destroy();
       node.innerHTML = postgresBackupInventoryMarkup(inventory, backupPage);
+      node.querySelectorAll('[data-backup-name]').forEach(cell => window.raijinExplicitLocale?.(cell));
       const viewport = node.querySelector('#postgres-backup-list');
       if (!viewport) return;
       pagination.mount(viewport,{id:'postgres-backup',onRequest:number=>{

@@ -2007,18 +2007,31 @@ async function saveCostPricing(event,path,current){
   finally{save.disabled=false}
 }
 function postgresBackupInventoryMarkup(inventory,page=1){
-  const en=window.raijinLocale?.()==='en-US';
-  const label=(pt,english)=>en?english:pt;
-  if(!inventory||!Array.isArray(inventory.items))return `<h3>${label('Backups PostgreSQL','PostgreSQL backups')}</h3><p class="hint">${label('Inventário de backups indisponível.','Backup inventory unavailable.')}</p>`;
-  const reason={daily:label('Diário','Daily'),update:label('Atualização','Update'),legacy:label('Legado','Legacy')};
-  const rows=window.RaijinListPagination.slice(inventory.items,page).map(item=>`<tr><td>${escape(item.name)}</td><td>${escape(reason[item.reason]||item.reason)}</td><td>${item.modified_at?new Date(item.modified_at).toLocaleString(raijinLocale()):'—'}</td><td>${bytes(Number(item.size_bytes||0))}</td><td class="${item.format_ok?'ok':'error'}">${item.format_ok?label('PGDMP detectado','PGDMP detected'):label('Formato inválido','Invalid format')}</td></tr>`).join('');
-  const free=inventory.filesystem_free_bytes==null?label('não disponível','unavailable'):bytes(Number(inventory.filesystem_free_bytes));
+  const label=(key,values)=>escape(window.t('backupInventory.'+key,values));
+  const heading=`<h3>${label('title')}</h3>`;
+  if(!Array.isArray(inventory?.items))return `${heading}<p class="hint">${label('missing')}</p>`;
+  const metric=(value,format)=>Number.isSafeInteger(value)&&value>=0?format(value):'—';
+  const size=value=>metric(value,bytes);
+  const rows=window.RaijinListPagination.slice(inventory.items,page).map(item=>{
+    const type=['daily','update','legacy'].includes(item?.reason)?label(item.reason):escape(item?.reason||'—');
+    const created=typeof item?.modified_at==='string'?Date.parse(item.modified_at):NaN;
+    const date=Number.isFinite(created)?new Date(created).toLocaleString(raijinLocale()):'—';
+    const format=item?.format_ok===true?['ok','valid']:item?.format_ok===false?['error','invalid']:['hint','unavailable'];
+    return `<tr><td data-backup-name>${escape(item?.name||'—')}</td><td>${type}</td><td>${date}</td><td>${size(item?.size_bytes)}</td><td class="${format[0]}">${label(format[1])}</td></tr>`;
+  }).join('');
   const headroom=inventory.headroom||{};
-  const statusText={READY:label('adequada','ready'),WARNING:label('baixa','low'),BLOCKED:label('insuficiente','insufficient')}[headroom.state]||headroom.state;
-  const margin=headroom.state==='UNKNOWN'||!headroom.state
-    ?label('Margem para o próximo backup: indisponível (tamanho atual do banco não medido).','Next-backup headroom: unavailable (current database size was not measured).')
-    :`${label('Margem para o próximo backup','Next-backup headroom')}: ${escape(statusText)} · ${label('banco','database')} ${bytes(headroom.database_size_bytes)} · ${label('espaço exigido','required free space')} ${bytes(headroom.required_free_bytes)} · ${label('alerta antecipado abaixo de','early warning below')} ${bytes(headroom.warning_free_bytes)}.`;
-  return `<section id="postgres-backup-inventory"><h3>${label('Backups PostgreSQL','PostgreSQL backups')}</h3><p>${fmt(inventory.count||0)} · ${bytes(Number(inventory.total_bytes||0))} ${label('em disco','on disk')} · ${fmt(inventory.update_count||0)}/7 ${label('de atualização','update')}</p><p class="hint">${label('Espaço livre no volume','Free space on volume')}: ${free}. ${label('A checagem do cabeçalho não comprova restaurabilidade; um teste de restore em ambiente controlado ainda é necessário.','The header check does not prove recoverability; a controlled restore test is still required.')}</p><p class="${headroom.state==='BLOCKED'?'error':headroom.state==='WARNING'?'warning':'hint'}">${margin}</p><div id="postgres-backup-list" class="table-wrap"><table><thead><tr><th>${label('Arquivo','File')}</th><th>${label('Tipo','Type')}</th><th>${label('Criado em','Created at')}</th><th>${label('Tamanho','Size')}</th><th>${label('Formato','Format')}</th></tr></thead><tbody>${rows||`<tr><td colspan="5">${label('Nenhum backup encontrado.','No backups found.')}</td></tr>`}</tbody></table></div>${inventory.truncated?`<p class="hint">${label('Exibindo os 100 backups mais recentes.','Showing the 100 newest backups.')}</p>`:''}</section>`;
+  const margin=['READY','WARNING','BLOCKED'].includes(headroom.state)
+    ?label('margin',{state:window.t('backupInventory.'+headroom.state),database:size(headroom.database_size_bytes),
+      required:size(headroom.required_free_bytes),warning:size(headroom.warning_free_bytes)})
+    :label('marginUnknown');
+  const headers=['file','type','created','size','format'].map(key=>`<th>${label(key)}</th>`).join('');
+  return `<section id="postgres-backup-inventory">${heading}
+    <p>${label('summary',{count:metric(inventory.count,fmt),size:size(inventory.total_bytes),updates:metric(inventory.update_count,fmt)})}</p>
+    <p class="hint">${label('free',{free:size(inventory.filesystem_free_bytes)})}</p>
+    <p class="${headroom.state==='BLOCKED'?'error':headroom.state==='WARNING'?'warning':'hint'}">${margin}</p>
+    <div id="postgres-backup-list" class="table-wrap"><table><thead><tr>${headers}</tr></thead>
+    <tbody>${rows||`<tr><td colspan="5">${label('empty')}</td></tr>`}</tbody></table></div>
+    ${inventory.truncated?`<p class="hint">${label('truncated',{count:fmt(inventory.items.length)})}</p>`:''}</section>`;
 }
 function money(value,currency){return value===null||value===undefined?'Não estimado':new Intl.NumberFormat(raijinLocale(),{style:'currency',currency:currency||'USD',maximumFractionDigits:2}).format(value)}
 function renderWaveCost(d){
