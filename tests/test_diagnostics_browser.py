@@ -11,11 +11,12 @@ from test_console_export_login_browser import login
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in local Chromium')
 
 
-def emergency(browser, *, fail_upload=False):
+def emergency(browser, *, fail_upload=False, language='pt', catalogs=True):
     page = browser.new_page()
     calls, interval = [], {}
     record = dict(request_id='a'*32, revision='b'*40, phase='WAITING')
     page.add_init_script('sessionStorage.setItem("raijin-update-session", ' + json.dumps(json.dumps(record)) + ')')
+    page.add_init_script('localStorage.setItem("raijin-ui-language", ' + json.dumps(language) + ')')
     page.context.add_cookies([dict(name='raijin_csrf', value='diagnostic-csrf', domain='console.test', path='/')])
     def route(route):
         request = route.request
@@ -26,6 +27,11 @@ def emergency(browser, *, fail_upload=False):
             route.fulfill(body=Path('app/static/diagnostics.js').read_text(), content_type='text/javascript')
         elif path == '/static/diagnostic-context.js':
             route.fulfill(body=Path('app/static/diagnostic-context.js').read_text(), content_type='text/javascript')
+        elif path in ('/static/i18n.js', '/static/vendor/i18next-26.0.0.min.js',
+                      '/static/vendor/i18next-http-backend-3.0.2.min.js'):
+            route.fulfill(path=Path('app' + path), content_type='text/javascript')
+        elif path in ('/static/locales/en-US.json', '/static/locales/pt-BR.json') and catalogs:
+            route.fulfill(path=Path('app' + path), content_type='application/json')
         elif path.startswith('/api/'):
             calls.append(dict(path=path, method=request.method, body=request.post_data_json if request.post_data else None,
                               csrf=request.headers.get('x-raijin-csrf-token')))
@@ -43,7 +49,7 @@ def emergency(browser, *, fail_upload=False):
                     route.fulfill(status=502, json={'detail':'Upload do bundle recusado pela PAR (HTTP 403)'})
                 else:
                     route.fulfill(json=dict(uploaded=True, object_name='bundles/incident.zip', sha256='f'*64,
-                        size_bytes=100, partial=True, unavailable_datasets=['sources.json']))
+                        size_bytes=12345, partial=True, unavailable_datasets=['sources.json']))
             elif path == '/api/admin/diagnostic-bundle/par':
                 route.fulfill(json={'configured':True})
             else:
@@ -53,7 +59,11 @@ def emergency(browser, *, fail_upload=False):
     page.route('**/*', route)
     page.clock.install()
     page.goto('http://console.test/diagnostics')
-    page.wait_for_function("document.querySelector('#status').textContent.includes('pronto para uso')")
+    page.set_default_timeout(7000)
+    if catalogs:
+        page.locator('#language').wait_for()
+    ready = 'Diagnostics are ready' if language == 'en' and catalogs else 'pronto para uso'
+    page.wait_for_function("ready=>document.querySelector('#status').textContent.includes(ready)", arg=ready)
     return page, calls, record
 
 
@@ -61,6 +71,52 @@ def generate(page):
     page.locator('#generate').click()
     page.wait_for_function("document.querySelector('#status').textContent.includes('Coletando')")
     page.clock.fast_forward(2100)
+
+
+def test_emergency_switch_keeps_inputs_and_inflight_collection(browser):
+    page, calls, record = emergency(browser, language='en')
+    assert page.title() == 'RAIJIN — Diagnostics'
+    assert page.get_by_role('heading', name='RAIJIN — Diagnostics and log upload').is_visible()
+    assert 'PAR configured' in page.locator('#par-state').inner_text()
+    page.get_by_label('Log period').select_option('6')
+    page.get_by_label('Folder prefix').fill('projeto/raijin-diagnostics/')
+    page.get_by_label('Read/write OCI PAR').fill('https://objectstorage.test/p/private/')
+    page.get_by_role('button', name='Generate and upload via PAR').click()
+    page.wait_for_function("document.querySelector('#status').textContent.includes('Collecting logs')")
+    page.wait_for_function("document.querySelector('#generate').disabled")
+    page.get_by_label('Language').select_option('pt')
+    page.get_by_text('Coletando logs', exact=False).wait_for()
+    assert page.locator('#period').input_value() == '6'
+    assert page.locator('#period option:checked').inner_text() == '6 horas'
+    assert page.locator('#par-prefix').input_value() == 'projeto/raijin-diagnostics/'
+    assert page.locator('#par-url').input_value() == 'https://objectstorage.test/p/private/'
+    assert page.locator('#generate').is_disabled()
+    page.clock.fast_forward(2100)
+    page.get_by_text('Bundle parcial', exact=False).wait_for()
+    assert '12.345 bytes' in page.locator('#status').inner_text()
+    before = calls.copy()
+    page.get_by_label('Idioma').select_option('en')
+    page.get_by_text('Partial bundle', exact=False).wait_for()
+    receipt = page.locator('#status').inner_text()
+    assert 'Bundle uploaded: bundles/incident.zip' in receipt and '12,345 bytes' in receipt
+    assert 'sources.json' in receipt and 'f'*64 in receipt and 'private' not in receipt
+    assert page.evaluate("JSON.parse(sessionStorage.getItem('raijin-update-session'))") == record
+    assert page.evaluate("localStorage.getItem('raijin-ui-language')") == 'en'
+    assert calls == before
+    assert [c['path'] for c in calls if c['method'] != 'GET'] == [
+        '/api/admin/application-logs', '/api/admin/diagnostic-bundle']
+    page.close()
+
+
+def test_emergency_page_still_operates_without_translation_catalogs(browser):
+    page, calls, _ = emergency(browser, language='en', catalogs=False)
+    page.evaluate('window.raijinI18nReady')
+    assert page.locator('html').get_attribute('lang') == 'pt-BR'
+    assert page.locator('#language').is_hidden()
+    generate(page)
+    page.get_by_text('Bundle enviado: bundles/incident.zip', exact=False).wait_for()
+    assert len([c for c in calls if c['method'] == 'POST']) == 2
+    page.close()
 
 
 def test_emergency_page_uploads_with_pending_update_without_unlocking_it(browser):
@@ -84,6 +140,12 @@ def test_par_can_be_renewed_and_same_collection_retried_without_new_collection(b
     generate(page)
     page.wait_for_function("document.querySelector('#status').textContent.includes('HTTP 403')")
     assert page.locator('#generate').is_enabled()
+    before = calls.copy()
+    page.locator('#language').select_option('en')
+    page.get_by_text('The PAR rejected the bundle upload (HTTP 403)').wait_for()
+    page.locator('#language').select_option('pt')
+    page.get_by_text('Upload do bundle recusado pela PAR (HTTP 403)').wait_for()
+    assert calls == before
     page.locator('#par-url').fill('https://objectstorage.test/p/secret/n/ns/b/bucket/o/')
     page.locator('#par-prefix').fill('diagnostics/')
     page.locator('#par-form button').click()

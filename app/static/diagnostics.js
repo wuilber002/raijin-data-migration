@@ -3,6 +3,58 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   const status = $('#status');
+  const language = $('#language');
+  const parState = $('#par-state');
+  // Diagnostics must work even if the console catalogs are unavailable during a restart.
+  const translate = (key, values) => window.t && window.i18next?.exists(key)
+    ? window.t(key, values) : values?.defaultValue || key;
+  const labels = new Map();
+  function show(node, value) {
+    const render = typeof value === 'function' ? value : () => translate(value);
+    labels.set(node, render);
+    node.textContent = render();
+  }
+  function localize() {
+    document.title = translate('RAIJIN — Diagnóstico');
+    language.value = window.raijinLocale() === 'en-US' ? 'en' : 'pt';
+    for (const [node, render] of labels) {
+      window.raijinExplicitLocale(node);
+      node.textContent = render();
+    }
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    window.raijinI18nReady?.then(() => {
+      if (!window.i18next.hasResourceBundle(window.raijinLocale(), 'translation')) {
+        document.documentElement.lang = 'pt-BR';
+        return;
+      }
+      $('#language-control').hidden = false;
+      localize();
+      document.addEventListener('raijin:language-changed', localize);
+      language.addEventListener('change', async () => {
+        const previous = window.raijinLocale() === 'en-US' ? 'en' : 'pt';
+        language.disabled = true;
+        try {
+          await window.setLanguage(language.value);
+          if (!window.i18next.hasResourceBundle(window.raijinLocale(), 'translation')) {
+            await window.setLanguage(previous);
+            $('#language-control').hidden = true;
+          }
+        } finally { language.disabled = false; }
+      });
+    });
+  });
+  function errorMessage(error) {
+    if (error instanceof TypeError) return translate('diagnosticsPage.network', {
+      defaultValue:'Não foi possível acessar a API. Aguarde o serviço voltar e atualize o estado.'});
+    if (error instanceof SyntaxError) return translate('diagnosticsPage.response', {
+      defaultValue:'Resposta inesperada da API. Atualize o estado e tente novamente.'});
+    const detail = error.message || 'Não foi possível concluir o diagnóstico.';
+    const code = detail.match(/^(Upload do bundle recusado pela PAR|A PAR não está válida para leitura e sobrescrita) \(HTTP (\d{3})\)$/);
+    if (code) return translate(code[1].startsWith('Upload') ? 'diagnosticsPage.uploadRejected' : 'diagnosticsPage.parRejected',
+      {code:code[2], defaultValue:detail});
+    return translate(detail);
+  }
   let busy = false;
   const csrf = () => decodeURIComponent(document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/)?.[1] || '') || sessionStorage.getItem('raijin_csrf') || '';
   async function api(path, options = {}, timeoutMs = 20000) {
@@ -27,7 +79,7 @@
     busy = true;
     document.querySelectorAll('button, #period').forEach(node => { node.disabled = true; });
     try { await run(); }
-    catch (error) { status.textContent = error.message || 'Não foi possível concluir o diagnóstico.'; }
+    catch (error) { show(status, () => errorMessage(error)); }
     finally {
       busy = false;
       document.querySelectorAll('button, #period').forEach(node => { node.disabled = false; });
@@ -35,15 +87,24 @@
   }
   async function refresh() {
     const state = await api('/api/admin/diagnostic-bundle');
-    $('#par-state').textContent = state.configured ? 'PAR configurada. Você pode gerar ou reenviar uma coleta.' : 'Cadastre uma PAR válida para enviar o bundle.';
+    show(parState, state.configured ? 'PAR configurada. Você pode gerar ou reenviar uma coleta.' : 'Cadastre uma PAR válida para enviar o bundle.');
     return state;
   }
   async function upload(interval) {
-    status.textContent = 'Validando a PAR, preparando o ZIP e enviando os logs…';
+    show(status, 'Validando a PAR, preparando o ZIP e enviando os logs…');
     const result = await api('/api/admin/diagnostic-bundle', {method:'POST', body:JSON.stringify({
       ...interval,client_context:window.raijinDiagnosticContext?.snapshot()||[]})}, 180000);
-    const partial = result.partial ? `\nBundle parcial: dados indisponíveis em ${(result.unavailable_datasets || []).join(', ')}. Os logs coletados foram incluídos.` : '';
-    status.textContent = `Bundle enviado: ${result.object_name}\n${result.size_bytes} bytes · SHA-256 ${result.sha256}${partial}`;
+    show(status, () => {
+      const size = Number(result.size_bytes).toLocaleString(window.raijinLocale?.() || 'pt-BR');
+      const receipt = translate('diagnosticsPage.uploaded', {
+        name:result.object_name, size, checksum:result.sha256,
+        defaultValue:`Bundle enviado: ${result.object_name}\n${size} bytes · SHA-256 ${result.sha256}`
+      });
+      if (!result.partial) return receipt;
+      const datasets = (result.unavailable_datasets || []).join(', ');
+      return receipt + '\n' + translate('diagnosticsPage.partial', {datasets,
+        defaultValue:`Bundle parcial: dados indisponíveis em ${datasets}. Os logs coletados foram incluídos.`});
+    });
   }
   function intervalFrom(state) {
     if (state.pending || state.status !== 'SUCCEEDED' || !state.available || !state.full_export || state.truncated
@@ -56,7 +117,7 @@
     if (!(await refresh()).configured) throw new Error('Cadastre uma PAR válida antes de enviar.');
     const hours = Number($('#period').value), end = new Date(), start = new Date(end.getTime() - hours * 3600000);
     const interval = {start_at:start.toISOString(), end_at:end.toISOString()};
-    status.textContent = 'Coletando logs de todos os componentes, inclusive dos serviços em manutenção…';
+    show(status, 'Coletando logs de todos os componentes, inclusive dos serviços em manutenção…');
     await api('/api/admin/application-logs', {method:'POST', body:JSON.stringify({...interval, component:'all', level:'all', full_export:true})});
     const deadline = Date.now() + 10 * 60000;
     while (Date.now() < deadline) {
@@ -79,7 +140,7 @@
   $('#refresh').addEventListener('click', () => action(async () => {
     await refresh();
     const state = await api('/api/admin/application-logs?bundle=true&include_content=false');
-    status.textContent = state.pending ? 'Coleta em andamento no host. Aguarde para enviar.' : 'Diagnóstico disponível, independentemente do estado da manutenção.';
+    show(status, state.pending ? 'Coleta em andamento no host. Aguarde para enviar.' : 'Diagnóstico disponível, independentemente do estado da manutenção.');
   }));
   $('#par-form').addEventListener('submit', event => {
     event.preventDefault();
@@ -87,11 +148,11 @@
       await api('/api/admin/diagnostic-bundle/par', {method:'PUT', body:JSON.stringify({par_url:$('#par-url').value, prefix:$('#par-prefix').value})});
       $('#par-url').value = '';
       await refresh();
-      status.textContent = 'PAR salva. Gere um bundle ou envie a coleta já disponível.';
+      show(status, 'PAR salva. Gere um bundle ou envie a coleta já disponível.');
     });
   });
   void action(async () => {
     await refresh();
-    status.textContent = 'Diagnóstico pronto para uso, inclusive durante manutenção ou atualização.';
+    show(status, 'Diagnóstico pronto para uso, inclusive durante manutenção ou atualização.');
   });
 })();

@@ -7,11 +7,19 @@
   <style>
     :root{color-scheme:dark;font:16px system-ui;background:#080f1d;color:#e4ecfa}
     body{max-width:880px;margin:2rem auto;padding:0 1rem}section{background:#182237;border:1px solid #52627e;border-radius:10px;padding:1.3rem;margin:1rem 0}
+    header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem}header h1{margin:0}header select{padding:.4rem}
+    #language-control[hidden]{display:none}
     h1{font-size:1.6rem}p{line-height:1.5}a{color:#8ed5ff}label{display:block;margin:.8rem 0}input,select,button{font:inherit;padding:.7rem;border:1px solid #607392;border-radius:5px;background:#101a2b;color:inherit;box-sizing:border-box}input{width:100%}button{cursor:pointer;margin:.3rem .4rem .3rem 0}button:disabled{opacity:.55;cursor:wait}.hidden{display:none!important}#status{white-space:pre-wrap;overflow-wrap:anywhere}.warning{color:#fcd34d}small{display:block;line-height:1.5}
   </style>
 </head>
 <body>
-  <h1>RAIJIN — Diagnóstico e envio de logs</h1>
+  <header>
+    <h1>RAIJIN — Diagnóstico e envio de logs</h1>
+    <label id="language-control" hidden>Idioma <select id="language">
+      <option value="pt" lang="pt-BR">Português (Brasil)</option>
+      <option value="en" lang="en-US">English (US)</option>
+    </select></label>
+  </header>
   <p>Este painel não depende do dashboard nem da liberação da manutenção. Coletar e enviar logs não retoma tarefas, não encerra manutenção e não autoriza restores ou transferências.</p>
   <p class="warning">Durante um reinício, aguarde a API voltar e entre novamente se solicitado. O envio exige PAR válida, rede e espaço temporário disponíveis.</p>
   <section>
@@ -37,5 +45,9 @@
   <p><a href="/">Voltar à console</a></p>
   <script src="/static/diagnostic-context.js"></script>
   <script src="/static/diagnostics.js"></script>
+  <!-- Start the emergency controls before loading the optional language assets. -->
+  <script src="/static/vendor/i18next-26.0.0.min.js" defer></script>
+  <script src="/static/vendor/i18next-http-backend-3.0.2.min.js" defer></script>
+  <script src="/static/i18n.js" defer></script>
 </body>
 </html>
