@@ -87,6 +87,53 @@ def test_maintenance_language_switch_reuses_snapshot_and_localizes_error_popup()
         browser.close()
 
 
+@pytest.mark.parametrize('active', [True, False])
+def test_language_change_preserves_pending_maintenance_action_and_conflict(active):
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        check_pending_maintenance_action(page, active)
+        browser.close()
+
+
+def check_pending_maintenance_action(page, active):
+    catalogs = {locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text()) for locale in ('en-US','pt-BR')}
+    page.set_content('<main class="active" id="view-settings"></main>')
+    page.evaluate("""({catalogs,active})=>{
+      window.raijinConsoleRole='ADMIN';window.locale='pt-BR';window.posts=0;
+      window.raijinLocale=()=>locale;
+      window.t=(key,args={})=>(catalogs[locale][key]||key).replace(/{{([a-z]+)}}/gi,(_,name)=>args[name]??'');
+      window.uiText=key=>catalogs[locale][key]||key;
+      window.ask=async()=>true;
+      window.api=async(path,options)=>{
+        if(options?.method==='POST'){
+          posts++;
+          return new Promise((_,reject)=>window.deny=()=>reject(Object.assign(
+            Error('O estado da manutenção mudou; atualize a prévia.'), {status:409})));
+        }
+        return {active,state:active?'QUIESCENT':'NORMAL',generation:1,execution_id:'run',quiescent:active,
+          blockers:[],categories:{transfer_leases:{count_lower_bound:0,more:false,items:[]}}};
+      };
+    }""", {'catalogs':catalogs,'active':active})
+    page.add_script_tag(path='app/static/button-tooltips.js')
+    page.add_script_tag(path='app/static/maintenance-ui.js')
+    control=page.locator('#maintenance-resume' if active else '#maintenance-enter')
+    control.click()
+    page.wait_for_function('window.posts===1')
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert control.is_disabled()
+    assert ('maintenance' if active else 'checkpoints') in control.get_attribute('data-tooltip-description')
+    page.evaluate('deny()')
+    message=page.locator('#maintenance-action-message')
+    page.get_by_text('Maintenance status changed. Refresh the preview.').wait_for()
+    page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'O estado da manutenção mudou' in message.inner_text()
+    assert control.is_enabled()
+    assert page.evaluate('posts')==1
+
+
 def test_paused_banner_manual_resume_and_reload(tmp_path):
     playwright = pytest.importorskip("playwright.sync_api")
     source = Path("app/static/maintenance-ui.js").read_text()

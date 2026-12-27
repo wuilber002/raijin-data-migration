@@ -13,7 +13,28 @@
   const api = (...args) => window.api(...args);
   let snapshot = null, pending = false, timer = null, previewRequest = null, previousPreview = null;
   let statusEpoch=0,statusDirty=false,previewMessage='',previewFailures=0,previewRetryAt=0;
-  let bannerNotice=null;
+  let bannerNotice=null, actionError=null, actionPending=false;
+  const knownErrors = new Set([
+    'An update is still in progress',
+    'Outra manutenção já está ativa; encerre-a explicitamente antes de mudar a revisão alvo.',
+    'Execução de manutenção não corresponde à solicitação.',
+    'Aguarde o repouso dos executores e o término da atualização antes de encerrar a manutenção.',
+    'O estado da manutenção mudou; atualize a prévia.',
+    'Confirme explicitamente o encerramento da manutenção.',
+    'Estado de manutenção inválido', 'Prévia de manutenção inválida',
+  ]);
+  const errorText = error => {
+    if (error instanceof TypeError || error?.message==='offline')
+      return copy('network','Não foi possível acessar o console. Verifique a conexão.');
+    const message=error?.message;
+    if (knownErrors.has(message)) return ui(message);
+    if (error?.status) return copy('http','Falha na solicitação (HTTP {{status}}). Consulte o estado atual da manutenção.',{status:error.status});
+    return copy('unknown','Resposta inesperada. Consulte o estado atual da manutenção.');
+  };
+  const help = (button,key) => {
+    const description=copy(key,'');
+    if (button && description) window.RaijinButtonTooltips?.set(button,{title:button.textContent,description});
+  };
   const previewVisible = () => {
     const panel=document.getElementById('console-maintenance-section');
     return !document.hidden&&window.raijinConsoleRole==='ADMIN'&&Boolean(
@@ -51,7 +72,7 @@
       item.source_id&&`source #${item.source_id}`, item.wave_id&&`wave #${item.wave_id}`,
       (item.worker_id||item.lease_owner)&&copy("owner","Responsável: {{owner}}",{owner:item.worker_id||item.lease_owner}),
       item.available_at&&copy("scheduled","Previsto: {{date}}",{date:date(item.available_at)}),
-      item.batch_job_id&&`Batch AWS: ${item.batch_job_id}`,
+      item.batch_job_id&&copy('batch','Job do AWS Batch: {{id}}',{id:item.batch_job_id}),
       item.checkpoint_pages_completed!=null&&copy("checkpoint","Checkpoint: {{pages}} página(s), {{objects}} objeto(s) observados",{pages:number(item.checkpoint_pages_completed),objects:number(item.checkpoint_objects_observed||0)}),
     ].filter(value=>value!==null&&value!==undefined&&value!==false&&value!==0&&value!=='').map(esc).join(' · ');
   }
@@ -173,6 +194,7 @@
       if(banner.dataset.message!==bannerSignature){
         banner.dataset.message=bannerSignature;
         banner.innerHTML=`<strong>${esc(text)}</strong>${window.raijinConsoleRole==='ADMIN'?`<button type="button" class="secondary" id="maintenance-open-settings">${esc(ui("Gerenciar manutenção"))}</button>`:''}`;
+        help(banner.querySelector('button'),'helpManage');
         banner.querySelector('button')?.addEventListener('click',()=>{
           ensurePanel();window.openSettingsSection?.('console-maintenance-section');
           void refresh();
@@ -203,7 +225,7 @@
       if(worker)node.textContent=workerText(worker);
     }
     const workerSignature=(snapshot.workers||[]).map(({component,state,generation,protocol,revision})=>[component,state,generation,protocol,revision]);
-    const signature=JSON.stringify([locale(),statusFailed,snapshot.active,snapshot.state,snapshot.execution_id,snapshot.quiescent,snapshot.capability_ready,snapshot.blockers,snapshot.previous_policy,snapshot.categories,workerSignature,snapshot.update_result]);
+    const signature=JSON.stringify([locale(),statusFailed,actionPending,snapshot.active,snapshot.state,snapshot.execution_id,snapshot.quiescent,snapshot.capability_ready,snapshot.blockers,snapshot.previous_policy,snapshot.categories,workerSignature,snapshot.update_result]);
     if(panel.dataset.signature===signature){renderChecklist(panel);return}
     panel.dataset.signature=signature;
     const previous=snapshot.previous_policy||{}, execution=snapshot.execution||{};
@@ -211,6 +233,11 @@
       .map(item=>item.dataset.maintenanceDetail));
     const focusedId = panel.contains(document.activeElement) ? document.activeElement.id : '';
     panel.innerHTML=`<h2>${esc(ui("Manutenção"))}</h2><p>${active||statusFailed?esc(heading):ui("Nenhuma manutenção ativa. Pausas e drenagens operacionais continuam independentes.")}</p><p class="hint">${esc(ui('Estado'))}: ${esc(snapshot.state)}${snapshot.execution_id?` · ${esc(copy("execution","Execução: {{id}}",{id:snapshot.execution_id}))}`:''}</p>${execution.actor?`<p>${esc(copy("metadata","Responsável: {{actor}} · {{reason}} · {{time}}",{actor:execution.actor,reason:ui(execution.reason),time:date(execution.created_at)}))}</p>`:''}${active?`<p>${esc(ui("A saída removerá somente a trava de manutenção. Não cancelará jobs AWS nem mudará as pausas anteriores."))}</p><p class="${previous.continuous_transfer_drain_requested?'warning':'hint'}">${previous.continuous_transfer_drain_requested?ui("A drenagem global já estava ativada e será mantida. Encerrar manutenção NÃO retoma as transferências globais."):ui("As políticas atuais de projeto, source e wave continuarão sendo respeitadas.")}</p>${snapshot.blockers?.length?`<h3>${esc(ui("Bloqueios atuais"))}</h3>`:""}<ul>${(snapshot.blockers||[]).map(reason=>`<li>${esc(blockerText(reason))}</li>`).join('')}</ul><button type="button" id="maintenance-resume" ${statusFailed||!snapshot.quiescent||snapshot.blockers?.length||snapshot.state==='DRAINING'||snapshot.state==='UPDATING'?'disabled':''}>${esc(ui("Encerrar manutenção"))}</button>`:`<button type="button" class="warn" id="maintenance-enter" ${statusFailed?'disabled':''}>${esc(ui("Entrar em manutenção"))}</button>`}<button type="button" class="secondary" id="maintenance-refresh">${esc(ui("Atualizar estado"))}</button><p id="maintenance-action-message" role="status"></p><p class="hint" data-maintenance-preview-status role="status" ${previewMessage?'':'hidden'}>${esc(ui(previewMessage))}</p>${snapshot.categories?`<p class="hint" data-maintenance-preview-age>${esc(copy("sample","Amostra de trabalho observada em {{time}}; pode ter mudado.",{time:time(snapshot.preview_observed_at)}))}</p>${previewMarkup(snapshot)}`:''}`;
+    panel.querySelector('#maintenance-action-message').textContent=actionError?errorText(actionError):'';
+    if (actionPending) panel.querySelector('#maintenance-enter,#maintenance-resume').disabled=true;
+    help(panel.querySelector('#maintenance-enter'),'helpEnter');
+    help(panel.querySelector('#maintenance-resume'),'helpResume');
+    help(panel.querySelector('#maintenance-refresh'),'helpRefresh');
     panel.querySelector('#maintenance-refresh').onclick=()=>void refresh();
     const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
     diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';
@@ -257,16 +284,20 @@
     });
   }
   async function act(path,payload) {
+    if(actionPending)return;
+    const context=previewContext(snapshot);
+    actionPending=true;actionError=null;
     cancelPreview();statusEpoch++;
+    render();
     try {
       await api(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+    } catch(error) {
+      if(previewContext(snapshot)===context)actionError=error;
+    } finally {
       statusEpoch++;
       await refresh();
-    } catch(error) {
-      statusEpoch++;
-      const panel=document.getElementById('console-maintenance-section');if(panel)panel.dataset.signature='';render();
-      const message=document.getElementById('maintenance-action-message');if(message)message.textContent=error.message;
-      void refresh();
+      actionPending=false;
+      render();
     }
   }
   function refreshPreview(){
@@ -297,7 +328,7 @@
       if(previewRequest===request&&!controller.signal.aborted){
         previewBackoff();
         previewMessage="Não foi possível atualizar a amostra de trabalho; os dados anteriores, se disponíveis, foram preservados.";
-        if(snapshot?.active)bannerNotice=()=>copy("previewError","Não foi possível atualizar a prévia: {{message}}",{message:error.message});
+        if(snapshot?.active)bannerNotice=()=>copy("previewError","Não foi possível atualizar a prévia: {{message}}",{message:errorText(error)});
         render();
       }
     }).finally(()=>{clearTimeout(timeout);if(previewRequest===request)previewRequest=null});
@@ -311,6 +342,7 @@
       if(requestEpoch!==statusEpoch){statusDirty=true;return}
       if(!latest||typeof latest.active!=='boolean'||typeof latest.state!=='string'||(!latest.active&&latest.state!=='NORMAL'))throw new Error('Estado de manutenção inválido');
       const key=previewContext(latest);
+      if(snapshot&&previewContext(snapshot)!==key)actionError=null;
       statusFailed=false;
       bannerNotice=null;
       if(!latest.active)heldTimes.clear();
@@ -324,7 +356,7 @@
       if(requestEpoch!==statusEpoch){statusDirty=true;return}
       // Preserve the last visible hold. A lost connection is not a release.
       statusFailed=true;
-      if(snapshot?.active)bannerNotice=()=>copy("statusError","Não foi possível atualizar a manutenção: {{message}}",{message:error.message});
+      if(snapshot?.active)bannerNotice=()=>copy("statusError","Não foi possível atualizar a manutenção: {{message}}",{message:errorText(error)});
       render();
     } finally {
       pending=false; clearTimeout(timer);

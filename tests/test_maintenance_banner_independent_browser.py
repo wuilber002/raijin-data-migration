@@ -64,7 +64,8 @@ def test_banner_is_visible_while_preview_is_pending_or_fails():
         assert 'entrando em manutenção' in banner.inner_text()
         assert page.locator('#maintenance-resume').is_disabled()
         page.evaluate("failPreview(Error('preview unavailable'))")
-        page.wait_for_function("document.querySelector('#raijin-maintenance-banner').dataset.popupText?.includes('preview unavailable')")
+        page.wait_for_function("document.querySelector('#raijin-maintenance-banner').dataset.popupText?.includes('Resposta inesperada')")
+        assert 'preview unavailable' not in page.locator('#raijin-maintenance-banner').get_attribute('data-popup-text')
         assert banner.get_attribute('title') is None
         assert banner.is_visible()
         assert page.evaluate("calls.every(call=>call.method==='GET')")
