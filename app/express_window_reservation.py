@@ -311,8 +311,7 @@ def settle(session, item_id, lease_token, token, *, requests=(), recovery=False)
 class DurableWindow:
     """Own a committed reservation through one batch or the final delivery.
 
-    Uncertain outcomes keep their record. Live use remains behind the
-    disabled Express pilot flag.
+    Uncertain outcomes keep their record. Live use requires an active grant.
     """
 
     def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
@@ -598,13 +597,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     def read_issue_hold(upload, grant, intent, *, first_size):
         # Bounded reads per Express write, after any slow source read.
         # Do not hold an SQL transaction or lock while calling the provider.
-        if not priority.PILOT_ENABLED or pause_requested():
+        if not priority.dispatch_capable() or pause_requested():
             return 'DISPATCH_PAUSED'
         q, w, s, p, settings = (main.TransferQueueItem, main.Wave, main.Source,
                                  main.MigrationProject, main.RuntimeSettings)
         obj, policy = main.ObjectRecord, priority.policies.c
         auth = main.aws_auth_blocker.blocks.c
-        approved = priority.APPROVED_BATCH
         with sessions() as session:
             if session.get_bind().dialect.name == 'postgresql':
                 # The pinned lease, batch identity and physical samples
@@ -614,7 +612,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 # keys. Avoid planning permutations of seven joined tables
                 # for each parallel part. Local to this read-only transaction.
                 bound_pilot_reads(session, ordered_joins=True)
-            if dispatch_revision is None or priority.dispatch_revision(session) != dispatch_revision:
+            from app.express_dispatch_control import active_window
+            window = active_window(session)
+            if not window or dispatch_revision is None or window.revision != dispatch_revision:
+                return 'DISPATCH_PAUSED'
+            approved = window.batch if priority.ui_build() else priority.APPROVED_BATCH
+            if priority.ui_build() and approved is None:
                 return 'DISPATCH_PAUSED'
             if grant is None:
                 # Upload creation has a marker but no part/commit grant yet.
@@ -749,8 +752,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
             return hold('LEASE_LOST')
-        approved = priority.APPROVED_BATCH
-        if approved is not None and not approved.matches_item(session, item):
+        permitted, approved = priority.dispatch_scope(session)
+        if not permitted or (approved is not None and not approved.matches_item(session, item)):
             return hold('PILOT_SCOPE_UNVERIFIED')
         obj = session.get(main.ObjectRecord, item.object_id)
         wave = session.get(main.Wave, item.wave_id)

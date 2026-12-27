@@ -211,7 +211,8 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     blocked_sources = main.aws_auth_blocker.blocked_source_ids(session)
     if blocked_sources:
         eligible = eligible.where(w.source_id.not_in(blocked_sources))
-    approved = priority.APPROVED_BATCH
+    from app.express_dispatch_control import artifact
+    approved = artifact(session) if priority.ui_build() else priority.APPROVED_BATCH
     if approved is not None:
         from app.incremental_pipeline import batch_runs
         run = main.DynamicPipelineRun
@@ -239,7 +240,9 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
         # A later authorization is a new decision. Neither a delayed release
         # nor a retry can start at the exclusive end of this one. Read again
         # under the lane barrier; never apply this cutoff to committed work.
-        if approved is None or not priority.PILOT_ENABLED:
+        if priority.ui_build() and approved is None:
+            return False
+        if approved is None or not priority.dispatch_capable():
             return queued
         from app.express_dispatch_control import active_window
         try:
@@ -249,6 +252,8 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
             return None
         if window is None:
             return False
+        if priority.ui_build() and window.batch != approved:
+            return None
         return queued & (q.available_at < window.expires_at) & or_(
             q.retry_at.is_(None), q.retry_at < window.expires_at)
 

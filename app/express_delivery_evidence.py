@@ -399,7 +399,7 @@ def measure_backlog(engine, *, wave_id=None):
         captured = session.scalar(text('SELECT statement_timestamp()'))
         # A persisted grant alone cannot establish that the frozen batch
         # still matches. Check the single approved scope once per snapshot.
-        approval = control.artifact()
+        approval = control.artifact(session)
         window = control.active_window(session) if approval else None
         if window and not approval.matches(session, propagate_database_error=True):
             window = None

@@ -282,6 +282,8 @@ def lifecycle(summary):
 
 def choose_scope(session, source_id, configuration_id, payload):
     from app import main as m
+    if express_priority.ui_build() and payload.choice != 'INCLUDE_LISTED':
+        raise HTTPException(409, 'EXPRESS_INVENTORY_REQUIRED')
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     approved(session, source, configuration_id, payload.revision)
     scope = _authorized_scope(session, source)
@@ -646,7 +648,9 @@ def _reconcile(session, source_id, identity):
         job.state, job.completed_at = 'SUCCEEDED', m.utcnow()
         session.execute(batches.update().where(batches.c.job_id == job.id).values(state=state, cursor=None))
         if scope is not None and state == 'ADMITTED':
-            scope.verify_materialization(session, job.id)
+            from app.express_dispatch_control import freeze_file
+            fingerprint = scope.verify_materialization(session, job.id)
+            freeze_file(session, scope, job.id, fingerprint)
     session.commit()
 
 

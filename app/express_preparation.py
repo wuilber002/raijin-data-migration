@@ -169,3 +169,4 @@ class FirstBatch:
             raise DestinationConflict()
         if not result['scope_matches'] or result['bytes'] != self.size:
             raise ValueError('First-batch materialization mismatch')
+        return result['scope_fingerprint']

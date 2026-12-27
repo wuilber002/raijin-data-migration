@@ -1344,7 +1344,7 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                         with restore_slack.isolated(connection, 'prepare'):
                             budget = restore_slack.prepare(view, view.cache[restore_slack.SCOPE], stamp,
                                                            control['generation'])
-                        if budget is not None and express_priority.PILOT_ENABLED:
+                        if budget is not None and express_priority.protect_restores(connection):
                             from app import express_queue
                             with restore_slack.isolated(connection, 'queue-prepare'):
                                 express = express_queue.prepare(view, budget, stamp)

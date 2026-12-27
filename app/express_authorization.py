@@ -97,7 +97,7 @@ def _panel_status(row, source_id):
         state = 'MULTIPART_PENDING' if state == 'OFF' else 'MULTIPART_HELD'
     elif row.previous_held and state in ('OFF', 'AUTHORIZED'):
         state = 'PREVIOUS_DISPATCH_HELD' if state == 'OFF' else 'REVOKE_ONLY'
-    return dict(state=state, enabled=True, revision=row.revision or 0,
+    return dict(state=state, enabled=True, inventory_only=express_priority.ui_build(), revision=row.revision or 0,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None,
                 build=main.RAIJIN_BUILD_REVISION)
 
@@ -265,6 +265,8 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
         raise HTTPException(409, 'EXPRESS_DISABLED_OR_CHANGED')
     bound_pilot_reads(session)
     if not revoke:
+        if express_priority.ui_build() and not isinstance(proposal, InventoryFile):
+            raise HTTPException(409, 'EXPRESS_INVENTORY_REQUIRED')
         if not isinstance(fingerprint, str) or not re.fullmatch('[0-9a-f]{64}', fingerprint):
             raise ValueError('Missing fingerprint')
         if maintenance.locked_control(session.connection(), shared=True)['active']:
@@ -277,6 +279,11 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
             raise HTTPException(409, 'EXPRESS_MULTIPART_PENDING')
         if session.scalar(select(previous_dispatch_held())):
             raise HTTPException(409, 'EXPRESS_PREVIOUS_DISPATCH_HELD')
+        if express_priority.ui_build():
+            from app.express_dispatch_control import artifact, _checkpoint_state
+            previous = artifact(session)
+            if previous and session.scalar(select(_checkpoint_state(previous))) != 'DELIVERY_RECORDED':
+                raise HTTPException(409, 'EXPRESS_PREVIOUS_DISPATCH_HELD')
         wave_configurations.lock_source(session, source_id, nowait=True)
     row = session.execute(select(grants).where(grants.c.id == 1).with_for_update()).first()
     if (row.revision if row else 0) != revision:
@@ -314,3 +321,17 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
     if revoke:
         return dict(state='OFF', revision=revision + 1, enabled=True, build=build, expires_at=None)
     return status(session, source_id)
+
+
+def start_file(session, source_id, revision):
+    """Queue exactly one conditional HEAD; all changes commit with the admin decision."""
+    from app import incremental_pipeline as inc
+    scope = active_scope(session, lock=True)
+    if not scope or scope.selection != 'EXACT_KEY' or scope.source_id != source_id:
+        raise HTTPException(409, 'EXPRESS_REFRESH_REQUIRED')
+    config = inc.configure(session, source_id, inc.Configuration(
+        incremental=True, preparation_revision=revision, storage_class='STANDARD',
+        pipeline_priority=0, max_bytes=scope.size, size_unit='MB',
+        destination_bucket=scope.destination, destination_prefix=scope.route))
+    return inc.enqueue(session, source_id, config.id,
+                       inc.DiscoveryRequest(request_id=scope.request_id, revision=config.revision))

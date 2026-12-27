@@ -787,11 +787,14 @@ def test_strict_opt_in():
             request_body(**invalid)
 
 
-def test_route_requires_operator_and_legacy_pipeline_rejects_incremental_fields():
-    role = m.auth_route_requirement('/api/sources/1/waves/incremental', 'POST')
-    assert role == m.ConsoleRole.OPERATOR
-    assert not m.auth_role_permits('VIEWER', role)
-    assert m.auth_role_permits('OPERATOR', role)
+def test_ui_pilot_requires_admin_and_legacy_pipeline_rejects_incremental_fields():
+    for path in ('waves/incremental', 'wave-configurations/1/incremental-scope',
+                 'wave-configurations/1/incremental-discovery'):
+        role = m.auth_route_requirement('/api/sources/1/' + path, 'POST')
+        assert role == m.ConsoleRole.ADMIN
+        assert not m.auth_role_permits('VIEWER', role)
+        assert not m.auth_role_permits('OPERATOR', role)
+        assert m.auth_role_permits('ADMIN', role)
     legacy = dict(restore_days=3, restore_tier='BULK')
     assert 'incremental' not in m.DynamicWaveCreate(**legacy).model_dump()
     for key in ('incremental', 'prefix_uri', 'pipeline_priority'):

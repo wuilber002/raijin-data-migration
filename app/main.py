@@ -368,6 +368,7 @@ from app import express_priority, incremental_pipeline, express_decisions
 from app import express_authorization
 from app import express_dispatch_control, express_restore_index
 express_dispatch_control.dispatch_control.to_metadata(Base.metadata)
+express_dispatch_control.prepared_file.to_metadata(Base.metadata)
 express_authorization.grants.to_metadata(Base.metadata)
 express_decisions.history.to_metadata(Base.metadata)
 express_priority.policies.to_metadata(Base.metadata)
@@ -2853,7 +2854,9 @@ def login_throttled(failures_in_window: int, failures_in_short_window: int) -> b
 
 def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     """Central deny-by-default route policy; keep worker APIs out of human RBAC."""
-    if path.startswith(("/api/express-preparation/", "/api/express-dispatch/")):
+    if (path.startswith(("/api/express-preparation/", "/api/express-dispatch/"))
+            or (method == "POST" and express_priority.ui_build() and path.startswith("/api/sources/")
+                and path.endswith(("/waves/incremental", "/incremental-scope", "/incremental-discovery")))):
         return ConsoleRole.ADMIN
     # Login and its early restart guard must load without a console session.
     # Every other console static asset remains session-protected.
@@ -7575,6 +7578,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
             "build_revision": RAIJIN_BUILD_REVISION,
             "boot_id": boot_identity(),
             "express_pilot_enabled": express_priority.PILOT_ENABLED is True,
+            "express_ui_single_file": express_priority.ui_build(),
             "express_grants": express_grant_observation.bundle_snapshot(session),
             "express_restore_index": express_restore_index.bundle_status(session),
             "express_preparation_enabled": express_priority.OPERATIONAL_PREPARATION or express_priority.preparation_scope() is not None,
@@ -10050,7 +10054,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         return persisted
     if persisted is not None:
         _note_diagnostic_reader(request,'PERSISTED',project_id)
-        if express_priority.PILOT_ENABLED and project_id is None:
+        if project_id is None and express_priority.protect_restores(session):
             from app import express_queue
             return dict(persisted, express=express_queue.read(session, persisted['read_model']))
         return persisted
@@ -19566,6 +19570,8 @@ def manage_express_preparation(source_id: int, action: str, payload: dict, reque
             revision=payload["revision"], build=payload["build"], revoke=action == "revoke",
             proposal=payload.get("proposal"), fingerprint=payload.get("fingerprint"),
             resume_job=payload.get("resume_job"))
+        if action == "authorize" and express_priority.ui_build() and not payload.get("resume_job"):
+            result["discovery"] = express_authorization.start_file(session, source_id, result["revision"])
         session.commit()
         return result
     except (ValueError, OverflowError, RecursionError):
@@ -19607,7 +19613,9 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     summaries = incremental_pipeline.summaries_for_page(session, rows[:limit], scope=preparation)
     holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
     principal = getattr(request.state, "console_principal", None) if request else None
-    return {"source_id": source_id, "incremental_enabled": express_priority.discovery_in_scope(source, preparation),
+    admin = principal and principal["role"] == ConsoleRole.ADMIN
+    return {"source_id": source_id, "incremental_enabled": bool((admin or not express_priority.ui_build())
+            and express_priority.discovery_in_scope(source, preparation)),
             **({"express_control": preparation_status,
                 "express_dispatch": express_dispatch_control.configuration_snapshot(session, source_id)}
                if principal and principal["role"] == ConsoleRole.ADMIN else {}),
@@ -21050,9 +21058,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             ).limit(1))
             if exists is not None:
                 continue
+            protect_express = express_priority.protect_restores(session)
             preflight = global_restore_expiry_preflight(
                 session, wave, restore_lead_seconds=restore_lead_seconds,
-                now=now or queue_now, temporary_only=express_priority.PILOT_ENABLED,
+                now=now or queue_now, temporary_only=protect_express,
             )
             requires_temporary_restore = preflight.get("requires_temporary_restore", True)
             if not preflight["safe"] and requires_temporary_restore:
@@ -21076,7 +21085,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 if backlog_at_first_file >= minimum_buffer and not continuity_deadline_due:
                     record_restore_deferral(wave, f"global expiry preflight rejected admission: {preflight_reason}")
                     continue
-            if express_priority.PILOT_ENABLED and requires_temporary_restore:
+            if protect_express and requires_temporary_restore:
                 from app import express_admission
                 verdict = express_admission.preflight(session, wave, preflight.get('candidate_bytes'),
                                                        continuity_deadline_due, legacy_safe=preflight['safe'])
@@ -23644,7 +23653,7 @@ def _change_express_wave_pause(session: Session, wave: Wave, *, resume: bool) ->
             Event.kind.in_((*markers, resumed))).order_by(Event.id.desc()).limit(1))
         if marker not in markers:
             _reject_express_restore()
-        batch = express_dispatch_control.artifact()
+        batch = express_dispatch_control.artifact(session)
         if (wave.status != "PAUSED" or not batch or not batch.matches(session, required_wave_id=wave.id)
                 or session.scalar(select(express_window_reservation_table.c.id).limit(1))):
             _express_wave_held()

@@ -30,6 +30,8 @@ def bound_pilot_reads(session, *, ordered_joins=False):
                 USING (name)
             UNION ALL
             SELECT set_config('join_collapse_limit', '1', true) WHERE :ordered_joins
+            UNION ALL
+            SELECT set_config('jit', 'off', true)
         """), {'statement': SCOPE_STATEMENT_TIMEOUT_MS, 'lock': SCOPE_LOCK_TIMEOUT_MS,
                'ordered_joins': ordered_joins})
 
@@ -166,7 +168,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             raise ValueError('Both original fingerprints and a singleton scope are required')
         if dispatch_artifact is not None:
             from app.express_dispatch_control import artifact
-            if dispatch_artifact != artifact() or dispatch_artifact != ApprovedBatch(
+            if dispatch_artifact != artifact(session) or dispatch_artifact != ApprovedBatch(
                     **expected, prefix=prefix, destination=destination, route=route,
                     expected_fingerprint=expected_fingerprint, expected_candidate=expected_candidate):
                 return result('NOT_APPROVED_ARTIFACT')

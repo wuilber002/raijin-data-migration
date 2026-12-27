@@ -8,8 +8,8 @@ from sys import float_info
 from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, and_, case, func, or_, select, true
 from sqlalchemy.exc import NoResultFound
 
-# Both gates must be supplied in a separately approved pilot artifact. The
-# normal release contains no batch and has no runtime override.
+# Legacy frozen artifacts remain isolated from the admin-controlled single-file path.
+UI_SINGLE_FILE = True
 APPROVED_BATCH = None
 PILOT_OPERATOR_APPROVED = False
 PREPARATION_SCOPE = None
@@ -58,12 +58,31 @@ def observer_build():
     return OPERATIONAL_PREPARATION is False and _no_frozen_approval()
 
 
+def ui_build():
+    """Capability only. Neither preparation nor transfer is granted at startup."""
+    return UI_SINGLE_FILE and observer_build()
+
+
+def dispatch_capable():
+    return PILOT_ENABLED or ui_build()
+
+
+def protect_restores(session):
+    """Keep existing restore behavior until a verified file can compete for the lane."""
+    if PILOT_ENABLED:
+        return True
+    if not ui_build():
+        return False
+    from app.express_dispatch_control import prepared_file
+    return session.scalar(select(prepared_file.c.id).where(prepared_file.c.id == 1)) is not None
+
+
 def operational_build():
-    return OPERATIONAL_PREPARATION is True and _no_frozen_approval()
+    return ui_build() or (OPERATIONAL_PREPARATION is True and _no_frozen_approval())
 
 
 def preparation_scope(session=None, *, lock=False):
-    if OPERATIONAL_PREPARATION:
+    if OPERATIONAL_PREPARATION or ui_build():
         if session is not None and operational_build():
             from app.express_authorization import active_scope
             return active_scope(session, lock=lock)
@@ -326,7 +345,7 @@ def _approved_waves(approved, *, preparation=False):
 
 def dispatch_revision(session, *, lock=False, bounded=False):
     """A transfer artifact is a ceiling, never a runtime grant on its own."""
-    if PILOT_ENABLED is True and session is not None:
+    if dispatch_capable() and session is not None:
         from app.express_dispatch_control import active_revision
         return active_revision(session, lock=lock, bounded=bounded)
 
@@ -335,18 +354,31 @@ def dispatch_permitted(session, *, lock=False):
     return dispatch_revision(session, lock=lock) is not None
 
 
+def dispatch_scope(session, *, lock=False):
+    """Read permission and scope together. No unscoped fallback in a UI release."""
+    if session is None or not dispatch_capable():
+        return False, None
+    if not ui_build():
+        return dispatch_permitted(session, lock=lock), APPROVED_BATCH
+    from app.express_dispatch_control import active_window
+    window = active_window(session, lock=lock)
+    return (True, window.batch) if window and window.batch else (False, None)
+
+
 def standard_preparable(wave_id, session=None):
     """Screen queued Sei work before paging; the worker verifies the exact batch."""
-    if not dispatch_permitted(session):
+    permitted, approved = dispatch_scope(session)
+    if not permitted:
         return ordinary(wave_id)
-    if APPROVED_BATCH is None:
+    if approved is None:
         return True
-    return or_(ordinary(wave_id), wave_id.in_(_approved_waves(APPROVED_BATCH, preparation=True)))
+    return or_(ordinary(wave_id), wave_id.in_(_approved_waves(approved, preparation=True)))
 
 
 def dispatchable(queue, session=None, *, now=None):
     """Omit now only to schedule future work. This never authorizes a claim."""
-    if not dispatch_permitted(session):
+    permitted, approved = dispatch_scope(session)
+    if not permitted:
         return ordinary(queue.wave_id)
     from app.express_window_reservation import multipart_reserved
 
@@ -354,7 +386,6 @@ def dispatchable(queue, session=None, *, now=None):
     # A recovered lease is not settlement, even for a zero-byte commit.
     # Keep ordinary work visible on the same source during this hold.
     window_free = ~multipart_reserved()
-    approved = APPROVED_BATCH
     if approved is None:
         return or_(ordinary(queue.wave_id), window_free)
     scoped = (window_free & (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
@@ -587,7 +618,10 @@ def _resume_charge(session, item, full):
 
 def candidate(session, source_ids, now, *, claim=False, holds=None):
     """One P0 object at a time. Never promote another object from the same source."""
-    if not source_ids or not dispatch_permitted(session, lock=claim):
+    if not source_ids:
+        return None
+    permitted, approved = dispatch_scope(session, lock=claim)
+    if not permitted:
         return None
     from app import main
     from app.express_window_reservation import reservation
@@ -596,7 +630,6 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     q, w, s, p = main.TransferQueueItem, main.Wave, main.Source, main.MigrationProject
     o = main.ObjectRecord
     a = policies.c
-    approved = APPROVED_BATCH
     if approved is not None:
         from app.incremental_pipeline import batch_runs
         from app.real_worker import DIRECT_SHA_LIMIT
@@ -694,7 +727,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 continue
             if reason != 'WOULD_FIT':
                 return hold(reason)
-            if not dispatch_permitted(session):
+            if dispatch_scope(session) != (True, approved):
                 return hold('PILOT_SCOPE_UNVERIFIED')
             if claim:
                 item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
@@ -757,7 +790,7 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
     limits = session.execute(query).first()
     if not limits:
         return 'CONTROLLER_UNAVAILABLE'
-    if PILOT_ENABLED:
+    if PILOT_ENABLED or part_bytes is not None:
         from app.express_window_reservation import reservation
         from app.express_admission import awaiting_capture
         if session.scalar(select(reservation.c.id).where(reservation.c.id == 1)) is not None:
@@ -779,7 +812,8 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
     queue = main.TransferQueueItem
     active = select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
     if part_bytes is not None:
-        if not PILOT_ENABLED or APPROVED_BATCH is None:
+        approved = dispatch_scope(session)[1] if ui_build() else APPROVED_BATCH
+        if not dispatch_capable() or approved is None:
             return 'PILOT_SCOPE_UNVERIFIED'
         # Protect the gap between leasing an item and reserving the first
         # window, as well as the time between successive grants.
@@ -824,7 +858,7 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
             return 'INSUFFICIENT_SLACK'
         return result
 
-    if not PILOT_ENABLED:
+    if not PILOT_ENABLED and part_bytes is None:
         return fit(now)
     if not claim and part_bytes is not None:
         # Inspect only a fitting batch before asking a healthy dispatcher
@@ -832,7 +866,7 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
         initial = fit(max(timestamp(now), main.utcnow()))
         if initial != 'WOULD_FIT':
             return initial
-        if not APPROVED_BATCH.matches_item(session, candidate):
+        if not approved.matches_item(session, candidate):
             return 'PILOT_SCOPE_UNVERIFIED'
     # Read the current cap and physical measurements after the potentially
     # expensive live risk / scope checks. Never extend the caller's budget.

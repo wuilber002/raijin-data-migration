@@ -1,10 +1,48 @@
 # Express P0 pilot readiness
 
-**Decision: NO-GO for live activation.** Keep `PILOT_ENABLED = False`.
+**Decision: no live approval by default.** Keep `PILOT_ENABLED = False`.
 OCI evidence verifies an acknowledged commit whose receipt the test discarded;
-it does not resolve an operation still in flight. The dispatcher now passes
-the gate for P0 multipart anchor and borrowed slots, under the disabled flag.
-That wiring is not approval to flip the flag.
+it does not resolve an operation still in flight. The legacy build flag
+does not describe UI authorizations. In the diagnostic bundle, check
+`runtime.json` → `express_ui_single_file` for the UI capability and
+`express_grants` for preparation and dispatch decisions. An unrevoked
+decision alone does not prove that a transfer is eligible or running.
+
+## Admin-controlled single-file pilot (schema 172)
+
+This release supersedes the separate preparation and transfer builds for
+one inventoried file only. Updating creates an empty scope table, not an
+authorization. The frozen artifact instructions below concern older builds.
+Never change source code or flags to start this flow.
+
+1. As ADMIN, open the idle source's wave configurations. Under **P0 · Prepare
+   one file**, paste the exact, case-sensitive S3 key (no bucket or URI).
+   Choose a current unreserved STANDARD file larger than 16 MiB in a folder.
+   **Check locally** reads only the inventory. Confirm the source and size.
+2. **Authorize and check in S3** grants preparation for one hour and queues
+   a conditional HEAD on that file. No LIST, restore or transfer. Refresh
+   the list for the preview. **Create single-file wave** reserves only the
+   checked file. Refresh again until preparation completes. If interrupted,
+   revoke and check the same key before resuming the existing job.
+3. **Finish preparation** revokes the preparation grant; it does not delete
+   the wave. Check the discovery number and size in **P0 · Authorize one
+   transfer**. The server binds the batch and candidate fingerprints from
+   verified materialization, never from the browser. No second build.
+4. Only after actual UI-ASYNC acceptance, destination verification, safe
+   capacity, rollback rehearsal and approval for an attended pilot, check
+   the five confirmations and authorize one hour. A missing or incompatible
+   restore protection index blocks authorization (see below). Do not check
+   boxes for evidence you do not have. No test or update approves a pilot.
+5. Watch the Queue. Workers can wait for a safe window. **Revoke authorization**
+   blocks new admissions and writes; already-issued calls may settle.
+   Keep multipart checkpoints and incomplete reservations. Expiry, maintenance,
+   build or host boot changes require revocation and a fresh review before
+   resuming. Revoke after completion and check the delivery status.
+
+Scope: one prepared file at a time, not a continuous P0 or a second wave
+on an already busy source. The existing incremental prefix ownership rules
+still apply. An unfinished prepared wave cannot be replaced by a new file.
+Do not delete a checkpoint, reservation or wave to bypass the hold.
 
 ## RC2 exact-file selection
 

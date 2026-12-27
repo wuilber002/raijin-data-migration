@@ -162,6 +162,17 @@ def test_dispatch_control_upgrade_never_seeds_authority(timeline_database):
             assert connection.execute(select(dispatch_control)).first() is None
 
 
+def test_ui_file_upgrade_never_seeds_a_batch(timeline_database):
+    from app.express_dispatch_control import prepared_file
+    with timeline_database.begin() as connection:
+        connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 172"))
+        prepared_file.drop(connection)
+    for _ in range(2):
+        assert migrate(timeline_database, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with timeline_database.connect() as connection:
+            assert connection.execute(select(prepared_file)).first() is None
+
+
 def test_express_control_upgrade_never_seeds_authority(timeline_database):
     from app.express_authorization import grants
     engine = timeline_database

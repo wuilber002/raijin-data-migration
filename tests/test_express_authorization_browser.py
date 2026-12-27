@@ -7,6 +7,53 @@ import pytest
 from test_incremental_pipeline_browser import configure, page
 
 
+def test_single_file_admin_workflow(page):
+    configure(page, 'ADMIN')
+    catalogs = {loc: json.loads(Path(f'app/static/locales/{loc}.json').read_text())
+                for loc in ('pt-BR', 'en-US')}
+    page.evaluate(r"""async catalogs=>{
+      window.currentLocale='en-US';window.raijinLocale=()=>currentLocale;
+      window.t=(key,values={})=>(catalogs[currentLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      window.ask=async()=>true;
+      const prep={enabled:true,inventory_only:true,revision:0,state:'OFF',build:'a'.repeat(40)};
+      const dispatch={revision:0,state:'PREPARATION_PENDING',restore_index:'READY',build:prep.build,
+        source_id:34,project_id:2,size_bytes:23000000,job_id:91,boot:'test',generation:3};
+      const item={id:7,revision:1,mode:'incremental',status:'PREVIEW',preparation_mode:'SINGLE_USE',
+        parameters:{selection:'EXACT_KEY',pipeline_priority:0},incremental:{job_id:91,observed_objects:1,
+          observed_bytes:23000000,historical_objects:0,admitted_objects:0,admitted_bytes:0,excluded_count:0}};
+      window.fetch=async(path,options={})=>{
+        if(options.method==='POST'){
+          writes.push({path,body:JSON.parse(options.body)});
+          if(path.endsWith('/review'))return new Response(JSON.stringify({local_checks_passed:true,
+            project_id:2,source_id:34,size_bytes:23000000,candidate_fingerprint:'f'.repeat(64)}));
+          if(path.endsWith('/authorize'))Object.assign(prep,{state:'AUTHORIZED',revision:1,selection:'EXACT_KEY'});
+          if(path.endsWith('/incremental-scope'))item.status='IN_PROGRESS';
+          if(path.endsWith('/revoke')){prep.state='OFF';dispatch.state='OFF'}
+          return new Response(JSON.stringify({job_id:91}));
+        }
+        return new Response(JSON.stringify({items:prep.revision?[item]:[],express_control:prep,
+          incremental_enabled:prep.state==='AUTHORIZED',express_dispatch:item.status==='IN_PROGRESS'?dispatch:null}));
+      };
+      await loadWaveConfigurations();
+    }""", catalogs)
+    panel = page.locator('#express-preparation')
+    panel.locator('summary').click()
+    assert not panel.locator('#express-selection').is_visible()
+    panel.locator('#express-inventory-key').fill('shared/one.bin')
+    panel.get_by_text('Check locally', exact=True).click()
+    panel.get_by_text('Authorize and check in S3').click()
+    page.get_by_text('Create single-file wave', exact=True).wait_for()
+    assert not page.locator('[data-action="NEW_ONLY"]').count()
+    page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    page.get_by_text('Criar wave de um arquivo', exact=True).click()
+    panel.get_by_text('Finalizar preparação', exact=True).click()
+    dispatch = page.locator('#express-dispatch')
+    dispatch.locator('fieldset').wait_for()
+    assert dispatch.locator('[data-dispatch-copy="authorize"]').is_disabled()
+    assert [row['path'].split('/')[-1] for row in page.evaluate('writes')] == [
+        'review', 'authorize', 'incremental-scope', 'revoke']
+
+
 @pytest.mark.parametrize('resume', [None, 45, 'conflict', 'inventory'])
 def test_preparation_panel(page, resume):
     configure(page, 'ADMIN')

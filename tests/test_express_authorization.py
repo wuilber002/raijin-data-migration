@@ -38,7 +38,7 @@ def operator(proposed, monkeypatch):
 def test_normal_release_read_only_and_admin_boundary(operator):
     db, source, post, body, principal = operator
     assert main.auth_route_requirement('/api/express-preparation/1/review', 'POST') == main.ConsoleRole.ADMIN
-    assert control.status(db, source.id)['enabled'] is False
+    assert control.status(db, source.id)['inventory_only'] is True
     with pytest.raises(HTTPException) as error:
         post('authorize', **body)
     assert error.value.status_code == 409
@@ -50,6 +50,109 @@ def test_normal_release_read_only_and_admin_boundary(operator):
             assert error.value.status_code == 403
     assert not db.scalar(select(control.grants.c.id))
     assert not priority.incremental_discovery_enabled(source, db)
+
+
+def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch):
+    from app import express_dispatch_control as dispatch, restore_submission
+    from app.express_window_reservation import WindowUnavailable, commit_intent
+    from sqlalchemy.orm import sessionmaker
+    from test_express_dispatch_window import publish_test_budget
+    from test_express_priority import snapshot
+
+    db, source, post, body, principal = operator
+    # This table is installed separately by production migrations, not Base.metadata.
+    commit_intent.create(db.connection(), checkfirst=True)
+    monkeypatch.setattr(dispatch.runtime_context, 'boot_identity', lambda: 'a'*36)
+    key = 'shared/only.bin'
+    for path in (key, key + '.bak'):
+        db.add(main.ObjectRecord(source_id=source.id, object_key=path, destination_object_key=path,
+            size_bytes=23_000_000, storage_class='STANDARD', last_modified=main.utcnow(),
+            etag='private-etag', state='DISCOVERED'))
+    db.commit()
+    checked = post('review', inventory_key=key)
+    assert checked['reason'] == 'AVAILABLE' and not dispatch.artifact(db)
+    del body['proposal']
+    body.update(inventory_key=key, fingerprint=checked['candidate_fingerprint'])
+    grant = post('authorize', **body)
+    job_id = grant['discovery']['job_id']
+    assert not priority.dispatch_permitted(db)
+    calls = []
+    scope = priority.preparation_scope(db)
+
+    def head(**args):
+        calls.append(args)
+        return dict(ResponseMetadata={'HTTPStatusCode': 200}, ContentLength=scope.size,
+                    ETag='"private-etag"', LastModified=scope.modified)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: (SimpleNamespace(head_object=head), None, None))
+
+    def step():
+        job = real_worker.claim_discovery_job(db, 300)
+        assert job.id == job_id
+        inc.run(db, source, None, job)
+        db.expire_all()
+        return job.state
+
+    assert step() == 'PAUSED'
+    config = db.scalars(select(main.WaveCreationConfiguration)).one()
+    main.choose_incremental_scope(source.id, config.id, inc.PreviewChoice(
+        job_id=job_id, revision=config.revision, choice='INCLUDE_LISTED'), db)
+    assert step() == 'SUCCEEDED'
+    assert calls == [dict(Bucket=scope.bucket, Key=key, IfMatch='"private-etag"')]
+    assert dispatch.artifact(db).matches(db, first_dispatch=True)
+    assert not priority.dispatch_permitted(db)
+    state = dispatch.configuration_snapshot(db, source.id)
+    assert state['state'] == 'PREPARATION_PENDING'
+    post('revoke', revision=1, build=body['build'], confirm=True)
+    state = dispatch.configuration_snapshot(db, source.id)
+    assert state['state'] == 'OFF' and key not in str(state)
+    assert dispatch.configuration_snapshot(db, source.id + 1) is None
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
+
+    def authorize(**overrides):
+        payload = {k: state[k] for k in ('revision', 'job_id', 'build', 'generation', 'boot')}
+        payload.update(confirm=True, gates_accepted=dict.fromkeys(dispatch.GATES, True))
+        return main.manage_express_dispatch(source.id, 'authorize', payload | overrides, request, db)
+
+    for invalid in (dict(job_id=job_id+1), dict(gates_accepted={}), dict(boot='b'*36)):
+        with pytest.raises(HTTPException):
+            authorize(**invalid)
+        db.rollback()
+    settings = main.runtime_settings(db)
+    real_worker.release_dynamic_restore_horizon(db, settings)
+    assert not db.scalar(select(main.Task.id))
+    assert authorize()['state'] == 'AUTHORIZED'
+    assert priority.dispatch_permitted(db)
+    real_worker.release_dynamic_restore_horizon(db, settings)
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task and task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, real_worker)
+    db.expire_all()
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    assert item.state == 'READY' and not db.scalar(select(main.RestoreAttempt.id))
+    assert db.get(main.ObjectRecord, item.object_id).object_key == key
+    stamp = main.utcnow()
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    obj = db.get(main.ObjectRecord, item.object_id)
+    obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'marker', 16777216
+    publish_test_budget(db, snapshot(stamp))
+    db.commit()
+    monkeypatch.setattr(real_worker, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(real_worker, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(real_worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(priority, 'published', lambda *_, **__: snapshot(stamp))
+    transfer = real_worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+    assert transfer and real_worker.claim_continuous_transfer_batch(db, source, settings, transfer) == [item]
+    db.commit()
+    gate = real_worker.express_dispatch_options(db, item, source)['express_window']
+    db.commit()
+    with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        assert gate.issue_hold(('upload', 'marker', 16777216)) is None
+        main.manage_express_dispatch(source.id, 'revoke', dict(revision=1, job_id=job_id,
+            build=body['build'], confirm=True), request, db)
+        assert gate.issue_hold(('upload', 'marker', 16777216)) == 'DISPATCH_PAUSED'
+    assert not priority.dispatch_permitted(db)
+    with pytest.raises(WindowUnavailable):
+        real_worker.express_dispatch_options(db, item, source)
 
 
 @pytest.fixture
@@ -252,6 +355,7 @@ def test_configuration_page_reads_one_preparation_snapshot(enabled, monkeypatch)
     assert result['express_control']['state'] == 'OFF'
     assert not result['incremental_enabled'] and 'preparation_mode' not in result['items'][0]
     monkeypatch.setattr(priority, 'OPERATIONAL_PREPARATION', False)
+    monkeypatch.setattr(priority, 'UI_SINGLE_FILE', False)
     assert not page('ADMIN', 0)['express_control']['enabled']
 
 

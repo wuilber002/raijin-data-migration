@@ -1678,8 +1678,8 @@ def _wake_delayed_express_dispatcher(session, lane, source_id, now):
         Task.error.is_(None), Task.attempts == 0, Task.failure_count == 0,
     )
     anchor_filter = express_priority.requires_window(Task.wave_id)
-    approved = express_priority.APPROVED_BATCH
-    if express_priority.PILOT_ENABLED and approved is not None and source_id == approved.source_id:
+    approved = express_priority.dispatch_scope(session)[1]
+    if approved is not None and source_id == approved.source_id:
         # A deferred ordinary retry can also own the source's only dispatcher.
         # Probe before locking it; the actual claim still checks admission again.
         is_express = session.scalar(pristine.with_only_columns(anchor_filter))
@@ -1735,8 +1735,8 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source))
     now = utcnow()
     boundary = case((TransferQueueItem.retry_at.is_not(None), TransferQueueItem.retry_at), else_=now)
-    scoped = (express_priority.PILOT_ENABLED and express_priority.APPROVED_BATCH is not None
-              and source.id == express_priority.APPROVED_BATCH.source_id)
+    approved = express_priority.dispatch_scope(session)[1]
+    scoped = approved is not None and source.id == approved.source_id
     if scoped:
         # Never park an entire source behind a future P0 when another
         # eligible file can already use its dispatcher.
@@ -5267,7 +5267,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
         return False
-    if express_priority.PILOT_ENABLED:
+    if express_priority.dispatch_capable():
         express = express_priority.candidate(session, runnable_sources | {source_id}, reference)
         if express is not None:
             return express.source_id != source_id
@@ -5674,8 +5674,8 @@ def express_dispatch_options(session, item, source):
     revision = express_priority.dispatch_revision(session)
     if revision is None or not item.lease_token or item.size_bytes <= DIRECT_SHA_LIMIT:
         raise WindowUnavailable("EXPRESS_DISPATCH_NOT_ELIGIBLE")
-    approved = express_priority.APPROVED_BATCH
-    if approved is not None and not approved.matches_item(session, item):
+    permitted, approved = express_priority.dispatch_scope(session)
+    if not permitted or (approved is not None and not approved.matches_item(session, item)):
         raise WindowUnavailable("PILOT_SCOPE_UNVERIFIED")
     return {"express_window": for_dispatch(SessionLocal, item.id, item.lease_token,
         dispatch_revision=revision,

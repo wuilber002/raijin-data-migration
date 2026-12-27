@@ -12,6 +12,12 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 ### 2026-12-27 — One-file pilot selection exception
 
+The [admin-controlled workflow](express-pilot-readiness.md#admin-controlled-single-file-pilot-schema-172)
+now freezes the exact prepared file in the worker transaction. The normal
+release can prepare and dispatch with two separate time-limited grants.
+The deployment and attended production pilot are still pending; no live
+transfer or UI-ASYNC acceptance is inferred from simulated tests.
+
 The inventory-file follow-up accepts the source and one literal S3 key
 in the admin panel or on standard input. It derives the same EXACT_KEY
 proposal from current metadata and rechecks the fingerprint before

@@ -1,4 +1,4 @@
-"""Runtime brake for a separately released, single-file transfer artifact."""
+"""Runtime brake for an independently verified, single-file transfer."""
 from datetime import datetime, timedelta, timezone
 import re
 from typing import NamedTuple
@@ -33,8 +33,49 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def artifact():
-    """No dynamic batch selection, discovery or transfer approval in a normal release."""
+prepared_file = Table('express_prepared_file', MetaData(),
+    Column('id', Integer, primary_key=True, autoincrement=False),
+    Column('job_id', BigInteger, nullable=False),
+    Column('project_id', BigInteger, nullable=False),
+    Column('source_id', BigInteger, nullable=False),
+    Column('prefix', String(1024), nullable=False),
+    Column('destination', String(255), nullable=False),
+    Column('route', String(1024), nullable=False),
+    Column('max_bytes', BigInteger, nullable=False),
+    Column('expected_fingerprint', String(64), nullable=False),
+    Column('expected_candidate', String(64), nullable=False),
+    CheckConstraint('id = 1 AND max_bytes > 0'))
+
+
+def freeze_file(session, scope, job_id, fingerprint):
+    """Publish only the verified worker result, in the wave transaction. No grant."""
+    from app import incremental_pipeline as inc
+    if not priority.ui_build() or scope.selection != 'EXACT_KEY':
+        return
+    if session.scalar(select(inc.items.c.state).where(inc.items.c.job_id == job_id)) != 'AVAILABLE':
+        raise ValueError('Expected one inventoried file')
+    previous = artifact(session, lock=True)
+    if previous and session.scalar(select(_checkpoint_state(previous))) != 'DELIVERY_RECORDED':
+        raise ValueError('Previous file is not settled')
+    values = dict(job_id=job_id, project_id=scope.project_id, source_id=scope.source_id,
+                  prefix=scope.prefix, destination=scope.destination, route=scope.route,
+                  max_bytes=scope.size, expected_fingerprint=fingerprint, expected_candidate=scope.request_id)
+    if previous:
+        session.execute(prepared_file.update().where(prepared_file.c.id == 1).values(**values))
+    else:
+        session.execute(prepared_file.insert().values(id=1, **values))
+
+
+def artifact(session=None, *, lock=False):
+    """The browser cannot supply a job, route or fingerprint to create a scope."""
+    if session is not None and priority.ui_build():
+        query = select(prepared_file).where(prepared_file.c.id == 1)
+        if lock:
+            query = query.with_for_update()
+        row = session.execute(query).mappings().first()
+        if row:
+            return ApprovedBatch(max_objects=1, **{k: v for k, v in row.items() if k != 'id'})
+        return None
     scope = priority.APPROVED_BATCH
     if (priority.PILOT_ENABLED is True
             and priority.PILOT_OPERATOR_APPROVED is True
@@ -68,17 +109,18 @@ def _state(row, batch, maintenance_active, generation, boot):
 class DispatchWindow(NamedTuple):
     revision: int
     expires_at: datetime
+    batch: ApprovedBatch | None = None
 
 
 def active_window(session, *, lock=False, bounded=False):
     """Return the revision and exclusive expiry from the same validated row."""
     from app import main
 
-    batch = artifact()
-    if not batch:
-        return None
     if bounded:
         bound_pilot_reads(session)
+    batch = artifact(session)
+    if not batch:
+        return None
     query = select(dispatch_control, maintenance.control.c.active,
                    maintenance.control.c.generation.label('current_generation')).join_from(
                        dispatch_control, maintenance.control, maintenance.control.c.id == 1
@@ -88,7 +130,7 @@ def active_window(session, *, lock=False, bounded=False):
     row = session.execute(query).first()
     if row and _state(row, batch, row.active, row.current_generation,
                       runtime_context.boot_identity()) == 'AUTHORIZED':
-        return DispatchWindow(row.revision, main.utc_timestamp(row.expires_at))
+        return DispatchWindow(row.revision, main.utc_timestamp(row.expires_at), batch)
 
 
 def active_revision(session, *, lock=False, bounded=False):
@@ -191,7 +233,7 @@ def configuration_snapshot(session, source_id):
     """Allow only revocation of this artifact's exact decision on read timeout."""
     from app import main
     from app.express_authorization import panel_read
-    batch = artifact()
+    batch = artifact(session)
     if not batch or batch.source_id != source_id:
         return None
 
@@ -211,7 +253,7 @@ def configuration_snapshot(session, source_id):
 def status(session, source_id):
     """Admin-only, constant-size metadata. Never return approval fingerprints or keys."""
     from app import main
-    batch = artifact()
+    batch = artifact(session)
     if not batch or batch.source_id != source_id:
         return None
     from app.express_authorization import grants
@@ -254,7 +296,8 @@ def change(session, source_id, actor_id, payload, *, revoke):
     """Serialize decisions on a singleton. The worker still enforces all live risk checks."""
     from app import main, wave_configurations
     from app.express_authorization import grants, lock_grant_issuance
-    batch = artifact()
+    bound_pilot_reads(session)
+    batch = artifact(session)
     if not batch or batch.source_id != source_id:
         raise HTTPException(409, 'EXPRESS_DISPATCH_DISABLED')
     required = {'revision', 'job_id', 'build', 'confirm'}
@@ -264,7 +307,6 @@ def change(session, source_id, actor_id, payload, *, revoke):
             or type(payload['revision']) is not int or type(payload['job_id']) is not int
             or payload['job_id'] != batch.job_id or payload['build'] != main.RAIJIN_BUILD_REVISION):
         raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
-    bound_pilot_reads(session)
     if not revoke:
         if session.get_bind().dialect.name == 'postgresql' and not session.scalar(select(express_restore_index.READY)):
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
@@ -281,6 +323,8 @@ def change(session, source_id, actor_id, payload, *, revoke):
                 or session.scalar(select(multipart_reserved()))):
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         wave_configurations.lock_source(session, source_id, nowait=True)
+        if priority.ui_build() and artifact(session, lock=True) != batch:
+            raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
     row = session.execute(select(dispatch_control).where(dispatch_control.c.id == 1).with_for_update()).first()
     if (row.revision if row else 0) != payload['revision']:
         raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')

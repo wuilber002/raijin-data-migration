@@ -149,12 +149,16 @@
     for(const node of prep.querySelectorAll('[data-prep-copy]'))node.textContent=prepText(node.dataset.prepCopy);
     const state=control.enabled?control.state:'disabled';
     const status=el('express-prep-state');
-    status.textContent=prepText(state,{date:date(control.expires_at)});
+    const guided=control.inventory_only===true;
+    const prepared=guided&&dispatch?.state==='PREPARATION_PENDING';
+    const message=prepared&&state==='AUTHORIZED'?'prepared':guided&&state==='AUTHORIZED'?'checkingFile':state;
+    status.textContent=prepText(message,{date:date(control.expires_at)});
     status.classList.toggle('warning',['OTHER_SOURCE','DISPATCH_PENDING','MULTIPART_PENDING','PREVIOUS_DISPATCH_HELD','MULTIPART_HELD','CONTROL_UNAVAILABLE','REVOKE_ONLY'].includes(state));
     const busy=prepBusy||!listTrusted||saving||creationRequests;
     const button=key=>prep.querySelector('[data-prep-copy="'+key+'"]');
-    const open=control.state==='OFF';
-    selection.closest('label').classList.toggle('hidden',!open);
+    const open=control.state==='OFF'&&!(guided&&dispatch&&!['DELIVERY_RECORDED'].includes(dispatch.state));
+    if(guided&&!open&&control.state==='OFF')status.textContent=prepText('dispatchReady');
+    selection.closest('label').classList.toggle('hidden',!open||guided);
     selection.disabled=!!busy;
     const inventory=selection.value==='INVENTORY';
     inventoryKey.closest('label').classList.toggle('hidden',!open||!inventory);
@@ -164,6 +168,8 @@
     button('review').classList.toggle('hidden',!open);
     button('review').disabled=!!busy||(inventory?!inventoryKey.value:!proposal.files.length);
     button('authorize').classList.toggle('hidden',!open||!control.enabled);
+    if(guided&&!review?.resume_job)button('authorize').textContent=prepText('checkS3');
+    if(prepared)button('revoke').textContent=prepText('finish');
     button('authorize').disabled=!!busy||!review?.local_checks_passed;
     button('revoke').classList.toggle('hidden',!['AUTHORIZED','BUILD_CHANGED','EXPIRED','MULTIPART_HELD','REVOKE_ONLY'].includes(state));
     button('revoke').disabled=!!busy;
@@ -189,7 +195,7 @@
     const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
       &&mode===selection.value&&key===inventoryKey.value&&file===proposal.files[0]
       &&control===snapshot&&window.raijinConsoleRole==='ADMIN'&&!saving&&!creationRequests;
-    if(!action||!snapshot||prepBusy||!valid())return;
+    if(!action||!snapshot||prepBusy||!valid()||event.target.closest('button').disabled)return;
     prepBusy=true;prepError=null;renderPreparation();
     try{
       const checking=action==='review',revoke=action==='revoke';
@@ -209,10 +215,13 @@
           if(review.resume_job)payload.resume_job=review.resume_job;
         }
         Object.assign(payload,{revision:snapshot.revision,build:snapshot.build,confirm:true});
-        const prompt=()=>({message:prepText(revoke?'confirmRevoke':payload.resume_job?'confirmResume':
+        const finish=revoke&&snapshot.inventory_only&&dispatch?.state==='PREPARATION_PENDING';
+        const start=!revoke&&snapshot.inventory_only&&!payload.resume_job;
+        const prompt=()=>({message:prepText(finish?'confirmFinish':revoke?'confirmRevoke':payload.resume_job?'confirmResume':
+          start?'confirmCheckS3':
           mode!=='PREFIX'?'confirmExact':'confirmAuthorize',
           {source,job:payload.resume_job}),
-          confirmLabel:prepText(action)});
+          confirmLabel:prepText(finish?'finish':start?'checkS3':action)});
         if(!valid())return;
         const accepted=typeof confirmLocalizedAction==='function'
           ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
@@ -223,7 +232,9 @@
         {method:'POST',body:JSON.stringify(payload)});
       if(!valid())return;
       if(checking)review=result;
-      else await loadWaveConfigurations(false,{postMutation:true});
+      else if(await loadWaveConfigurations(false,{postMutation:true})){
+        if(revoke&&sameSource()&&source===context&&dispatch?.state==='OFF')dispatchPanel.open=true;
+      }
     }catch{
       if(valid()){
         review=null;prepError=action!=='review'?'unknown':mode==='INVENTORY'?'invalidKey':'invalid';
@@ -418,7 +429,7 @@
     if(!incrementalToggle)return;
     const source=currentSource();
     const dynamic=el('wave-creation-method').value==='dynamic';
-    const enabled=incrementalEnabled&&dynamic&&canWrite()&&!!source;
+    const enabled=incrementalEnabled&&!control?.inventory_only&&dynamic&&canWrite()&&!!source;
     el('incremental-option').classList.toggle('hidden',!enabled);
     incrementalToggle.disabled=!enabled||!listTrusted||saving||!!creationRequests||el('pipeline-filter-enabled').checked;
     const active=incrementalToggle.checked&&dynamic;
@@ -499,6 +510,7 @@
   let lastCreationState=null;
   function sync() {
     renderDispatch();
+    renderPreparation();
     const source = currentSource();
     launch.disabled = !source || saving || Boolean(creationRequests);
     el('wave-configuration-new').disabled = !source || !canWrite() || saving || Boolean(creationRequests);
@@ -569,6 +581,7 @@
     if(!incrementalEnabled||!canWrite()||item.preparation_mode==='OUT_OF_SCOPE')return escape(inc('readOnly',"Somente consulta"));
     if(['LISTING','LISTED'].includes(item.status))return escape(inc('working',"Em andamento"));
     const button=(action,label)=>`<button type="button" class="secondary" data-incremental="${item.id}" data-action="${action}">${label}</button>`;
+    if(item.status==='PREVIEW'&&control?.inventory_only)return button('INCLUDE_LISTED',escape(prepText('createWave')));
     if(item.status==='PREVIEW')return button('NEW_ONLY',escape(inc('newOnly',"Somente novos")))+' '+button('INCLUDE_LISTED',escape(inc('include',"Incluir histórico listado")));
     if(item.preparation_mode==='SINGLE_USE'&&item.incremental)return escape(t('incrementalConfig.singleUseDone'));
     return button('DISCOVER',escape(inc('discover',"Executar discovery incremental")));
@@ -578,6 +591,14 @@
     const item=rows.find(row=>row.id===Number(button.dataset.incremental)&&row.mode==='incremental');
     if(!item)return;
     const source=context,action=button.dataset.action,discovery=action==='DISCOVER';
+    if(!discovery&&control?.inventory_only){
+      const snapshot=control;
+      const prompt=()=>({message:prepText('confirmWave',{source,job:item.incremental.job_id}),
+        confirmLabel:prepText('createWave')});
+      const accepted=typeof confirmLocalizedAction==='function'
+        ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
+      if(!accepted||control!==snapshot||!listTrusted||!sameSource()||!visible()||!canWrite()||creationRequests)return;
+    }
     const key=source+':'+item.id+':'+item.revision;
     if(discovery&&!discoveryRequests.has(key)){
       const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
@@ -610,7 +631,7 @@
   function dataMarkup(item) {
     if(item.mode==='incremental'){
       const info=item.incremental;
-      const prefix=item.parameters.selection==='EXACT_KEY'?escape(prepText('exact')):
+      const prefix=item.parameters.selection==='EXACT_KEY'?escape(prepText('inventory')):
         `<code style="overflow-wrap:anywhere">${escape(item.parameters.prefix_uri)}</code>`;
       if(!info)return prefix+'<br>'+escape(inc('empty',"Sem listagem até agora."));
       const observed=`<br>${escape(inc('observed',"Listagem #{{id}}: {{files}} arquivos · {{size}}",{id:info.job_id,files:fmt(info.observed_objects),size:bytes(info.observed_bytes)}))}`;
@@ -620,7 +641,7 @@
       const warning=info.destination_conflict?'expressPrep.destinationConflict':
         info.listing_conflict?'incrementalConfig.listingConflict':info.preparation_held?'incrementalConfig.preparationHeld':null;
       const preview=item.preparation_mode==='SINGLE_USE'&&item.status==='PREVIEW';
-      const notice=preview?`<br><small class="warning">${escape(t('incrementalConfig.singleUsePreview'))}</small>`
+      const notice=preview?`<br><small class="warning">${escape(t(control?.inventory_only?'expressPrep.preview':'incrementalConfig.singleUsePreview'))}</small>`
         :warning?`<br><small class="warning">${escape(t(warning))}</small>`:'';
       return prefix+observed+history+result+notice+`<br>${escape(inc('admitted',"Reservados: {{files}} · {{size}}",{files:fmt(info.admitted_objects),size:bytes(info.admitted_bytes)}))}<br>${escape(inc('excluded',"Fora do filtro: {{count}}",{count:fmt(info.excluded_count)}))}`+runs;
     }

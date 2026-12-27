@@ -147,8 +147,8 @@ def _check(session, task, worker):
     if status.express:
         if status.kind != 'PREPARE_STANDARD' or task.kind != status.kind:
             raise worker.RestoreSubmissionError('preparation checkpoint', 'Express waves cannot request restore')
-        approved = express_priority.APPROVED_BATCH
-        if not express_priority.dispatch_permitted(session, lock=True) or (
+        permitted, approved = express_priority.dispatch_scope(session, lock=True)
+        if not permitted or (
                 approved is not None and not approved.matches(session, required_wave_id=task.wave_id)):
             raise ExpressScopeHeld('PILOT_SCOPE_UNVERIFIED')
 
@@ -279,7 +279,7 @@ def _manifest(session, attempt, source_bucket, has_versions):
 def _check_express_capacity(session, task, wave, settings, item):
     from app import express_admission, express_priority, main as m
 
-    if not express_priority.PILOT_ENABLED or not wave.pipeline_run_id:
+    if not wave.pipeline_run_id or not express_priority.protect_restores(session):
         return
     run = session.get(m.DynamicPipelineRun, wave.pipeline_run_id)
     if run is None or not run.scheduled_restores:
