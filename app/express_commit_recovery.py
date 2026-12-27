@@ -93,12 +93,22 @@ def _read(db, item_id, *, lock):
     if (not obj or not source or source.archived_at or obj.source_id != source.id or item.wave_id != obj.wave_id
             or item.size_bytes != obj.size_bytes or not obj.is_current_revision
             or has_delivery_evidence(obj)
-            or obj.state not in (ObjectState.RESTORED, ObjectState.TRANSFERRING) or obj.storage_class != 'STANDARD'
+            or obj.state not in (ObjectState.RESTORED, ObjectState.TRANSFERRING)
             or obj.id != intent['object_id'] or obj.multipart_upload_id != intent['upload_id']
             or obj.multipart_upload_marker != intent['upload_marker'] or source.destination_bucket != intent['bucket']
             or object_destination_key(obj) != intent['object_key'] or obj.size_bytes != intent['size_bytes']
             or obj.etag != intent['source_etag'] or obj.version_id != intent['source_version']
             or windows.dispatch_fingerprint(item, obj, source) != intent['dispatch_fingerprint']):
+        raise RecoveryBlocked('LOCAL_IDENTITY_CHANGED')
+    wave = db.get(Wave, item.wave_id)
+    if wave.planner_mode == 'P0_IMPORT':
+        # Reconciliation proves a past commit, not permission for another write.
+        from app import express_import as p
+        member = db.scalar(query(select(p.members.c.identity).where(
+            p.members.c.run_id == wave.pipeline_run_id, p.members.c.object_id == obj.id)))
+        if member != p.identity(source, obj):
+            raise RecoveryBlocked('LOCAL_IDENTITY_CHANGED')
+    elif obj.storage_class != 'STANDARD':
         raise RecoveryBlocked('LOCAL_IDENTITY_CHANGED')
     evidence = _checkpoint_evidence(db, obj, intent['checksum'], lock=lock)
     return (dict(grant), dict(intent), evidence), item, obj

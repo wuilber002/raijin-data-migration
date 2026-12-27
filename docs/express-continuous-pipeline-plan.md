@@ -113,6 +113,11 @@ publicação não implica implantação ou aceite):
 - [x] P0-03C.1 — autorização individual ancorada na primeira disponibilidade,
   sem renovação implícita. A fila normal exclui P0. Testes de prazo e
   revogação em SQLite e PostgreSQL. Não habilita cópia.
+- [x] P0-03C.2 — barreira de cópia multipart para importação: conferir
+  versão e expiração no HEAD, limitar a reserva ao prazo individual e
+  revalidar o vínculo antes de cada escrita. PostgreSQL com S3/OCI
+  simulados: arquivo curto, restore ausente e revogação durante a leitura.
+  Não habilita seleção pelo despachante ou criação na API.
 - [ ] P0-03C — despacho prioritário, proteção das janelas e retomada.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
 

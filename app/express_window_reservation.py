@@ -184,7 +184,8 @@ def covered_standard_bytes(busy, row):
     return remaining if type(remaining) is int and 0 < remaining <= min(total, row.size_bytes) else 0
 
 
-def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_guard_seconds):
+def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_guard_seconds,
+            import_run_id=None):
     """Reserve a batch (or an empty commit) inside the caller's transaction.
 
     Observe runs inside the lock and returns (budget, additional bytes, hold).
@@ -211,8 +212,14 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
         .where(queue.c.id == item_id).with_for_update(of=queue, skip_locked=True)).first()
     if not row or row.lease_token != lease_token or row.state != 'LEASED' or not row.lease_expires_at:
         return Grant('LEASE_LOST')
-    if row.storage_class != 'STANDARD' or not row.etag:
+    if not row.etag or (import_run_id is None and row.storage_class != 'STANDARD'):
         return Grant('UNSUPPORTED_OBJECT')
+    deadline = None
+    if import_run_id is not None:
+        from app.express_import_authority import dispatch
+        deadline = dispatch(session, item_id, lease_token, import_run_id, clock(), lock=True)
+        if not deadline:
+            return Grant('DISPATCH_PAUSED')
     budget, extra, hold = observe(session)
     if hold:
         return Grant(hold)
@@ -228,7 +235,9 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
         if not observed <= now < until <= observed + restore_slack.TTL:
             return Grant('STALE_BUDGET')
         until = min(until, lease_until)
-        covered = covered_standard_bytes(budget.get('occupancy'), row)
+        if deadline:
+            until = min(until, deadline)
+        covered = covered_standard_bytes(budget.get('occupancy'), row) if row.storage_class == 'STANDARD' else 0
         # Check the largest prefix first, including exact short tail sizes.
         for count in (range(len(sizes), 0, -1) if sizes else (0,)):
             size = sum(sizes[:count])
@@ -315,7 +324,8 @@ class DurableWindow:
     """
 
     def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
-                 barrier=None, issue_hold=None, delivery_guard=None):
+                 barrier=None, issue_hold=None, delivery_guard=None, import_run_id=None):
+        self.import_run_id = import_run_id
         self.sessions = sessions
         self.item_id = item_id
         self.lease_token = lease_token
@@ -376,7 +386,8 @@ class DurableWindow:
             if self.barrier:
                 self.barrier(session)
             grant = reserve(session, self.item_id, self.lease_token, sizes,
-                observe=self.observe, clock=self.clock, checkpoint_guard_seconds=self.guard)
+                observe=self.observe, clock=self.clock, checkpoint_guard_seconds=self.guard,
+                import_run_id=self.import_run_id)
             if grant.token and request_ids is not None:
                 from app.main import ObjectRecord, TransferQueueItem
                 current_upload = session.scalar(select(ObjectRecord.multipart_upload_id)
@@ -515,11 +526,19 @@ class DurableWindow:
 
 
 def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_bucket,
-                 clock, pause_requested, dispatch_revision=None):
+                 clock, pause_requested, dispatch_revision=None, import_run_id=None):
     """Build the gate using only durable identifiers, not dispatcher ORM state."""
     from app import express_priority as priority, maintenance, main
     from app.express_admission import awaiting_capture
     from app.express_pilot_scope import bound_pilot_reads
+    from app.express_import_authority import dispatch, COPY_STATES
+
+    imported = import_run_id is not None
+
+    def revision(session, *, lock=False):
+        if imported:
+            return dispatch(session, item_id, lease_token, import_run_id, clock(), lock=lock)
+        return priority.dispatch_revision(session, lock=True) if lock else priority.dispatch_revision(session, bounded=True)
 
     pinned_object = None
     pinned_route = None
@@ -567,7 +586,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     def barrier(session):
         nonlocal dispatch_revision
-        current_revision = priority.dispatch_revision(session, lock=True)
+        current_revision = revision(session, lock=True)
         if (current_revision is None or pause_requested()
                 or (dispatch_revision is not None and current_revision != dispatch_revision)):
             raise WindowUnavailable('DISPATCH_PAUSED')
@@ -613,12 +632,19 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 # for each parallel part. Local to this read-only transaction.
                 bound_pilot_reads(session, ordered_joins=True)
             from app.express_dispatch_control import active_window
-            window = active_window(session)
-            if not window or dispatch_revision is None or window.revision != dispatch_revision:
-                return 'DISPATCH_PAUSED'
-            approved = window.batch if priority.ui_build() else priority.APPROVED_BATCH
-            if priority.ui_build() and approved is None:
-                return 'DISPATCH_PAUSED'
+            approved = None
+            active = priority.active_wave(w)
+            if imported:
+                active = w.status.in_(COPY_STATES) & w.restore_reapproval_required.is_(False)
+                if not dispatch_revision or revision(session) != dispatch_revision:
+                    return 'DISPATCH_PAUSED'
+            else:
+                window = active_window(session)
+                if not window or dispatch_revision is None or window.revision != dispatch_revision:
+                    return 'DISPATCH_PAUSED'
+                approved = window.batch if priority.ui_build() else priority.APPROVED_BATCH
+                if priority.ui_build() and approved is None:
+                    return 'DISPATCH_PAUSED'
             if grant is None:
                 # Upload creation has a marker but no part/commit grant yet.
                 fence = ~select(reservation.c.id).exists() & priority.empty_multipart_checkpoint(obj)
@@ -637,7 +663,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                         ~select(commit_intent.c.token).where(commit_intent.c.token == grant.token).exists())
                 fence = reserved.exists()
             row = session.execute(select(
-                q.lease_expires_at, priority.active_wave(w).label('active_wave'),
+                q.lease_expires_at, active.label('active_wave'),
                 priority.active_owner(s, p).label('active_owner'),
                 (settings.continuous_transfer_drain_requested | s.continuous_transfer_drain_requested
                  | p.continuous_transfer_drain_requested).label('draining'),
@@ -674,7 +700,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             if row and ((row.scope_item.project_id, row.scope_item.source_id, row.scope_item.wave_id) != pinned_scope
                         or row.scope_item.dispatch_batch_id != pinned_batch
                         or row.dispatch.size_bytes != row.identity.size_bytes
-                        or row.dispatch.restore_expires_at is not None
+                        or (not imported and row.dispatch.restore_expires_at is not None)
                         or not row.dispatch.undelivered or row.dispatch.state != admitted_state):
                 return 'SCOPE_CHANGED'
             if row and approved is not None and not approved.matches_item(session, row.scope_item):
@@ -696,7 +722,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         # Scope and risk checks used a repeatable snapshot. Recheck
         # authority independently, before the final lease and time checks.
         with sessions() as session:
-            if priority.dispatch_revision(session, bounded=True) != dispatch_revision:
+            if revision(session) != dispatch_revision:
                 return 'DISPATCH_PAUSED'
         # A shortened lease invalidates the original time budget. A renewal
         # never extends the issue cutoff already armed for this batch.
@@ -708,9 +734,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if row.draining:
             return 'DRAINING'
         current = row.identity
-        if (row.priority != 0 or pinned_object != object_identity(current)
-                or pinned_route != route_identity(row.route) or not current.is_current_revision
-                or current.storage_class != 'STANDARD' or current.archive_status
+        if (pinned_object != object_identity(current)
+                or pinned_route != route_identity(row.route) or not current.is_current_revision):
+            return 'SCOPE_CHANGED'
+        if not imported and (row.priority != 0 or current.storage_class != 'STANDARD' or current.archive_status
                 or current.restore_requested_at is not None or current.restore_expires_at is not None):
             return 'SCOPE_CHANGED'
         if not row.route_ready or admitted_auth_key is None or row.auth_blocked:
@@ -728,6 +755,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 return 'UNKNOWN_SIZE'
             now = restore_slack.timestamp(clock())
             until = min(admitted_lease_until, restore_slack.timestamp(admitted_budget['valid_until']))
+            if imported:
+                until = min(until, dispatch_revision)
             if not restore_slack.timestamp(admitted_budget['observed_at']) <= now < until:
                 return 'STALE_BUDGET'
             if not restore_slack.checkpoint_fits(
@@ -752,23 +781,28 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
             return hold('LEASE_LOST')
-        permitted, approved = priority.dispatch_scope(session)
-        if not permitted or (approved is not None and not approved.matches_item(session, item)):
-            return hold('PILOT_SCOPE_UNVERIFIED')
+        if not imported:
+            permitted, approved = priority.dispatch_scope(session)
+            if not permitted or (approved is not None and not approved.matches_item(session, item)):
+                return hold('PILOT_SCOPE_UNVERIFIED')
         obj = session.get(main.ObjectRecord, item.object_id)
         wave = session.get(main.Wave, item.wave_id)
         source = session.get(main.Source, item.source_id)
         if (not obj or not wave or not source or source.archived_at or wave.source_id != source.id
                 or source.migration_project_id is None or source.migration_project_id != item.project_id
-                or wave.status not in priority.TRANSFER_STATES or wave.restore_reapproval_required is not False
+                or wave.status not in (COPY_STATES if imported else priority.TRANSFER_STATES)
+                or wave.restore_reapproval_required is not False
                 or obj.state not in ('RESTORED', 'TRANSFERRING') or obj.size_bytes != item.size_bytes
                 or item.transferred_at is not None or priority.has_delivery_evidence(obj)
                 or (source.s3_bucket, source.destination_bucket) != (source_bucket, destination_bucket)
-                or item.restore_expires_at or (obj.multipart_upload_id and not obj.multipart_upload_marker)):
+                or (not imported and item.restore_expires_at) or (obj.multipart_upload_id and not obj.multipart_upload_marker)):
             return hold('SCOPE_CHANGED')
         try:
-            policy = priority.for_wave(session, wave)
-            eligible = policy and priority.eligible(policy, source, obj)
+            if imported:
+                eligible = dispatch_revision and revision(session) == dispatch_revision
+            else:
+                policy = priority.for_wave(session, wave)
+                eligible = policy and priority.eligible(policy, source, obj)
         except (TypeError, ValueError):
             eligible = False
         if not eligible:
@@ -830,7 +864,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         admitted_batches = dict(accounted)
         admitted_budget = {key: budget.get(key) for key in (
             'observed_at', 'valid_until', 'conservative_mbps', 'minimum_slack_seconds')}
-        admitted_budget['creation_coverage'] = covered_standard_bytes(busy, item)
+        admitted_budget['creation_coverage'] = covered_standard_bytes(busy, item) if obj.storage_class == 'STANDARD' else 0
         admitted_extra = extra
         admitted_publication = (point['generation'], point['version'], point['computed_at'])
         admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)
@@ -838,7 +872,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
                          checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier,
-                         issue_hold=issue_hold, delivery_guard=delivery_guard)
+                         issue_hold=issue_hold, delivery_guard=delivery_guard, import_run_id=import_run_id)
 
 
 def recover_orphan(session, item_id, lease_token, token, *, evidence):

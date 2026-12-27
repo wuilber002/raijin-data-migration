@@ -5,6 +5,26 @@ from sqlalchemy import select
 
 from app import express_import as p
 
+COPY_STATES = ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING', 'RESTORE_DRAINING')
+
+
+def dispatch(session, item_id, token, run_id, now, *, lock=False):
+    """The lease, wave, frozen member and copy deadline must agree at issuance."""
+    from app import main as m
+    q, w, o, s = m.TransferQueueItem, m.Wave, m.ObjectRecord, m.Source
+    row = session.execute(select(w, o).select_from(q).join(w, w.id == q.wave_id)
+        .join(o, o.id == q.object_id).join(s, s.id == w.source_id)
+        .where(q.id == item_id, q.state == 'LEASED', q.lease_token == token,
+               q.lease_expires_at > now, q.size_bytes == o.size_bytes,
+               q.source_id == w.source_id, q.project_id == s.migration_project_id,
+               q.restore_expires_at.is_not_distinct_from(o.restore_expires_at),
+               q.transferred_at.is_(None), w.pipeline_run_id == run_id,
+               w.status.in_(COPY_STATES), w.planner_mode == 'P0_IMPORT')
+        .execution_options(populate_existing=True)).first()
+    if not row or not token or not run_id:
+        return None
+    return authority(session, *row, now, lock=lock)
+
 
 def bind(session, wave, obj, now):
     """Freeze on first availability. A refresh or a retry cannot extend a grant."""

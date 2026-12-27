@@ -3522,14 +3522,16 @@ def _standard_source_read(response):
             and "ArchiveStatus" not in response and "Restore" not in response)
 
 
-def _check_incremental_range(part, head, start, expected, total):
+def _check_incremental_range(part, head, start, expected, total, *, imported=False):
     """Bind the response to the requested position and the previously checked HEAD."""
     if (part.get("ContentRange") != f"bytes {start}-{start + expected - 1}/{total}"
             or type(part.get("ContentLength")) is not int or part["ContentLength"] != expected
             or part.get("ETag") != head["ETag"]
             or part.get("VersionId") != head.get("VersionId")
             or part.get("LastModified") != head.get("LastModified")
-            or not _standard_source_read(part)):
+            or (not imported and not _standard_source_read(part))
+            or (imported and (part.get('StorageClass', 'STANDARD') != head.get('StorageClass', 'STANDARD')
+                              or part.get('ArchiveStatus') or part.get('DeleteMarker')))):
         raise IncrementalSourceMismatch("S3 range does not match the incremental object; review required")
 
 
@@ -3577,11 +3579,24 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 raise ExpressMultipartWindowClosed("WINDOW_ALREADY_RESERVED")
         if obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
             return
-        direct = obj.size_bytes <= DIRECT_SHA_LIMIT
+        from app.express_window_reservation import DurableWindow
+        imported = isinstance(express_window, DurableWindow) and express_window.import_run_id is not None
+        if imported or protected:
+            wave = worker_session.get(Wave, obj.wave_id)
+            if imported:
+                if (not wave or wave.planner_mode != 'P0_IMPORT' or wave.pipeline_run_id != express_window.import_run_id
+                        or not worker_session.scalar(select(TransferQueueItem.id).where(
+                            TransferQueueItem.id == express_window.item_id, TransferQueueItem.object_id == obj.id,
+                            TransferQueueItem.wave_id == wave.id, TransferQueueItem.lease_token == express_window.lease_token))):
+                    raise ExpressMultipartWindowClosed("P0_SELECTION_CHANGED")
+            elif wave and wave.planner_mode == 'P0_IMPORT':
+                raise ExpressMultipartWindowClosed("P0_IMPORT_HELD")
+        # Use the same durable intent and commit evidence even for a single short part.
+        direct = obj.size_bytes <= DIRECT_SHA_LIMIT and not imported
         if not direct and protected and express_window is None:
             raise ExpressMultipartWindowClosed("PILOT_SCOPE_UNVERIFIED")
-        if express_window is not None and (direct or obj.storage_class != 'STANDARD' or not obj.etag):
-            raise ValueError("Express multipart windows require a pinned STANDARD multipart object")
+        if express_window is not None and (direct or (not imported and obj.storage_class != 'STANDARD') or not obj.etag):
+            raise ValueError("Express multipart windows require a pinned multipart object")
         destination_key = object_destination_key(obj)
         # Keep an accumulated active-copy duration.  A stopped worker may
         # resume this object later; downtime is intentionally not counted.
@@ -3598,13 +3613,20 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         if obj.version_id:
             args["VersionId"] = obj.version_id
         read_args = dict(args)
-        if incremental:
+        if imported:
+            read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
+        elif incremental:
             if not obj.etag or not obj.last_modified or not obj.is_current_revision:
                 raise RuntimeError("Incremental object lacks current discovery evidence")
             read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
         response = s3.get_object(**read_args) if direct else s3.head_object(**read_args)
         wrong_class = (incremental or express_window is not None) and not _standard_source_read(response)
+        if imported:
+            from app.express_import_restore import inspect as inspect_restore
+            evidence = inspect_restore(obj, response, utcnow())
+            expected_expiry = _utc_timestamp(obj.restore_expires_at) if obj.restore_expires_at else None
+            wrong_class = evidence.state != 'AVAILABLE' or evidence.expires_at != expected_expiry
         changed_revision = incremental and (
             response.get('ETag') != read_args['IfMatch']
             or (obj.version_id and response.get('VersionId') != obj.version_id)
@@ -3903,7 +3925,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         part = s3.get_object(**ranges, Range=f"bytes={start}-{start + expected - 1}")
                         try:
                             if incremental or express_window is not None:
-                                _check_incremental_range(part, response, start, expected, size)
+                                _check_incremental_range(part, response, start, expected, size, imported=imported)
                             payload = read_range(part["Body"], expected)
                         finally:
                             part["Body"].close()
@@ -5682,6 +5704,16 @@ def express_dispatch_options(session, item, source):
 
     if not session.scalar(select(express_priority.requires_window(item.wave_id))):
         return {}
+    wave = session.get(Wave, item.wave_id)
+    if wave and wave.planner_mode == 'P0_IMPORT':
+        from app.express_import_authority import dispatch
+        deadline = dispatch(session, item.id, item.lease_token, wave.pipeline_run_id, utcnow())
+        if not deadline or not item.size_bytes or not express_priority.dispatch_capable():
+            raise WindowUnavailable("P0_IMPORT_HELD")
+        return {"express_window": for_dispatch(SessionLocal, item.id, item.lease_token,
+            import_run_id=wave.pipeline_run_id, dispatch_revision=deadline,
+            source_bucket=source.s3_bucket, destination_bucket=source.destination_bucket,
+            clock=utcnow, pause_requested=worker_pause_requested)}
     revision = express_priority.dispatch_revision(session)
     if revision is None or not item.lease_token or item.size_bytes <= DIRECT_SHA_LIMIT:
         raise WindowUnavailable("EXPRESS_DISPATCH_NOT_ELIGIBLE")

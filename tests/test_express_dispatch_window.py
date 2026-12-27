@@ -190,6 +190,99 @@ def dispatch(session, monkeypatch):
     return sessions, source, item, gate, point
 
 
+@pytest.fixture
+def archive_dispatch(dispatch, monkeypatch):
+    from app import express_import as p, express_import_authority as auth
+    sessions, source, item, _, point = dispatch
+    p.metadata.create_all(sessions.kw['bind'])
+    s3, dest = multipart_clients(sessions, item, monkeypatch)
+    at = point['computed_at']
+    monkeypatch.setattr(worker, 'utcnow', lambda: at)
+    with sessions.begin() as db:
+        q = db.get(main.TransferQueueItem, item.id)
+        wave = db.get(main.Wave, q.wave_id)
+        run = db.get(main.DynamicPipelineRun, wave.pipeline_run_id)
+        config = db.get(main.WaveCreationConfiguration, wave.creation_configuration_id)
+        obj = db.get(main.ObjectRecord, q.object_id)
+        db.execute(priority.policies.delete())
+        wave.planner_mode = 'P0_IMPORT'
+        run.status = 'IN_PROGRESS'
+        run.planner_version = p.PLANNER
+        obj.storage_class = 'DEEP_ARCHIVE'
+        obj.restored_at = at
+        expiry = (at + timedelta(days=3)).replace(microsecond=0)
+        obj.restore_expires_at = q.restore_expires_at = expiry
+        from email.utils import format_datetime
+        s3.head_object.return_value.update(StorageClass='DEEP_ARCHIVE',
+            Restore=f'ongoing-request="false", expiry-date="{format_datetime(expiry, usegmt=True)}"')
+        obj.planned_transfer_seconds = q.predicted_transfer_seconds = 60
+        db.add(main.ImportPipelineItem(id=1, pipeline_run_id=run.id, wave_id=wave.id, object_id=obj.id, sequence=1))
+        db.execute(p.approvals.insert().values(run_id=run.id, source_id=source.id,
+            configuration_id=config.id, revision=config.revision, actor_id=1, created_at=at, scope='scope'))
+        db.execute(p.members.insert().values(run_id=run.id, object_id=obj.id, identity=p.identity(source, obj)))
+        db.execute(p.active.insert().values(slot=1, run_id=run.id, wave_id=wave.id))
+        db.flush()
+        assert auth.bind(db, wave, obj, at)
+        assert not auth.dispatch(db, q.id, q.lease_token, run.id + 1, at)
+        assert not auth.dispatch(db, q.id, 'stale', run.id, at)
+        gate = worker.express_dispatch_options(db, q, source)['express_window']
+    return sessions, source, item, gate, s3, dest, at
+
+
+def test_import_rechecks_archive_member_before_each_part(archive_dispatch):
+    from app import express_import as p
+    sessions, _, _, gate, _, _, at = archive_dispatch
+    gate.check_unresolved()
+    with gate.admit((1024,)) as count:
+        assert count == 1
+        assert not gate.issue_hold((None, None, None))
+        with sessions.begin() as db:
+            db.execute(p.approvals.update().values(revoked_at=at))
+        assert gate.issue_hold((None, None, None)) == 'DISPATCH_PAUSED'
+    with pytest.raises(windows.WindowUnavailable, match='DISPATCH_PAUSED'):
+        gate.check_unresolved()
+
+
+@pytest.mark.parametrize('case', ['short', 'expired', 'revoke'])
+def test_archive_transfer_revalidates_before_remote_writes(archive_dispatch, monkeypatch, case):
+    from app import express_import as p
+    sessions, source, item, gate, s3, dest, at = archive_dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('The part executor uses independent database sessions')
+    if case == 'short':
+        monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 16)
+    elif case == 'expired':
+        s3.head_object.return_value.pop('Restore')
+    else:
+        read = s3.get_object.side_effect
+
+        def revoke(**kwargs):
+            with sessions.begin() as db:
+                db.execute(p.approvals.update().values(revoked_at=at))
+            return read(**kwargs)
+
+        s3.get_object.side_effect = revoke
+
+    def transfer():
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+            item.object_id, 0, False, configured_multipart_part_size=16, express_window=gate)
+
+    if case == 'short':
+        transfer()
+        dest.upload_part.assert_called_once()
+        dest.commit_multipart_upload.assert_called_once()
+        with sessions() as db:
+            assert db.get(main.ObjectRecord, item.object_id).state == 'TRANSFERRED'
+    else:
+        with pytest.raises(worker.IncrementalSourceMismatch if case == 'expired' else worker.ExpressMultipartWindowClosed):
+            transfer()
+        dest.upload_part.assert_not_called()
+        dest.commit_multipart_upload.assert_not_called()
+        if case == 'expired':
+            dest.create_multipart_upload.assert_not_called()
+    dest.put_object.assert_not_called()
+
+
 @pytest.mark.parametrize('change', ['risk', 'suspended', 'rebuild', 'failure', 'missing', 'budget-failure'])
 def test_part_requires_the_original_healthy_publication(dispatch, change):
     sessions, _, item, gate, point = dispatch
