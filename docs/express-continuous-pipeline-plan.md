@@ -106,7 +106,10 @@ publicação não implica implantação ou aceite):
   verificação, limite da configuração, 1 TB em lotes com restore e meta
   de 25% da retenção. Aceite de risco vinculado ao arquivo indivisível.
   Onze testes locais de planejamento e capacidade. Sem liberação real.
-- [ ] P0-03B — sequência condicionada aos recibos OCI.
+- [x] P0-03B — sequência interna com slot global. Testada em SQLite e
+  PostgreSQL com duas configurações e recarga das evidências: o status
+  COMPLETED não basta se faltar o checksum de uma das entregas OCI.
+  Controlador ainda não habilitado para essa prioridade.
 - [ ] P0-03C — despacho prioritário, proteção das janelas e retomada.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
 

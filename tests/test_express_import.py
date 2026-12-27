@@ -75,6 +75,48 @@ def test_reserve_beside_active_import_isolated_from_fifo(inventory):
     db.rollback()
 
 
+def test_global_slot_waits_for_every_oci_receipt_across_restart(inventory, monkeypatch):
+    from app import express_import_sequence as sequence
+    from test_express_admission import observation, AT
+    db, source, objects = inventory
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a,**kw: dict(payload=observation()))
+    settings=m.runtime_settings(db)
+    def reserve(records):
+        data=request_for(source,records)
+        data.max_bytes=12
+        scope=m.preview_prioritized_wave_import(source.id,data,session=db)['express']['scope']
+        return m.express_import.reserve(db,source.id,data,actor_id=1,scope=scope)
+    run=reserve(objects[:3])
+    other=reserve(objects[3:4])
+    wave=sequence.advance(db,run,settings)
+    db.commit()
+    assert wave and objects[0].wave_id==objects[1].wave_id==wave.id
+    assert objects[2].wave_id is None and not sequence.advance(db,other,settings)
+    wave.status='COMPLETED'
+    for obj in objects[:2]:
+        obj.state='TRANSFERRED'
+        obj.transferred_at=AT
+        obj.transfer_progress_bytes=obj.size_bytes
+        obj.delivery_integrity_algorithm='SHA256'
+        obj.delivery_integrity_verified_at=AT
+        obj.delivery_integrity_status='OCI_ACCEPTED'
+        db.add(m.TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=obj.id,
+            size_bytes=obj.size_bytes, state='TRANSFERRED', transferred_at=AT))
+    objects[0].delivery_integrity_checksum='A'*43+'='
+    db.commit()
+    db.expire_all()
+    assert not sequence.advance(db,run,settings)
+    assert not sequence.advance(db,other,settings)
+    assert objects[2].wave_id is None
+    objects[1].delivery_integrity_checksum='A'*43+'='
+    db.commit()
+    assert not sequence.advance(db,run,settings)
+    db.commit()
+    second=sequence.advance(db,run,settings)
+    assert second and second.id!=wave.id and objects[2].wave_id==second.id
+
+
 def test_reservation_rechecks_version_before_writing(inventory):
     db, source, objects = inventory
     data = request_for(source, objects[:2])
