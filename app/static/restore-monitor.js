@@ -1,6 +1,7 @@
 /* Global Queue presentation acknowledgement, never wave deletion. */
 (() => {
   const baseRender=renderTransferQueue;
+  let pager=null;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
   const locale=()=>window.raijinLocale?.()||'pt-BR';
   const copy=(key,values)=>window.t('restoreMonitor.'+key,values);
@@ -118,6 +119,7 @@
   const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=5`;
   function changeContext(project){
     if(context===project)return;
+    pager?.destroy();pager=null;
     if(context!==null){deltaHistory.clear();saveDeltas();}
     context=project;queue=null;page=null;countBaseline=null;hideTooltip();++epoch;++request;
     pending?.controller.abort();pending?.cleanup();pending=null;removing=null;error='';
@@ -183,7 +185,7 @@
     if(!isCurrent(context))return;
     const target=document.querySelector('#transfer-queue');
     const focused=target?.contains(document.activeElement)?document.activeElement:null;
-    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','data-monitor-nav','data-delta-key','data-expiry-wave']
+    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','data-page-action','data-delta-key','data-expiry-wave']
       .filter(name=>focused.hasAttribute(name)).map(name=>[name,focused.getAttribute(name)]):[];
     const scrolls=[...(target?.querySelectorAll('.queue-table-wrap')||[])].map(node=>[node.scrollLeft,node.scrollTop]);
     const tooltipKey=tooltipOwner?.dataset.deltaKey,restoreFocus=tooltipOwner===document.activeElement;
@@ -209,6 +211,8 @@
         state_history:same?current.state_history:[],
         restore:{...wave.restore,...(same?current.restore:{})}};
     });
+    // The queue renderer replaces the whole table, including its controls.
+    pager?.destroy();pager=null;
     if(queue)baseRender({...queue,waves:items,planned_lookahead:[],restore_monitor:true});
     else {
       window.raijinRenderMonitorOnly(items);
@@ -248,20 +252,16 @@
       button.dataset.help=copy('removalHelp');
       button.addEventListener('click',()=>void dismiss(id));link.parentElement.append(button);
     }
-    const nav=document.createElement('div');nav.className='restore-monitor-navigation';
-    const previous=document.createElement('button'),next=document.createElement('button'),counter=document.createElement('span');
-    previous.type=next.type='button';previous.className=next.className='secondary';
-    previous.textContent='<';next.textContent='>';
-    previous.setAttribute('aria-label',copy('previous'));next.setAttribute('aria-label',copy('next'));
-    previous.dataset.monitorNav='previous';next.dataset.monitorNav='next';
-    counter.className='restore-monitor-page';counter.setAttribute('aria-live','polite');
-    counter.textContent=`${page?.page||1}/${page?.total_pages||1}`;
-    previous.disabled=!page||page.page<=1||Boolean(pending||removing);
-    next.disabled=!page||page.page>=page.total_pages||Boolean(pending||removing);
-    previous.addEventListener('click',()=>void load(page.page-1));
-    next.addEventListener('click',()=>void load(page.page+1));
-    nav.setAttribute('role','navigation');nav.setAttribute('aria-label',copy('navigation'));
-    nav.append(previous,counter,next);panel.append(nav);
+    const viewport=panel.querySelector('.queue-table-wrap');
+    if(viewport&&page){
+      pager=RaijinListPagination.mount(viewport,{
+        id:'restore-monitor',className:'restore-monitor-navigation',onRequest:load,
+      });
+      pager.update({number:page.page,pages:page.total_pages,disabled:Boolean(pending||removing)});
+      const nav=viewport.nextElementSibling;
+      nav.setAttribute('aria-label',copy('navigation'));
+      nav.querySelector('.raijin-page-number').classList.add('restore-monitor-page');
+    }
     if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=errorText();panel.append(note);}
     if(focused&&focusKeys.length){
       [...target.querySelectorAll(focused.tagName)].find(node=>
@@ -379,6 +379,6 @@
   document.addEventListener('raijin:auth-ready',draw);
   restoreDeltas();if(deltaHistory.size)deltaTimer=setInterval(updateDeltaDisplay,1000);
   const style=document.createElement('style');
-  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem}.restore-monitor-navigation button{font-size:.8rem;min-width:2.2rem}.restore-monitor-page{font-variant-numeric:tabular-nums}.queue-delta-tooltip{position:fixed;z-index:1000;padding:.35rem .55rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:5px;font-size:.75rem;white-space:nowrap;pointer-events:none}.queue-delta-tooltip[hidden]{display:none}';
+  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{margin-bottom:0}.queue-delta-tooltip{position:fixed;z-index:1000;padding:.35rem .55rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:5px;font-size:.75rem;white-space:nowrap;pointer-events:none}.queue-delta-tooltip[hidden]{display:none}';
   document.head.append(style);
 })();

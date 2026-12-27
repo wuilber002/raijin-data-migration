@@ -94,7 +94,7 @@ def test_monitor_sse(pipeline_postgres,monkeypatch):
                     return response.json();
                   };
                 }""")
-                for name in ('console-panel-reads.js','restore-monitor.js','console-publication-refresh.js'):
+                for name in ('console-panel-reads.js','list-pagination.js','restore-monitor.js','console-publication-refresh.js'):
                     page.add_script_tag(content=Path('app/static',name).read_text())
                 shell=Path('app/static/index.html').read_text()
                 page.add_script_tag(content=shell[shell.index('const transferQueuePanelReader='):

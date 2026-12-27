@@ -73,7 +73,7 @@
       for (const [action, , pt, en] of actions) {
         const button = buttons.get(action), name = copy(action,pt,en);
         button.hidden = !known && (action === 'first' || action === 'last');
-        button.disabled = pending || (action === 'first' || action === 'previous'
+        button.disabled = pending || state.disabled === true || (action === 'first' || action === 'previous'
           ? state.number <= 1 : known ? state.number >= state.pages : state.hasNext !== true);
         button.setAttribute('aria-label', name);
         window.RaijinButtonTooltips?.set(button,{title:name,description:copy('go','Navegar na lista','Navigate the list')});

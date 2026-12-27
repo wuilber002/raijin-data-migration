@@ -52,6 +52,8 @@ def setup(browser,role='OPERATOR',stored=None,initial_transferred=1,clock_time=N
     }''',{'role':role,'initial':initial_transferred})
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     install_freshness(page)
+    page.add_style_tag(path='app/static/list-pagination.css')
+    page.add_script_tag(path='app/static/list-pagination.js')
     page.add_script_tag(content=Path('app/static/restore-monitor.js').read_text())
     page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
     page.wait_for_function("Boolean(document.querySelector('.restore-monitor-dismiss'))")
@@ -1013,12 +1015,41 @@ def test_paging_and_refresh_keep_last_good_rows_until_success_or_on_failure(brow
 def test_page_controls_are_centered_and_accessible(browser,width):
     page=setup(browser);page.set_viewport_size({'width':width,'height':900})
     nav=page.get_by_role('navigation',name='Páginas do acompanhamento de waves')
-    assert nav.locator('button').all_text_contents()==['<','>']
+    assert nav.locator('[data-page-action]').evaluate_all(
+        'buttons=>buttons.map(button=>button.dataset.pageAction)') == ['first','previous','next','last']
+    assert nav.locator('button svg').count()==4
+    assert nav.locator('[data-page-action]').evaluate_all(
+        'buttons=>buttons.every(b=>Math.abs(b.offsetHeight-1.2*parseFloat(getComputedStyle(b).fontSize))<1)')
     assert nav.locator('.restore-monitor-page').inner_text()=='1/2'
-    box=nav.bounding_box();label=nav.locator('span').bounding_box()
+    box=nav.bounding_box();label=nav.locator('.restore-monitor-page').bounding_box()
     assert abs((box['x']+box['width']/2)-(label['x']+label['width']/2))<2
     assert page.get_by_role('button',name='Página anterior',exact=True).is_disabled()
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.close()
+
+
+def test_monitor_jumps_to_last_and_first_page_without_intermediate_reads(browser):
+    page=setup(browser)
+    page.evaluate("""()=>{
+      window.api=async path=>{
+        calls.push({path});
+        const number=Number(new URL(path,'http://local').searchParams.get('page'));
+        return {project_id:null,page:number,total_pages:11,total_items:54,
+                items:number===11?items.slice(0,4):items};
+      };
+      raijinRefreshRestoreMonitor();
+    }""")
+    nav=page.locator('.restore-monitor-navigation')
+    nav.get_by_text('1/11').wait_for()
+    assert nav.get_by_role('button',name='Primeira página').is_disabled()
+    nav.get_by_role('button',name='Última página').click()
+    nav.get_by_text('11/11').wait_for()
+    page.evaluate("monitorLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert nav.get_by_role('button',name='Last page').is_disabled()
+    nav.get_by_role('button',name='First page').click()
+    nav.get_by_text('1/11').wait_for()
+    assert page.evaluate("calls.slice(1).map(c=>c.path)") == [
+        f'/api/restore-monitor?page={n}&limit=5' for n in (1,11,1)]
     page.close()
 
 
