@@ -135,7 +135,7 @@ def test_partial_wave_assignment_keeps_last_denominator_until_final_ack(fixture,
 
 
 def test_v26_upgrade_enrols_existing_outbox_without_startup_inventory_queries(fixture):
-    from app import main, production_migrations as migrations
+    from app import console_flight_live_inputs, main, production_migrations as migrations
     engine, factory, _, source = fixture
     with factory() as session:
         wave = main.Wave(source_id=source, name="upgrading", max_bytes=10000,
@@ -151,6 +151,8 @@ def test_v26_upgrade_enrols_existing_outbox_without_startup_inventory_queries(fi
             size_bytes=1, storage_class="STANDARD", state="WAVE_ASSIGNED") for number in range(20)])
         session.commit()
     with engine.begin() as connection:
+        # A legacy database cannot contain the modern fixture's v148 live evidence.
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 29):
             description = migrations.MIGRATION_DESCRIPTIONS[version]

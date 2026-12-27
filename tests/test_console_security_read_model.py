@@ -221,7 +221,7 @@ def test_heartbeat_without_changed_values_keeps_version_and_timestamp(fixture, m
 
 
 def test_schema32_upgrade_registers_capture_without_history_scan_and_keeps_existing_complete_cards(fixture, monkeypatch):
-    from app import production_migrations as migrations
+    from app import console_flight_live_inputs, production_migrations as migrations
     engine, factory, _project, source = fixture
     frozen(monkeypatch)
     with engine.begin() as connection:
@@ -231,6 +231,8 @@ def test_schema32_upgrade_registers_capture_without_history_scan_and_keeps_exist
         connection.execute(delete(rm.bootstrap).where(rm.bootstrap.c.entity_type.in_(stats.KINDS)))
         connection.execute(delete(facts.checkpoint).where(facts.checkpoint.c.entity_type.in_(stats.KINDS)))
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == "ui/console-security"))
+        # A legacy database cannot contain the modern fixture's v148 live evidence.
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 35):
             description = migrations.MIGRATION_DESCRIPTIONS[version]

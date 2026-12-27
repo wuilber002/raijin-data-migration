@@ -15,10 +15,19 @@ def run_helpers(checks):
     if node is None:
         pytest.skip("Node.js is needed to execute restore queue UI helpers")
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    start = page.index("    const waveLink=wave=>")
+    start = page.index("    const monitorCopy=")
     helpers = page[start:page.index("    const fixedBytes=", start)]
     prelude = r"""
 const assert = require('node:assert/strict');
+const i18next = require('./app/static/vendor/i18next-26.0.0.min.js');
+i18next.init({
+  lng:'pt-BR', fallbackLng:false, initAsync:false, keySeparator:false, nsSeparator:false,
+  interpolation:{escapeValue:false},
+  resources:{'pt-BR':{translation:require('./app/static/locales/pt-BR.json')},
+             'en-US':{translation:require('./app/static/locales/en-US.json')}}
+});
+const window = {t:(key,values)=>i18next.t(key,values)};
+const document = {addEventListener:()=>{}};
 const now = Date.parse('2026-12-01T20:00:00Z');
 Date.now = () => now;
 const fmt = n => String(n);
@@ -26,7 +35,7 @@ const duration = n => `${n}s`;
 const when = n => n;
 const escape = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 """
-    subprocess.run([node, "-e", prelude + helpers + checks], check=True, capture_output=True, text=True)
+    subprocess.run([node, "-e", prelude + helpers + checks], cwd=ROOT, check=True, text=True)
 
 
 def test_restore_wave_link_only_displays_id_and_keeps_full_name_in_tooltip():
@@ -53,6 +62,11 @@ assert.equal(restoreClockText('elapsed', future), 'Decorrido: 0s');
 assert.equal(restoreClockText('remaining', null), 'Sem previsão');
 assert.equal(restoreClockText('remaining', 'invalid'), 'Sem previsão');
 assert.equal(restoreClockText('elapsed', null), '—');
+i18next.changeLanguage('en-US');
+assert.equal(restoreClockText('elapsed', past), 'Elapsed: 61s');
+assert.equal(restoreClockText('remaining', future), '59s remaining');
+i18next.changeLanguage('pt-BR');
+assert.equal(restoreClockText('remaining', future), 'Falta 59s');
 """)
 
 
@@ -79,7 +93,8 @@ const elapsed={dataset:{restoreClock:'elapsed',clockAt:'2026-12-01T19:59:00Z'}};
 const remaining={dataset:{restoreClock:'remaining',clockAt:'2026-12-01T20:01:00Z'}};
 const missing={dataset:{restoreClock:'elapsed',clockAt:''}, textContent:'—'};
 const expiry={dataset:{expiryAt:'2026-12-01T20:02:00Z'}};
-const target={querySelectorAll:selector=>selector.includes('data-expiry-at')?[expiry]:[elapsed,remaining,missing]};
+const target={querySelectorAll:selector=>selector==='.wave-expiry-icon'?[]:
+    selector.includes('data-expiry-at')?[expiry]:[elapsed,remaining,missing]};
 refreshRestoreCountdowns(target);
 assert.equal(elapsed.textContent,'Decorrido: 60s');
 assert.equal(remaining.textContent,'Falta 60s');
