@@ -254,6 +254,48 @@ def test_p0_import_priority_is_preview_only_in_both_languages(console):
     assert not any(r['path'].endswith('/waves/import-pipeline') for r in requests)
 
 
+def test_source_wave_statistics_switch_languages_without_inventory_reads(console):
+    from app import source_wave_statistics
+    page, requests, errors, _, _ = console
+    panel = page.locator("#waves")
+    panel.locator(".sw-table").wait_for(state="attached")
+    assert "—" in panel.locator(".wave-progress-cell").first.inner_text()
+    with m.SessionLocal() as session:
+        wave = session.scalar(select(m.Wave).order_by(m.Wave.id.desc()))
+        config = session.get(m.WaveCreationConfiguration, wave.creation_configuration_id)
+        config.parameters_json = json.dumps(dict(json.loads(config.parameters_json),
+            description='Source <b>description</b>'))
+        obj = session.scalar(select(m.ObjectRecord).where(m.ObjectRecord.wave_id == wave.id))
+        obj.state = "TRANSFERRED"
+        session.commit()
+        source_wave_statistics.advance(session.get_bind())
+    page.evaluate("loadWaves()")
+    for language, label, text in [("en","Files","Total Raiju work"), ("pt","Arquivos","Trabalho acumulado")]:
+        page.evaluate("language=>setLanguage(language)",language)
+        assert panel.locator("th").nth(4).inner_text().strip() == label
+        assert "%" in panel.locator(".wave-progress-cell").first.inner_text()
+        assert panel.locator(".wave-pause-action").count()
+        popup = panel.locator("td .help[data-popup-text]").first.get_attribute("data-popup-text")
+        assert text in popup and "Source <b>description</b>" in popup
+    page.evaluate("""() => {
+        const panel=document.querySelector('#waves');
+        const {key, rows}=panel.sourceWavePage;
+        const missing={...rows[0],statistics:'PENDING',status:'PAUSED'};
+        window.RaijinSourceWaves.update(panel,key,[missing]);
+    }""")
+    assert "Dados anteriores" in panel.inner_text()
+    assert "%" in panel.locator(".wave-progress-cell").first.inner_text()
+    assert panel.locator("tbody tr").first.get_attribute("data-wave-status") == "PAUSED"
+    page.evaluate("""() => {
+        const panel=document.querySelector('#waves');
+        const {key,rows}=panel.sourceWavePage;
+        window.RaijinSourceWaves.update(panel,key+'-other',[{...rows[0],statistics:'PENDING'}]);
+    }""")
+    assert panel.locator(".wave-progress-cell").first.inner_text() == "—"
+    assert not any("automatic_totals" in str(request) for request in requests)
+    assert not errors
+
+
 def test_pipeline_description_survives_filter_and_language_changes(console):
     page, _, errors, _, _ = console
     page.set_default_timeout(5000)

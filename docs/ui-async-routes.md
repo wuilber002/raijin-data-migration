@@ -111,7 +111,7 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/oci/buckets` | managed_read | `app.main.list_oci_bucket_cache` |
 | `GET /api/oci/iam-preflight` | — | `app.main.oci_iam_preflight` |
 | `GET /api/operational-alerts` | managed_read | `app.main.operational_alerts` |
-| `GET /api/operations` | managed_read | `app.main.operations_overview` |
+| `GET /api/operations` | managed_read | `app.main.operations_route` |
 | `GET /api/pipeline-runs/{run_id}/recovery-preview` | managed_read | `app.main.import_pipeline_recovery_preview` |
 | `GET /api/platform/status` | — | `app.main.platform_status` |
 | `GET /api/readiness` | — | `app.main.oci_readiness` |
@@ -146,6 +146,7 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/tasks.csv` | — | `app.main.export_tasks` |
 | `GET /api/tasks` | managed_read | `app.main.list_tasks` |
 | `GET /api/transfer-file-history` | managed_read | `app.main.transfer_file_history` |
+| `GET /api/transfer-queue/retries` | — | `app.main.transfer_queue_retries` |
 | `GET /api/transfer-queue` | managed_read | `app.main.transfer_queue` |
 | `GET /api/transfer-throughput-history` | managed_read | `app.main.transfer_throughput_history` |
 | `GET /api/update-readiness` | — | `app.main.console_update_readiness` |

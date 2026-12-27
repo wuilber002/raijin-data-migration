@@ -1,7 +1,8 @@
 """Check production wave page inputs without requesting any cloud operations."""
 from datetime import timedelta
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
+import pytest
 
 from app import main as m, source_wave_statistics as stats
 from test_restored_transfer_priority import session, queued
@@ -61,3 +62,25 @@ def test_page_reads_only_owned_metadata_and_points(session):
     assert stale["observed_at"] == point["observed_at"] and stale["status"] == "PAUSED"
     session.execute(stats.points.update().values(source_id=source.id+1))
     assert page()["statistics"] == "PENDING"
+
+
+def test_postgres_timeout_keeps_previous_point_and_defers_retry(session, monkeypatch):
+    if session.get_bind().dialect.name != "postgresql":
+        pytest.skip("PostgreSQL statement timeout")
+    source, wave, _, _ = queued(session, "timeout")
+    now = m.utcnow()
+    engine = session.get_bind()
+    stats.advance(engine, now=now)
+
+    def timeout(connection, selected):
+        assert selected.id == wave.id
+        connection.execute(text("SET LOCAL statement_timeout='20ms'"))
+        connection.execute(text("SELECT pg_sleep(0.1)"))
+
+    monkeypatch.setattr(stats, "measure", timeout)
+    stats.advance(engine, now=now+timedelta(seconds=31))
+    stats.advance(engine, now=now+timedelta(seconds=32))
+    row = m.list_wave_heads(source.id, session, limit=10, page=1)[0]
+    assert row["statistics"] == "STALE" and row["observed_at"] == now
+    assert row["objects"] == 1 and row["available"] == 1
+    assert session.scalar(select(stats.points.c.failures)) == 1

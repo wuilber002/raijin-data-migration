@@ -1,0 +1,28 @@
+#waves table.sw-table {
+  width: 100%;
+  min-width: 1120px;
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+}
+#waves .sw-table :is(th,td):not(:first-child,:last-child) {
+  min-width: 0;
+  text-align: center;
+  vertical-align: middle;
+  padding-inline: .35rem;
+}
+#waves .sw-table :is(th,td):first-child { min-width: 175px; vertical-align: middle }
+#waves .sw-table .sw-name {
+  max-width: clamp(150px, 17vw, 345px);
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+#waves .sw-table small { display: block; margin-top: .2rem }
+#waves .sw-table progress { display: block; width: 6rem; margin: 0 auto .2rem; height: .55rem; accent-color: #22d3ee }
+#waves .sw-table .sw-failed, #waves [data-wave-expiration][data-level="critical"] { color: #f87171 }
+#waves [data-wave-expiration][data-level="warning"] { color: #facc15 }
+#waves [data-wave-expiration][data-level="caution"] { color: #fb923c }
+#waves [data-wave-expiration][data-level="safe"] { color: #4ade80 }
+#waves [data-wave-expiration] { display: inline-block; min-width: 6.5rem; font-weight: 700 }
+#waves .sw-notice:not([hidden]) { color: #facc15; margin-block: .25rem .6rem }

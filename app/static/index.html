@@ -2293,6 +2293,7 @@ function clearWavePage(){
   delete panel.dataset.fullReadKey;delete panel.dataset.headsKey;
   delete panel.automaticHeads;
   delete panel.waveTotals;
+  delete panel.sourceWavePage;
   panel.textContent=t('migrationDisplay.sourceLoading');
   window.RaijinListPagination?.get(panel)?.destroy();
   delete panel.dataset.paginationScope;
@@ -2495,6 +2496,20 @@ async function loadWaves(){
     const pages=Math.ceil(total/pageSize),number=Math.min(target.number,pages||1);
     after=Math.max(0,(heads.at(-1)?.id||1)-1);
     renderKey=`${scope}|page:${number}`;
+    // New pages include the Kei sample, even when pending. Never start a
+    // second inventory read. Retain the previous protocol for rolling updates.
+    if(window.RaijinSourceWaves && (!heads.length || heads.some(head=>head.statistics))){
+      if(heads.some(head=>String(head.source_id)!==sourceId))throw Error(t('sourceWaves.error'));
+      const changed=window.RaijinSourceWaves.update(panel,renderKey,heads);
+      waveRenderedRows=heads;waveRenderedKey=renderKey;
+      delete panel.waveTotals;delete panel.automaticHeads;
+      panel.dataset.headsKey=renderKey;
+      panel.dataset.fullReadKey=renderKey;
+      updatePager(number,pages);
+      if(waveListRequestController===controller)waveListRequestController=null;
+      return changed;
+    }
+    delete panel.sourceWavePage;
     if(total>100)largeInventory=true;
     headsSnapshot=heads;
     const published=window.RaijinWaveReadModes?.get(sourceId)===true;
@@ -2524,8 +2539,12 @@ async function loadWaves(){
     updatePager(number,pages);
     panel.dataset.headsKey=renderKey;
     if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}
-  }catch(error){if(error.name==='AbortError')return false;throw error}
-  finally{doneHeads()}
+  }catch(error){
+    if(waveListRequestController===controller)waveListRequestController=null;
+    if(error.name==='AbortError'||!current())return false;
+    window.RaijinSourceWaves?.failed(panel,`${scope}|page:${target.number}`);
+    throw error;
+  }finally{doneHeads()}
   if(largeInventory){
     // An aborted browser fetch does not cancel the PostgreSQL aggregate. Keep
     // the full wave inventory behind an explicit report on very large sources.
@@ -7359,6 +7378,8 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/active-operations.js"></script>
 <script src="/static/backup-settings.js"></script>
 <script src="/static/list-pagination.js?v=height-pages-1"></script>
+<script src="/static/source-waves.js"></script>
+<link rel="stylesheet" href="/static/source-waves.css">
 <script src="/static/transfer-retry-report.js?v=height-pages-1"></script>
 <script src="/static/console-health-panels.js?v=20261225-activity-cards"></script>
 <script src="/static/console-operations-panel.js"></script>
