@@ -1,6 +1,9 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+from app import postgres_profile as profile
+
 from app import diagnostic_host as host
 
 
@@ -32,3 +35,32 @@ def test_probe_is_read_only_and_rejects_missing_evidence():
     assert host.postgres_sample(run) == row
     row.pop('blks_hit')
     assert host.postgres_sample(run) is None
+
+
+@pytest.mark.parametrize('limit,expected', [(2048, 512), (8857, 2048), (12288, 3072), (65536, 3072)])
+def test_memory_profile_is_capped(limit, expected):
+    config = profile.settings(limit * profile.MIB)
+    assert config['shared_buffers'] == '%dMB' % expected
+    assert config['effective_cache_size'] == '%dMB' % (3 * expected)
+    assert 'work_mem' not in config and 'max_connections' not in config
+    assert config['autovacuum_work_mem'] == '64MB'
+    with pytest.raises(ValueError):
+        profile.settings(1000)
+
+
+def test_profile_respects_dba_and_rollback(tmp_path):
+    marker = tmp_path / 'disabled'
+    def read():
+        return profile.managed_settings(9287237632, tmp_path, marker)
+    assert read()['shared_preload_libraries'] == 'pg_stat_statements'
+    (tmp_path / 'postgresql.conf').write_text('shared_buffers = 128MB # default\n')
+    assert read()['shared_buffers'] == '2048MB'
+    overrides = tmp_path / 'postgresql.auto.conf'
+    overrides.write_text("shared_preload_libraries = 'custom'\n")
+    assert 'shared_preload_libraries' not in read()
+    for line in ("include 'local.conf'", "shared_buffers = '512MB'", 'maintenance_work_mem=256MB'):
+        overrides.write_text(line)
+        assert not read()
+    overrides.write_text('')
+    marker.touch()
+    assert not read()

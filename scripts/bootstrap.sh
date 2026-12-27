@@ -212,6 +212,16 @@ fi
 if [[ "$postgres_secret_source" == local ]]; then
   install -o root -g root -m 0600 /dev/null "$temporary_local_secrets_marker"
 fi
+postgres_profile="$(python3 "$install_root/app/postgres_profile.py" "${postgres_resource_arguments[1]}" "$data_root/postgres")"
+postgres_options=()
+postgres_statistics=false
+while IFS= read -r setting; do
+  [[ -n "$setting" ]] || continue
+  postgres_options+=(-c "$setting")
+  if [[ "$setting" == shared_preload_libraries=pg_stat_statements ]]; then
+    postgres_statistics=true
+  fi
+done <<<"$postgres_profile"
 podman network exists raijin-data-migration 2>/dev/null || podman network create raijin-data-migration
 podman rm -f raijin-console-detailed-export raijin-app raijin-postgres raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker raijin-raikou-kei 2>/dev/null || true
 
@@ -224,13 +234,14 @@ podman run -d --name raijin-postgres --replace --restart unless-stopped \
   -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
   -v "$data_root/postgres:/var/lib/postgresql/data:Z" \
   -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
-  docker.io/library/postgres:16-alpine
+  docker.io/library/postgres:16-alpine postgres "${postgres_options[@]}"
 
 raijin_verify_resource_limits raijin-postgres postgres
 
 postgres_ready=false
 for attempt in $(seq 1 30); do
-  if podman exec raijin-postgres pg_isready -U migration -d migration >/dev/null 2>&1; then
+  # Do not target initdb's temporary Unix-socket-only server.
+  if podman exec raijin-postgres pg_isready -h 127.0.0.1 -U migration -d migration >/dev/null 2>&1; then
     postgres_ready=true
     break
   fi
@@ -239,6 +250,13 @@ done
 if [[ "$postgres_ready" != true ]]; then
   echo "PostgreSQL did not become ready" >&2
   exit 1
+fi
+
+if [[ "$postgres_statistics" == true ]]; then
+  timeout 10 podman exec -e 'PGOPTIONS=-c lock_timeout=1500 -c statement_timeout=5000' raijin-postgres \
+    psql -X -v ON_ERROR_STOP=1 -U migration -d migration -qc \
+    'CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public' \
+    || echo 'Optional PostgreSQL statement statistics unavailable.' >&2
 fi
 
 if [[ "$RAIJIN_WEB_AUTH_MODE" == local && "$(raijin_console_auth_lifecycle_state)" == BOOTSTRAP_REQUIRED ]]; then
