@@ -618,9 +618,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 return 'DISPATCH_PAUSED'
             if grant is None:
                 # Upload creation has a marker but no part/commit grant yet.
-                part = main.MultipartCheckpointPart
-                fence = (~select(reservation.c.id).exists() & (obj.multipart_parts_json == '{}')
-                         & ~select(part.object_id).where(part.object_id == obj.id).exists())
+                fence = ~select(reservation.c.id).exists() & priority.empty_multipart_checkpoint(obj)
             else:
                 reserved = select(reservation.c.id).where(
                     reservation.c.id == 1, reservation.c.item_id == item_id,

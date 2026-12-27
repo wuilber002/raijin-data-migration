@@ -208,7 +208,9 @@ def valid_part_receipt_sql(rows):
 def empty_multipart_checkpoint(obj):
     """Shared by scoped selection and the worker's conditional create writes."""
     from app.main import MultipartCheckpointPart as part
-    return (obj.multipart_part_size.is_(None) & (obj.multipart_parts_json == '{}')
+    # Progress without an upload identity is not permission to start over.
+    return ((obj.transfer_progress_bytes == 0)
+            & obj.multipart_part_size.is_(None) & (obj.multipart_parts_json == '{}')
             & ~select(part.object_id).where(part.object_id == obj.id).exists())
 
 

@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Prevent a fresh upload over orphaned progress
+
+- EXPRESS-02A.3d.27 (isolated): reproduced reauthorization, false
+  restore pressure and an attempted second upload against a simulator
+  when bytes remained without an upload identity. Require zero progress
+  for a fresh checkpoint, including the atomic marker write, the final
+  preflight and the conditional attachment of a delayed upload ID.
+- Focused SQLite/PostgreSQL 16 checks reproduced the hold at all three
+  creation boundaries, preserved the original evidence and admitted the
+  healthy peer. The simulated live multipart and short-tail resumptions
+  still passed. No new reads per file or provider requests.
+- The targeted operator query reports orphaned evidence. Do not clear
+  progress manually. This cannot establish remote settlement or release
+  a reservation, and does not enable Express in the normal build.
+
 ### 2026-12-26 — Observe the handoff after revocation
 
 - EXPRESS-04.14ac (isolated): report the previous dispatch hold in
@@ -2557,6 +2572,8 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   was 73.77 ms for 40 boundary reads (eight statements each) and
   341.49 ms for 40 scoped checks with four siblings and 100 objects.
   Not production timing, provider verification or pilot authorization.
+- [x] EXPRESS-02A.3d.27 (isolated) — reject nonzero progress without an
+  upload identity through admission, reissue, creation and inspection.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

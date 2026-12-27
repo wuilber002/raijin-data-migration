@@ -902,7 +902,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
             'replacement-upload' if hold == 'upload-id' else 'parked-upload')
 
 
-@pytest.mark.parametrize('change, reason', [('drain', 'DRAINING'), ('route', 'SCOPE_CHANGED')])
+@pytest.mark.parametrize('change, reason', [('drain', 'DRAINING'), ('route', 'SCOPE_CHANGED'),
+                                            ('progress', 'EXPRESS_CREATE_UNCONFIRMED')])
 def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monkeypatch, change, reason):
     sessions, source, item, gate, _ = dispatch
     s3, dest = Mock(), Mock()
@@ -912,6 +913,8 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
             current = db.get(main.Source, source.id)
             if change == 'drain':
                 current.continuous_transfer_drain_requested = True
+            elif change == 'progress':
+                db.get(main.ObjectRecord, item.object_id).transfer_progress_bytes = 4096
             else:
                 current.destination_prefix = 'changed'
         return dict(ETag='"source"', ContentLength=item.size_bytes)
@@ -928,6 +931,8 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
     with sessions() as db:
         obj = db.get(main.ObjectRecord, item.object_id)
         assert obj.multipart_upload_id is None and obj.multipart_upload_marker is None
+        if change == 'progress':
+            assert obj.transfer_progress_bytes == 4096
         assert db.scalar(select(windows.reservation.c.id)) is None
 
 
@@ -939,6 +944,7 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
     ('undated-restore', 'RESTORE_RISK'), ('unqueued-undated', 'RESTORE_RISK'), ('prequeue-slack', 'RESTORE_RISK'),
     ('guard', 'INSUFFICIENT_SLACK'), ('publication', 'NEW_INPUT'),
     ('marker', 'EXPRESS_CREATE_UNCONFIRMED'), ('part', 'EXPRESS_CREATE_UNCONFIRMED'),
+    ('progress', 'EXPRESS_CREATE_UNCONFIRMED'),
     ('prior-receipt', 'SCOPE_CHANGED'),
 ])
 def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reason):
@@ -965,7 +971,9 @@ def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reas
             obj = db.get(main.ObjectRecord, item.object_id)
             assert obj.multipart_upload_marker and not obj.multipart_upload_id
             seen.append(obj.multipart_upload_marker)
-            if change == 'prior-receipt':
+            if change == 'progress':
+                obj.transfer_progress_bytes = 4096
+            elif change == 'prior-receipt':
                 obj.delivery_integrity_status = 'OCI_ACCEPTED'
             elif change == 'maintenance':
                 db.execute(maintenance.control.update().values(active=True))
@@ -1007,7 +1015,9 @@ def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reas
     with sessions() as db:
         obj = db.get(main.ObjectRecord, item.object_id)
         assert obj.multipart_upload_id is None
-        assert obj.multipart_upload_marker == {'marker': 'b'*32, 'part': seen[0]}.get(change)
+        assert obj.multipart_upload_marker == {'marker': 'b'*32, 'part': seen[0], 'progress': seen[0]}.get(change)
+        if change == 'progress':
+            assert obj.transfer_progress_bytes == 4096
         if change == 'part':
             assert db.get(main.MultipartCheckpointPart, (item.object_id, 1)).etag == 'preserved'
         if change == 'lease':
@@ -1082,7 +1092,7 @@ def test_expired_lease_publishes_unconfirmed_create_hold_without_reclaim(dispatc
         assert decision['reason'] == current.decision_reason and decision['item_id'] == item.id
 
 
-@pytest.mark.parametrize('changed', ['marker', 'upload', 'version', 'parts'])
+@pytest.mark.parametrize('changed', ['marker', 'upload', 'version', 'parts', 'progress'])
 def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monkeypatch, changed):
     sessions, source, item, gate, _ = dispatch
     s3, dest = Mock(), Mock()
@@ -1097,8 +1107,11 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
                 current.multipart_upload_id = 'different-upload'
             elif changed == 'version':
                 current.version_id = 'different-version'
-            db.add(main.MultipartCheckpointPart(object_id=current.id, part_number=1, size_bytes=4,
-                etag='preserved', checksum_sha256='preserved'))
+            elif changed == 'progress':
+                current.transfer_progress_bytes = 4096
+            elif changed == 'parts':
+                db.add(main.MultipartCheckpointPart(object_id=current.id, part_number=1, size_bytes=4,
+                    etag='preserved', checksum_sha256='preserved'))
         return SimpleNamespace(data=SimpleNamespace(upload_id='late-upload'))
 
     dest.create_multipart_upload.side_effect = late_response
@@ -1115,7 +1128,12 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
         assert obj.multipart_upload_id == ('different-upload' if changed == 'upload' else None)
         part = db.scalar(select(main.MultipartCheckpointPart).where(
             main.MultipartCheckpointPart.object_id == obj.id))
-        assert part.etag == 'preserved'
+        if changed == 'parts':
+            assert part.etag == 'preserved'
+        else:
+            assert part is None
+        if changed == 'progress':
+            assert obj.transfer_progress_bytes == 4096 and obj.multipart_upload_marker
 
 
 def multipart_clients(sessions, item, monkeypatch):

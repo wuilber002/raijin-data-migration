@@ -660,17 +660,19 @@ def test_new_authorization_cannot_revive_an_old_dispatcher(leased):
 
 
 @pytest.mark.parametrize('invalid', ['lost_create', 'missing_marker', 'missing_width', 'orphaned_parts',
-                                     'queue_timestamp', 'prior_receipt'])
+                                     'queue_timestamp', 'prior_receipt', 'orphaned_progress'])
 def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
     db, post, _, _ = leased
     batch = control.artifact()
     item = db.scalars(select(main.TransferQueueItem)).one()
     obj = db.get(main.ObjectRecord, item.object_id)
     item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
-    if invalid in ('lost_create', 'orphaned_parts'):
+    if invalid in ('lost_create', 'orphaned_parts', 'orphaned_progress'):
         obj.multipart_upload_id = obj.multipart_part_size = None
-    if invalid in ('missing_marker', 'orphaned_parts'):
+    if invalid in ('missing_marker', 'orphaned_parts', 'orphaned_progress'):
         obj.multipart_upload_marker = None
+    if invalid == 'orphaned_progress':
+        obj.transfer_progress_bytes = 4096
     if invalid == 'missing_width':
         obj.multipart_part_size = None
     if invalid == 'orphaned_parts':
@@ -681,7 +683,7 @@ def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
         obj.delivery_integrity_status = 'OCI_PREEXISTING'
     db.commit()
     checkpoint = (obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size,
-                  obj.multipart_parts_json)
+                  obj.multipart_parts_json, obj.transfer_progress_bytes)
     post('revoke', 3)
     with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
         post('authorize', 4)
@@ -690,7 +692,7 @@ def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
     assert panel['state'] == 'CHECKPOINT_HELD' and panel['revision'] == 4
     assert 'private' not in str(panel) and not priority.dispatch_permitted(db)
     assert (obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size,
-            obj.multipart_parts_json) == checkpoint
+            obj.multipart_parts_json, obj.transfer_progress_bytes) == checkpoint
 
 
 def test_reauthorization_distinguishes_completed_delivery_from_orphaned_parts(leased):

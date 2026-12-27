@@ -137,7 +137,7 @@ def previous_dispatch_held():
         (queue.state == 'LEASED') | queue.lease_token.is_not(None) | queue.lease_owner.is_not(None)
         | queue.lease_expires_at.is_not(None)).exists()
     clean = (obj.multipart_upload_marker.is_(None) & obj.multipart_upload_id.is_(None)
-             & priority.empty_multipart_checkpoint(obj) & (obj.transfer_progress_bytes == 0)
+             & priority.empty_multipart_checkpoint(obj)
              & priority.no_delivery_evidence(obj) & ~obj.state.in_(('TRANSFERRING', 'TRANSFERRED', 'VERIFIED'))
              & ~select(queue.id).where(queue.object_id == obj.id,
                  (queue.state == 'TRANSFERRED') | queue.transferred_at.is_not(None)).exists())

@@ -973,8 +973,8 @@ so a lock on either table cannot roll back the revocation. For the same
 revoked one-file artifact, check:
 
 - `CHECKPOINT_HELD`: inspect the exact item read-only. Missing upload
-  identity, a creation marker without a reply, orphaned parts or invalid
-  part geometry can all prevent a new grant. Do not start a second upload.
+  identity, a creation marker without a reply, orphaned parts or progress,
+  or invalid part geometry can prevent a new grant. Do not start a second upload.
 - `LIFECYCLE_HELD`: the previous grant is revoked. Check the project and
   source, the pipeline and wave, and the global, project and source drain
   settings. Only a scheduled or in-progress run without a completion
@@ -1067,8 +1067,9 @@ The separate `multipart_evidence` field describes only the local record:
   completed multipart delivery and no working part rows remain. The part
   width and audit JSON can outlive the upload. This is not an audit of
   the JSON, a fresh OCI check or authority to release a reservation.
-- `ORPHANED_PART_EVIDENCE` means a part width, legacy part data or saved
-  part rows remain without an upload ID or marker. Preserve them. Do not
+- `ORPHANED_PART_EVIDENCE` means nonzero transfer progress, a part width,
+  legacy part data or saved part rows remain without an upload ID or
+  marker. A byte count alone is not a receipt. Preserve it. Do not
   create a new upload or clear the evidence to unblock the queue.
 - `PART_LIMIT_EXCEEDED` means the frozen part width would need more than
   10,000 parts for the recorded size. Do not resize an existing upload.

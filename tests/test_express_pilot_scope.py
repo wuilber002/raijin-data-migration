@@ -1029,8 +1029,9 @@ def test_scoped_orphan_parts_do_not_consume_a_turn_or_defer_restores(listing, mo
 
     db, source, stamp, items, objects = _parked_batch(listing, monkeypatch)
     # A missing upload identity does not make residual evidence a fresh upload.
-    for obj in objects[:3]:
+    for obj in objects[:4]:
         obj.multipart_upload_id = obj.multipart_upload_marker = obj.multipart_part_size = None
+    objects[3].transfer_progress_bytes = 4096
     objects[0].multipart_part_size = worker.DIRECT_SHA_LIMIT
     objects[1].multipart_parts_json = '{"1":{"etag":"saved"}}'
     part = main.MultipartCheckpointPart(object_id=objects[2].id, part_number=1,
@@ -1050,6 +1051,7 @@ def test_scoped_orphan_parts_do_not_consume_a_turn_or_defer_restores(listing, mo
     assert all(not row.lease_token and not row.attempts for row in items)
     assert objects[0].multipart_part_size == worker.DIRECT_SHA_LIMIT
     assert objects[1].multipart_parts_json == '{"1":{"etag":"saved"}}'
+    assert objects[3].transfer_progress_bytes == 4096
     assert db.get(main.MultipartCheckpointPart, (objects[2].id, 1)).etag == 'saved'
 
 
