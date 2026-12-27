@@ -288,6 +288,52 @@ def test_par_replacement_localizes_rejection_without_replaying_or_losing_input(a
     assert page.evaluate('logCalls.map(c=>c[1])') == ['DELETE','PUT']
 
 
+def test_notification_history_retains_evidence_and_localizes_errors_and_open_help(shell):
+    page = shell
+    page.evaluate("""()=>{
+      document.querySelector('#view-dashboard').classList.add('active');
+      window.calls=[];
+      window.rows=Array.from({length:20},(_,i)=>({
+        id:100-i,kind:'Salvar',severity:'WARNING',message:'Fechar',
+        source_id:i ? null : 11,source_name:i<2 ? 'Atualizar' : null,
+        wave_id:20,wave_name:'Cancelar',created_at:'2026-12-23T18:50:00Z'
+      }));
+      window.api=async path=>{calls.push(path);return structuredClone(rows)};
+    }""")
+    for script in ('console-panel-reads.js','notification-center.js','button-tooltips.js'):
+        page.add_script_tag(path=str(STATIC/script))
+    page.evaluate('raijinRefreshNotificationCenter()')
+    center = page.locator('#notification-center')
+    first = center.locator('article').first
+    wave = first.locator('[data-wave-id]')
+    wave.focus()
+    tip = page.locator('#raijin-button-tooltip')
+    tip.wait_for()
+    assert 'Abrir wave #20' in tip.inner_text()
+    page.evaluate("rows={};raijinRefreshNotificationCenter()")
+    for lang, title, level, platform, help_text, err, more, period in [
+        ('en','Persisted notifications','Warning','Platform','Open wave #20',
+         'Invalid notification page.','Older notifications','7 days'),
+        ('pt','Notificações persistidas','Aviso','Plataforma','Abrir wave #20',
+         'Página de notificações inválida.','Mais antigos','7 dias'),
+    ]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        assert center.locator('h2').text_content() == title
+        assert center.locator('#notification-center-period option:checked').text_content() == period
+        assert center.locator('#notification-center-more').text_content() == more
+        assert first.locator('.notification-center-level').text_content() == level
+        assert first.locator('strong').text_content() == 'Salvar'
+        assert first.locator('p').text_content() == 'Fechar'
+        assert first.locator('[data-source-id]').text_content() == 'Atualizar'
+        assert center.locator('article').nth(1).locator('.notification-center-context span').text_content() == 'Atualizar'
+        assert center.locator('[data-notification-platform]').first.text_content() == platform
+        assert wave.text_content() == 'Cancelar'
+        assert wave.evaluate('el=>el===document.activeElement')
+        assert help_text in tip.inner_text()
+        assert err in center.locator('[data-notification-read-error]').text_content()
+        assert page.evaluate('calls.length') == 2
+
+
 def test_security_alerts_translate_stale_data_keep_focus_and_open_audit(shell):
     page = shell
     html = (STATIC/'index.html').read_text()

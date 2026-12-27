@@ -17,9 +17,19 @@
   };
   const labels = {ERROR:()=>copy('error',"Erro"), WARNING:()=>copy('warning',"Aviso"), RESOLUTION:()=>copy('resolution',"Resolução"), INFO:()=>copy('info',"Informação")};
   let lastError = null;
+  const errorText = error => {
+    if (error?.code === 'INVALID_EVENT_PAGE') return copy('invalid','Página de notificações inválida.');
+    if (error?.message === 'Invalid event severity') return copy('invalidSeverity','Categoria de evento inválida.');
+    if (error?.message === 'Invalid event period or cursor') return copy('invalidPeriod','Período ou cursor de eventos inválido.');
+    if (error?.name === 'TimeoutError' || error?.message === 'timeout')
+      return copy('timeout','O tempo da solicitação se esgotou. Tente novamente.');
+    if (Number.isInteger(error?.status)) return copy('http','Falha na solicitação (HTTP {{status}}).',{status:error.status});
+    return copy('failed','Não foi possível concluir a solicitação. Tente novamente.');
+  };
   const renderError = () => {
     if (!errorNote || lastError === null) return;
-    errorNote.textContent = displayedPages?copy('retained',"Notificações indisponíveis; dados anteriores preservados. {{message}}",{message:lastError}):copy('unavailable',"Notificações indisponíveis. {{message}}",{message:lastError});
+    const message = errorText(lastError);
+    errorNote.textContent = displayedPages?copy('retained',"Notificações indisponíveis; dados anteriores preservados. {{message}}",{message}):copy('unavailable',"Notificações indisponíveis. {{message}}",{message});
   };
   const visible = () => !document.hidden && Boolean(document.querySelector('#view-dashboard.active'));
   const context = () => JSON.stringify([severity.value, period.value]);
@@ -51,12 +61,42 @@
     const source = item.source_name || (item.source_id ? `Source #${item.source_id}` : copy('platform',"Plataforma"));
     const sourceLink = item.source_id
       ? `<button type="button" class="secondary notification-center-source" data-source-id="${Number(item.source_id)}">${escape(source)}</button>`
-      : `<span data-notification-platform>${escape(source)}</span>`;
+      : `<span${item.source_name ? '' : ' data-notification-platform'}>${escape(source)}</span>`;
     const wave = item.wave_id
       ? `<button type="button" class="secondary notification-center-wave" data-wave-id="${Number(item.wave_id)}">${escape(item.wave_name || `Wave #${item.wave_id}`)}</button>`
       : '';
     const when = item.created_at ? new Date(item.created_at).toLocaleString(raijinLocale()) : '—';
     return `<article data-notification-id="${escape(item.id)}" class="notification-center-item notification-center-${level.toLowerCase()}"><div class="notification-center-heading"><span class="notification-center-level">${escape(labels[level]())}</span><time datetime="${escape(item.created_at)}">${escape(when)}</time><strong>${escape(item.kind)}</strong></div><p>${escape(item.message)}</p><div class="notification-center-context">${sourceLink}${wave}</div></article>`;
+  }
+
+  const localizeControls = () => {
+    const tips = window.RaijinButtonTooltips;
+    const refresh = root.querySelector('#notification-center-refresh');
+    tips?.set(refresh, {title:refresh.textContent, description:copy('refreshHelp','Recarregar notificações da categoria e do período selecionados.')});
+    tips?.set(more, {title:more.textContent, description:copy('moreHelp','Exibir eventos mais antigos sem substituir as notificações já exibidas.')});
+  };
+  function localizeLinks(item) {
+    const source = item.querySelector('[data-source-id]');
+    const wave = item.querySelector('[data-wave-id]');
+    if (source) window.RaijinButtonTooltips?.set(source, {
+      title:copy('openSource','Abrir source #{{id}}',{id:source.dataset.sourceId}),
+      description:copy('openSourceHelp','Consultar esta source em Migrações.')
+    });
+    if (wave) window.RaijinButtonTooltips?.set(wave, {
+      title:copy('openWave','Abrir wave #{{id}}',{id:wave.dataset.waveId}),
+      description:copy('openWaveHelp','Consultar o relatório desta wave.')
+    });
+  }
+  function eventPage(rows) {
+    const template = document.createElement('template');
+    template.innerHTML = rows.map(eventRow).join('');
+    // The persisted message, event code and customer names are evidence, not UI keys.
+    for (const item of template.content.children) {
+      for (const node of item.querySelectorAll('strong,p,.notification-center-context > *'))
+        window.raijinExplicitLocale?.(node);
+      localizeLinks(item);
+    }
+    return template.content;
   }
 
   function load({append = false, background = false} = {}) {
@@ -92,7 +132,7 @@
         const rows = await window.RaijinPanelReads.fetchLong(`/api/events?${params}`,
           {signal: state.controller.signal, priority: 2, managedRead: true, globalRead: true, visible});
         if (request !== requestNumber || state.controller.signal.aborted || context() !== key || !visible()) return false;
-        if (!validPage(rows)) throw Error(copy('invalid',"Página de notificações inválida."));
+        if (!validPage(rows)) throw Object.assign(Error('Invalid event page'), {code:'INVALID_EVENT_PAGE'});
         const nextSignature = JSON.stringify([key, rows]);
         const focus = list.contains(document.activeElement) ? document.activeElement : null;
         const eventId = focus?.closest('[data-notification-id]')?.dataset.notificationId;
@@ -102,11 +142,11 @@
         clearError();
         if (append) {
           const present = new Set([...list.querySelectorAll('[data-notification-id]')].map(node => node.dataset.notificationId));
-          list.insertAdjacentHTML('beforeend', rows.filter(item => !present.has(String(item.id))).map(eventRow).join(''));
+          list.append(eventPage(rows.filter(item => !present.has(String(item.id)))));
           signature = null;
         } else if (displayedPages !== 1 || signature !== nextSignature) {
-          list.innerHTML = rows.length ? rows.map(eventRow).join('')
-            : `<p class="hint" data-notification-placeholder="empty">${copy('empty',"Nenhuma notificação encontrada para os filtros selecionados.")}</p>`;
+          if (rows.length) list.replaceChildren(eventPage(rows));
+          else list.innerHTML = `<p class="hint" data-notification-placeholder="empty">${copy('empty',"Nenhuma notificação encontrada para os filtros selecionados.")}</p>`;
           signature = nextSignature;
         }
         [list.scrollLeft, list.scrollTop] = scroll;
@@ -125,7 +165,7 @@
           errorNote = document.createElement('p'); errorNote.className = 'warning';
           errorNote.dataset.notificationReadError = ''; errorNote.setAttribute('role', 'status'); list.before(errorNote);
         }
-        lastError=error.message;renderError();
+        lastError=error;renderError();
         return false;
       } finally {
         clearTimeout(slow);clearTimeout(pending);progressNote?.remove();
@@ -142,7 +182,8 @@
   function localizeProgress(node) {
     node.textContent=node.dataset.notificationProgress==='slow'?copy('slow',"As notificações ainda estão sendo carregadas."):copy('pending',"As notificações continuam pendentes e serão exibidas quando disponíveis.");
   }
-  document.addEventListener('raijin:language-changed',()=>{
+  const localize = () => {
+    localizeControls();
     for(const item of list.querySelectorAll('[data-notification-id]')){
       const level=Object.keys(labels).find(value=>item.classList.contains('notification-center-'+value.toLowerCase()))||'INFO';
       item.querySelector('.notification-center-level').textContent=labels[level]();
@@ -150,12 +191,18 @@
       time.textContent=new Date(time.dateTime).toLocaleString(raijinLocale());
       const platform=item.querySelector('[data-notification-platform]');
       if(platform)platform.textContent=copy('platform',"Plataforma");
+      localizeLinks(item);
     }
     for(const node of root.querySelectorAll('[data-notification-progress]'))localizeProgress(node);
     const placeholder=list.querySelector('[data-notification-placeholder]');
     if(placeholder)placeholder.textContent=placeholder.dataset.notificationPlaceholder==='empty'?copy('empty',"Nenhuma notificação encontrada para os filtros selecionados."):copy('preparing',"Preparando notificações…");
     renderError();
-  });
+  };
+  document.addEventListener('raijin:language-changed',localize);
+  // The console loads button-tooltips.js after this script.
+  const initialize = () => Promise.resolve(window.raijinI18nReady).then(localize);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, {once:true});
+  else initialize();
 
   severity.addEventListener('change', () => load());
   period.addEventListener('change', () => load());
@@ -185,12 +232,12 @@
         }
         select.value = String(sourceId);
         return selectSource();
-      }).catch(error => say(copy('sourceError',"Abrir source: {{message}}",{message:error.message}), true));
+      }).catch(error => say(copy('sourceError',"Abrir source: {{message}}",{message:errorText(error)}), true));
       return;
     }
     const button = event.target.closest?.('[data-wave-id]');
     if (!button) return;
-    report(Number(button.dataset.waveId)).catch(error => say(copy('waveError',"Relatório da wave: {{message}}",{message:error.message}), true));
+    report(Number(button.dataset.waveId)).catch(error => say(copy('waveError',"Relatório da wave: {{message}}",{message:errorText(error)}), true));
   });
   const cancelHiddenRead = () => {
     if (visible() || !active) return;
