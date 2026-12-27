@@ -294,6 +294,30 @@ def test_normal_selection_includes_own_waves_and_all_still_eligible_objects(inve
     assert config.revision == revision
 
 
+def test_open_total_splits_aggregates_without_double_counting_rediscovery(inventory):
+    session, source, objects = inventory
+    run, config = dynamic(session, source)
+    m.materialize_dynamic_pipeline_horizon(session, m.runtime_settings(session), run)
+    session.flush()
+    member = session.scalar(select(m.ObjectRecord).where(m.ObjectRecord.wave_id.is_not(None))
+        .execution_options(populate_existing=True).limit(1))
+    assert member is not None
+    member.state = m.ObjectState.DISCOVERED
+    session.commit()
+    statements = []
+    def capture(_conn, _cursor, sql, *_args):
+        if 'sum(objects.size_bytes)' in sql:
+            statements.append(sql)
+    event.listen(session.bind, 'before_cursor_execute', capture)
+    try:
+        result = totals.calculate(session, source.id, config.id)
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', capture)
+    assert (result['objects'], result['size_bytes']) == (12, 72)
+    assert len(statements) == 1 and 'UNION ALL' in statements[0]
+    assert statements[0].count('sum(objects.size_bytes)') == 2
+
+
 def test_normal_selection_respects_prefix_class_and_other_import_reservations(inventory):
     session, source, objects = inventory
     imported(session, source, [objects[1]])

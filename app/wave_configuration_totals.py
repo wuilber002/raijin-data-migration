@@ -9,7 +9,7 @@ import json
 from time import monotonic
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, select, union_all
 from sqlalchemy.exc import DBAPIError
 
 KEY = "_configuration_data"
@@ -164,12 +164,19 @@ def calculate(session, source_id, configuration_id):
     else:
         membership = select(m.Wave.id).where(m.Wave.source_id == source_id,
             m.Wave.pipeline_run_id == run.id if run else m.Wave.creation_configuration_id == config.id)
-        selected = m.ObjectRecord.wave_id.in_(membership)
+        # A single OR across membership and correlated exclusion checks forced
+        # PostgreSQL to consider the entire source. Aggregate each access path
+        # separately (wave_id vs source/state) under one statement snapshot.
+        own = m.ObjectRecord.wave_id.in_(membership)
+        aggregate = select(func.count().label('files'),
+            func.coalesce(func.sum(m.ObjectRecord.size_bytes), 0).label('volume'))
+        query = aggregate.where(m.ObjectRecord.source_id == source_id, own)
         if run and not run.generation_completed_at and run.status not in configurations.TERMINAL:
-            selected = or_(selected, and_(*m.discovered_object_filters(
-                source_id, m.pipeline_prefixes.selection(session, run), run.selection_storage_class)))
-        query = select(func.count(m.ObjectRecord.id), func.coalesce(func.sum(m.ObjectRecord.size_bytes), 0))\
-            .where(m.ObjectRecord.source_id == source_id, selected)
+            # NULL wave_id is eligible. A rediscovered member must count once.
+            eligible = aggregate.where(own.is_not(True), *m.discovered_object_filters(
+                source_id, m.pipeline_prefixes.selection(session, run), run.selection_storage_class))
+            parts = union_all(query, eligible).subquery()
+            query = select(func.sum(parts.c.files), func.sum(parts.c.volume))
     try:
         with session.begin_nested():
             old_timeout = (session.scalar(select(func.current_setting("statement_timeout")))
