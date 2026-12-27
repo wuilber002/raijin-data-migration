@@ -412,6 +412,21 @@ def test_console_dynamic_texts_have_catalog_entries():
     phrases = set()
     for pattern in (r'uiText\("([^"]+)"\s*[,)]', r'data-console-i18n="([^"]+)"'):
         phrases.update(re.findall(pattern, script))
+    # Resolve only the known finite session templates. Unknown expressions
+    # remain in phrases and must still fail the catalog check.
+    reasons = re.search(r'const sessionReasons = new Set\((\[.*?\])\)', script, re.S)
+    variants = {
+        '${key}': ['Usuário', 'Papel', 'Última atividade', 'Expira em', 'Ação', 'Estado'],
+        '${label}': ['Revogar', 'Desativar'],
+        "${history?'Nenhuma sessão no histórico.':'Nenhuma sessão ativa.'}": [
+            'Nenhuma sessão no histórico.', 'Nenhuma sessão ativa.'],
+        'session.${row.revoke_reason}': ['session.' + reason for reason in json.loads(reasons[1])],
+    }
+    pt = json.loads((ROOT / "app/static/locales/pt-BR.json").read_text(encoding="utf-8"))
+    for template, keys in variants.items():
+        phrases.remove(template)
+        phrases.update(keys)
+        assert not set(keys).difference(pt)
     phrases.update('diagnosticUi.' + key for key in re.findall(r'diagnosticMessage\([^,]+, "([^"]+)"', script))
     assert not {phrase for phrase in phrases if phrase not in catalog}
 

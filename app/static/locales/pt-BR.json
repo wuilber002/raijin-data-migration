@@ -1,4 +1,13 @@
 {
+  "session.expired": "Expirada",
+  "session.expired_or_disabled": "Expiração ou desativação da conta",
+  "session.service_restart": "Reinicialização do serviço",
+  "session.mfa_authenticator_removed": "Autenticador removido",
+  "session.logout": "Saída do usuário",
+  "session.password_changed": "Senha alterada",
+  "session.admin_update": "Conta alterada por um administrador",
+  "session.mfa_reset": "Redefinição de MFA",
+  "session.admin_revoked": "Revogada por um administrador",
   "account.viewer": "Leitor",
   "account.operator": "Operador",
   "account.admin": "Administrador",

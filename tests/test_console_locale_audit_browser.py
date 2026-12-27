@@ -129,14 +129,23 @@ def test_profile_limit_hint_and_required_fields_keep_language_and_focus(shell):
 def accounts(shell):
     page = shell
     page.evaluate("""()=>{
+      document.querySelector('#health').innerHTML='<div data-status-metric="consoles"><div class="platform-health-secondary"></div></div>';
       window.calls=[];
       window.confirm = text => {window.question=text;return false};
       window.api = async (path,options={})=>{
         calls.push([path,options.method || 'GET']);
         if(path==='/api/auth/me') return {enabled:true,user:{id:1,role:'ADMIN',username:'demo'}};
         if(path==='/api/admin/updates') return {state:'CURRENT',pending:false,current_revision:'test'};
+        const current={id:7,user_id:1,username:'Salvar',role:'ADMIN',is_current:true,is_current_user:true,
+          last_seen_at:'2026-12-24T14:00:00Z',expires_at:'2026-12-25T14:00:00Z'};
+        const other={...current,id:8,user_id:2,username:'Fechar',role:'VIEWER',is_current:false,is_current_user:false};
+        if(path==='/api/admin/sessions/8/revoke') return new Promise((resolve,reject)=>{
+          window.failRevoke=()=>reject(Error('Console session not found'));
+        });
+        if(path.startsWith('/api/admin/sessions/history')) return {page:1,total_pages:1,total:2,
+          items:[{...other,revoked_at:'2026-12-24T16:00:00Z',revoke_reason:'service_restart'},current]};
         if(path.startsWith('/api/admin/active-sessions') || path.startsWith('/api/admin/sessions'))
-          return {items:[],total:0,has_more:false};
+          return {items:[current,other],total:2,has_more:false};
         if(path==='/api/admin/users' && options.method==='POST'){
           const user = JSON.parse(options.body);
           window.savedRole = user.role;
@@ -159,6 +168,48 @@ def accounts(shell):
     }""")
     page.locator('#console-users [data-user]').wait_for()
     return page
+
+
+def test_session_history_localizes_causes_and_expired_sessions_have_no_actions(accounts):
+    page = accounts
+    page.click('[data-session-tab=history]')
+    history = page.locator('#console-session-history')
+    history.locator('tbody').wait_for()
+    assert not history.locator('button').count()
+    requests = page.evaluate("calls.length")
+    for lang, tab, reason, expiry in [
+        ('en','History','Service restart','Expired'),
+        ('pt','Histórico','Reinicialização do serviço','Expirada'),
+    ]:
+        page.evaluate("lang=>setLanguage(lang)",lang)
+        assert page.inner_text('[data-session-tab=history]') == tab
+        assert reason in history.inner_text() and expiry in history.inner_text()
+        assert history.locator('[data-session-name]').all_inner_texts() == ['Fechar','Salvar']
+        assert page.evaluate("calls.length") == requests
+
+
+@pytest.mark.parametrize('summary',[True,False])
+def test_session_language_switch_preserves_pending_action_and_error(accounts,summary):
+    page = accounts
+    if summary:
+        page.evaluate("document.querySelector('.console-active-sessions-link').click()")
+        page.locator('#settings-topic-modal').evaluate("el=>el.classList.add('hidden')")
+    panel = page.locator('#console-active-sessions-content' if summary else '#console-active-sessions')
+    button = panel.locator('[data-revoke-active-session="8"]' if summary else '[data-session="8"]')
+    button.click()
+    page.wait_for_function("!!window.failRevoke")
+    page.evaluate("setLanguage('en')")
+    assert button.is_disabled() and button.inner_text() == 'Revoke'
+    assert '12/24/2026' in panel.inner_text()
+    assert 'cannot revoke' in panel.locator('[data-session-restriction]').first.get_attribute('aria-label')
+    if summary:
+        assert 'Administrator' in panel.inner_text()
+    page.evaluate("failRevoke()")
+    assert panel.locator('[data-session-error]').inner_text() == 'Session not found.'
+    assert button.is_enabled()
+    page.evaluate("setLanguage('pt')")
+    assert panel.locator('[data-session-error]').inner_text() == 'Sessão não encontrada.'
+    assert page.evaluate("calls.filter(([,method])=>method==='POST').length") == 1
 
 
 def test_admin_user_actions_preserve_drafts_and_identify_confirmed_user(accounts):

@@ -171,8 +171,8 @@ def install(page,*,settings=False):
         page.evaluate('''()=>{document.body.insertAdjacentHTML('beforeend',
           '<button data-session-tab="active">Active</button><button data-session-tab="history">History</button><div id="console-active-sessions"></div><div id="console-session-history" class="hidden"></div><div id="console-session-pagination"></div>')}''')
         start=SOURCE.index("    let activeSessionCursor=''");end=SOURCE.index('    function adminReadNotice(',start)
-        helpers="""(()=>{const query=s=>document.querySelector(s),queryAll=s=>[...document.querySelectorAll(s)];
-          const apiCall=(...args)=>api(...args),uiText=t,localTime=String,escapeHtml=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+        helpers=SOURCE[:SOURCE.index('  const installAdminActiveSessionSummary =')] + """
+          const query=s=>document.querySelector(s),queryAll=s=>[...document.querySelectorAll(s)];
           let sessionTab='active',sessionHistoryPage=1;
         """
         page.add_script_tag(content=helpers+SOURCE[start:end]+'''

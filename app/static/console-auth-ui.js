@@ -147,6 +147,40 @@
     setInterval(() => { if (document.visibilityState !== "hidden") refreshSecurityAlerts(); }, 60_000);
     document.addEventListener("raijin:language-changed", refreshSecurityAlerts);
   };
+  const sessionError = (node,button,error) => {
+    if (!node.contains(button)) return;
+    button.disabled = false;
+    node.querySelector('[data-session-error]')?.remove();
+    const note = document.createElement('p');
+    note.className = 'error';
+    note.setAttribute('role','alert');
+    const args = accountError(error);
+    note.dataset.sessionError = JSON.stringify(args);
+    note.textContent = uiText(...args);
+    node.prepend(note);
+  };
+  const localizeSessionControls = node => {
+    applyAuthTranslations(node);
+    node.querySelectorAll('[data-session-error]').forEach(note => {
+      note.textContent = uiText(...JSON.parse(note.dataset.sessionError));
+    });
+    node.querySelectorAll('[data-session-name]').forEach(name => window.raijinExplicitLocale?.(name));
+    node.querySelectorAll('[data-session-time]').forEach(cell => {
+      cell.textContent = localTime(cell.dataset.sessionTime);
+    });
+    node.querySelectorAll('[data-session-role]').forEach(cell => {
+      cell.textContent = roleLabel(cell.dataset.sessionRole);
+    });
+    node.querySelectorAll('[data-session-restriction]').forEach(button => {
+      const description = uiText(button.dataset.sessionRestriction);
+      button.setAttribute('aria-label', button.textContent + ': ' + description);
+      window.RaijinButtonTooltips?.set(button, {title:button.textContent,description,tone:'danger'});
+    });
+  };
+  const sessionDate = value => `<td data-session-time="${escapeHtml(value)}"></td>`;
+  const sessionHeading = key => `<th data-console-i18n="${key}"></th>`;
+  const restrictedSessionAction = (label,reason) =>
+    `<button type="button" class="danger" disabled data-console-i18n="${label}" data-session-restriction="${reason}"></button>`;
   const installAdminActiveSessionSummary = () => {
     let sessions = [], sessionTotal = null, cursor = '', previous = [], publication = null;
     const modal = document.createElement("section");
@@ -172,34 +206,41 @@
     };
     modal.querySelector("[data-close-active-sessions]").addEventListener("click", close);
     const renderModal = () => {
-      if(sessionTotal===null){content.textContent=uiText('Preparando informações…');return}
-      const empty = uiText("Nenhuma sessão autenticada ativa.");
-      content.innerHTML = sessions.length ? `<table><thead><tr><th>${uiText("Usuário")}</th><th>${uiText("Papel")}</th><th>${uiText("Última atividade")}</th><th>${uiText("Expira em")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${sessions.map(item => {
+      if(sessionTotal===null){
+        content.innerHTML='<span data-console-i18n="Preparando informações…"></span>';
+        applyAuthTranslations(content);
+        return;
+      }
+      const headings = ["Usuário","Papel","Última atividade","Expira em","Ação"].map(sessionHeading).join("");
+      content.innerHTML = sessions.length ? `<table><thead><tr>${headings}</tr></thead><tbody>${sessions.map(item => {
         const revoke = item.is_current
-          ? `<button type="button" class="danger" disabled title="${escapeHtml(uiText("Você não pode revogar a sessão atual."))}">${uiText("Revogar")}</button>`
-          : `<button type="button" class="danger" data-revoke-active-session="${Number(item.id)}">${uiText("Revogar")}</button>`;
+          ? restrictedSessionAction("Revogar","Você não pode revogar a sessão atual.")
+          : `<button type="button" class="danger" data-revoke-active-session="${Number(item.id)}" data-console-i18n="Revogar"></button>`;
         const disable = item.is_current_user
-          ? `<button type="button" class="danger" disabled title="${escapeHtml(uiText("Você não pode desativar sua própria conta."))}">${uiText("Desativar")}</button>`
-          : `<button type="button" class="danger" data-session-row="${Number(item.id)}" data-disable-active-user="${Number(item.user_id)}" data-disable-active-username="${escapeHtml(item.username)}">${uiText("Desativar")}</button>`;
-        return `<tr><td>${escapeHtml(item.username)}${item.is_current?` <small>(${uiText("sessão atual")})</small>`:""}</td><td>${escapeHtml(item.role)}</td><td>${localTime(item.last_seen_at)}</td><td>${localTime(item.expires_at)}</td><td><div class="console-active-session-actions">${revoke}${disable}</div></td></tr>`;
-      }).join("")}</tbody></table>` : `<p class="hint">${empty}</p>`;
+          ? restrictedSessionAction("Desativar","Você não pode desativar sua própria conta.")
+          : `<button type="button" class="danger" data-session-row="${Number(item.id)}" data-disable-active-user="${Number(item.user_id)}" data-disable-active-username="${escapeHtml(item.username)}" data-console-i18n="Desativar"></button>`;
+        return `<tr><td><span data-session-name>${escapeHtml(item.username)}</span>${item.is_current?' <small>(<span data-console-i18n="sessão atual"></span>)</small>':""}</td><td data-session-role="${escapeHtml(item.role)}"></td>${sessionDate(item.last_seen_at)}${sessionDate(item.expires_at)}<td><div class="console-active-session-actions">${revoke}${disable}</div></td></tr>`;
+      }).join("")}</tbody></table>` : '<p class="hint" data-console-i18n="Nenhuma sessão autenticada ativa."></p>';
       const note=document.createElement('p');note.className='hint';note.setAttribute('role','status');
-      note.textContent=publication?.availability==='STALE' ? uiText('Dados consolidados antigos; aguardando atualização.') : '';
+      if(publication?.availability==='STALE') note.dataset.consoleI18n='Dados consolidados antigos; aguardando atualização.';
       content.append(note);
       const pagination=document.createElement('nav');pagination.className='console-session-pagination';
-      pagination.setAttribute('aria-label',uiText('Paginação de sessões ativas'));
+      pagination.dataset.consoleI18nAriaLabel='Paginação de sessões ativas';
       const back=document.createElement('button');back.type='button';back.className='secondary';back.textContent='‹';back.disabled=!previous.length;
-      back.setAttribute('aria-label',uiText('Página anterior'));back.onclick=()=>{cursor=previous.pop()||'';sessionReader.reset();void refreshActiveSessions()};
+      back.onclick=()=>{cursor=previous.pop()||'';sessionReader.reset();void refreshActiveSessions()};
       const position=document.createElement('span');position.textContent=` ${previous.length+1} `;
       const next=document.createElement('button');next.type='button';next.className='secondary';next.textContent='›';next.disabled=!nextSessionCursor;
-      next.setAttribute('aria-label',uiText('Próxima página'));next.onclick=()=>{previous.push(cursor);cursor=nextSessionCursor;sessionReader.reset();void refreshActiveSessions()};
+      next.onclick=()=>{previous.push(cursor);cursor=nextSessionCursor;sessionReader.reset();void refreshActiveSessions()};
+      back.dataset.consoleI18nAriaLabel='Página anterior';
+      next.dataset.consoleI18nAriaLabel='Próxima página';
       pagination.append(back,position,next);content.append(pagination);
+      localizeSessionControls(content);
       content.querySelectorAll("[data-revoke-active-session]").forEach(button => button.addEventListener("click", async () => {
         button.disabled = true;
         try {
           await apiCall(`/api/admin/sessions/${button.dataset.revokeActiveSession}/revoke`, {method:"POST"});
           sessionReader.reset();await refreshActiveSessions();
-        } catch (error) { button.disabled = false; content.insertAdjacentHTML("afterbegin", `<p class="error">${escapeHtml(error.message)}</p>`); }
+        } catch (error) { sessionError(content,button,error); }
       }));
       content.querySelectorAll("[data-disable-active-user]").forEach(button => button.addEventListener("click", async () => {
         const username = button.dataset.disableActiveUsername;
@@ -208,14 +249,14 @@
         try {
           await apiCall(`/api/admin/users/${button.dataset.disableActiveUser}`, {method:"PATCH", headers:{"content-type":"application/json"}, body:JSON.stringify({enabled:false})});
           sessionReader.reset();await refreshActiveSessions();
-        } catch (error) { button.disabled = false; content.insertAdjacentHTML("afterbegin", `<p class="error">${escapeHtml(error.message)}</p>`); }
+        } catch (error) { sessionError(content,button,error); }
       }));
     };
     const decorateHealthCard = () => {
       const card = document.querySelector('#health [data-status-metric="consoles"]');
       const detail = card?.querySelector(".platform-health-secondary");
       if (!detail) return;
-      const label = uiText("{{count}} sessão(ões) autenticada(s)", {count:sessionTotal ?? '—'});
+      const label = uiText("{{count}} sessão(ões) autenticada(s)", {count:sessionTotal?.toLocaleString(window.raijinLocale?.() || 'pt-BR') ?? '—'});
       detail.replaceChildren(document.createTextNode(`${label} · `));
       const link = document.createElement("button");
       link.type = "button";
@@ -228,12 +269,13 @@
         await refreshActiveSessions();
       });
       detail.append(link);
-      detail.title = uiText("Sessões autenticadas são visíveis somente para administradores. A contagem de heartbeat da console continua anônima.");
+      window.RaijinButtonTooltips?.set(link, {title:link.textContent,
+        description:uiText("Sessões autenticadas são visíveis somente para administradores. A contagem de heartbeat da console continua anônima.")});
     };
     let nextSessionCursor=null;
     const sessionReader=window.RaijinPanelReads.create({
       path:()=>{const params=new URLSearchParams({limit:'20'});if(cursor)params.set('after',cursor);return '/api/admin/active-sessions?'+params},
-      target:'#console-active-sessions-content',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',cursor]),
+      target:'#console-active-sessions-content',contextKey:()=>JSON.stringify([cursor]),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:data=>{
         if(!data||!Array.isArray(data.items)||data.items.length>20||!Number.isSafeInteger(data.total)||data.total<0
@@ -257,7 +299,10 @@
     decorateHealthCard();renderModal();refreshActiveSessions();
     setInterval(() => { if (document.visibilityState !== "hidden") refreshActiveSessions({background:true}); }, 60_000);
     document.addEventListener('raijin:update-lock',()=>sessionReader.reset());
-    document.addEventListener("raijin:language-changed", () => { applyAuthTranslations(modal); decorateHealthCard(); renderModal(); });
+    document.addEventListener("raijin:language-changed", () => {
+      localizeSessionControls(modal);
+      decorateHealthCard();
+    });
   };
 
   async function install() {
@@ -641,7 +686,7 @@
       <p><button type="button" id="console-open-create-user" data-console-i18n="Adicionar usuário"></button></p>
       <div id="console-users" class="report-content" data-console-i18n="Carregando usuários…"></div>
       <hr class="console-section-divider">
-      <h3 data-console-i18n="Sessões"></h3><div class="console-session-tabs"><div class="console-session-tab-controls" role="tablist" aria-label="Sessões"><button type="button" class="secondary active" data-session-tab="active" role="tab" aria-selected="true">Ativas</button><button type="button" class="secondary" data-session-tab="history" role="tab" aria-selected="false">Histórico</button></div><div id="console-session-pagination"></div></div><div id="console-active-sessions" class="console-session-list report-content" data-console-i18n="Carregando sessões…"></div><div id="console-session-history" class="console-session-list report-content hidden"></div>
+      <h3 data-console-i18n="Sessões"></h3><div class="console-session-tabs"><div class="console-session-tab-controls" role="tablist" data-console-i18n-aria-label="Sessões"><button type="button" class="secondary active" data-session-tab="active" role="tab" aria-selected="true" data-console-i18n="Ativas"></button><button type="button" class="secondary" data-session-tab="history" role="tab" aria-selected="false" data-console-i18n="Histórico"></button></div><div id="console-session-pagination"></div></div><div id="console-active-sessions" class="console-session-list report-content" data-console-i18n="Carregando sessões…"></div><div id="console-session-history" class="console-session-list report-content hidden"></div>
       </section>
       <section class="card" id="console-audit-section"><h2 data-console-i18n="Auditoria recente de autenticação"></h2>
       <form id="console-audit-filter" class="row">
@@ -1339,8 +1384,25 @@
       stream.onerror = () => { stream?.close(); stream = null; poll(); };
     });
     let activeSessionCursor='',activeSessionBack=[],activeSessionPage=null,sessionHistoryData=null;
-    let renderedSessionCursor=null;
-    const sessionTable = rows => `<table><thead><tr><th>${uiText("Usuário")}</th><th>${uiText("Última atividade")}</th><th>${uiText("Expira em")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${rows.map(row => `<tr><td>${escapeHtml(row.username)}</td><td>${localTime(row.last_seen_at)}</td><td>${localTime(row.expires_at)}</td><td>${row.revoked_at?`${uiText("Revogada")} (${escapeHtml(row.revoke_reason||"")})`:row.is_current?`<button type="button" disabled title="${escapeHtml(uiText("Você não pode revogar a sessão atual."))}">${uiText("Revogar")}</button>`:`<button type="button" data-session="${row.id}">${uiText("Revogar")}</button>`}</td></tr>`).join("")}</tbody></table>`;
+    const sessionReasons = new Set(["expired_or_disabled","service_restart","mfa_authenticator_removed",
+      "logout","password_changed","admin_update","mfa_reset","admin_revoked"]);
+    const sessionAction = (row,history) => {
+      if (row.revoked_at) {
+        const reason = sessionReasons.has(row.revoke_reason)
+          ? `<span data-console-i18n="session.${row.revoke_reason}"></span>` : escapeHtml(row.revoke_reason);
+        return `<span data-console-i18n="Revogada"></span>${reason ? ' ('+reason+')' : ''}`;
+      }
+      // The history API only returns revoked or expired sessions, including idle expiry.
+      if (history) return '<span data-console-i18n="session.expired"></span>';
+      return row.is_current ? restrictedSessionAction("Revogar","Você não pode revogar a sessão atual.")
+        : `<button type="button" data-session="${Number(row.id)}" data-console-i18n="Revogar"></button>`;
+    };
+    const sessionTable = (rows,history) => {
+      const headings = ["Usuário","Última atividade","Expira em",history?"Estado":"Ação"].map(sessionHeading).join("");
+      return `<table><thead><tr>${headings}</tr></thead><tbody>${rows.map(row =>
+        `<tr><td data-session-name>${escapeHtml(row.username)}</td>${sessionDate(row.last_seen_at)}${sessionDate(row.expires_at)}<td>${sessionAction(row,history)}</td></tr>`
+      ).join("")}</tbody></table>`;
+    };
     const renderSessionPagination=()=>{
       const node=query('#console-session-pagination');node.classList.remove('hidden');
       const focused=node.contains(document.activeElement)?document.activeElement:null;
@@ -1368,17 +1430,18 @@
     const renderSessionRows=(data,history)=>{
       const node=query(history?'#console-session-history':'#console-active-sessions');
       delete node.dataset.consoleI18n;
-      node.innerHTML=data.items.length?sessionTable(data.items):`<p class="hint">${uiText(history?'Nenhuma sessão no histórico.':'Nenhuma sessão ativa.')}</p>`;
+      node.innerHTML=data.items.length?sessionTable(data.items,history):`<p class="hint" data-console-i18n="${history?'Nenhuma sessão no histórico.':'Nenhuma sessão ativa.'}"></p>`;
       if(data.read_model?.availability==='STALE'){
         const note=document.createElement('p');note.className='warning';note.setAttribute('role','status');
-        note.textContent=uiText('Dados consolidados antigos; aguardando atualização.');node.prepend(note);
+        note.dataset.consoleI18n='Dados consolidados antigos; aguardando atualização.';node.prepend(note);
       }
+      localizeSessionControls(node);
       node.querySelectorAll('[data-session]').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         try{await apiCall(`/api/admin/sessions/${button.dataset.session}/revoke`,{method:'POST'});
           activeSessionReader.reset();historySessionReader.reset();
           await (sessionTab==='history'?historySessionReader:activeSessionReader).load();
-        }catch(error){button.disabled=false;const note=document.createElement('p');note.className='error';note.textContent=error.message;node.prepend(note)}
+        }catch(error){sessionError(node,button,error)}
       });
       renderSessionPagination();
     };
@@ -1387,7 +1450,7 @@
       target:'#console-active-sessions',contextKey:()=>JSON.stringify([activeSessionCursor]),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:sessionResponse,fingerprint:data=>[data.items,data.total,data.next_cursor,data.read_model?.availability,data.read_model?.generation],
-      render:data=>{activeSessionPage=data;renderedSessionCursor=activeSessionCursor;renderSessionRows(data,false)},
+      render:data=>{activeSessionPage=data;renderSessionRows(data,false)},
     });
     const historySessionReader=window.RaijinPanelReads.create({
       path:()=>`/api/admin/sessions/history?page=${sessionHistoryPage}&page_size=5`,
@@ -2336,8 +2399,9 @@
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
       if(window.raijinUpdateSession?.active())return;
       if (usersSection && settingsTopicModal?.contains(usersSection)) {
-        if (sessionHistoryData?.page === sessionHistoryPage && sessionTab === 'history') renderSessionRows(sessionHistoryData,true);
-        if (activeSessionPage && renderedSessionCursor === activeSessionCursor && sessionTab === 'active') renderSessionRows(activeSessionPage,false);
+        localizeSessionControls(query("#console-active-sessions"));
+        localizeSessionControls(query("#console-session-history"));
+        if (activeSessionPage || sessionHistoryData) renderSessionPagination();
         return;
       }
       render().catch(() => {});
