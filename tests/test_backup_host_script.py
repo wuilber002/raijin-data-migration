@@ -180,7 +180,9 @@ else: raise RuntimeError('unexpected podman invocation')
     staged_script = tmp_path / 'script.sh'
     staged_script.write_text(script)
     (tmp_path / 'backup-size-telemetry.py').write_text(Path('scripts/backup-size-telemetry.py').read_text())
+    # The temporary podman stand-in runs outside the checkout and imports app.
     env = dict(os.environ, PATH=str(bin_dir) + ':' + os.environ['PATH'], TEST_DB=str(database),
+               PYTHONPATH=str(Path.cwd()),
                TEST_STAGING=str(root / 'backup-staging'), TEST_REMOTE=str(tmp_path / 'remote'),
                TEST_CORRUPT='1' if corrupt else '0', RAIJIN_LOGICAL_BACKUP_MIN_FREE_BYTES='0',
                RAIJIN_LOGICAL_BACKUP_SIZE_MULTIPLIER_PERCENT='1', OCI_RUNTIME_CONFIG_FILE='',

@@ -1,7 +1,20 @@
+import json
 from pathlib import Path
+import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_copy(key, portuguese=""):
+    translations = [
+        json.loads((ROOT / f"app/static/locales/{locale}.json").read_text(encoding="utf-8"))[key]
+        for locale in ("en-US", "pt-BR")
+    ]
+    assert all(text.strip() for text in translations)
+    assert portuguese in translations[1]
+    placeholders = [sorted(re.findall(r"{{[^}]+}}", text)) for text in translations]
+    assert placeholders[0] == placeholders[1]
 
 
 def test_tiering_probe_confirmation_describes_connection_wide_scope():
@@ -154,7 +167,7 @@ def test_inventory_filters_use_bounded_keyset_query_and_explain_archive_observat
         assert f'id="{field}"' in page
     assert "new URLSearchParams({limit:String(pageSize),include_total:'false',search,prefix:" in page
     assert "if(inventoryCursor){query.set('after_key'" in page
-    assert "x.storage_class==='INTELLIGENT_TIERING'?'Não observado':'—'" in page
+    assert "x.storage_class==='INTELLIGENT_TIERING'?(window.uiText?.('Não observado')||'Não observado'):'—'" in page
 
 
 def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
@@ -172,7 +185,8 @@ def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
 def test_wave_list_reuses_etag_and_skips_duplicate_decoration():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert r"\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))" in page
-    assert "if(rows===waveRenderedRows&&renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey)return false" in page
+    assert "renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey&&waveRenderedRows" in page
+    assert "rows.length===waveRenderedRows.length&&rows.every((row,i)=>row===waveRenderedRows[i]))return false" in page
     assert "waveRenderedRows=rows;waveRenderedKey=renderKey" in page
     assert "if(!changed||!selectedSource)return changed" in page
     assert page.count("if(!changed)return changed") >= 2
@@ -198,10 +212,12 @@ def test_observability_links_repeated_failures_to_stable_task_evidence():
 
 def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "0 de ${fmt(j.target_objects)} candidato(s) iniciais" in page
+    assert "copy('initialCandidates',{count:fmt(j.target_objects)})" in page
+    check_copy('discoveryQueue.initialCandidates', '0 de {{count}} candidato(s) iniciais')
     assert "j.estimated_seconds_remaining!=null" in page
-    assert "Até ~${duration(Number(j.estimated_seconds_remaining))} para varredura completa" in page
-    assert "a pesquisa pode terminar antes ao encontrar um objeto arquivado" in page
+    assert "copy('eta',{duration:duration(Number(j.estimated_seconds_remaining))}),copy('etaHelp')" in page
+    check_copy('discoveryQueue.eta', 'Até ~{{duration}} para varredura completa')
+    check_copy('discoveryQueue.etaHelp', 'a pesquisa pode terminar antes')
 
 
 def test_source_summary_marks_old_or_incomplete_inventory_without_blocking_work():
@@ -309,7 +325,10 @@ def test_about_page_text_and_presence_count_are_internationalized():
         assert phrase in page
         assert phrase in catalog
     assert "window.uiText?.(count===1?'Console ativa':'Consoles ativas')" in page
-    assert "[placeholder],[title],[aria-label],[data-help],[alt]" in i18n
+    attributes = i18n.split('const localizedAttributes = [', 1)[1].split('];', 1)[0]
+    for name in ('placeholder', 'title', 'aria-label', 'data-help', 'data-popup-text', 'alt'):
+        assert repr(name) in attributes
+    assert "localizedAttributes.map(name => '[' + name + ']')" in i18n
 
 
 def test_language_picker_lives_in_the_banner_and_shows_the_selected_flag_only():
@@ -391,8 +410,9 @@ def test_console_dynamic_texts_have_catalog_entries():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
     catalog = json.loads((ROOT / "app/static/locales/en-US.json").read_text(encoding="utf-8"))
     phrases = set()
-    for pattern in (r'uiText\("([^"]+)"', r'data-console-i18n="([^"]+)"'):
+    for pattern in (r'uiText\("([^"]+)"\s*[,)]', r'data-console-i18n="([^"]+)"'):
         phrases.update(re.findall(pattern, script))
+    phrases.update('diagnosticUi.' + key for key in re.findall(r'diagnosticMessage\([^,]+, "([^"]+)"', script))
     assert not {phrase for phrase in phrases if phrase not in catalog}
 
 
@@ -408,10 +428,12 @@ def test_console_security_and_log_messages_use_catalog_entries():
         "{{count}} tentativa(s) de acesso à console negada(s) nos últimos {{minutes}} minutos.",
         "{{count}} sessão(ões) autenticada(s)",
         "Sessões autenticadas são visíveis somente para administradores. A contagem de heartbeat da console continua anônima.",
-        "Coletando logs no host...", "Nenhum log coletado ainda.", "Informe início e fim do período.",
     ):
         assert phrase in script
         assert phrase in catalog
+    for key in ('logsCollecting', 'logsEmpty', 'logsRange'):
+        assert f'"{key}"' in script
+        check_copy('diagnosticUi.' + key)
 
 
 def test_settings_menu_texts_have_catalog_entries():
@@ -711,12 +733,13 @@ def test_update_waits_for_auth_api_before_opening_login_after_restart():
     assert "nativeFetch('/api/auth/me'" in monitor
     assert "validProof=auth.ok||auth.status===401" in monitor
     assert 'if(proofs>=2)' in monitor
-    assert "const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state)" in monitor
+    assert "const terminalStates=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK','CANCELLED']" in monitor
+    assert 'const terminal=terminalStates.includes(data.state)' in monitor
     assert "?data.ready===true&&data.revision===record.revision:data.ready===false" in monitor
     assert 'proofIdentity===identity?proofs+1:1' in monitor
     assert 'location.replace(\'/login\')' in monitor
     assert 'health.revision !== updateRestartRevision' not in script
-    terminal = script[script.index('if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state)'):]
+    terminal = script[script.index('if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED", "CANCELLED"].includes(state.state)'):]
     assert 'updateRestartTimer = window.setTimeout(monitorUpdateRestart, 0)' in terminal
     assert 'if (!updateWorkflowSelective && updateRestartObserved) { location.assign("/login")' not in script
 
@@ -918,25 +941,28 @@ def test_console_application_logs_support_periods_and_download():
     assert 'install -d -m 0750 "$application_log_control_root"' in runtime
     assert "console-diagnostic-bundle" in script
     assert 'id="console-diagnostic-period"' in script
-    for period in ('value="1">1 hora', 'value="6">6 horas', 'value="12">12 horas', 'value="24">24 horas', 'value="168">7 dias'):
-        assert period in script
+    periods = script.split('id="console-diagnostic-period"', 1)[1].split('</select>', 1)[0]
+    for hours, label in ((1, '1 hora'), (6, '6 horas'), (12, '12 horas'), (24, '24 horas'), (168, '7 dias')):
+        assert f'value="{hours}" data-console-i18n="{label}"' in periods
     assert 'component:"all", level:"all", full_export:true' in script
     assert "/api/admin/application-logs?bundle=true&include_content=false" in script
-    assert "sem limite de tamanho imposto pelo Raijin" in script
+    assert 'data-console-i18n="diagnosticUi.bundleHelp"' in script
+    check_copy('diagnosticUi.bundleHelp', 'sem limite de tamanho imposto pelo Raijin')
     assert "/api/admin/diagnostic-bundle" in script
-    assert "PAR OCI para pasta (leitura e escrita)" in script
-    assert "Prefixo da PAR" in script
+    for key in ('parFolder', 'parPrefix'):
+        assert f'data-console-i18n="diagnosticUi.{key}"' in script
+        check_copy('diagnosticUi.' + key)
     assert 'diagnosticParModal.id = "console-diagnostic-par-modal"' in script
     assert 'diagnosticParModal.querySelector(".modal-panel").append(diagnosticParForm)' in script
     assert 'if (!state.configured) { openDiagnosticParModal(' in script
-    assert 'if (pendingDiagnosticInterval) await uploadDiagnosticBundle(pendingDiagnosticInterval)' in script
+    assert 'if (pendingDiagnosticUpload) await uploadDiagnosticBundle(pendingDiagnosticUpload)' in script
     assert 'else await requestDiagnosticBundle()' in script
     assert '#console-diagnostic-par-modal #console-diagnostic-par-form{display:grid' in page
     assert 'id="console-diagnostic-par-replace"' in script
     assert 'replaceParModal.id = "console-diagnostic-par-replace-modal"' in script
     assert 'data-confirm-par-replace' in script
     assert 'apiCall("/api/admin/diagnostic-bundle/par?confirm=true", {method:"DELETE"})' in script
-    assert 'else if (forcedParReplacement) diagnosticStatus.textContent' in script
+    assert 'else if (forcedParReplacement) diagnosticMessage(diagnosticStatus, "parSaved")' in script
 
 
 def test_console_disables_dynamic_migration_mutations_for_viewers():
@@ -1071,7 +1097,8 @@ def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal()
     assert 'focusedDiscoveryJobId=jobId;closeModal' in page
     discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
     assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
-    assert 'O job #${focus} não foi encontrado' in discovery
+    assert "copy('missing',{id:focus})" in discovery
+    check_copy('discoveryQueue.missing', '{{id}}')
     assert "Pesquisa #${escape(probe.job_id||'—')} falhou:" in page
     assert 'Tentar pesquisa novamente' in page
 
@@ -1156,9 +1183,10 @@ def test_observability_cards_use_compact_values_and_fill_the_desktop_row():
     assert 'class="observability-number"' in page
     assert 'class="observability-unit"' in page
     assert 'class="observability-secondary"' in page
-    assert "free=splitPlatformMeasure(bytes(freeBytes))" in page
-    assert "`${fmt(usedPercent)}% ${en?'used':'utilizado'}`" in page
-    assert "freeBytes<10*1024**3?'error':usedPercent>=85?'warning':'success'" in page
+    # Disk capacity is shown once in global health; low space remains an operational alert.
+    assert "['disk',text('Free space','Espaço livre'),size(operations.disk?.free)" in page
+    assert "card('disk_space'," not in page
+    assert "Persistent disk has less than 10 GB free" in page
     assert "renderObservabilityWithClickableHints" in page
     assert "Clique para ver os detalhes deste indicador." in page
     assert "renderActivityWithCapacity" in page
@@ -1447,8 +1475,10 @@ def test_wave_report_distinguishes_aws_batch_evidence_from_raijin_polling():
 def test_wave_report_distinguishes_transfer_preparation_from_an_aws_restore():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "restore_requirement" in page
-    assert "Preparação da transferência (sem restore AWS)" in page
-    assert "não cria Batch Job, manifest nem solicitação de restore na AWS" in page
+    assert "waveReportText('prepare')" in page
+    assert "requirement.required?'required':'notRequired'" in page
+    check_copy('migrationWaveReport.prepare', 'Preparação da transferência (sem restore AWS)')
+    check_copy('migrationWaveReport.notRequired', 'não cria Batch Job, manifest nem solicitação de restore na AWS')
 
 
 def test_object_detail_opens_in_a_scrollable_modal():
@@ -1646,7 +1676,8 @@ def test_project_is_required_before_the_ui_can_create_a_source():
     assert 'id="migration-project-rename-modal" class="modal hidden"' in page
     assert "function openMigrationProjectRenameModal()" in page
     assert "method:'PUT'" in page
-    assert "Renomear projeto:" in page
+    assert "t('migrationProjectAction.renameError',{details:" in page
+    check_copy('migrationProjectAction.renameError', 'Renomear projeto:')
     assert 'id="migration-project-refresh" title="Atualizar projetos"' in page
     assert "function syncSourceCreationProjectState()" in page
     assert "action.disabled=!projectId" in page
@@ -1912,7 +1943,7 @@ def test_project_summary_uses_large_values_and_internal_metric_divisions():
     assert ".migration-project-centered-card .migration-project-state,.migration-project-centered-card .migration-project-primary-value{position:absolute;top:50%;left:50%" in page
     assert page.count('metric migration-project-centered-card') == 4
     assert ".migration-project-dual>span+span{border-left:" in page
-    assert 'migration-project-card-footer migration-project-inventory-footer">Tempo de discovery: ${(data.discovery_elapsed_seconds==null?String.fromCharCode(8212):duration(data.discovery_elapsed_seconds))}' in page
+    assert "migration-project-inventory-footer\">${escape(t('migrationDisplay.discovery',{time:data.discovery_elapsed_seconds==null?'—':duration(data.discovery_elapsed_seconds)" in page
     assert ".migration-project-inventory-footer{text-align:center}" in page
     assert "migration-project-cost-value" in page
     assert ".migration-project-dual b{max-width:100%;margin:0;color:#fff;font-size:clamp(1rem,1.5vw,2.09rem)" in page
@@ -2002,10 +2033,12 @@ def test_import_restore_validation_requires_operator_release_after_per_object_ev
     history = (ROOT / "app/static/console-pipeline-history.js").read_text(encoding="utf-8")
     assert "preview.single_wave_validation_required" in page
     assert "payload.validate_single_wave=true" in page
-    assert "Validar apenas esta wave" in page
+    assert "confirmWaveReprocess('validate','validateOnly',affected,true)" in page
+    check_copy('waveReprocess.validateOnly', 'Validar apenas esta wave')
     assert "run.restore_validation_wave_id" in history
     assert "run.restore_validation_can_release" in history
-    assert "Liberar próximas waves" in history
+    assert "bindKey(button,'release')" in history
+    check_copy('migrationPipelineHistory.release', 'Liberar próximas waves')
     assert "/restore-validation/release" in page
 
 
@@ -2272,7 +2305,8 @@ def test_import_pipeline_recovery_action_is_visible_in_history():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     component = (ROOT / "app/static/console-pipeline-history.js").read_text(encoding="utf-8")
     assert "run.planner_version !== 'v5-import-list'" in component
-    assert "button.textContent = 'Reassimilar pipeline'" in component
+    assert "bindKey(button,'recover')" in component
+    check_copy('migrationPipelineHistory.recover', 'Reassimilar pipeline')
     assert 'button.dataset.pipelineRecoveryRunId = String(run.id)' in component
     assert "#pipeline-history th:last-child,#pipeline-history td:last-child{display:none}" not in page
     assert "#pipeline-history{overflow-x:auto}" in page
@@ -2317,17 +2351,21 @@ def test_migration_tools_are_contextual_footer_modals_with_critical_ticker():
 def test_wave_report_explains_restore_failures_and_supports_evidence_recovery():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function renderWaveReportOverall" in page
-    assert "Status geral:" in page
-    assert "Polling de disponibilidade" in page
+    assert "waveReportText('overall',{state:reportData.status})" in page
+    assert "POLL_RESTORE:waveReportText('poll')" in page
+    check_copy('migrationWaveReport.overall', 'Status geral:')
+    check_copy('migrationWaveReport.poll', 'Polling de disponibilidade')
     assert "wave-report-overall" in page
     assert "function renderRestoreDiagnosis" in page
     assert "Processamento do restore" in page
     assert "restoreDiagnosisMessage" in page
-    assert "Continue o polling de disponibilidade." in page
+    assert "reportData.polling?.state==='RUNNING')detail=waveReportText('polling')" in page
+    check_copy('migrationWaveReport.polling', 'Polling de disponibilidade')
     assert "Código AWS" in page
     assert "Ação recomendada" in page
     assert "retry-restore-evidence" in page
-    assert "Esta ação não cria nem submete um novo restore" in page
+    assert "confirmWaveControl('evidenceConfirm','evidenceAction')" in page
+    check_copy('migrationWaveControl.evidenceConfirm', 'Esta ação não cria nem submete um novo restore')
 
 
 def test_source_modal_keeps_original_full_width_form_layout():
@@ -2594,7 +2632,8 @@ def test_project_waves_are_aggregated_without_replacing_source_waves():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
     assert "Ondas do projeto" in page
-    assert "Filtrar por source" in page
+    assert "t('migrationDisplay.filter')" in page
+    check_copy('migrationDisplay.filter', 'Filtrar por source')
     assert "/api/migration-projects/${projectId}/waves" in page
     assert "/api/migration-projects/${projectId}/transfer/${stopped?'resume':'drain'}" in page
     assert "Cópias já em execução serão concluídas" in page
@@ -2711,7 +2750,8 @@ def test_inventory_oci_filter_identifies_snapshot_evidence_not_live_presence():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'id="inventory-oci-status"' in page
     assert "oci_status:$('#inventory-oci-status').value" in page
-    assert "OCI representa a última validação completa do inventário" in page
+    assert "inventoryText('about')" in page
+    check_copy('migrationInventory.about', 'OCI representa a última validação completa do inventário')
     assert "Não validado" in page
 
 
@@ -2720,7 +2760,8 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
     assert "projectSummaryReadController?.abort()" in page
     assert "projectWavesReadController?.abort()" in page
     assert "projectListReadController?.abort()" in page
-    assert "if(controller.signal.aborted||projectId!==selected())return;page.validate(data);const signature=" in page
+    assert "if(controller.signal.aborted||projectId!==selected())return;page.validate(data);localizeProjectWaves=" in page
+    assert "localizeProjectWaves=(languageOnly=false)=>{if(projectId!==selected())return" in page
     assert "projectWaves.dataset.renderSignature===signature&&projectWaves.querySelector('.project-waves-table-wrap')" in page
     assert "if(controller.signal.aborted||projectId!==selected())return;data=retainProjectSummaryValues(data,projectId);window.raijinSelectedProjectName=" in page
     assert "if(projectId!==selected())return;try{const result=await api(" in page
@@ -2736,7 +2777,9 @@ def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
     assert "contextKey:eventPanelContext" in page
     assert "$('#task-state').value,raijinLocale()" in page
     assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
-    assert "String(selectedSource||''),raijinLocale()" in page
+    assert "const eventPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource||'')])" in page
+    assert "if(lastOperationalHistory!==eventPanelContext())return" in page
+    assert "node.textContent=t('migrationHistory.'+node.dataset.eventLabel)" in page
     assert "eventPanelReader.scopeChanged()" in page
     assert "path: '/api/tasks?limit=8'" in health
     assert "path: '/api/events?limit=8'" in health
@@ -2764,4 +2807,5 @@ def test_lightweight_wave_rows_keep_all_actions_without_loading_totals():
     assert "button.disabled=!costEstimationEnabled" in page
     assert "Estimativa de custos desativada nas configurações." in page
     assert "if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}" in page
-    assert "if(after||page.length>100)largeInventory=true" in page
+    assert "const total=heads[0]?.total_waves??heads.length" in page
+    assert "if(total>100)largeInventory=true" in page

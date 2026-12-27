@@ -93,10 +93,12 @@ def test_cost_option_stays_visible_when_disabled_without_background_cost_queries
     if not node:
         pytest.skip("Node.js is needed to execute cost controls")
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    helper = page[page.index("function addWaveCostButtons()"):page.index("async function showSourceCost()")]
+    helper = (page[page.index("const costTooltipResults="):page.index("function cancelCostTooltip(")]
+              + page[page.index("function addWaveCostButtons()"):page.index("function renderSourceCost(")])
     prelude = r"""
 const assert=require('node:assert/strict');
 let costEstimationEnabled=false, button=null, queries=0;
+const t=key=>require('./app/static/locales/pt-BR.json')[key];
 const showWaveCost=()=>{};
 const loadWaveCostTooltip=()=>{queries++};
 const report={insertAdjacentElement:(_position,element)=>{button=element}};
@@ -108,6 +110,7 @@ const document={querySelectorAll:()=>[row],createElement:()=>({dataset:{},setAtt
 addWaveCostButtons();
 assert.ok(button, 'Cost must remain available in the menu, not disappear');
 assert.equal(button.disabled,true);
+assert.ok(button.dataset.costHelp);
 assert.match(button.dataset.waveDisabledReason,/desativada/);
 button.onmouseenter();
 button.onfocus();
@@ -122,7 +125,7 @@ assert.equal(queries,0, 'Re-enabling the setting must not calculate every wave')
 button.onmouseenter();
 assert.equal(queries,1);
 """
-    subprocess.run([node, "-e", prelude + helper + checks], check=True, capture_output=True, text=True)
+    subprocess.run([node, "-e", prelude + helper + checks], cwd=ROOT, check=True, text=True)
 
 
 def test_status_tags_target_the_status_cell_in_both_table_layouts():
