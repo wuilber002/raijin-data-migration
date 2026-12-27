@@ -288,6 +288,49 @@ def test_par_replacement_localizes_rejection_without_replaying_or_losing_input(a
     assert page.evaluate('logCalls.map(c=>c[1])') == ['DELETE','PUT']
 
 
+def test_about_translates_all_copy_and_formats_cached_heartbeat_without_a_new_read(shell):
+    page = shell
+    html = (STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.calls=[];
+      window.api=async path=>{calls.push(path);return {active_consoles:1234}};
+      document.querySelector('#view-about').classList.add('active');
+    }""")
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const fmt = '))+
+                        html[html.index('function renderConsolePresence('):html.index('async function loadHealth(')])
+    about = page.locator('#view-about')
+    count = about.locator('.console-presence-value')
+    static_copy = about.locator('.about-eyebrow,.about-version span,.about-raijin-copy > p:not(:has(a)),'
+                                '.console-presence-about h2,.console-presence-about p:not(:has(strong)),'
+                                '.card:last-child h2,.metric > *')
+    portuguese = static_copy.all_text_contents()
+    assert len(portuguese) == 17
+    page.evaluate("renderConsolePresence({active_consoles:null});setLanguage('en')")
+    english = page.evaluate("""keys=>keys.map(key=>i18next.getResource('en-US','translation',key))""", portuguese)
+    assert not [source for source, text in zip(portuguese, english) if not text or text == source]
+    assert count.text_content() == 'Active consoles: —'
+    page.add_script_tag(content=html[html.index('const consolePresenceStorageKey='):html.index('heartbeatConsolePresence();setInterval')])
+    page.evaluate('heartbeatConsolePresence()')
+    for lang, value, image, title, link in [
+        ('pt','Consoles ativas: 1.234','Emblema detalhado do RAIJIN','Princípios da plataforma','Ver projeto no GitHub ↗'),
+        ('en','Active consoles: 1,234','Detailed RAIJIN emblem','Platform principles','View project on GitHub ↗'),
+    ]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        assert count.text_content() == value
+        assert about.locator('img').get_attribute('alt') == image
+        assert static_copy.all_text_contents() == (english if lang == 'en' else portuguese)
+        assert about.locator('h2').last.text_content() == title
+        assert about.locator('a').all_text_contents() == [link,link]
+        assert '{{RAIJIN_BUILD_REVISION}}' in about.locator('.about-version').text_content()
+        assert page.evaluate('calls') == ['/api/console-presence/heartbeat']
+    page.evaluate('renderConsolePresence({active_consoles:1})')
+    assert count.text_content() == 'Active console: 1'
+    page.evaluate("renderConsolePresence({});setLanguage('pt')")
+    assert count.text_content() == 'Console ativa: 1'
+    page.evaluate('renderConsolePresence({active_consoles:0})')
+    assert count.text_content() == 'Consoles ativas: 0'
+
+
 def test_live_toasts_keep_action_focus_and_timeout_deduplication(shell):
     page = shell
     html = (STATIC/'index.html').read_text()

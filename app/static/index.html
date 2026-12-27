@@ -1419,7 +1419,21 @@ function renderWorkerStatus(operations,platform){const target=$('#workers-status
 function serviceClass(state){return state==='active'||state==='running'?'good':state==='unknown'?'unknown':'bad'}
 function checkClass(status){return status==='READY'||status==='VALIDATED'||status==='OK'?'good':status==='PLACEHOLDER'||status==='NOT_CONFIGURED'||status==='MISSING'||status==='FAILED'?'bad':'unknown'}
 function readinessHelp(name){if(name.startsWith('Bucket OCI '))return 'Bucket OCI de destino cadastrado. A checagem só lista no máximo um objeto para comprovar autorização de leitura; ela não grava nem altera dados.';const helps={'Secret aws_access_key_id':'Identificador público da access key do usuário de bootstrap AWS. Junto com a secret access key, permite apenas assumir a role de migração. Fica no OCI Vault e nunca é mostrado pela interface.','Secret aws_secret_access_key':'Parte confidencial da credencial AWS de bootstrap. Deve ficar exclusivamente no OCI Vault; a plataforma a usa para obter uma sessão temporária na role de migração.','Secret postgres_password':'Senha forte criada pelo Terraform para o usuário migration do PostgreSQL local. O bootstrap a materializa com permissão restrita e este pré-check tenta autenticar no banco usando diretamente a versão atual do Vault. Não é credencial AWS e não deve ser reutilizada.','Configuração role AWS de migração':'ARN público da role IAM assumida pela access key AWS. A role concentra as permissões de discovery, leitura após restore, manifestos e controle de Batch Operations. O valor é configurado na tela Configuração AWS.','Configuração role AWS Batch Operations':'ARN público da role assumida pelo serviço S3 Batch Operations para restaurar objetos em lote, ler manifestos e gravar relatórios. A validação efetiva ocorrerá no primeiro Batch Job.','Credenciais AWS e role de migração':'Resultado do teste AWS: a plataforma chama GetCallerIdentity com a access key e AssumeRole na role de migração. Não lista, restaura, baixa ou altera objetos S3.','Namespace OCI Object Storage':'Namespace definido pelo Terraform no arquivo local de runtime. Evita conceder à VM uma permissão de namespace no tenancy.'};return helps[name]||'Verificação de pré-requisito da integração. O detalhe do cartão mostra o resultado atual e o impacto operacional.'}
-function renderConsolePresence(presence){const count=Number(presence?.active_consoles||0),label=window.uiText?.(count===1?'Console ativa':'Consoles ativas')||(count===1?'Console ativa':'Consoles ativas');document.querySelectorAll('.console-presence-value').forEach(target=>target.textContent=`${label}: ${fmt(count)}`)}
+function renderConsolePresence(presence){
+  const count=presence?.active_consoles;
+  if(!Number.isSafeInteger(count)||count<0)return;
+  for(const node of document.querySelectorAll('.console-presence-value'))node.dataset.activeConsoles=String(count);
+  localizeConsolePresence();
+}
+function localizeConsolePresence(){
+  for(const node of document.querySelectorAll('.console-presence-value')){
+    const count=Number(node.dataset.activeConsoles);
+    const label=window.uiText?.(count===1?'Console ativa':'Consoles ativas')||(count===1?'Console ativa':'Consoles ativas');
+    node.textContent=`${label}: ${Number.isSafeInteger(count)?fmt(count):'—'}`;
+  }
+}
+document.addEventListener('raijin:language-changed',localizeConsolePresence);
+window.raijinI18nReady?.then(localizeConsolePresence);
 async function loadHealth(options){return window.RaijinHealthPanels.refresh(options)}
 function operationalAlertKey(message){if(message.includes('falha(s) requer'))return'actionable-failed';if(message.includes('lease expirado'))return'stale-leases';if(message.includes('10 GB'))return'low-disk';if(message.includes('serviços da VM indisponível'))return'platform-unavailable';if(message.includes('inativo(s)'))return'inactive-services';if(message.includes('backup lógico PostgreSQL'))return'missing-backup';let hash=0;for(const character of message)hash=(hash*31+character.charCodeAt(0))|0;return`operational-${Math.abs(hash)}`}
 async function loadOciBuckets({signal=null,silent=false,throwOnError=false}={}){
@@ -3599,7 +3613,7 @@ function renderPlatformHealthMetrics(operations, resources={}){
     ['sources',text('Sources','Fontes'),[quantity(operations.sources),''],text('Registered sources across the platform.','Origens cadastradas em toda a plataforma.')],
     ['objects',text('Objects','Objetos'),[quantity(operations.objects),''],text('Objects recorded in the global inventory.','Objetos registrados no inventário global.')],
     ['inventory',text('Total object size','Tamanho total dos objetos'),size(operations.bytes),text('Total object size across the global inventory.','Tamanho total dos objetos no inventário global.')],
-    ['consoles',text('Active consoles','Consoles ativas'),[quantity(presence?.active_consoles),''],text('Consoles seen within the recent heartbeat window.','Consoles observadas na janela recente de heartbeat.')],
+    ['consoles',text('Active consoles','Consoles ativas'),[quantity(presence?.active_consoles),''],window.t('presence.help',{defaultValue:'Janela de heartbeat: últimos 2 min. A contagem indica consoles, não pessoas.'})],
     ['disk',text('Free space','Espaço livre'),size(operations.disk?.free),text('Free space on the local volume used by PostgreSQL and backups.','Espaço livre no volume local usado pelo PostgreSQL e pelos backups.')],
     ['cpu',text('VM CPU','CPU da VM'),percentage(resources.cpu_percent),text('CPU use across the entire VM.','Uso de CPU de toda a VM.')],
     ['memory',text('VM memory','Memória da VM'),percentage(resources.memory_percent),text('Memory used across the entire VM.','Uso de memória de toda a VM.'),memoryTotal==='—'?'':memoryUsed+' '+text('of','de')+' '+memoryTotal],
