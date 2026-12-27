@@ -23,10 +23,17 @@ atualização das 18:47 nem representa todas as cópias.
 
 ## Alterações em validação
 
-- Uma source comum pode continuar reabastecendo por até 512 admissões ou 120 s
-  antes de ceder a outra source comum; esse limite é verificado entre ciclos,
-  não é um prazo rígido durante consulta ou cópia bloqueada. Um concorrente
-  restaurado continua sujeito à precedência existente sem aguardar o quantum.
+- Depois de preencher a primeira coorte, o Raiju verifica a cada reposição
+  se há P0 elegível ou restore urgente, crítico ou com duração desconhecida.
+  Esses casos não aguardam o turno de equilíbrio. A autorização, a folga
+  e os checkpoints não são substituídos por esse controle de rotação.
+- Para um restore concorrente com folga, o turno inicial é de 64 admissões
+  ou 15 s. Com a última coorte inteira de objetos de até 1 MiB, passa a
+  256 admissões ou 45 s. Entre sources comuns são 512 ou 1.024 admissões,
+  respectivamente, com o mesmo limite de 120 s. Vale o primeiro limite
+  atingido, sempre entre lotes. Esses valores não são um intervalo de espera
+  nem um prazo de entrega. Sem trabalho local, vagas podem ser emprestadas
+  antes disso. Mudanças de perfil não reiniciam o relógio.
 - Depois de um turno produtivo com cessão ou nova tarefa, o Raiju tenta
   uma nova seleção global sem a pausa fixa de 5 s. A entrada passa pela
   barreira de manutenção e pela seleção normal de tarefas. Se não conseguir

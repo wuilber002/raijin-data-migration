@@ -147,6 +147,40 @@ def test_restored_competitor_preempts_ordinary_quantum_at_safe_cohort_boundary(s
     assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=1)
 
 
+def test_safe_restore_does_not_churn_the_first_cohort(session):
+    current, _, _, _ = queued(session, 'owner')
+    _, wave, _, item = queued(session, 'safe', restored=True, expires=True)
+    item.predicted_transfer_seconds = 60
+    main.runtime_settings(session)
+    session.add(main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    probe = worker.global_lane_should_yield_after_fill
+    assert not probe(session, current.id, 8, 8, elapsed_seconds=1)
+    assert not probe(session, current.id, 63, 8, elapsed_seconds=14.9)
+    assert probe(session, current.id, 64, 8, elapsed_seconds=1)
+    assert probe(session, current.id, 8, 8, elapsed_seconds=15)
+    assert not probe(session, current.id, 255, 8, elapsed_seconds=44, small_run=255)
+    assert probe(session, current.id, 256, 8, elapsed_seconds=3, small_run=256)
+    assert probe(session, current.id, 8, 8, elapsed_seconds=45, small_run=8)
+    item.restore_expires_at = main.utcnow() + timedelta(minutes=20)
+    session.commit()
+    assert probe(session, current.id, 8, 8, elapsed_seconds=1, small_run=8)
+    assert not session.scalar(select(func.count(main.TransferLaneDecision.id)))
+    assert item.attempts == 0 and not item.lease_token
+
+
+def test_small_turn_does_not_starve_an_ordinary_competitor(session):
+    current, _, _, _ = queued(session, 'small-owner')
+    _, wave, _, _ = queued(session, 'ordinary')
+    session.add(main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    probe = worker.global_lane_should_yield_after_fill
+    assert not probe(session, current.id, 512, 8, elapsed_seconds=1, small_run=512)
+    assert probe(session, current.id, 1024, 8, elapsed_seconds=1, small_run=1024)
+    assert probe(session, current.id, 512, 8, elapsed_seconds=120, small_run=512)
+    assert probe(session, current.id, 512, 8, elapsed_seconds=1, small_run=7)
+
+
 def test_unaligned_competitor_never_drains_a_healthy_source(session):
     current, _, _, _ = queued(session, 'aligned-current')
     competitor, competitor_wave, _, _ = queued(session, 'unaligned-competitor')

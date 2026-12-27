@@ -220,6 +220,11 @@ RAIKOU_DISCOVERY_ROLES = frozenset({"raikou-ko", "all"})
 RAIJU_MAX_WORKERS = max(RAIJU_MIN_WORKERS, int(os.getenv("RAIJU_MAX_WORKERS", "24")))
 ORDINARY_SOURCE_QUANTUM_OBJECTS = 512
 ORDINARY_SOURCE_QUANTUM_SECONDS = 120.0
+SMALL_SOURCE_QUANTUM_OBJECTS = 1024
+# Earliest rotation for a competing restore with verified slack. These are
+# admission limits, never a delay or a minimum number of queued objects.
+SAFE_RESTORE_TURN = (64, 15.0)
+SMALL_SAFE_RESTORE_TURN = (256, 45.0)
 # Pool capacity is an admission constraint too.  It deliberately reserves
 # connections for governance/API work instead of treating every PostgreSQL
 # connection as available to concurrent Raijus.
@@ -5286,6 +5291,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
 
 def global_lane_has_competing_ready_item(session, source_id: int, now: datetime | None = None, *,
                                          restored_only: bool = False,
+                                         urgent_only: bool = False,
                                          risk_bounds_cache: TransferRiskBoundsCache | None = None) -> bool:
     """Preserve ordinary fairness; hand restored work to a real restored winner.
 
@@ -5314,6 +5320,13 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         express = express_priority.candidate(session, runnable_sources | {source_id}, reference)
         if express is not None:
             return express.source_id != source_id
+    if urgent_only:
+        # The leader alone cannot prove safety: include later, larger objects
+        # and unknown durations. No ordinary backlog sort or fairness write.
+        winner = select_global_transfer_lane_candidate(
+            session, runnable_sources | {source_id}, reference, record_decision=False,
+            restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
+        return winner is not None and winner.source_id != source_id
     eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
@@ -5365,6 +5378,7 @@ def global_lane_should_yield_after_fill(session, source_id: int,
                                         worker_target: int,
                                         active_workers: int | None = None, *,
                                         elapsed_seconds: float | None = None,
+                                        small_run: int = 0,
                                         risk_bounds_cache: TransferRiskBoundsCache | None = None) -> bool:
     """Fill the initial cohort, then let its admitted objects finish.
 
@@ -5383,13 +5397,16 @@ def global_lane_should_yield_after_fill(session, source_id: int,
     # the admission counter, not the number of unfinished objects.
     if int(dispatched_items) < target:
         return False
-    # A short bounded quantum amortizes source handoffs for tiny objects.
-    # Restored competitors still use the existing precedence immediately;
-    # ordinary work rotates at the first safe boundary after either limit.
-    if (elapsed_seconds is not None and int(dispatched_items) < max(ORDINARY_SOURCE_QUANTUM_OBJECTS, target)
+    # Only extend a turn after a full cohort of consecutive small admissions.
+    # Changing profiles or worker targets never restarts the clock.
+    small = small_run >= target
+    ordinary_limit = SMALL_SOURCE_QUANTUM_OBJECTS if small else ORDINARY_SOURCE_QUANTUM_OBJECTS
+    if (elapsed_seconds is not None and int(dispatched_items) < max(ordinary_limit, target)
             and elapsed_seconds < ORDINARY_SOURCE_QUANTUM_SECONDS):
+        objects, seconds = SMALL_SAFE_RESTORE_TURN if small else SAFE_RESTORE_TURN
         return global_lane_has_competing_ready_item(session, source_id, restored_only=True,
-            **({'risk_bounds_cache': risk_bounds_cache} if risk_bounds_cache is not None else {}))
+            urgent_only=dispatched_items < objects and elapsed_seconds < seconds,
+            risk_bounds_cache=risk_bounds_cache)
     return global_lane_has_competing_ready_item(session, source_id,
         **({'risk_bounds_cache': risk_bounds_cache} if risk_bounds_cache is not None else {}))
 
@@ -5906,6 +5923,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     active, deferred = initial[:worker_ceiling], initial[worker_ceiling:]
     _return_unstarted_queue_items(session, deferred, "returned before execution; next priority evaluation")
     cycle_dispatched_items = 0
+    small_run = 0
     multipart_part_size = int(settings.multipart_part_size_mib) * 1024 * 1024
     setup_reservations = {item.id: item.lease_token for item in active}
     try:
@@ -5988,7 +6006,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return True
         if not yielding_to_other_source and global_lane_should_yield_after_fill(
                 session, source.id, cycle_dispatched_items, worker_target,
-                elapsed_seconds=max(0.0, time.monotonic() - cycle_started_at), risk_bounds_cache=risk_bounds_cache):
+                elapsed_seconds=max(0.0, time.monotonic() - cycle_started_at),
+                small_run=small_run, risk_bounds_cache=risk_bounds_cache):
             yielding_to_other_source = True
             _return_unstarted_queue_items(
                 session,
@@ -6173,7 +6192,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             wave.active_transfer_workers = active_wave_counts[wave_id]
 
     def _submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> bool:
-        nonlocal cycle_dispatched_items, region_held
+        nonlocal cycle_dispatched_items, small_run, region_held
         borrowed = item.source_id != anchor.source_id
         source = session.get(Source, item.source_id)
         meter = guest_timing if borrowed else timing
@@ -6249,6 +6268,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         object_rate.submitted(item.size_bytes, len(futures))
         if not borrowed:
             cycle_dispatched_items += 1
+            small_run = small_run + 1 if item.size_bytes is not None and 0 <= item.size_bytes <= ObjectRate.MAX_BYTES else 0
         return True
 
     def submit(executor, item, slot, rate, active_workers, *, shared=False):
