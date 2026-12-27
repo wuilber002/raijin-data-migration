@@ -190,19 +190,21 @@ def requires_window(wave_id):
 
 
 _BLANK = ' \t\r\n'
-_PART_SHA256 = r'^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
+SHA256_BASE64 = r'^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
 
 
 def valid_part_receipt(etag, checksum):
     """Require a nonblank ETag and the canonical Base64 encoding of 32 bytes."""
     return (isinstance(etag, str) and bool(etag.strip(_BLANK))
-            and isinstance(checksum, str) and re.fullmatch(_PART_SHA256, checksum) is not None)
+            and isinstance(checksum, str) and re.fullmatch(SHA256_BASE64, checksum) is not None)
+
+
+def valid_checksum_sql(value):
+    return (func.length(value) == 44) & value.regexp_match(SHA256_BASE64)
 
 
 def valid_part_receipt_sql(rows):
-    return ((func.trim(rows.etag, _BLANK) != '')
-            & (func.length(rows.checksum_sha256) == 44)
-            & rows.checksum_sha256.regexp_match(_PART_SHA256))
+    return (func.trim(rows.etag, _BLANK) != '') & valid_checksum_sql(rows.checksum_sha256)
 
 
 def empty_multipart_checkpoint(obj):

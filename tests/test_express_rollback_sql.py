@@ -240,6 +240,13 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
         obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
         obj.transferred_at = item.transferred_at = main.utcnow()
         db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'INCOMPLETE_DELIVERY_RECEIPT'
+        obj.delivery_integrity_verified_at = obj.transferred_at
+        obj.delivery_integrity_checksum = 'B' * 43 + '='
+        db.commit()
+        assert read(default, item.id)['multipart_evidence'] == 'INCOMPLETE_DELIVERY_RECEIPT'
+        obj.delivery_integrity_checksum = 'A' * 43 + '='
+        db.commit()
         result = read(default, item.id)
         assert result['multipart_evidence'] == 'LOCAL_DELIVERY_RECORDED'
         assert not result['remote_settlement_verified'] and 'private-' not in repr(result)
@@ -257,6 +264,7 @@ def test_targeted_window_inspection_reports_create_hold_without_reservation(list
         assert read(default, item.id)['multipart_evidence'] == 'ORPHANED_PART_EVIDENCE'
         obj.state = 'RESTORED'
         obj.transferred_at = item.transferred_at = None
+        obj.delivery_integrity_verified_at = obj.delivery_integrity_checksum = None
         obj.delivery_integrity_algorithm = obj.delivery_integrity_status = None
         obj.multipart_part_size = None
         obj.multipart_parts_json = '{}'

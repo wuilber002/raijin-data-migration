@@ -112,7 +112,10 @@ SELECT q.id AS queue_item_id, q.wave_id, q.state AS queue_state,
                  AND o.delivery_integrity_algorithm = 'SHA256_MULTIPART'
                  AND o.delivery_integrity_status = 'OCI_ACCEPTED'
                  AND NOT EXISTS (SELECT 1 FROM multipart_checkpoint_parts k WHERE k.object_id = o.id)
-                THEN 'LOCAL_DELIVERY_RECORDED'
+                THEN CASE WHEN o.delivery_integrity_verified_at <= o.transferred_at
+                           AND length(o.delivery_integrity_checksum) = 44
+                           AND o.delivery_integrity_checksum ~ '^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
+                          THEN 'LOCAL_DELIVERY_RECORDED' ELSE 'INCOMPLETE_DELIVERY_RECEIPT' END
             WHEN o.multipart_upload_id IS NULL AND o.multipart_upload_marker IS NULL
                  AND (o.transfer_progress_bytes IS DISTINCT FROM 0
                       OR o.multipart_part_size IS NOT NULL OR o.multipart_parts_json IS DISTINCT FROM '{}'

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.express_calibration import stamp
 from app.express_pilot_scope import bound_pilot_reads
+from app.express_priority import SHA256_BASE64
 from app.express_sample_contract import MAX_RESTORE_EVENTS
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
@@ -44,7 +45,7 @@ WITH receipts AS MATERIALIZED (
            nullif(archive_status, '') AS archive_status,
            restore_requested_at, restore_attempt_id, restore_expires_at,
            delivery_integrity_status, delivery_integrity_verified_at, delivery_integrity_algorithm,
-           nullif(btrim(delivery_integrity_checksum), '') IS NOT NULL AS has_checksum
+           delivery_integrity_checksum
       FROM objects
      WHERE transferred_at >= :start AND transferred_at < :end
      ORDER BY transferred_at
@@ -62,7 +63,10 @@ WITH receipts AS MATERIALIZED (
              WHEN o.state NOT IN ('TRANSFERRED','VERIFIED') OR o.size_bytes < 0
                OR o.delivery_integrity_status IS DISTINCT FROM 'OCI_ACCEPTED'
                OR o.delivery_integrity_verified_at IS NULL
-               OR o.delivery_integrity_verified_at > o.transferred_at OR NOT o.has_checksum
+               OR o.delivery_integrity_verified_at > o.transferred_at
+               OR nullif(btrim(o.delivery_integrity_checksum), '') IS NULL
+               OR ((p.priority = 0 OR b.priority = 0) AND
+                   (length(o.delivery_integrity_checksum) <> 44 OR o.delivery_integrity_checksum !~ '{SHA256_BASE64}'))
                OR o.delivery_integrity_algorithm IS DISTINCT FROM
                   CASE WHEN o.size_bytes <= :direct THEN 'SHA256' ELSE 'SHA256_MULTIPART' END
                THEN 'UNCONFIRMED_RECEIPT'
@@ -178,6 +182,9 @@ def _read(engine, start, end, query, measurement, *, include_restore_events=Fals
     with Session(engine) as session:
         session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
         bound_pilot_reads(session, ordered_joins=True)
+        # As for backlog, keep compilation out of this short, one-shot
+        # report's statement budget without changing the session defaults.
+        session.execute(text('SET LOCAL jit = off'))
         captured = session.scalar(text('SELECT statement_timestamp()'))
         if end > captured:
             raise ValueError('Window has not ended')

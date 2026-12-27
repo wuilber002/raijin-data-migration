@@ -12,6 +12,9 @@ from test_express_priority import prepare
 from test_restored_transfer_priority import queued, session
 
 
+VALID_CHECKSUM = 'A' * 43 + '='
+
+
 def test_assisted_delivery_requires_exact_independent_evidence(session):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')
@@ -27,7 +30,7 @@ def test_assisted_delivery_requires_exact_independent_evidence(session):
     obj.transferred_at = obj.delivery_integrity_verified_at = item.transferred_at = at
     obj.delivery_integrity_status = 'OCI_ACCEPTED'
     obj.delivery_integrity_algorithm = 'SHA256_MULTIPART'
-    obj.delivery_integrity_checksum = 'private-receipt'
+    obj.delivery_integrity_checksum = VALID_CHECKSUM
     item.decision_reason = 'OCI multipart commit independently verified by operator'
     seg = main.TransferLaneSegment(queue_item_id=item.id, source_id=item.source_id, wave_id=item.wave_id,
         started_at=start, completed_at=at-timedelta(minutes=1), bytes_transferred=0)
@@ -85,7 +88,7 @@ def test_delivery_classes_and_coverage(session, monkeypatch, capsys):
         row.created_at = start - timedelta(minutes=5)
         record.transferred_at = record.delivery_integrity_verified_at = at
         record.delivery_integrity_algorithm = 'SHA256_MULTIPART' if size > evidence.DIRECT_SHA_LIMIT else 'SHA256'
-        record.delivery_integrity_checksum = 'private-receipt'
+        record.delivery_integrity_checksum = VALID_CHECKSUM
         record.delivery_integrity_status = 'OCI_ACCEPTED'
         record.state = 'VERIFIED'
         row.state, row.transferred_at = 'TRANSFERRED', at + timedelta(seconds=1)
@@ -113,6 +116,7 @@ def test_delivery_classes_and_coverage(session, monkeypatch, capsys):
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     assert statements[0].endswith('repeatable read read only')
+    assert 'set local jit = off' in statements
     assert len([s for s in statements if 'from objects' in s]) == 1
     output = capsys.readouterr().out
     assert 'private-' not in output and 'approved/' not in output
@@ -136,6 +140,12 @@ def test_delivery_classes_and_coverage(session, monkeypatch, capsys):
         limits.setattr(evidence, 'MAX_SEGMENTS', 3)
         result = read()
         assert result['status'] == 'SEGMENT_LIMIT' and not result['lanes']
+    for invalid in ('private-receipt', 'B' * 43 + '=', VALID_CHECKSUM + '-2'):
+        obj.delivery_integrity_checksum = invalid
+        result = read()
+        assert result['excluded'] == {'UNCONFIRMED_RECEIPT': 1}
+        assert 'EXPRESS' not in result['lanes'] and invalid not in json.dumps(result)
+    obj.delivery_integrity_checksum = VALID_CHECKSUM
     resumed = session.query(main.TransferLaneSegment).filter_by(queue_item_id=item.id, bytes_transferred=0).one()
     resumed.bytes_transferred = obj.size_bytes
     duplicate = read()

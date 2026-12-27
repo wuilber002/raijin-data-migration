@@ -121,6 +121,8 @@ def _delivered():
     return (obj.state.in_(('TRANSFERRED', 'VERIFIED')) & obj.transferred_at.is_not(None)
         & (obj.delivery_integrity_algorithm == 'SHA256_MULTIPART')
         & (obj.delivery_integrity_status == 'OCI_ACCEPTED')
+        & (obj.delivery_integrity_verified_at <= obj.transferred_at)
+        & priority.valid_checksum_sql(obj.delivery_integrity_checksum)
         & obj.multipart_upload_id.is_(None) & obj.multipart_upload_marker.is_(None)
         & ~select(part.object_id).where(part.object_id == obj.id).exists()
         & select(queue.id).where(queue.object_id == obj.id, queue.source_id == obj.source_id,
@@ -141,14 +143,10 @@ def previous_dispatch_held():
              & priority.no_delivery_evidence(obj) & ~obj.state.in_(('TRANSFERRING', 'TRANSFERRED', 'VERIFIED'))
              & ~select(queue.id).where(queue.object_id == obj.id,
                  (queue.state == 'TRANSFERRED') | queue.transferred_at.is_not(None)).exists())
-    # An incomplete receipt vetoes a replacement even if replay of the
-    # original object is already blocked by both completion stamps.
-    settled = (_delivered() & (obj.delivery_integrity_verified_at <= obj.transferred_at)
-               & (func.trim(obj.delivery_integrity_checksum, ' \t\r\n') != ''))
     # No membership, ambiguous membership or a changed owner is not proof
     # of a clean handoff. Never let a new batch overwrite that decision.
     cleared = select(obj.id).where(obj.id == _only_object(d.job_id), obj.source_id == d.source_id,
-                                   ~leased, clean | settled).correlate(dispatch_control).exists()
+                                   ~leased, clean | _delivered()).correlate(dispatch_control).exists()
     return select(d.id).where(d.id == 1, d.revoked_at.is_not(None), ~cleared).correlate(None).exists()
 
 

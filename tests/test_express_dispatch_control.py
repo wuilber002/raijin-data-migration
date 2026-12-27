@@ -122,6 +122,9 @@ def test_new_batch_cannot_replace_unsettled_dispatch(pilot):
     obj.delivery_integrity_verified_at = obj.transferred_at
     obj.delivery_integrity_checksum = 'private-checksum'
     db.commit()
+    assert control.status(db, batch.source_id)['state'] == 'PREVIOUS_DISPATCH_HELD'
+    obj.delivery_integrity_checksum = real_worker.sha256_b64(b'complete')
+    db.commit()
     clear = observe(db.bind)
     assert clear == dict(point, previous_dispatch_held=False)
     require_inactive(clear)
@@ -636,6 +639,24 @@ def test_operator_pause_does_not_hide_an_already_committed_delivery(leased):
     obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
     db.commit()
     post('revoke', 3)
+    for verified, checksum in (
+        (None, real_worker.sha256_b64(b'complete')),
+        (obj.transferred_at, None),
+        (obj.transferred_at, ' '),
+        (obj.transferred_at, 'private-invalid'),
+        (obj.transferred_at + timedelta(seconds=1), real_worker.sha256_b64(b'complete')),
+    ):
+        obj.delivery_integrity_verified_at, obj.delivery_integrity_checksum = verified, checksum
+        db.commit()
+        with pytest.raises(HTTPException, match='EXPRESS_WAVE_HELD'):
+            main.resume_wave(wave.id, db)
+        db.rollback()
+        assert wave.status == 'PAUSED'
+        assert control.status(db, item.source_id)['state'] == 'CHECKPOINT_HELD'
+        assert db.scalar(select(control.previous_dispatch_held()))
+    obj.delivery_integrity_verified_at = obj.transferred_at
+    obj.delivery_integrity_checksum = real_worker.sha256_b64(b'complete')
+    db.commit()
     assert main.resume_wave(wave.id, db)['status'] == 'COMPLETED'
     assert control.status(db, item.source_id)['state'] == 'DELIVERY_RECORDED'
     assert not priority.dispatch_permitted(db)
@@ -703,6 +724,8 @@ def test_reauthorization_distinguishes_completed_delivery_from_orphaned_parts(le
     obj.multipart_parts_json = '{"1":"retained-audit-history"}'
     obj.state, item.state = 'VERIFIED', 'TRANSFERRED'
     obj.transferred_at = item.transferred_at = main.utcnow()
+    obj.delivery_integrity_verified_at = obj.transferred_at
+    obj.delivery_integrity_checksum = real_worker.sha256_b64(b'complete')
     obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
     item.lease_token = item.lease_expires_at = None
     db.commit()
