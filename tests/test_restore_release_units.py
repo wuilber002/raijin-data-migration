@@ -19,6 +19,7 @@ def domain(request,monkeypatch):
     db=create_engine('sqlite://') if request.param=='sqlite' else request.getfixturevalue('pricing_postgres')
     tables={cls.__table__ for cls in (m.RuntimeSettings,m.Source,m.MigrationProject,m.DynamicPipelineRun,
         m.Wave,m.Task,m.Event,m.WaveCreationConfiguration,m.ObjectRecord)}
+    tables.add(m.Base.metadata.tables['express_prepared_file'])
     while True:
         parents={fk.column.table for table in tables for fk in table.foreign_keys}
         if parents<=tables:break
