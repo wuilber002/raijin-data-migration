@@ -1,4 +1,8 @@
 {
+  "queuedRestore.tier": "Tier S3",
+  "queuedRestore.tierProgress": "Arquivos transferidos no tier",
+  "queuedRestore.emptyTiers": "Wave sem arquivos.",
+  "queuedRestore.missingTiers": "Progresso de transferência por tier indisponível.",
   "waveOverview.title": "Acompanhamento de waves",
   "waveOverview.open": "Ver waves com arquivos disponíveis para transferência ou em cópia.",
   "waveOverview.help": "Compare projetos, waves, prazos de restore, tamanhos e quantidades de arquivos por tier e o estado atual. Só aparecem waves com arquivos prontos para transferência, prontos para retomada ou em cópia. Waves concluídas, verificadas, com falha ou pausadas manualmente ficam de fora. Selecione uma coluna para ordenar.",

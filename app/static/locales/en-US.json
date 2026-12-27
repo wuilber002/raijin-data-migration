@@ -1,4 +1,8 @@
 {
+  "queuedRestore.tier": "S3 tier",
+  "queuedRestore.tierProgress": "Files transferred within tier",
+  "queuedRestore.emptyTiers": "No files in this wave.",
+  "queuedRestore.missingTiers": "Transfer progress by tier is unavailable.",
   "waveOverview.title": "Wave monitoring",
   "waveOverview.open": "View waves with files ready to transfer or already copying.",
   "waveOverview.help": "Compare projects, waves, restore deadlines, sizes and file counts by tier, and current status. Only waves with files ready to transfer, ready to resume, or already copying appear here. Completed, verified, failed and manually paused waves are excluded. Select a column to sort.",

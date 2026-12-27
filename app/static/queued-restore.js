@@ -199,6 +199,7 @@
       <div id="restore-report-polling"></div>
       ${data.polling?.error && failed(data.polling.state) ? '<p class="error"><b>'+label('pollError')+':</b> '+escape(data.polling.error)+'</p>' : ''}
       ${attempts ? '<details id="queued-restore-attempts"><summary>'+escape(copy('attemptHistory',{count:fmt(data.restore_attempts.length)}))+'</summary><ul>'+attempts+'</ul></details>' : ''}`;
+    window.raijinRestoreTierProgress(target,data);
     polling('#restore-report-polling',data.polling);
     const details = target.querySelector('details');
     if (details && expanded) details.open = true;

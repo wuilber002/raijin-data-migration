@@ -750,7 +750,10 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     assert 'Project: A <B>' in modal.inner_text()
     assert 'PARTIAL RESTORE: 1,000 / 2,000 AVAILABLE' in modal.inner_text()
     assert '1,000 request(s)' in modal.inner_text() and 'Preparing the report…' in modal.inner_text()
-    page.evaluate("""()=>resolveRestoreReport({wave_id:118,restore_attempts:[
+    page.evaluate("""()=>resolveRestoreReport({wave_id:118,objects:2000,storage_tiers:[
+      {storage_class:'GLACIER',objects:500,transferred_objects:500},
+      {storage_class:'DEEP_ARCHIVE',objects:1000,transferred_objects:500},
+      {storage_class:'STANDARD',objects:500,transferred_objects:0}],restore_attempts:[
       {id:12,submission:'ACCEPTED',succeeded:1000,expected:2000,failed:0}],
       restore_requirement:{required:true,archive_objects:2000},
       restore_timing:{requested_at:'2026-12-25T00:00:00Z',requested_objects:2000,available_objects:1000,
@@ -759,12 +762,18 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     summary.click()
     summary.focus()
     assert '1,000/2,000 accepted' in modal.inner_text()
+    bars=modal.locator('.wave-tiers')
+    assert 'Files transferred within tier' in bars.inner_text()
+    assert bars.locator('td span').all_text_contents()==['100%','50%','0%']
+    assert bars.locator('td>div>div').evaluate_all("els=>els.map(el=>el.style.width)")==['100%','50%','0%']
     assert 'Restore completed (observed by Raijin): Not yet confirmed' in modal.inner_text()
     assert 'Restore time:' not in modal.inner_text()
     page.evaluate("setLanguage('pt')")
     assert 'Histórico de tentativas de restore (1)' in summary.inner_text()
     assert summary.evaluate("el=>el===document.activeElement && el.parentElement.open")
     assert '1.000/2.000 aceitos' in modal.inner_text()
+    assert 'Arquivos transferidos no tier' in bars.inner_text()
+    assert bars.locator('tbody tr').count()==3
     assert 'Restore concluído (observado pelo Raijin): Ainda não confirmado' in modal.inner_text()
     assert page.evaluate('detailReadCount')==reads
     assert not errors

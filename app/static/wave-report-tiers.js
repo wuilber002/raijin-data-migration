@@ -7,6 +7,14 @@
     parent.append(el);
     return el;
   }
+  function validTiers(data) {
+    const tiers = data.storage_tiers;
+    return Array.isArray(tiers) && tiers.length && tiers.every(row =>
+      Number.isSafeInteger(row?.objects) && row.objects > 0 &&
+      Number.isSafeInteger(row.transferred_objects) && row.transferred_objects >= 0 &&
+      row.transferred_objects <= row.objects) &&
+      tiers.reduce((sum,row) => sum + row.objects,0) === data.objects;
+  }
   function attach(data) {
     const content = document.querySelector('#wave-report-content');
     if (!content || !data || content.querySelector('.wave-tiers')) return;
@@ -16,8 +24,7 @@
     const header = node(root,'div');
     node(header,'h3',t('Distribuição por tier S3','S3 tier distribution'));
     const tiers = data.storage_tiers;
-    if (!Array.isArray(tiers) || !tiers.length ||
-        tiers.reduce((sum,row) => sum + row.objects,0) !== data.objects) {
+    if (!validTiers(data)) {
       node(root,'p',data.objects === 0 ? t('Wave sem arquivos.','No files in this wave.') :
         t('Esta versão do relatório não contém totais por tier.','No tier totals in this report version.'));
       return;
@@ -25,15 +32,30 @@
     const select = RaijinS3TierChart.metricSelector();
     header.append(select);
     const chart = node(root,'div');
+    const drawTable = progressTable(root,tiers);
+    function draw() {
+      window.RaijinS3TierChart.render(chart,tiers,{metric:select.value});
+      drawTable(select.value);
+    }
+    select.onchange = draw;
+    draw();
+  }
+  window.raijinRestoreTierProgress = (content,data) => {
+    const root = document.createElement('section');
+    root.className = 'wave-tiers';
+    content.prepend(root);
+    if (validTiers(data)) progressTable(root,data.storage_tiers)('percent');
+    else node(root,'p',window.t(data.objects === 0 ? 'queuedRestore.emptyTiers' : 'queuedRestore.missingTiers'));
+  };
+  function progressTable(root,tiers) {
     const table = node(root,'table'), head = table.createTHead().insertRow();
-    node(head,'th','S3 tier');
+    node(head,'th',window.t('queuedRestore.tier'));
     const progress = node(head,'th'), body = table.createTBody();
     const percent = n => n.toLocaleString(raijinLocale(),{style:'percent',maximumFractionDigits:2});
-    function draw() {
-      const size = select.value === 'bytes', share = select.value === 'percent';
+    return metric => {
+      const size = metric === 'bytes', share = metric === 'percent';
       const field = size ? 'bytes' : 'objects', format = size ? bytes : fmt;
-      window.RaijinS3TierChart.render(chart,tiers,{metric:select.value});
-      progress.textContent = share ? t('Arquivos transferidos no tier','Files transferred within tier') :
+      progress.textContent = share ? window.t('queuedRestore.tierProgress') :
         t('Transferido / total','Transferred / total');
       body.replaceChildren();
       tiers.forEach(tier => {
@@ -43,14 +65,15 @@
         const row = body.insertRow();
         const heading = node(row,'th',label);
         heading.scope = 'row';
-        if (icon) heading.innerHTML = icon;
+        if (icon) {
+          heading.innerHTML = icon;
+          heading.setAttribute('aria-label',label);
+        }
         const cell = row.insertCell(), track = node(cell,'div'), fill = node(track,'div');
         fill.style.width = ratio*100+'%'; fill.style.background = window.raijinStorageTierColor(tier.storage_class);
         node(cell,'span',share ? percent(ratio) : format(done)+' / '+format(n));
       });
-    }
-    select.onchange = draw;
-    draw();
+    };
   }
   // Merge only the presentation, never the signed evidence or report JSON.
   window.raijinFailureSummary = items => {
