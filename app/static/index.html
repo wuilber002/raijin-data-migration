@@ -1057,8 +1057,92 @@ function operationalMessageTarget(text){const value=String(text||'').toLocaleLow
 function operationalTargetLabel(view){return({migrations:'Migrações',queue:'Queue',dashboard:'Status'})[view]||'Status'}
 function openOperationalMessage(text,target){const view=target||operationalMessageTarget(text);showView(view);if(view==='migrations'){loadTasks();loadEvents()}else if(view==='queue'){loadHealth();loadDaily();loadDiscoveryQueue();loadFlightBoardAvailability()}else loadHealth()}
 const transientNoticeTimes=new Map();
-function say(text, severity=false, target=null){const stack=$('#notification-stack');const bad=severity===true||severity==='error',warning=severity==='warning',message=String(text),timeout=message.includes('A API local demorou mais de 30 segundos'),noticeKey=timeout?'api-read-timeout':message,now=Date.now();if(timeout&&now-(transientNoticeTimes.get(noticeKey)||0)<120000)return;if(timeout){transientNoticeTimes.set(noticeKey,now);text='A API está demorando para responder. A tela manterá os últimos dados disponíveis e tentará atualizar novamente.';for(const item of stack.querySelectorAll('.notification[data-transient-key="api-read-timeout"]'))item.remove()}const id=`notification-${now}-${Math.random().toString(36).slice(2,7)}`,view=target||operationalMessageTarget(text),destination=operationalTargetLabel(view);const item=document.createElement('section');item.id=id;item.className=`notification ${bad?'error':warning?'warning':'ok'}`;if(timeout)item.dataset.transientKey='api-read-timeout';item.setAttribute('role',bad?'alert':'status');const kicker=bad?'Atenção':warning?'Aviso':'';item.innerHTML=`<button type="button" class="notification-link" title="Abrir ${destination}"><span class="notification-copy">${kicker?`<span class="notification-kicker">${kicker}</span>`:''}<span class="notification-message">${escape(String(text))}</span><span class="notification-destination">Abrir ${destination} →</span></span></button><button type="button" class="notification-dismiss" aria-label="Fechar notificação" title="Fechar" onclick="dismissNotification('${id}')">×</button>`;item.querySelector('.notification-link').addEventListener('click',()=>openOperationalMessage(text,view));stack.append(item);setTimeout(()=>dismissNotification(id),bad?12000:warning?10000:7000)}
-function sayProjectMoveComplete(projectId,projectName){const stack=$('#notification-stack'),id=`notification-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,item=document.createElement('section');item.id=id;item.className='notification ok notification-with-action';item.setAttribute('role','status');item.innerHTML=`<span class="notification-copy"><span class="notification-message">Source movida para o projeto “${escape(projectName)}”. Discovery e rota OCI foram preservados.</span></span><button type="button" class="secondary notification-action">Abrir projeto destino</button><button type="button" class="notification-dismiss" aria-label="Fechar notificação" title="Fechar" onclick="dismissNotification('${id}')">×</button>`;item.querySelector('.notification-action').addEventListener('click',()=>{dismissNotification(id);window.raijinSelectedProjectId=String(projectId);window.raijinSelectedProjectName=projectName||'';document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:String(projectId)}}));refreshMigration().catch(error=>say(`Abrir projeto: ${error.message}`,true))});stack.append(item);setTimeout(()=>dismissNotification(id),12000)}
+function noticeCopy(key,fallback,values={}){
+  const id='notice.'+key,translated=window.t?.(id,values);
+  if(translated&&translated!==id)return translated;
+  return fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+}
+function attachNotice(item,render,stack=$('#notification-stack')){
+  const dismiss=document.createElement('button');
+  dismiss.type='button';
+  dismiss.className='notification-dismiss';
+  dismiss.textContent='×';
+  dismiss.addEventListener('click',()=>dismissNotification(item.id));
+  item.append(dismiss);
+  item.localizeNotice=()=>{
+    const title=noticeCopy('dismiss','Fechar notificação');
+    dismiss.setAttribute('aria-label',title);
+    window.RaijinButtonTooltips?.set(dismiss,{title,description:noticeCopy('dismissHelp','Remover esta notificação da tela.')});
+    render();
+  };
+  item.localizeNotice();
+  stack.append(item);
+}
+function localizeNotices(){
+  document.querySelectorAll('#notification-stack .notification').forEach(item=>item.localizeNotice?.());
+}
+document.addEventListener('raijin:language-changed',localizeNotices);
+window.raijinI18nReady?.then(localizeNotices);
+document.addEventListener('DOMContentLoaded',localizeNotices,{once:true});
+function say(text, severity=false, target=null){
+  const stack=$('#notification-stack');
+  const bad=severity===true||severity==='error',warning=severity==='warning';
+  const message=String(typeof text==='function'?text():text);
+  const timeout=message.includes('A API local demorou mais de 30 segundos');
+  const noticeKey=timeout?'api-read-timeout':message,now=Date.now();
+  if(timeout&&now-(transientNoticeTimes.get(noticeKey)||0)<120000)return;
+  if(timeout){
+    transientNoticeTimes.set(noticeKey,now);
+    for(const item of stack.querySelectorAll('.notification[data-transient-key="api-read-timeout"]'))item.remove();
+  }
+  const id=`notification-${now}-${Math.random().toString(36).slice(2,7)}`;
+  const view=target||operationalMessageTarget(message);
+  const item=document.createElement('section');
+  item.id=id;
+  item.className=`notification ${bad?'error':warning?'warning':'ok'}`;
+  if(timeout)item.dataset.transientKey='api-read-timeout';
+  item.setAttribute('role',bad?'alert':'status');
+  item.innerHTML='<button type="button" class="notification-link"><span class="notification-copy">'+
+    (bad||warning?'<span class="notification-kicker"></span>':'')+
+    '<span class="notification-message"></span><span class="notification-destination"></span></span></button>';
+  const link=item.querySelector('.notification-link'),body=item.querySelector('.notification-message');
+  const kicker=item.querySelector('.notification-kicker');
+  link.addEventListener('click',()=>openOperationalMessage(message,view));
+  attachNotice(item,()=>{
+    const label=operationalTargetLabel(view);
+    const destination=window.uiText?.(label)??label;
+    const title=noticeCopy('open','Abrir {{destination}}',{destination});
+    if(kicker)kicker.textContent=bad?noticeCopy('attention','Atenção'):noticeCopy('warning','Aviso');
+    body.textContent=timeout
+      ?noticeCopy('timeout','A API está demorando para responder. A tela manterá os últimos dados disponíveis e tentará atualizar novamente.')
+      :typeof text==='function'?text():window.uiText?.(message)??message;
+    item.querySelector('.notification-destination').textContent=title+' →';
+    window.RaijinButtonTooltips?.set(link,{title,description:noticeCopy('openHelp','Consultar os detalhes operacionais em {{destination}}.',{destination})});
+  },stack);
+  setTimeout(()=>dismissNotification(id),bad?12000:warning?10000:7000);
+}
+function sayProjectMoveComplete(projectId,projectName){
+  const id=`notification-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;
+  const item=document.createElement('section');
+  item.id=id;
+  item.className='notification ok notification-with-action';
+  item.setAttribute('role','status');
+  item.innerHTML='<span class="notification-copy"><span class="notification-message"></span></span><button type="button" class="secondary notification-action"></button>';
+  const action=item.querySelector('.notification-action');
+  action.addEventListener('click',()=>{
+    dismissNotification(id);
+    window.raijinSelectedProjectId=String(projectId);
+    window.raijinSelectedProjectName=projectName||'';
+    document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:String(projectId)}}));
+    refreshMigration().catch(()=>say(()=>noticeCopy('openFailed','Não foi possível abrir o projeto. Tente novamente.'),true,'migrations'));
+  });
+  attachNotice(item,()=>{
+    item.querySelector('.notification-message').textContent=noticeCopy('moved','Source movida para o projeto “{{name}}”. Discovery e rota OCI foram preservados.',{name:projectName??''});
+    action.textContent=noticeCopy('openProject','Abrir projeto destino');
+    window.RaijinButtonTooltips?.set(action,{title:action.textContent,description:noticeCopy('projectHelp','Consultar a source no novo projeto.')});
+  });
+  setTimeout(()=>dismissNotification(id),12000);
+}
 const dismissedTopAlerts=new Set();
 function dismissTopAlert(key){dismissedTopAlerts.add(key);document.querySelector(`#alerts [data-alert-key="${CSS.escape(key)}"]`)?.remove()}
 function renderTopAlerts(alerts){

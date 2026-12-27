@@ -227,17 +227,17 @@
         await refreshMigration();
         const select = document.querySelector('#source-select');
         if (!select || ![...select.options].some(option => Number(option.value) === sourceId)) {
-          say(copy('sourceMissing',"Source #{{id}} não está disponível no projeto atual.",{id:sourceId}), true);
+          say(()=>copy('sourceMissing',"Source #{{id}} não está disponível no projeto atual.",{id:sourceId}), true, 'migrations');
           return;
         }
         select.value = String(sourceId);
         return selectSource();
-      }).catch(error => say(copy('sourceError',"Abrir source: {{message}}",{message:errorText(error)}), true));
+      }).catch(error => say(()=>copy('sourceError',"Abrir source: {{message}}",{message:errorText(error)}), true, 'migrations'));
       return;
     }
     const button = event.target.closest?.('[data-wave-id]');
     if (!button) return;
-    report(Number(button.dataset.waveId)).catch(error => say(copy('waveError',"Relatório da wave: {{message}}",{message:errorText(error)}), true));
+    report(Number(button.dataset.waveId)).catch(error => say(()=>copy('waveError',"Relatório da wave: {{message}}",{message:errorText(error)}), true, 'migrations'));
   });
   const cancelHiddenRead = () => {
     if (visible() || !active) return;

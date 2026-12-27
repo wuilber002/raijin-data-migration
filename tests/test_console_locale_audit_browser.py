@@ -288,6 +288,54 @@ def test_par_replacement_localizes_rejection_without_replaying_or_losing_input(a
     assert page.evaluate('logCalls.map(c=>c[1])') == ['DELETE','PUT']
 
 
+def test_live_toasts_keep_action_focus_and_timeout_deduplication(shell):
+    page = shell
+    html = (STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      window.calls=[];
+      window.showView=view=>calls.push(view);
+      window.loadTasks=window.loadEvents=()=>{};
+      window.refreshMigration=async()=>calls.push(raijinSelectedProjectId);
+    }""")
+    page.add_script_tag(path=str(STATIC/'button-tooltips.js'))
+    page.add_script_tag(content=html[html.index('function dismissNotification('):html.index('const dismissedTopAlerts=')])
+    page.evaluate("""()=>{
+      say('Selecione um arquivo de URIs S3.',true,'migrations');
+      sayProjectMoveComplete(25,'<b>Salvar</b>');
+      say('A API local demorou mais de 30 segundos', 'warning');
+    }""")
+    error = page.locator('#notification-stack .notification.error')
+    move = page.locator('#notification-stack .notification-with-action')
+    link = error.locator('.notification-link')
+    link.focus()
+    for lang,kicker,message,action,close,moved,warning in [
+        ('en','Attention','Select a file containing S3 URIs.','Open Migrations','Dismiss notification',
+         'Open destination project','The API is responding slowly.'),
+        ('pt','Atenção','Selecione um arquivo de URIs S3.','Abrir Migrações','Fechar notificação',
+         'Abrir projeto destino','A API está demorando para responder.'),
+    ]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        page.evaluate("say('A API local demorou mais de 30 segundos', 'warning')")
+        assert page.locator('#notification-stack .notification').count() == 3
+        assert error.locator('.notification-kicker').text_content() == kicker
+        assert error.locator('.notification-message').text_content() == message
+        assert error.locator('.notification-destination').text_content() == action+' →'
+        assert error.locator('.notification-dismiss').get_attribute('aria-label') == close
+        assert link.evaluate('el=>el===document.activeElement')
+        assert action in page.inner_text('#raijin-button-tooltip')
+        assert move.locator('.notification-action').text_content() == moved
+        assert '<b>Salvar</b>' in move.text_content()
+        assert not move.locator('b').count()
+        assert warning in page.locator('[data-transient-key="api-read-timeout"]').text_content()
+        assert page.evaluate('calls') == []
+    link.press('Enter')
+    move.locator('.notification-action').press('Enter')
+    assert page.evaluate('calls') == ['migrations','25']
+    error.locator('.notification-dismiss').press('Enter')
+    assert not error.count()
+
+
 def test_notification_history_retains_evidence_and_localizes_errors_and_open_help(shell):
     page = shell
     page.evaluate("""()=>{
