@@ -59,6 +59,11 @@ def test_preparation_panel(page, resume):
         assert not authorize.is_visible() and not page.evaluate('writes.length')
     page.evaluate("currentLocale='en-US';grant.state='OFF';loadWaveConfigurations()")
     assert authorize.is_disabled()
+    selector = panel.locator('#express-selection')
+    assert selector.input_value() == 'PREFIX'
+    if resume is None:
+        selector.select_option('EXACT_KEY')
+        assert selector.locator('option:checked').inner_text() == 'Exact file'
     panel.locator('input').set_input_files(dict(name='proposal.json', mimeType='application/json', buffer=b'{}'))
     panel.locator('[data-prep-copy="review"]').click()
     if resume == 'conflict':
@@ -78,6 +83,9 @@ def test_preparation_panel(page, resume):
     page.wait_for_function("!!window.lastPrompt")
     if resume:
         assert 'Retomar o discovery #45' in page.evaluate('lastPrompt')
+    else:
+        assert selector.locator('option:checked').inner_text() == 'Arquivo exato'
+        assert 'apenas do arquivo verificado' in page.evaluate('lastPrompt')
     assert len(page.evaluate('writes')) == 1
     page.evaluate("window.ask=async()=>true")
     authorize.click()
@@ -94,6 +102,7 @@ def test_preparation_panel(page, resume):
     assert [row['path'].split('/')[-1] for row in posts] == ['review', 'authorize', 'revoke']
     assert all(row['csrf'] == 'csrf-removal-test' for row in posts)
     assert posts[1]['body']['fingerprint'] == 'f'*64
+    assert posts[0]['body']['selection'] == posts[1]['body']['selection'] == ('PREFIX' if resume else 'EXACT_KEY')
     assert posts[1]['body'].get('resume_job') == resume
     assert posts[2]['body'] == dict(confirm=True, build='a'*40, revision=1)
     page.evaluate("raijinConsoleRole='OPERATOR';loadWaveConfigurations()")

@@ -647,6 +647,10 @@
     <p class="hint" data-prep-copy="note"></p>
     <p id="express-prep-state"></p>
     <div class="row">
+      <label><span data-prep-copy="selection"></span><select id="express-selection">
+        <option value="PREFIX" data-prep-copy="prefix"></option>
+        <option value="EXACT_KEY" data-prep-copy="exact"></option>
+      </select></label>
       <label><span data-prep-copy="file"></span><input id="express-proposal" type="file" accept=".json"></label>
       <button type="button" class="secondary" data-prep-copy="review"></button>
       <button type="button" data-prep-copy="authorize"></button>
@@ -745,7 +749,8 @@
         <label class="field"><span>Prioridade</span><select id="incremental-priority"><option value="0">P0 · Express</option></select></label>
       </div>
       <p class="hint" id="incremental-route"></p>
-      <p class="hint">Somente STANDARD · Assim que disponível · Sem restore. Após salvar, execute o discovery incremental a cada lote. Se houver histórico na primeira listagem, escolha se deseja incluí-lo.</p>
+      <p id="incremental-exact-note" class="hint hidden"></p>
+      <p id="incremental-prefix-note" class="hint">Somente STANDARD · Assim que disponível · Sem restore. Após salvar, execute o discovery incremental a cada lote. Se houver histórico na primeira listagem, escolha se deseja incluí-lo.</p>
     </div>
 <div id="pipeline-filter">
   <div class="field">

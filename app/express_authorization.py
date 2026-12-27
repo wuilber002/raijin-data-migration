@@ -10,6 +10,7 @@ from sqlalchemy.exc import OperationalError
 
 from app import express_priority, pipeline_prefixes
 from app.express_first_file import first_batch, inspect_candidate, parse_candidate
+from app.express_sample_contract import unique_fields
 from app.express_pilot_scope import bound_pilot_reads, scoped_read
 from app.express_window_reservation import multipart_reserved
 
@@ -137,6 +138,8 @@ def configuration_snapshot(session, source):
         row = _panel_row(session, source.id, include_scope=True)
         panel = _panel_status(row, source.id)
         scope = _scope_from_grant(source, row) if panel['state'] == 'AUTHORIZED' else None
+        if scope is not None and scope.selection == 'EXACT_KEY':
+            panel['selection'] = scope.selection
         return scope, panel
 
     def decision_only():
@@ -195,6 +198,18 @@ def _checkpoint(session, scope):
             scope.verify_observation(rows)
         return parent.id, job.id
     return None, None
+
+
+def selected_proposal(raw, selection):
+    """The UI selection and private proposal must agree. Keep duplicate-field checks."""
+    if not isinstance(raw, str) or len(raw.encode()) > 16384 or selection not in ('PREFIX', 'EXACT_KEY'):
+        raise ValueError('Invalid selection')
+    data = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(data, dict) or data.get('selection', selection) != selection:
+        raise ValueError('Conflicting selection')
+    if selection == 'PREFIX' or 'selection' in data:
+        return raw
+    return json.dumps(dict(data, selection=selection), ensure_ascii=False, separators=(',', ':'))
 
 
 def review(session, source_id, raw, expected=None):

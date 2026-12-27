@@ -2,9 +2,10 @@
 import json
 from datetime import datetime, timedelta
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import (BigInteger, Column, DateTime, ForeignKey, Integer, MetaData,
                         String, Table, Text, UniqueConstraint, func, select)
 
@@ -83,13 +84,20 @@ class DiscoveryRequest(BaseModel):
 class Configuration(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     incremental: Literal[True]
-    prefix_uri: str = Field(min_length=1, max_length=3200)
+    prefix_uri: str | None = Field(default=None, min_length=1, max_length=3200)
+    preparation_revision: int | None = Field(default=None, gt=0, lt=2**63)
     storage_class: Literal['STANDARD']
     pipeline_priority: int = Field(ge=0, le=20)
     max_bytes: int = Field(ge=1, le=10 * 1024**4)
     size_unit: Literal['MB', 'GB', 'TB']
     destination_bucket: str = Field(min_length=1, max_length=255)
     destination_prefix: str = Field(max_length=1024)
+
+    @model_validator(mode='after')
+    def require_one_selector(self):
+        if (self.prefix_uri is None) == (self.preparation_revision is None):
+            raise ValueError('Invalid incremental selection')
+        return self
 
     @field_validator('incremental', mode='before')
     @classmethod
@@ -113,7 +121,7 @@ def validate_route(session, source, payload):
             or destination_route_conflict(session, source)):
         raise HTTPException(409, 'Destino OCI alterado ou em conflito. Revise a rota.')
     try:
-        prefix = pipeline_prefixes.parse(payload.prefix_uri, source.s3_bucket)
+        prefix = pipeline_prefixes.parse(payload.prefix_uri or '', source.s3_bucket)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if (not prefix.strip('/') or prefix.startswith(('/', pipeline_prefixes.MARKER))
@@ -137,12 +145,16 @@ def configure(session, source_id, payload):
         raise HTTPException(409, 'O piloto incremental não está habilitado.')
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     params = parameters(session, source, payload)
+    if (params.get('selection') == 'EXACT_KEY' and express_priority.operational_build()
+            and payload.preparation_revision is None):
+        raise HTTPException(409, 'EXPRESS_REFRESH_REQUIRED')
     prefix = params['approved_prefix']
     config = m.WaveCreationConfiguration
     for row in session.scalars(select(config).where(config.source_id == source_id, config.mode == MODE)):
         stored = json.loads(row.parameters_json)
         prior = stored['approved_prefix']
-        if all(stored.get(key) == value for key, value in params.items()):
+        if (stored.get('selection') == params.get('selection')
+                and all(stored.get(key) == value for key, value in params.items())):
             return row
         if prefix.startswith(prior) or prior.startswith(prefix):
             raise HTTPException(409, 'Este prefixo já pertence a uma configuração incremental.')
@@ -154,11 +166,21 @@ def configure(session, source_id, payload):
 
 def parameters(session, source, payload):
     scope = _authorized_scope(session, source)
+    if payload.preparation_revision is not None:
+        # The scoped grant is locked above. Never accept an old form for a replacement grant.
+        from app.express_authorization import grants
+        if (scope is None or scope.selection != 'EXACT_KEY'
+                or not express_priority.operational_build()
+                or session.scalar(select(grants.c.revision).where(grants.c.id == 1)) != payload.preparation_revision):
+            raise HTTPException(409, 'EXPRESS_REFRESH_REQUIRED')
+        payload = payload.model_copy(update={'prefix_uri': f's3://{scope.bucket}/{quote(scope.prefix)}'})
     prefix = validate_route(session, source, payload)
-    params = dict(payload.model_dump(), approved_prefix=prefix, approved_bucket=source.s3_bucket,
+    params = dict(payload.model_dump(exclude={'preparation_revision'}), approved_prefix=prefix, approved_bucket=source.s3_bucket,
                   approved_destination=source.destination_bucket, approved_route=source.destination_prefix,
                   approved_project=source.migration_project_id, approved_connection=source.aws_connection_id,
                   approved_region=source.aws_connection_region_id, transfer_strategy='AS_OBJECTS_AVAILABLE')
+    if scope is not None and scope.selection == 'EXACT_KEY':
+        params['selection'] = scope.selection
     if scope is not None and not scope.matches_configuration(source, params):
         raise HTTPException(409, 'O escopo incremental mudou. Revise a configuração.')
     return params
@@ -170,9 +192,10 @@ def approved(session, source, configuration_id, revision):
     if not config or config.source_id != source.id or config.mode != MODE:
         raise HTTPException(404, 'Configuração incremental não encontrada.')
     stored = json.loads(config.parameters_json)
-    payload = Configuration(**{key: stored[key] for key in Configuration.model_fields})
+    payload = Configuration(**{key: stored[key] for key in Configuration.model_fields if key != 'preparation_revision'})
     current = parameters(session, source, payload)
-    if config.revision != revision or any(stored[key] != value for key, value in current.items()):
+    if (config.revision != revision or stored.get('selection') != current.get('selection')
+            or any(stored.get(key) != value for key, value in current.items())):
         raise HTTPException(409, 'O escopo incremental mudou. Revise a configuração.')
     return current['approved_prefix']
 
@@ -329,6 +352,21 @@ def _verify_first_page(page, request):
             or type(page.get('KeyCount')) is not int or page['KeyCount'] != 1
             or not isinstance(page.get('Contents'), list) or len(page['Contents']) != 1):
         raise ValueError('First batch listing does not match its request')
+
+
+def _exact_observation(head, job_id, scope):
+    """Stage only the approved current key. Never fall back to a prefix listing."""
+    from app.real_worker import _standard_source_read
+    modified = head.get('LastModified')
+    if (head.get('ResponseMetadata', {}).get('HTTPStatusCode') != 200
+            or head.get('DeleteMarker') or 'RestoreStatus' in head
+            or not _standard_source_read(head) or head.get('Key', scope.key) != scope.key
+            or type(head.get('ContentLength')) is not int
+            or not isinstance(modified, datetime) or modified.utcoffset() is None):
+        raise ValueError('Invalid S3 head observation')
+    return dict(job_id=job_id, object_key=scope.key, size_bytes=head['ContentLength'],
+                storage_class='STANDARD', etag=source_etag(head.get('ETag')),
+                last_modified=modified, state='PENDING')
 
 
 def _page(page, job_id, prefix, cursor):
@@ -656,19 +694,26 @@ def run(session, source, settings, job):
             raise ValueError('Incremental scope mismatch')
         if scope is not None and _hold_first_file(session, source, identity, scope):
             return
-        request = dict(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=2 if scope else worker.DISCOVERY_MAX_KEYS)
-        if batch.cursor:
-            request['ContinuationToken'] = batch.cursor
+        exact = scope is not None and scope.selection == 'EXACT_KEY'
+        if exact:
+            request = dict(Bucket=scope.bucket, Key=scope.key, IfMatch=f'"{scope.etag}"')
+        else:
+            request = dict(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=2 if scope else worker.DISCOVERY_MAX_KEYS)
+            if batch.cursor:
+                request['ContinuationToken'] = batch.cursor
         region = source.aws_region
-        # Load connection details before releasing locks. No DB transaction during LIST.
+        # Load connection details before releasing locks. No DB transaction during HEAD or LIST.
         s3, _, _ = worker.aws_clients(settings, region, source)
         session.rollback()
-        page = s3.list_objects_v2(**request)
+        response = s3.head_object(**request) if exact else s3.list_objects_v2(**request)
         if _park_if_disabled(session, identity):
             return
-        if scope is not None:
-            _verify_first_page(page, request)
-        rows, token = _page(page, identity[0], prefix, batch.cursor)
+        if exact:
+            rows, token = [_exact_observation(response, identity[0], scope)], None
+        else:
+            if scope is not None:
+                _verify_first_page(response, request)
+            rows, token = _page(response, identity[0], prefix, batch.cursor)
         if scope is not None:
             scope.verify_observation(rows)
         source = wave_configurations.lock_source(session, source_id)

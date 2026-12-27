@@ -14,7 +14,11 @@ from test_incremental_pipeline import inventory, page, request_body, session
 
 @pytest.fixture
 def first_batch(inventory, monkeypatch, request):
+    from app import host_resources
     from app.express_preparation import FirstBatch
+    # Exercise source holds independently of the test runner's machine load.
+    monkeypatch.setattr(real_worker.DISCOVERY_RESOURCE_PROBE, 'sample', lambda:
+        host_resources.Snapshot(30 * host_resources.GIB, 12 * host_resources.GIB, 0, 0))
     db, source, _ = inventory
     source.migration_project = main.MigrationProject(name='first-batch')
     db.commit()

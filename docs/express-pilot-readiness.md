@@ -6,6 +6,40 @@ it does not resolve an operation still in flight. The dispatcher now passes
 the gate for P0 multipart anchor and borrowed slots, under the disabled flag.
 That wiring is not approval to flip the flag.
 
+## RC2 exact-file selection
+
+The disabled observer candidate `release/express-one-file-rc2` adds one
+alternative to the isolated prefix. Confirm the installed revision first.
+Use the same read-only handoff below with the RC2 revision and a fresh
+private proposal. In **P0 · Prepare one file** choose **Exact file**.
+For both the inventory locator and full proposal, set
+`"selection": "EXACT_KEY"` and omit `prefix_uri`. Keep the literal, case-sensitive
+S3 `key` (not a URI, not URL-encoded) and all other identity and route fields.
+Example for the local inventory check:
+
+```json
+{
+  "project_id": 2, "source_id": 20, "bucket": "example-source",
+  "selection": "EXACT_KEY", "key": "shared/file.bin",
+  "destination_bucket": "example-target", "destination_prefix": ""
+}
+```
+
+The full proposal also requires `size_bytes`, `storage_class`, `etag` and
+`last_modified`. The file must be STANDARD, larger than 16 MiB, inside a
+non-root source folder and otherwise eligible. If supplied, `prefix_uri`
+must identify the immediate parent. The parent is still the route boundary
+for configuration conflict checks and subsequent batch inspection. It
+need not be exclusive. Do not reuse evidence from a prefix selection.
+
+Only on a separately authorized preparation build, save the configuration
+using the active grant, then run manual discovery. Exact mode uses
+`HeadObject` with `IfMatch` on the approved key instead of LIST. A failed
+or mismatched HEAD stops preparation; there is no listing fallback.
+The preview, operator choice, revocation, dispatch and capacity gates below
+still apply. Omitting `selection` in the CLI retains the exclusive-prefix
+behavior. Neither mode authorizes transfer.
+
 ## RC1 read-only handoff
 
 The frozen observer release is `release/express-one-file-rc1`. Record
@@ -812,13 +846,13 @@ both kinds of approval disables both modes.
 1. Before any live listing, obtain separate approval for the project,
    source, AWS bucket, connection/region and endpoint snapshot, exact
    prefix, OCI destination and route, and one STANDARD key with known
-   size, ETag and UTC LastModified. Use an isolated, non-root prefix
+   size, ETag and UTC LastModified. In prefix mode use an isolated, non-root prefix
    containing only that multipart file, without a folder marker. Check
    the source is free to materialize a wave. An estimated size alone
    is not evidence. An ETag here is a listing identity, not proof of
    integrity or of the current remote revision at transfer time.
 2. Use the existing manual incremental configuration (priority zero)
-   and discovery flow. The worker requests at most two entries to detect
+   and discovery flow. In prefix mode the worker requests at most two entries to detect
    overflow, never follows continuation tokens, and requires one exact
    match. Before saving a page, Raijin requires the returned bucket name,
    prefix and MaxKeys to match the request, exactly one entry and no

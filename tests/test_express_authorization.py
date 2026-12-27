@@ -1,5 +1,6 @@
 """The control grants local preparation only, never transfer."""
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -8,6 +9,7 @@ from sqlalchemy import select
 
 from app import express_priority as priority, incremental_pipeline as inc, main, real_worker
 from app import express_authorization as control
+from test_express_dispatch_control import stable_discovery_resources
 from test_express_first_file import proposed
 from test_incremental_pipeline import inventory, session, request_body
 
@@ -321,27 +323,92 @@ def test_postgres_revocation_serializes_with_preparation(enabled):
     assert priority.preparation_scope(db) is None
 
 
-@pytest.mark.parametrize('revoke', ['during_list', 'at_preview', 'after_choice', None])
-def test_operational_single_listing(enabled, monkeypatch, revoke):
+@pytest.mark.parametrize('change', [
+    dict(ETag='other'), dict(ContentLength=42), dict(LastModified=None),
+    dict(StorageClass='GLACIER'), dict(ArchiveStatus='ARCHIVE_ACCESS'),
+    dict(Restore='ongoing-request="false"'), dict(DeleteMarker=True),
+    dict(ResponseMetadata={'HTTPStatusCode': 404}), dict(Key='private folder/first.bak'),
+])
+def test_exact_head_mismatch_never_stages_a_file(enabled, monkeypatch, change):
     db, source, post, body, _ = enabled
+    review = post('review', proposal=body['proposal'], selection='EXACT_KEY')
+    body.update(selection='EXACT_KEY', fingerprint=review['candidate_fingerprint'])
+    grant = post('authorize', **body)
+    scope = priority.preparation_scope(db)
+    config = main.create_incremental_pipeline(source.id, request_body(
+        prefix_uri=None, preparation_revision=grant['revision']), db)
+    main.request_incremental_discovery(source.id, config['configuration_id'],
+        inc.DiscoveryRequest(request_id='first-request', revision=config['revision']), db)
+    response = dict(ResponseMetadata={'HTTPStatusCode': 200}, ContentLength=scope.size,
+                    ETag=scope.etag, LastModified=scope.modified) | change
+    calls = []
+    def head(**request):
+        calls.append(request)
+        return response
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: (SimpleNamespace(head_object=head), None, None))
+    job = real_worker.claim_discovery_job(db, 300)
+    inc.run(db, source, None, job)
+    assert calls == [dict(Bucket=scope.bucket, Key=scope.key, IfMatch='"private-etag"')]
+    assert job.state == 'FAILED' and scope.key not in job.error
+    assert not db.scalar(select(inc.items.c.job_id))
+    assert not db.scalar(select(main.Wave.id))
+
+
+@pytest.mark.parametrize('exact', [False, True])
+@pytest.mark.parametrize('revoke', ['during_list', 'at_preview', 'after_choice', None])
+def test_operational_single_listing(enabled, monkeypatch, revoke, exact):
+    db, source, post, body, _ = enabled
+    if exact:
+        record = json.loads(body['proposal'])
+        del record['prefix_uri']
+        for key in [record['key'], record['key']+'.bak', 'private folder/other']:
+            db.add(main.ObjectRecord(source_id=source.id, object_key=key, destination_object_key=key,
+                size_bytes=record['size_bytes'], storage_class='STANDARD', etag=record['etag'],
+                last_modified=datetime.fromisoformat(record['last_modified'].replace('Z', '+00:00')),
+                state='DISCOVERED'))
+        db.commit()
+        proposal = json.dumps(record)
+        checked = post('review', proposal=proposal, selection='EXACT_KEY')
+        assert checked['reason'] == 'AVAILABLE' and checked['candidate_fingerprint'] != body['fingerprint']
+        with pytest.raises(HTTPException, match='EXPRESS_REVIEW_FAILED'):
+            post('authorize', **body, selection='EXACT_KEY')
+        db.rollback()
+        body.update(proposal=json.dumps(record | dict(selection='EXACT_KEY')),
+                    fingerprint=checked['candidate_fingerprint'])
+        with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
+            post('authorize', **body, selection='PREFIX')
+        db.rollback()
     grant = post('authorize', **body)
     scope = priority.preparation_scope(db)
     with pytest.raises(HTTPException):
         main.create_incremental_pipeline(source.id, request_body(), db)
     db.rollback()
-    config = main.create_incremental_pipeline(source.id, request_body(
-        prefix_uri=json.loads(body['proposal'])['prefix_uri']), db)
+    if exact:
+        _, panel = control.configuration_snapshot(db, source)
+        assert panel['selection'] == 'EXACT_KEY' and 'private' not in str(panel)
+        with pytest.raises(HTTPException, match='EXPRESS_REFRESH_REQUIRED'):
+            main.create_incremental_pipeline(source.id, request_body(prefix_uri=None, preparation_revision=2), db)
+        db.rollback()
+        payload = request_body(prefix_uri=None, preparation_revision=grant['revision'])
+    else:
+        payload = request_body(prefix_uri=json.loads(body['proposal'])['prefix_uri'])
+    config = main.create_incremental_pipeline(source.id, payload, db)
     job_id = main.request_incremental_discovery(source.id, config['configuration_id'],
         inc.DiscoveryRequest(request_id='first-request', revision=config['revision']), db)['job_id']
 
     def fetch(**kwargs):
-        assert kwargs == dict(Bucket=scope.bucket, Prefix=scope.prefix, MaxKeys=2)
         if revoke == 'during_list':
             post('revoke', revision=1, build=body['build'], confirm=True)
+        if exact:
+            assert kwargs == dict(Bucket=scope.bucket, Key=scope.key, IfMatch='"private-etag"')
+            return dict(ResponseMetadata={'HTTPStatusCode': 200}, ContentLength=scope.size,
+                        ETag='"private-etag"', LastModified=scope.modified)
+        assert kwargs == dict(Bucket=scope.bucket, Prefix=scope.prefix, MaxKeys=2)
         return dict(Name=scope.bucket, Prefix=scope.prefix, MaxKeys=2,
                     IsTruncated=False, KeyCount=1, Contents=[dict(Key=scope.key, Size=scope.size,
             ETag=scope.etag, LastModified=scope.modified, StorageClass='STANDARD')])
-    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: (SimpleNamespace(list_objects_v2=fetch), None, None))
+    s3 = SimpleNamespace(head_object=fetch) if exact else SimpleNamespace(list_objects_v2=fetch)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: (s3, None, None))
 
     def step():
         job = real_worker.claim_discovery_job(db, 300)
@@ -385,5 +452,9 @@ def test_operational_single_listing(enabled, monkeypatch, revoke):
             accept()
         assert step() == 'SUCCEEDED'
         assert db.scalars(select(main.Wave.id)).one()
+        if exact:
+            assert db.scalars(select(inc.items.c.object_key)).one() == scope.key
+            assert db.scalars(select(main.ObjectRecord.object_key).where(
+                main.ObjectRecord.wave_id.is_not(None))).one() == scope.key
     for model in (main.Task, main.RestoreAttempt, main.TransferQueueItem):
         assert not db.scalar(select(model.id))

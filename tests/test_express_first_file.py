@@ -32,6 +32,31 @@ def proposed(inventory, monkeypatch):
         destination_bucket='target', destination_prefix='')
 
 
+def test_exact_file_uses_literal_key_and_retains_prefix_contract(proposed):
+    db, _, record = proposed
+
+    def candidate(data):
+        return check.parse_candidate(json.dumps(data).encode())
+
+    legacy = check.inspect_candidate(db, candidate(record))
+    assert legacy == check.inspect_candidate(db, candidate(record | dict(selection='PREFIX')))
+    exact = record | dict(selection='EXACT_KEY')
+    del exact['prefix_uri']
+    checked = check.inspect_candidate(db, candidate(exact))
+    assert checked['reason'] == 'NEW' and checked['candidate_fingerprint'] != legacy['candidate_fingerprint']
+    locator = check.parse_candidate(json.dumps(inventory_locator(exact)).encode(), inventory_only=True)
+    assert locator.prefix_uri == record['prefix_uri'] and locator.selection == 'EXACT_KEY'
+    encoded = candidate(exact | dict(key='private%2F folder/a+b#file'))
+    assert encoded.prefix_uri == 's3://config-bucket/private%252F%20folder/'
+    assert check.inspect_candidate(db, encoded)['reason'] == 'NEW'
+    for change in (dict(key='folder/'), dict(key='root'), dict(key='private folder/file\n'),
+                   dict(prefix_uri='s3://config-bucket/other/')):
+        assert not check.inspect_candidate(db, candidate(exact | change))['local_checks_passed']
+    for selection in [None, 'file', ['EXACT_KEY']]:
+        with pytest.raises(ValueError):
+            candidate(exact | dict(selection=selection))
+
+
 def test_first_file_scope_and_source_checks(proposed, monkeypatch):
     db, source, record = proposed
 

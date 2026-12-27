@@ -131,10 +131,13 @@
     }finally{dispatchBusy=false;renderDispatch();}
   });
   const prep=el('express-preparation'), proposal=el('express-proposal');
+  const selection=el('express-selection');
+  const exactGrant=()=>control?.state==='AUTHORIZED'&&control.selection==='EXACT_KEY';
   const prepText=(key,values={})=>window.t('expressPrep.'+key,values);
   let control=null, review=null, prepError=null, prepBusy=false;
   function resetPreparation(next){
     control=next;review=null;prepError=null;proposal.value='';
+    selection.value='PREFIX';
     if(!control)prep.open=false;
     renderPreparation();
   }
@@ -150,6 +153,8 @@
     const busy=prepBusy||!listTrusted||saving||creationRequests;
     const button=key=>prep.querySelector('[data-prep-copy="'+key+'"]');
     const open=control.state==='OFF';
+    selection.closest('label').classList.toggle('hidden',!open);
+    selection.disabled=!!busy;
     proposal.closest('label').classList.toggle('hidden',!open);
     proposal.disabled=!!busy;
     button('review').classList.toggle('hidden',!open);
@@ -165,7 +170,7 @@
       ?prepText('passed',{source:review.source_id,project:review.project_id,size:bytes(review.size_bytes)})
       :review.reason==='DESTINATION_CONFLICT'?prepText('destinationConflict'):prepText('failed',{reason:review.reason});
   }
-  proposal.onchange=()=>{review=null;prepError=null;renderPreparation();};
+  selection.onchange=proposal.onchange=()=>{review=null;prepError=null;renderPreparation();};
   prep.addEventListener('click',async event=>{
     const action=event.target.closest('button')?.dataset.prepCopy;
     const source=context, snapshot=control, token=requestId, file=proposal.files[0];
@@ -178,6 +183,7 @@
       const payload={};
       if(!revoke){
         if(!file||file.size>16384)throw new Error();
+        payload.selection=selection.value;
         payload.proposal=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
       }
       if(!checking){
@@ -187,7 +193,8 @@
           if(review.resume_job)payload.resume_job=review.resume_job;
         }
         Object.assign(payload,{revision:snapshot.revision,build:snapshot.build,confirm:true});
-        const prompt=()=>({message:prepText(revoke?'confirmRevoke':payload.resume_job?'confirmResume':'confirmAuthorize',
+        const prompt=()=>({message:prepText(revoke?'confirmRevoke':payload.resume_job?'confirmResume':
+          payload.selection==='EXACT_KEY'?'confirmExact':'confirmAuthorize',
           {source,job:payload.resume_job}),
           confirmLabel:prepText(action)});
         if(!valid())return;
@@ -414,6 +421,10 @@
       }
     }
     if(active&&source){
+      el('incremental-prefix').closest('label').classList.toggle('hidden',exactGrant());
+      el('incremental-prefix-note').classList.toggle('hidden',exactGrant());
+      el('incremental-exact-note').classList.toggle('hidden',!exactGrant());
+      if(exactGrant())el('incremental-exact-note').textContent=prepText('exactNote');
       el('incremental-prefix').placeholder='s3://'+source.s3_bucket+'/'+ inc('prefixExample',"prefixo")+'/';
       el('incremental-route').textContent=inc('route',"Destino: {{uri}}",{uri:'oci://'+source.destination_bucket+'/'+(source.destination_prefix||'')});
     }
@@ -421,7 +432,8 @@
   window.raijinIncrementalSubmit=async function(){
     if(!incrementalToggle?.checked||!sameSource()||!visible()||creationState().blocked)return;
     const source=currentSource(),id=context;
-    const payload={incremental:true,prefix_uri:el('incremental-prefix').value,storage_class:'STANDARD',
+    const payload={incremental:true,storage_class:'STANDARD',
+      ...(exactGrant()?{preparation_revision:control.revision}:{prefix_uri:el('incremental-prefix').value}),
       pipeline_priority:Number(el('incremental-priority').value),max_bytes:dynamicWaveMaxBytes(),
       size_unit:el('dynamic-wave-unit').value,destination_bucket:source.destination_bucket,
       destination_prefix:source.destination_prefix};
@@ -448,7 +460,7 @@
       if(!listTrusted||!incrementalEnabled||!source.destination_bucket||typeof source.destination_prefix!=='string'
         ||el('wave-creation-method').value!=='dynamic'||el('pipeline-filter-enabled').checked)
         return blocked('INCREMENTAL_UNAVAILABLE',inc('unavailable',"Atualize a configuração da origem antes de continuar."));
-      if(!uri.startsWith(root)||uri.length<=root.length||!uri.endsWith('/'))
+      if(!exactGrant()&&(!uri.startsWith(root)||uri.length<=root.length||!uri.endsWith('/')))
         return blocked('INCREMENTAL_PREFIX',inc('prefix',"Informe a URI de um prefixo desta origem terminado em /."));
       if(!dynamicWaveMaxBytes())return blocked('INVALID_PARAMETERS',inc('size',"Informe um tamanho válido até 10 TB."));
       return {blocked:false,code:'READY',message:''};
@@ -582,7 +594,8 @@
   function dataMarkup(item) {
     if(item.mode==='incremental'){
       const info=item.incremental;
-      const prefix=`<code style="overflow-wrap:anywhere">${escape(item.parameters.prefix_uri)}</code>`;
+      const prefix=item.parameters.selection==='EXACT_KEY'?escape(prepText('exact')):
+        `<code style="overflow-wrap:anywhere">${escape(item.parameters.prefix_uri)}</code>`;
       if(!info)return prefix+'<br>'+escape(inc('empty',"Sem listagem até agora."));
       const observed=`<br>${escape(inc('observed',"Listagem #{{id}}: {{files}} arquivos · {{size}}",{id:info.job_id,files:fmt(info.observed_objects),size:bytes(info.observed_bytes)}))}`;
       const history=item.status==='PREVIEW'?`<br>${escape(inc('historical',"STANDARD anteriores ao cadastro: {{files}} arquivos · {{size}}. Escolha o escopo inicial.",{files:fmt(info.historical_objects),size:bytes(info.historical_bytes)}))}`:'';

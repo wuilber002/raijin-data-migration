@@ -105,6 +105,7 @@ class FirstBatch:
     size: int
     etag: str
     modified: datetime
+    selection: str = 'PREFIX'
 
     def __post_init__(self):
         if (any(type(i) is not int or i <= 0 for i in (
@@ -112,13 +113,19 @@ class FirstBatch:
                 or not all((self.bucket, self.region, self.destination, self.endpoint, self.etag.strip()))
                 or not isinstance(self.modified, datetime) or not self.prefix.endswith('/')
                 or self.prefix.startswith('/') or not self.key.startswith(self.prefix)
-                or self.key == self.prefix or not DIRECT_SHA_LIMIT < self.size <= 10 * 1024**4):
+                or self.key == self.prefix or not DIRECT_SHA_LIMIT < self.size <= 10 * 1024**4
+                or self.selection not in ('PREFIX', 'EXACT_KEY')
+                or (self.selection == 'EXACT_KEY' and (
+                    self.key.endswith('/') or self.key.rpartition('/')[0] + '/' != self.prefix
+                    or any(ord(char) < 32 for char in self.key)))):
             raise ValueError('Invalid first-batch scope')
 
     @property
     def request_id(self):
         # A different browser token must not create another listing.
         data = dict(asdict(self), modified=self.modified.isoformat())
+        if self.selection == 'PREFIX':
+            del data['selection']  # Preserve prior prefix approvals and checkpoints.
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
     def matches_source(self, source):
@@ -131,6 +138,7 @@ class FirstBatch:
 
     def matches_configuration(self, source, params):
         return (self.matches_source(source) and params['approved_prefix'] == self.prefix
+                and params.get('selection', 'PREFIX') == self.selection
                 and params['pipeline_priority'] == 0 and params['max_bytes'] >= self.size
                 and params['storage_class'] == 'STANDARD')
 

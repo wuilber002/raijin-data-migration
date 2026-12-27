@@ -10,6 +10,13 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-27 — One-file pilot selection exception
+
+RC2 addresses shared folders only. Use the [exact-file procedure](express-pilot-readiness.md#rc2-exact-file-selection)
+for one approved, eligible STANDARD object in a shared non-root folder.
+Reconfirm the actual pilot source and route on the VM. RC1 stays frozen;
+no dispatch, scheduling or operational acceptance gates change.
+
 ### 2026-12-26 — One-file release scope freeze
 
 The following four milestones are the delivery queue. The detailed history

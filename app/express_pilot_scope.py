@@ -201,6 +201,9 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             or not main.source_key_in_scope(source, prefix)
             or not _matches_parameters(params, scope)):
         return result('CONFIGURATION_SCOPE_MISMATCH')
+    selection = params.get('selection', 'PREFIX')
+    if selection not in ('PREFIX', 'EXACT_KEY') or (selection == 'EXACT_KEY' and expected_candidate is None):
+        return result('FIRST_FILE_REQUEST_MISMATCH')
     if destination_route_conflict(session, source):
         return result('DESTINATION_CONFLICT')
     if (state != 'ADMITTED' or not job or job.state != 'SUCCEEDED'
@@ -241,7 +244,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             child = json.loads(row.parameters)
         except (ValueError, RecursionError):
             return result('RUN_MEMBERSHIP_UNVERIFIED')
-        if not _matches_parameters(child, expected_child):
+        if not _matches_parameters(child, expected_child) or child.get('selection', 'PREFIX') != selection:
             return result('RUN_MEMBERSHIP_UNVERIFIED')
         children[row.run_id] = (row.child_id, row.revision)
         if row.active_run:
@@ -363,7 +366,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             region=source.aws_region, connection_id=source.aws_connection_id,
             region_id=source.aws_connection_region_id, endpoint=source.aws_endpoint_snapshot_json,
             destination=destination, route=route, prefix=prefix, key=item.object_key, size=item.size_bytes,
-            etag=item.etag, modified=main.utc_timestamp(item.last_modified))
+            etag=item.etag, modified=main.utc_timestamp(item.last_modified), selection=selection)
         if candidate.request_id != expected_candidate or volume != max_bytes:
             return result('FIRST_FILE_IDENTITY_MISMATCH')
         # A generic inspection must never reproduce a first-file approval.

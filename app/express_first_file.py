@@ -5,6 +5,7 @@ import json
 import re
 import sys
 from types import SimpleNamespace
+from urllib.parse import quote
 
 from fastapi import HTTPException
 from sqlalchemy import literal, select, text
@@ -18,17 +19,27 @@ from app.express_sample_contract import unique_fields
 def parse_candidate(raw, *, inventory_only=False):
     """Read one private JSON record, not filenames or keys on the command line."""
     data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
+    if not isinstance(data, dict):
+        raise ValueError('Invalid candidate')
+    selection = data.pop('selection', 'PREFIX')
+    if selection not in ('PREFIX', 'EXACT_KEY'):
+        raise ValueError('Invalid selection')
+    if selection == 'EXACT_KEY' and 'prefix_uri' not in data and isinstance(data.get('key'), str):
+        # The parent is a routing boundary only. The key itself is never URL-decoded.
+        parent = data['key'].rpartition('/')[0] + '/'
+        data['prefix_uri'] = f"s3://{data.get('bucket')}/{quote(parent)}"
     numbers = {'project_id', 'source_id'}
     strings = {'bucket', 'prefix_uri', 'key', 'destination_bucket', 'destination_prefix'}
     if not inventory_only:
         numbers.add('size_bytes')
         strings.update(('storage_class', 'etag', 'last_modified'))
-    if (not isinstance(data, dict) or data.keys() != numbers | strings
+    if (data.keys() != numbers | strings
             or any(type(data[k]) is not int or not 0 < data[k] < 2**63 for k in numbers)
             or any(not isinstance(data[k], str) or '\0' in data[k] or
                    (k != 'destination_prefix' and not data[k].strip()) for k in strings)
             or len(data['key'].encode()) > 1024):
         raise ValueError('Invalid candidate')
+    data['selection'] = selection
     if inventory_only:
         return SimpleNamespace(**data)
     if data['storage_class'] != 'STANDARD':
@@ -53,7 +64,7 @@ def first_batch(source, candidate, prefix):
         region_id=source.aws_connection_region_id, endpoint=source.aws_endpoint_snapshot_json,
         destination=candidate.destination_bucket, route=candidate.destination_prefix,
         prefix=prefix, key=candidate.key, size=candidate.size_bytes, etag=candidate.etag,
-        modified=candidate.last_modified)
+        modified=candidate.last_modified, selection=candidate.selection)
 
 
 def inspect_candidate(session, candidate, expected=None, *, inventory_only=False, operational=False,
