@@ -409,6 +409,7 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
 
 
 @pytest.mark.parametrize('change, reason', [
+    ('delivery', 'SCOPE_CHANGED'), ('queue_timestamp', 'SCOPE_CHANGED'),
     ('scope', 'SCOPE_CHANGED'), ('revision', 'SCOPE_CHANGED'), ('lease', 'LEASE_LOST'), ('maintenance', 'MAINTENANCE_ACTIVE'),
     ('pressure', 'RESTORE_RISK'), ('stale', 'UNKNOWN_VERSION'), ('paused_source', 'DISPATCH_PAUSED'),
 ])
@@ -426,6 +427,10 @@ def test_each_dispatch_window_revalidates_after_a_durable_batch(dispatch, monkey
             db.get(main.Source, source.id).status = 'PAUSED'
         if change == 'revision':
             db.get(main.ObjectRecord, item.object_id).etag = 'replacement'
+        if change == 'delivery':
+            db.get(main.ObjectRecord, item.object_id).delivery_integrity_verified_at = main.utcnow()
+        if change == 'queue_timestamp':
+            db.get(main.TransferQueueItem, item.id).transferred_at = main.utcnow()
         if change == 'lease':
             db.get(main.TransferQueueItem, item.id).lease_token = 'replaced'
     if change == 'maintenance':
@@ -756,7 +761,8 @@ def add_restore_pressure(sessions, now, kind):
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
                                   'new-sample', 'revised-sample', 'guard', 'shortened-lease',
-                                  'object-state', 'queue-size', 'queue-expiry', 'queue-batch', 'part-trace'])
+                                  'object-state', 'queue-size', 'queue-expiry', 'queue-batch', 'part-trace',
+                                  'delivery', 'queue-timestamp'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -821,6 +827,10 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                     db.get(main.ObjectRecord, item.object_id).version_id = 'different'
                 elif hold == 'object-state':
                     db.get(main.ObjectRecord, item.object_id).state = 'TRANSFERRED'
+                elif hold == 'delivery':
+                    db.get(main.ObjectRecord, item.object_id).delivery_integrity_status = 'OCI_ACCEPTED'
+                elif hold == 'queue-timestamp':
+                    db.get(main.TransferQueueItem, item.id).transferred_at = now
                 elif hold == 'queue-size':
                     db.get(main.TransferQueueItem, item.id).size_bytes += 1
                 elif hold == 'queue-expiry':
@@ -869,6 +879,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
               'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
               'object-state': 'SCOPE_CHANGED', 'queue-size': 'SCOPE_CHANGED',
+              'delivery': 'SCOPE_CHANGED', 'queue-timestamp': 'SCOPE_CHANGED',
               'part-trace': 'EXPRESS_OUTCOME_UNCONFIRMED',
               'queue-expiry': 'SCOPE_CHANGED', 'queue-batch': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
@@ -928,6 +939,7 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
     ('undated-restore', 'RESTORE_RISK'), ('unqueued-undated', 'RESTORE_RISK'), ('prequeue-slack', 'RESTORE_RISK'),
     ('guard', 'INSUFFICIENT_SLACK'), ('publication', 'NEW_INPUT'),
     ('marker', 'EXPRESS_CREATE_UNCONFIRMED'), ('part', 'EXPRESS_CREATE_UNCONFIRMED'),
+    ('prior-receipt', 'SCOPE_CHANGED'),
 ])
 def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reason):
     sessions, source, item, _, point = dispatch
@@ -953,7 +965,9 @@ def test_create_rechecks_after_marker_commit(dispatch, monkeypatch, change, reas
             obj = db.get(main.ObjectRecord, item.object_id)
             assert obj.multipart_upload_marker and not obj.multipart_upload_id
             seen.append(obj.multipart_upload_marker)
-            if change == 'maintenance':
+            if change == 'prior-receipt':
+                obj.delivery_integrity_status = 'OCI_ACCEPTED'
+            elif change == 'maintenance':
                 db.execute(maintenance.control.update().values(active=True))
             elif change == 'buffer-change':
                 raise_buffer(db)
@@ -1192,7 +1206,8 @@ def test_resume_checks_receipts_before_reserving_commit(dispatch, monkeypatch, c
         s3.get_object.assert_not_called()
 
 
-@pytest.mark.parametrize('change', ['destination_key', 'source_key', 'route', 'revision', 'queue_size', 'pause'])
+@pytest.mark.parametrize('change', ['destination_key', 'source_key', 'route', 'revision', 'queue_size', 'pause',
+                                    'delivery', 'queue_timestamp'])
 def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch, change):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -1215,6 +1230,10 @@ def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch
                 obj.is_current_revision = False
             elif change == 'queue_size':
                 db.get(main.TransferQueueItem, item.id).size_bytes += 1
+            elif change == 'delivery':
+                obj.delivery_integrity_checksum = 'earlier-receipt'
+            elif change == 'queue_timestamp':
+                db.get(main.TransferQueueItem, item.id).transferred_at = main.utcnow()
             else:
                 db.get(main.Source, source.id).status = 'PAUSED'
 
@@ -1244,6 +1263,8 @@ def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch
             assert token and intent.token == token
             assert intent.upload_id == obj.multipart_upload_id == 'parked-upload'
             assert parts == [1, 2]
+            if change == 'delivery':
+                assert obj.delivery_integrity_checksum == 'earlier-receipt'
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
@@ -1251,7 +1272,7 @@ def test_commit_response_only_confirms_the_dispatched_file(dispatch, monkeypatch
                                        'MAINTENANCE_ACTIVE', 'paused_source', 'buffer-change', 'undated-restore', 'unqueued-undated',
                                        'RESTORE_RISK', 'stale-deadline', 'urgent-lease', 'prequeue-slack', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
-                                       'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced',
+                                       'NEW_INPUT', 'guard', 'SCOPE_CHANGED', 'intent-replaced', 'prior-receipt',
                                        'intent-replaced-pause', 'intent-removed', 'mixed-evidence'])
 def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
@@ -1319,6 +1340,9 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
         elif stop_reason == 'SCOPE_CHANGED':
             with sessions.begin() as db:
                 db.get(main.ObjectRecord, item.object_id).state = 'TRANSFERRED'
+        elif stop_reason == 'prior-receipt':
+            with sessions.begin() as db:
+                db.get(main.TransferQueueItem, item.id).transferred_at = now
         elif stop_reason == 'EXPRESS_UPLOAD_CHANGED':
             with sessions.begin() as db:
                 db.get(main.ObjectRecord, item.object_id).multipart_upload_marker = 'b' * 32
@@ -1335,6 +1359,7 @@ def test_commit_intent_is_retired_only_if_unchanged_when_worker_stops_before_oci
 
     monkeypatch.setattr(gate, 'prepare_commit', after_intent)
     expected = {'guard': 'STALE_BUDGET', 'paused_source': 'DISPATCH_PAUSED',
+                'prior-receipt': 'SCOPE_CHANGED',
                 'wave-reapproval': 'DISPATCH_PAUSED',
                 'undated-restore': 'RESTORE_RISK', 'unqueued-undated': 'RESTORE_RISK', 'prequeue-slack': 'RESTORE_RISK',
                 'buffer-change': 'RESTORE_RISK',

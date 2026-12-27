@@ -47,7 +47,11 @@ def with_shadow(hour, minimum=30):
 
 def test_compare_actual_shadow_summaries_and_no_deadline():
     baseline = with_shadow(1)
+    # The poll edges of a separate shadow file do not bracket the full
+    # dispatch interval. Its metrics are not proof of a control state.
+    baseline[3]['express_grants'] = dict(start=None, end=None)
     result = comparison.compare(baseline, pressure=with_shadow(2, -5))
+    assert result['control_coverage'] == 'NOT_MEASURED'
     assert result['status'] == 'COMPARED' and result['pilot_authorized'] is False
     assert result['minimum_slack_change_seconds'] == {'pressure': -35}
     assert result['scenarios']['pressure']['restore_slack']['nonpositive_polls'] == 120
@@ -143,6 +147,36 @@ def test_compare_backlog_and_first_dispatch_not_receipt_wait():
     assert restored['waiting_files'] == 15 and restored['other_pending_files'] == 2
     assert restored['small_files'] == 1 and restored['large_files'] == 1
     assert restored['retry_returns'] == 1
+
+
+def test_assisted_receipt_is_a_subset_of_completion_not_an_extra_dispatch():
+    pressure = scenario(2)
+    delivery = pressure[0]['lanes']
+    delivery['EXPRESS'] = dict(delivery['RESTORED'], assisted_files=1, assisted_bytes=599_999_999)
+    result = comparison.compare(scenario(1), pressure=pressure)
+    observed = result['scenarios']['pressure']
+    assert not observed['express_dispatched']
+    assert 'assisted_files' not in observed['lanes']['RESTORED']
+    lane = observed['lanes']['EXPRESS']
+    assert lane['completed_files'] == 2 and lane['completed_mbps'] == 8
+    assert lane['assisted_files'] == 1 and lane['assisted_bytes'] == 599_999_999
+    assert result['changes_from_baseline']['pressure']['EXPRESS']['assisted_files'] is None
+
+
+@pytest.mark.parametrize('lane,files,volume', [
+    ('RESTORED', 1, 599_999_999), ('EXPRESS', 0, 1), ('EXPRESS', True, 599_999_999),
+    ('EXPRESS', 1, 1), ('EXPRESS', 2, 600_000_000), ('EXPRESS', 1, 600_000_001),
+    ('EXPRESS', 1, 100_000_000), ('EXPRESS', 1, None), ('EXPRESS', None, 0)])
+def test_assisted_counters_must_describe_only_large_express_deliveries(lane, files, volume):
+    pressure = scenario(2)
+    lanes = pressure[0]['lanes']
+    group = lanes[lane] = lanes.pop('RESTORED')
+    if files is not None:
+        group['assisted_files'] = files
+    if volume is not None:
+        group['assisted_bytes'] = volume
+    with pytest.raises(ValueError):
+        comparison.compare(scenario(1), pressure=pressure)
 
 
 def test_pilot_label_is_not_proof_of_express_dispatch():

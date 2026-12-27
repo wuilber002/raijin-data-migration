@@ -109,8 +109,12 @@ def _checkpoint_state(batch, *, paused_wave_id=None):
         & select(queue.id).where(queue.object_id == obj.id, queue.source_id == obj.source_id,
             queue.wave_id == obj.wave_id, queue.size_bytes == obj.size_bytes,
             queue.state == 'TRANSFERRED', queue.transferred_at.is_not(None)).exists())
-    ready = (obj.transferred_at.is_(None) & ~obj.state.in_(('TRANSFERRED', 'VERIFIED'))
-             & priority.multipart_ready(obj))
+    # A prepared object may not have a queue row yet. Once one exists,
+    # contradictory delivery evidence must also veto a fresh grant.
+    recorded = select(queue.id).where(queue.object_id == obj.id,
+        (queue.state == 'TRANSFERRED') | queue.transferred_at.is_not(None)).exists()
+    ready = (~recorded & ~obj.state.in_(('TRANSFERRED', 'VERIFIED'))
+             & priority.no_delivery_evidence(obj) & priority.multipart_ready(obj))
     # Follow the singleton by primary key. Lifecycle gates apply to a new
     # grant, never to recording a completed delivery or revoking the old grant.
     wave, run, source = main.Wave, main.DynamicPipelineRun, main.Source

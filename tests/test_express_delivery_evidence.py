@@ -12,6 +12,61 @@ from test_express_priority import prepare
 from test_restored_transfer_priority import queued, session
 
 
+def test_assisted_delivery_requires_exact_independent_evidence(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires PostgreSQL read-only snapshots')
+    end = main.utcnow() - timedelta(minutes=1)
+    start = end - timedelta(minutes=10)
+    at = start + timedelta(minutes=5)
+    source, wave, obj, item, run, config = prepare(session, 'private-source')
+    express_priority.freeze(session, wave, run, config, source)
+    session.execute(incremental_pipeline.batch_runs.insert().values(run_id=run.id, job_id=1, priority=0))
+    obj.size_bytes = item.size_bytes = evidence.DIRECT_SHA_LIMIT + 1
+    item.created_at = start
+    obj.state = item.state = 'TRANSFERRED'
+    obj.transferred_at = obj.delivery_integrity_verified_at = item.transferred_at = at
+    obj.delivery_integrity_status = 'OCI_ACCEPTED'
+    obj.delivery_integrity_algorithm = 'SHA256_MULTIPART'
+    obj.delivery_integrity_checksum = 'private-receipt'
+    item.decision_reason = 'OCI multipart commit independently verified by operator'
+    seg = main.TransferLaneSegment(queue_item_id=item.id, source_id=item.source_id, wave_id=item.wave_id,
+        started_at=start, completed_at=at-timedelta(minutes=1), bytes_transferred=0)
+    session.add(seg)
+    event_data = dict(kind='EXPRESS_MULTIPART_COMMIT_RECONCILED', wave_id=wave.id, source_id=source.id,
+        message=f'Queue item {item.id}: OCI commit verified without retransmission', created_at=at)
+
+    def check(status, *, assisted=0, multiple=0):
+        session.commit()
+        report = evidence.measure(session.bind, start, end)
+        assert report['status'] == status, report
+        assert 'private-' not in json.dumps(report)
+        lane = report['lanes']['EXPRESS']
+        assert lane['assisted_files'] == assisted and lane['assisted_bytes'] == assisted * obj.size_bytes
+        assert lane['files'] == 1 and lane['bytes'] == obj.size_bytes
+        assert lane['multiple_credit_files'] == multiple
+
+    check('PARTIAL')
+    receipt = main.Event(**event_data)
+    session.add(receipt)
+    check('OBSERVED', assisted=1)
+    for field, wrong in [('source_id', None), ('wave_id', None), ('message', 'Queue item 0'),
+                         ('kind', 'OTHER'), ('created_at', start), ('created_at', end+timedelta(days=1))]:
+        setattr(receipt, field, wrong)
+        check('PARTIAL')
+        setattr(receipt, field, event_data[field])
+    item.transferred_at = end
+    check('PARTIAL')
+    item.transferred_at = at
+    seg.completed_at = end
+    check('PARTIAL')
+    seg.completed_at = at
+    seg.bytes_transferred = obj.size_bytes
+    check('PARTIAL', multiple=1)
+    seg.bytes_transferred = 0
+    session.add(main.Event(**dict(event_data, created_at=start)))
+    check('PARTIAL', multiple=1)
+
+
 def test_delivery_classes_and_coverage(session, monkeypatch, capsys):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Requires PostgreSQL read-only snapshots')

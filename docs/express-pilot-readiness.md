@@ -437,6 +437,17 @@ An expired lease does not reopen a delivered object during the dispatcher's
 the lease on a later pass using the original transfer timestamp. A stale
 resume row for a delivered file does not count as future Express demand.
 Neither the grace period nor lease expiry establishes a missing receipt.
+
+If an Express row looks runnable but the queue or object has a transfer
+timestamp, or the object has any final delivery field (status, verification
+time, algorithm or checksum), do not retry it or infer success. Reconcile
+the conflicting records first. Per-part checksums alone are not final
+delivery evidence. An inconsistent first-dispatch row is excluded as
+`UNMATCHED_QUEUE`, not measured as waiting. Live leases and unresolved
+reservations still count under the existing capacity rules. A conflict
+detected after sending a commit preserves its intent and checkpoints;
+assisted recovery cannot overwrite the conflicting receipt.
+
 If the dispatcher survives a lost database acknowledgment, only the same
 lease and a matching object, size, timestamp, and accepted multipart
 checksum allow it to record success. An OCI timeout is not this case:
@@ -1575,6 +1586,13 @@ sample. One JSON document (up to 64 KiB) goes to stdout; diagnostics go to
 stderr. Do not use a TTY or merge the streams. If needed for [panel P95](#global-panel-p95),
 save the diagnostic ZIP immediately afterward, not after a later refresh.
 
+Two additional bounded, read-only PostgreSQL snapshots bracket the full
+605 seconds, including the half slots outside the first and last polls.
+They check the effective dispatch revision on the same snapshot as the
+redacted grants. An unrevoked record alone can be expired or belong to
+a different build, boot, maintenance generation or approved batch.
+The snapshots contain no object keys, grant fingerprints or credentials.
+
 - Exit 0: complete local measurements, **not** safe dispatch or approval.
   A measured negative reserve is still a valid observation.
 - Exit 1: keep the JSON. Check `dispatch.lanes` for open segments,
@@ -1606,6 +1624,24 @@ The same optional ZIP flags and comparison checks apply as for the
 separate reports below. A single capture always includes shadow and
 restore event evidence; never omit these to bypass a comparison failure.
 
+For integrated comparisons (`control_coverage=SCENARIO_EDGES`), inspect
+`scenarios.<label>.controls` and the top-level gaps:
+
+- A baseline needs inactive grants, no observed multipart reservation
+  and no Express work. A transfer-capable build with dispatch revoked is
+  allowed. A pilot needs the same effective dispatch revision on both
+  outer reads **and** at least one recorded Express dispatch. A pressure
+  run can be inactive or active; check its state before interpreting it.
+- Grant revisions must match on all four reads. Preparation must remain
+  inactive. A reservation can change during an active transfer. Edge
+  sampling does not prove that no transient reservation existed between
+  reads or that the operator approved the test.
+- Missing controls (including old captures), changed revisions, stale
+  grants or contradictory labels make the result incomplete. Refresh
+  cannot reconstruct controls. Keep the original measurements; deltas
+  are omitted for the affected scenario, or for every scenario if the
+  baseline is affected. Repeat the observation after resolving the cause.
+
 ### Delivery window report
 
 For each separately approved comparison (baseline, pilot, pressure),
@@ -1634,6 +1670,18 @@ windows, sum bytes and divide by total elapsed time; do not average P95s.
 - `completed_mbps` counts each eligible file's full bytes once at completion,
   even if it started earlier. Unfinished parts contribute nothing. This
   is not link utilization. `small_files` uses the direct checksum limit.
+- `assisted_files` and `assisted_bytes` are **included** in completions,
+  not extra transfers. They identify Express commits confirmed after a
+  lost response. The completion clock is the time of local settlement, not
+  the original OCI request. The worker interval still has zero byte credit;
+  the report does not change occupancy, add a retry or invent a new start.
+  Older reports lack these counters. Do not infer zero assisted work.
+- For an assisted receipt require the queue decision, matching multipart
+  verification and settlement times, consistent closed segments and exactly
+  one retained `EXPRESS_MULTIPART_COMMIT_RECONCILED` event for that source,
+  wave and item. A missing or conflicting event or simultaneous worker
+  credit leaves the evidence partial. Check the original records; do not
+  resend the object or repeat settlement to repair a report.
 - Wait is queue creation to first recorded dispatch for **completed**
   files only, including holds. It cannot rule out starvation of work still
   queued. Redispatch includes checkpoint resumes, not just failures.
@@ -1773,6 +1821,9 @@ separately authorized pilot. Labels are operator supplied, not proof of
 the switch state. Use one reader revision and boot, disjoint windows of
 equal length (up to one hour), no Express completions or dispatches in
 the baseline, and complete global reports (64 KiB per file).
+Separate reports return `control_coverage=NOT_MEASURED`: use these for
+metric analysis only, not to establish pilot or baseline control state.
+Do not mix them with integrated captures.
 
 Changes are scenario minus baseline by lane. Missing comparisons are
 null. Delivered throughput, dispatch occupancy and queued work describe

@@ -562,7 +562,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                    source.c.migration_project_id == project_id, wave.c.source_id == source_id,
                    source.c.destination_bucket == intent['bucket'],
                    o.source_id == source_id, o.wave_id == wave_id, o.state == admitted_state,
-                   o.is_current_revision.is_(True), o.transferred_at.is_(None),
+                   o.is_current_revision.is_(True), priority.no_delivery_evidence(o, q),
                    *(o[name] == value for name, value in identity.items()),
                    *(source.c[name] == value for name, value in zip(ROUTE_FIELDS, pinned_route))))
 
@@ -651,7 +651,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 settings.continuous_transfer_min_buffer_seconds,
                 priority.publication_query(*admitted_publication).exists().label('budget_current'),
                 Bundle('scope_item', q.id, q.wave_id, q.project_id, q.source_id, q.dispatch_batch_id),
-                Bundle('dispatch', q.size_bytes, q.restore_expires_at, obj.state),
+                Bundle('dispatch', q.size_bytes, q.restore_expires_at, obj.state,
+                       priority.no_delivery_evidence(obj, q).label('undelivered')),
                 select(maintenance.control.c.active).where(
                     maintenance.control.c.id == 1).scalar_subquery().label('maintenance_active'),
             ).select_from(q).join(w, w.id == q.wave_id)
@@ -673,7 +674,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                         or row.scope_item.dispatch_batch_id != pinned_batch
                         or row.dispatch.size_bytes != row.identity.size_bytes
                         or row.dispatch.restore_expires_at is not None
-                        or row.dispatch.state != admitted_state):
+                        or not row.dispatch.undelivered or row.dispatch.state != admitted_state):
                 return 'SCOPE_CHANGED'
             if row and approved is not None and not approved.matches_item(session, row.scope_item):
                 return 'PILOT_SCOPE_UNVERIFIED'
@@ -760,6 +761,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 or source.migration_project_id is None or source.migration_project_id != item.project_id
                 or wave.status not in priority.TRANSFER_STATES or wave.restore_reapproval_required is not False
                 or obj.state not in ('RESTORED', 'TRANSFERRING') or obj.size_bytes != item.size_bytes
+                or item.transferred_at is not None or priority.has_delivery_evidence(obj)
                 or (source.s3_bucket, source.destination_bucket) != (source_bucket, destination_bucket)
                 or item.restore_expires_at or (obj.multipart_upload_id and not obj.multipart_upload_marker)):
             return hold('SCOPE_CHANGED')

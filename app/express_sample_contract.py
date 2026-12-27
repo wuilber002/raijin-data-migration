@@ -28,6 +28,26 @@ OCCUPANCY_UNCERTAINTY_REASONS = frozenset({
 })
 
 
+def grant_snapshot(value):
+    if value is None:
+        return None
+    controls = {'preparation', 'dispatch'}
+    if not isinstance(value, dict) or set(value) not in (controls, controls | {'multipart_reserved'}):
+        raise ValueError('Invalid grant snapshot')
+    if 'multipart_reserved' in value and type(value['multipart_reserved']) is not bool:
+        raise ValueError('Invalid multipart reservation flag')
+    for name in controls:
+        item = value[name]
+        if not isinstance(item, dict) or set(item) != {'state', 'revision'}:
+            raise ValueError('Invalid grant fields')
+        state, change = item['state'], item['revision']
+        if (state not in ('ABSENT', 'REVOKED', 'UNREVOKED', 'UNCONFIRMED')
+                or type(change) is not int or not 0 <= change < 2**63
+                or (state == 'ABSENT') != (change == 0)):
+            raise ValueError('Invalid grant state')
+    return value
+
+
 def unique_fields(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):

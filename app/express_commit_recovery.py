@@ -9,7 +9,7 @@ from datetime import timedelta
 from sqlalchemy import delete, select
 
 from app import express_window_reservation as windows, maintenance
-from app.express_priority import valid_part_receipt
+from app.express_priority import has_delivery_evidence, valid_part_receipt
 from app.main import (MultipartCheckpointPart, ObjectRecord, ObjectState, Source, TransferQueueItem,
                       TransferQueueState, Wave, object_destination_key, record_event, utcnow)
 from app.restore_slack import timestamp
@@ -91,7 +91,8 @@ def _read(db, item_id, *, lock):
     source = db.scalar(query(select(Source).join(Wave, Wave.source_id == Source.id).where(
         Source.id == item.source_id, Wave.id == item.wave_id, Source.migration_project_id == item.project_id)))
     if (not obj or not source or source.archived_at or obj.source_id != source.id or item.wave_id != obj.wave_id
-            or item.size_bytes != obj.size_bytes or not obj.is_current_revision or obj.transferred_at
+            or item.size_bytes != obj.size_bytes or not obj.is_current_revision
+            or has_delivery_evidence(obj)
             or obj.state not in (ObjectState.RESTORED, ObjectState.TRANSFERRING) or obj.storage_class != 'STANDARD'
             or obj.id != intent['object_id'] or obj.multipart_upload_id != intent['upload_id']
             or obj.multipart_upload_marker != intent['upload_marker'] or source.destination_bucket != intent['bucket']
