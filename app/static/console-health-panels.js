@@ -116,25 +116,27 @@
       window.raijinEnhanceTransferHistory?.();
     });
   };
-  const alerts = () => {
+  const alerts = (refreshTicker = true) => {
     const data = globalOperations, rows = [];
     const missingBackup = missingBackupConfirmed(platform);
     const failed = number(data?.tasks?.ACTIONABLE_FAILED), stale = number(observation?.tasks?.stale_leases);
     const free = number(data?.disk?.free), risk = platform ? backupHeadroomAlert(platform) : null;
-    if (failed > 0) rows.push(['actionable-failed', 'bad', text(`${fmt(failed)} tarefa(s) falha(s) requer(em) ação. Abra Migrações para investigar.`, `${fmt(failed)} failed task(s) require action. Open Migrations to investigate.`)]);
-    if (stale > 0) rows.push(['stale-leases', 'bad', text(`${fmt(stale)} tarefa(s) com lease expirado requer(em) recuperação.`, `${fmt(stale)} task(s) with expired leases require recovery.`)]);
+    if (failed > 0) rows.push(['actionable-failed', 'bad',
+      t(failed === 1 ? 'ticker.failedOne' : 'ticker.failedMany', {n:fmt(failed)}) + ' ' + t('topAlerts.investigate')]);
+    if (stale > 0) rows.push(['stale-leases', 'bad',
+      t(stale === 1 ? 'ticker.expiredOne' : 'ticker.expiredMany', {n:fmt(stale)})]);
     if (risk) rows.push(['backup-headroom', risk.state === 'BLOCKED' ? 'bad' : 'warning', risk.message]);
-    else if (free != null && free < 10*1024**3) rows.push(['low-disk', 'bad', text(`Espaço livre abaixo de 10 GB: ${bytes(free)}.`, `Free disk space below 10 GB: ${bytes(free)}.`)]);
-    if (platform?.available === false || errors.host) rows.push(['platform-unavailable', 'bad', text('Estado dos serviços da VM indisponível.', 'VM service status unavailable.')]);
+    else if (free != null && free < 10*1024**3) rows.push(['low-disk', 'bad', t('ticker.disk',{free:bytes(free)})]);
+    if (platform?.available === false || errors.host) rows.push(['platform-unavailable', 'bad', t('ticker.hostUnavailable')]);
     else if (platform?.available) {
       const inactive = Object.entries(platform.services || {}).filter(([name]) => RaijinHostSignals.service(platform, name) === false);
-      if (inactive.length) rows.push(['inactive-services', 'bad', text(`Serviço(s) inativo(s): ${inactive.map(([name]) => serviceLabel(name)).join(', ')}.`, `Inactive service(s): ${inactive.map(([name]) => serviceLabel(name)).join(', ')}.`)]);
+      if (inactive.length) rows.push(['inactive-services', 'bad', t('ticker.services',{services:inactive.map(([name]) => serviceLabel(name)).join(', ')})]);
       if (missingBackup)
-        rows.push(['missing-backup', 'warning', text('Nenhum backup lógico PostgreSQL encontrado.', 'No logical PostgreSQL backup found.')]);
+        rows.push(['missing-backup', 'warning', t('topAlerts.missingBackup')]);
     }
     const signature = [locale(), rows];
     paint('#alerts', signature, () => window.renderTopAlerts(rows));
-    window.updateOperationalMessages?.(data, platform, observation);
+    if (refreshTicker) window.updateOperationalMessages?.(data, platform, observation);
   };
   const health = () => {
     const data = globalOperations || {};
@@ -259,6 +261,8 @@
   };
   setInterval(() => { if (!document.hidden && visible()) hostReader.load({background: true}); }, 30000);
   document.addEventListener('raijin:language-changed', () => {
+    // The ticker may have newer data from its own independent reads.
+    alerts(false);
     if (queueVisible()) activity();
     if (document.querySelector('#view-dashboard.active')) { health(); services(); }
   });

@@ -1219,7 +1219,8 @@ def test_observability_cards_use_compact_values_and_fill_the_desktop_row():
     # Disk capacity is shown once in global health; low space remains an operational alert.
     assert "['disk',text('Free space','Espaço livre'),size(operations.disk?.free)" in page
     assert "card('disk_space'," not in page
-    assert "Persistent disk has less than 10 GB free" in page
+    assert "t('ticker.disk'" in page
+    check_copy('ticker.disk', '10 GB')
     assert "renderObservabilityWithClickableHints" in page
     assert "Clique para ver os detalhes deste indicador." in page
     assert "renderActivityWithCapacity" in page
@@ -2186,7 +2187,8 @@ def test_running_tasks_are_not_rendered_as_alerts_but_stale_leases_are():
     health = (ROOT / "app/static/console-health-panels.js").read_text()
     observation = (ROOT / "app/static/console-observability-panel.js").read_text()
     assert "tarefa(s) em execução" not in page
-    assert "tarefa(s) com lease expirado" in health
+    assert "stale > 0" in health and "ticker.expiredOne" in health and "ticker.expiredMany" in health
+    check_copy('ticker.expiredOne', 'lease expirado')
     assert "path: '/api/observability'" in observation
 
 

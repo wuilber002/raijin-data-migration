@@ -362,6 +362,28 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         pending.abort()
 
 
+def test_language_change_reformats_alerts_without_overwriting_newer_ticker_or_counting_a_sample(health):
+    health.evaluate("""async()=>{
+      ops.tasks.ACTIONABLE_FAILED=1;
+      obs.tasks.stale_leases=2;
+      host.last_postgres_backup=null;
+      await RaijinHealthPanels.refreshCore();
+      RaijinHealthPanels.acceptObservation(obs);
+      window.updateOperationalMessages=()=>calls.push('replaced ticker');
+    }""")
+    calls = health.evaluate('calls.length')
+    for locale,failed,stale in [('en-US','1 failed task requires operator action.','2 tasks have expired leases'),
+                                ('pt-BR','1 tarefa com falha requer ação','2 tarefas têm leases expirados')]:
+        health.evaluate("""locale=>{
+          window.raijinLocale=()=>locale;
+          document.dispatchEvent(new Event('raijin:language-changed'));
+        }""",locale)
+        assert failed in health.locator('[data-alert-key="actionable-failed"]').inner_text()
+        assert stale in health.locator('[data-alert-key="stale-leases"]').inner_text()
+        assert not health.locator('[data-alert-key="missing-backup"]').count()
+        assert health.evaluate('calls.length') == calls
+
+
 def test_backup_alert_counts_host_samples_and_footer_is_kept_current(health):
     health.evaluate("""() => {
       window.footerReads=[];window.updateOperationalMessages=(...data)=>footerReads.push(data);
@@ -384,12 +406,12 @@ def test_backup_alert_counts_host_samples_and_footer_is_kept_current(health):
 
 def test_footer_reports_known_failures_without_waiting_for_host_or_faking_a_stopped_service(health):
     shell = Path('app/static/index.html').read_text()
-    function = 'function updateOperationalMessages('+shell.split('function updateOperationalMessages(', 1)[1].split('\nasync function refreshOperationalMessages', 1)[0]
+    function = shell[shell.index('let relocalizingTicker='):shell.index('async function refreshOperationalMessages()')]
     health.evaluate('window.setOperationalMessages=messages=>{window.footerMessages=messages}')
     health.add_script_tag(content=function)
     health.evaluate("ops.tasks.ACTIONABLE_FAILED=2;RaijinHealthPanels.acceptOperations(ops,'global')")
     assert len(health.evaluate('footerMessages')) == 1
-    assert '2 tarefa(s)' in health.evaluate('footerMessages[0]')
+    assert '2 tarefas com falha' in health.evaluate('footerMessages[0]')
     health.evaluate("ops.tasks.ACTIONABLE_FAILED=0;host.services.transfer_worker='activating';updateOperationalMessages(ops,host,obs)")
     assert health.evaluate('footerMessages') == []
     health.evaluate("host.services.postgres_container='inactive';updateOperationalMessages(ops,host,obs)")

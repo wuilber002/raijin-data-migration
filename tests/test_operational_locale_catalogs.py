@@ -9,7 +9,7 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
     root = Path(__file__).resolve().parents[1] / 'app/static/locales'
     prefixes = ('activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
                 'expressPrep.', 'expressDispatch.', 'awsAuth.', 'regionalMaintenance.', 'pipelinePrefix.', 'expressImport.',
-                'notificationCenter.', 'notice.', 'updateCancel.', 'updateFlow.', 'queuedRestore.', 'transferLane.',
+                'notificationCenter.', 'notice.', 'ticker.', 'topAlerts.', 'updateCancel.', 'updateFlow.', 'queuedRestore.', 'transferLane.',
                 'diagnosticsPage.')
 
     def read(locale):

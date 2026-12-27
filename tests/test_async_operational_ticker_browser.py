@@ -1,6 +1,7 @@
 """Slow ticker reads are coalesced and do not erase confirmed alerts."""
 import os
 from pathlib import Path
+from console_freshness_browser import install_freshness
 
 import pytest
 
@@ -27,11 +28,11 @@ def test_ticker_coalesces_and_keeps_alerts_on_failure():
         assert not page.evaluate('calls[1].options.coordinated')
         page.evaluate("calls[0].resolve({tasks:{failed:3},transfers:{}})")
         page.wait_for_function("operationalMessages.includes('falhas: 3')")
-        assert 'Consultando estado operacional.' in page.evaluate('operationalMessages')
+        assert 'ticker.loading' in page.evaluate('operationalMessages')
         page.wait_for_function('calls.length===3')  # Alerts refresh even while VM remains pending.
         page.evaluate("calls[1].reject(Error('falha'));read")
         assert 'falhas: 3' in page.evaluate('operationalMessages')
-        assert any('indisponível' in text for text in page.evaluate('operationalMessages'))
+        assert 'ticker.hostUnavailable' in page.evaluate('operationalMessages')
         page.wait_for_function('calls.length===4')
         page.evaluate('calls[2].reject(Error("falha"));calls[3].resolve({available:true})')
         page.wait_for_function("operationalMessages.includes('VM disponível')")
@@ -73,8 +74,9 @@ def test_ticker_shows_real_alert_before_vm_reply():
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True)
         page=browser.new_page()
+        install_freshness(page)
         page.evaluate('''() => {
-          window.messages=[];window.calls=[];window.setOperationalMessages=v=>messages=v;
+          window.messages=[];window.calls=[];window.setOperationalMessages=v=>messages=v;window.fmt=String;
           window.backupHeadroomAlert=()=>null;window.raijinLocale=()=> 'pt-BR';
           window.RaijinHostSignals={service:()=>true};window.serviceLabel=v=>v;window.bytes=String;
           window.RaijinPanelReads={fetchLong:(path,options)=>new Promise((resolve,reject)=>calls.push({path,resolve,reject}))};
@@ -83,7 +85,7 @@ def test_ticker_shows_real_alert_before_vm_reply():
         page.evaluate('void refreshOperationalMessages()')
         assert page.evaluate('messages') == ['Consultando estado operacional.']
         page.evaluate('calls[0].resolve({tasks:{failed:2},transfers:{}})')
-        page.wait_for_function("messages.some(x=>x.includes('2 tarefa(s)'))")
+        page.wait_for_function("messages.some(x=>x.includes('2 tarefas com falha'))")
         assert 'Consultando estado operacional.' in page.evaluate('messages')
         page.evaluate('calls[1].resolve({available:true,services:{}})')
         page.wait_for_function("!messages.includes('Consultando estado operacional.')")

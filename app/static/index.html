@@ -1348,28 +1348,92 @@ heartbeatConsolePresence();setInterval(heartbeatConsolePresence,30_000);document
 function escape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 let operationalMessages=[],operationalMessageIndex=0;
 function syncStatusbarContext(view){document.querySelectorAll('[data-footer-view]').forEach(group=>group.classList.toggle('hidden',group.dataset.footerView!==view))}
-function renderOperationalTicker(){const ticker=$('#statusbar-ticker');if(!ticker)return;ticker.replaceChildren();if(!operationalMessages.length){ticker.classList.add('idle');const idle=document.createElement('span');idle.textContent=window.raijinLocale?.()==='en-US'?'No active operational alert.':'Nenhum alerta operacional ativo.';ticker.append(idle);return}ticker.classList.remove('idle');operationalMessageIndex%=operationalMessages.length;const text=operationalMessages[operationalMessageIndex],view=operationalMessageTarget(text),message=document.createElement('button');message.type='button';message.className='statusbar-ticker-message';message.textContent=text;message.title=`Abrir ${operationalTargetLabel(view)}`;message.setAttribute('aria-label',`${text} Abrir ${operationalTargetLabel(view)}.`);message.style.animationDuration=`${Math.max(14,Math.min(36,12+message.textContent.length*.09))}s`;message.addEventListener('click',()=>openOperationalMessage(text,view));message.addEventListener('animationend',()=>{if(!operationalMessages.length)return;operationalMessageIndex=(operationalMessageIndex+1)%operationalMessages.length;renderOperationalTicker()},{once:true});ticker.append(message)}
-function setOperationalMessages(messages){const unique=[...new Set(messages.filter(Boolean))];if(JSON.stringify(unique)===JSON.stringify(operationalMessages))return;operationalMessages=unique;operationalMessageIndex=0;renderOperationalTicker()}
-function backupHeadroomAlert(platform){if(!platform?.available)return null;const inventory=platform.postgres_backup_inventory||{},headroom=inventory.headroom||{},free=inventory.filesystem_free_bytes;if(free==null)return null;const en=window.raijinLocale?.()==='en-US';if(headroom.state==='BLOCKED')return{state:'BLOCKED',message:en?`Estimated space is insufficient for the next PostgreSQL backup: ${bytes(free)} free, ${bytes(headroom.required_free_bytes)} required by the measured policy.`:`Espaço estimado insuficiente para o próximo backup PostgreSQL: ${bytes(free)} livres, ${bytes(headroom.required_free_bytes)} exigidos pela regra medida.`};if(headroom.state==='WARNING')return{state:'WARNING',message:en?`Low margin for the next PostgreSQL backup: ${bytes(free)} free; precheck requires ${bytes(headroom.required_free_bytes)}.`:`Margem baixa para o próximo backup PostgreSQL: ${bytes(free)} livres; a pré-checagem exige ${bytes(headroom.required_free_bytes)}.`};return null}
+function renderOperationalTicker(){
+  const ticker=$('#statusbar-ticker');
+  if(!ticker)return;
+  ticker.classList.toggle('idle',!operationalMessages.length);
+  if(!operationalMessages.length){
+    const idle=document.createElement('span');
+    idle.textContent=window.uiText('Nenhum alerta operacional ativo.');
+    ticker.replaceChildren(idle);
+    return;
+  }
+  operationalMessageIndex%=operationalMessages.length;
+  const text=operationalMessages[operationalMessageIndex],view=operationalMessageTarget(text);
+  const message=ticker.querySelector('button')||document.createElement('button');
+  message.type='button';
+  message.className='statusbar-ticker-message';
+  message.textContent=text;
+  const title=t('topAlerts.open.'+view);
+  message.setAttribute('aria-label',text+' '+title+'.');
+  window.RaijinButtonTooltips?.set(message,{title,description:text});
+  message.style.animationDuration=`${Math.max(14,Math.min(36,12+text.length*.09))}s`;
+  message.onclick=()=>openOperationalMessage(text,view);
+  message.onanimationend=()=>{
+    if(!operationalMessages.length)return;
+    operationalMessageIndex=(operationalMessageIndex+1)%operationalMessages.length;
+    // A new animation cycle needs a new node, but a locale change does not.
+    const focused=document.activeElement===message;
+    message.remove();
+    renderOperationalTicker();
+    if(focused)ticker.querySelector('button')?.focus({preventScroll:true});
+  };
+  if(!message.isConnected)ticker.replaceChildren(message);
+}
+function setOperationalMessages(messages){
+  const unique=[...new Set(messages.filter(Boolean))];
+  if(JSON.stringify(unique)===JSON.stringify(operationalMessages))return;
+  operationalMessages=unique;
+  if(!relocalizingTicker)operationalMessageIndex=0;
+  renderOperationalTicker();
+}
+function backupHeadroomAlert(platform){
+  if(!platform?.available)return null;
+  const inventory=platform.postgres_backup_inventory||{},headroom=inventory.headroom||{},free=inventory.filesystem_free_bytes;
+  if(free==null||!['WARNING','BLOCKED'].includes(headroom.state))return null;
+  return {state:headroom.state,message:t(headroom.state==='BLOCKED'?'ticker.backupBlocked':'ticker.backupWarning',{
+    free:bytes(free),required:headroom.required_free_bytes==null?'—':bytes(headroom.required_free_bytes)
+  })};
+}
 const operationalMessagesFlights={alerts:null,platform:null};
 const operationalStatusParts={alerts:null,platform:null,errors:{alerts:null,platform:null},seen:{alerts:false,platform:false}};
+let relocalizingTicker=false,paintTicker=null;
 function updateOperationalMessages(operations,platform,observability,extra=[]){
-  const en=window.raijinLocale?.()==='en-US',messages=[];
-  const failed=Number(operations?.tasks?.ACTIONABLE_FAILED||0),stale=Number(observability?.tasks?.stale_leases||0),stalled=Number(observability?.transfers?.stalled||0),free=Number(operations?.disk?.free||0);
-  if(failed)messages.push(en?`${failed} failed task(s) require operator action.`:`${failed} tarefa(s) com falha requer(em) ação do operador.`);
-  if(stale)messages.push(en?`${stale} task(s) have an expired lease and require recovery.`:`${stale} tarefa(s) possui(em) lease expirado e requer(em) recuperação.`);
-  if(stalled)messages.push(en?`${stalled} transfer(s) have no persisted progress for more than ten minutes.`:`${stalled} transferência(s) está(ão) sem progresso persistido há mais de dez minutos.`);
-  const backupRisk=backupHeadroomAlert(platform);
-  if(backupRisk)messages.push(backupRisk.message);
-  else if(free&&free<10*1024**3)messages.push(en?`Persistent disk has less than 10 GB free: ${bytes(free)}.`:`Disco persistente com menos de 10 GB livres: ${bytes(free)}.`);
-  if(platform?.available===false)messages.push(en?'Communication with the VM service status is unavailable.':'Comunicação com o estado dos serviços da VM indisponível.');
-  else if(platform?.available){const inactive=Object.entries(platform.services||{}).filter(([name])=>RaijinHostSignals.service(platform,name)===false);if(inactive.length)messages.push(en?`Stopped or unhealthy service(s): ${inactive.map(([name])=>serviceLabel(name)).join(', ')}.`:`Serviço(s) parado(s) ou com problema: ${inactive.map(([name])=>serviceLabel(name)).join(', ')}.`)}
-  setOperationalMessages([...messages,...extra]);
+  const failed=Number(operations?.tasks?.ACTIONABLE_FAILED||0);
+  const stale=Number(observability?.tasks?.stale_leases||0);
+  const stalled=Number(observability?.transfers?.stalled||0);
+  const free=operations?.disk?.free;
+  // Keep only the latest presentation inputs. A language change never polls the host.
+  paintTicker=()=>{
+    const messages=[];
+    const count=(key,n)=>{if(n>0)messages.push(t('ticker.'+key+(n===1?'One':'Many'),{n:fmt(n)}))};
+    count('failed',failed);
+    count('expired',stale);
+    count('stalled',stalled);
+    const backupRisk=backupHeadroomAlert(platform);
+    if(backupRisk)messages.push(backupRisk.message);
+    else if(free!=null&&free<10*1024**3)messages.push(t('ticker.disk',{free:bytes(free)}));
+    if(platform?.available===false)messages.push(t('ticker.hostUnavailable'));
+    else if(platform?.available){
+      const inactive=Object.keys(platform.services||{}).filter(name=>RaijinHostSignals.service(platform,name)===false);
+      if(inactive.length)messages.push(t('ticker.services',{services:inactive.map(name=>serviceLabel(name)).join(', ')}));
+    }
+    setOperationalMessages([...messages,...extra.map(key=>t(key))]);
+  };
+  paintTicker();
 }
+document.addEventListener('raijin:language-changed',()=>{
+  relocalizingTicker=true;
+  try{
+    const before=operationalMessages;
+    paintTicker?.();
+    if(before===operationalMessages)renderOperationalTicker();
+  }finally{relocalizingTicker=false}
+});
 async function refreshOperationalMessages(){
   const render=()=>{
     const data=operationalStatusParts,alerts=data.alerts||{},extra=Object.values(data.errors).filter(Boolean);
-    if(!data.seen.alerts||!data.seen.platform)extra.push(window.raijinLocale?.()==='en-US'?'Operational status is loading.':'Consultando estado operacional.');
+    if(!data.seen.alerts||!data.seen.platform)extra.push('ticker.loading');
     updateOperationalMessages({tasks:{ACTIONABLE_FAILED:alerts.tasks?.failed||0}},data.platform,
       {tasks:{stale_leases:alerts.tasks?.stale_leases||0},transfers:{stalled:alerts.transfers?.stalled||0}},extra);
   };
@@ -1378,7 +1442,13 @@ async function refreshOperationalMessages(){
     const entry={dirty:false,promise:null,controller:new AbortController()};operationalMessagesFlights[kind]=entry;
     entry.promise=(async()=>{
       try{const result=await window.RaijinPanelReads.fetchLong(path,{signal:entry.controller.signal,...options});if(!result||typeof result!=='object'||Array.isArray(result))throw new Error('Invalid operational status');operationalStatusParts[kind]=result;operationalStatusParts.errors[kind]=null}
-      catch(error){if(entry.controller.signal.aborted)return;const en=window.raijinLocale?.()==='en-US',retained=operationalStatusParts[kind]!==null;operationalStatusParts.errors[kind]=kind==='alerts'?(en?'Operational alerts are unavailable.':'Alertas operacionais indisponíveis.'):(en?'VM service status is unavailable.':'Estado dos serviços da VM indisponível.');if(retained)operationalStatusParts.errors[kind]+=en?' Previous data retained.':' Dados anteriores preservados.'}
+      catch(error){
+        if(entry.controller.signal.aborted)return;
+        const retained=operationalStatusParts[kind]!==null;
+        operationalStatusParts.errors[kind]=kind==='alerts'
+          ?(retained?'ticker.alertsRetained':'ticker.alertsUnavailable')
+          :(retained?'ticker.hostRetained':'ticker.hostUnavailable');
+      }
       finally{if(!entry.controller.signal.aborted){operationalStatusParts.seen[kind]=true;render()}}
     })().finally(()=>{entry.controller.abort();if(operationalMessagesFlights[kind]!==entry)return;operationalMessagesFlights[kind]=null;if(entry.dirty&&!document.hidden)queueMicrotask(()=>{void start(kind,path,options)})});
     return entry.promise;

@@ -68,7 +68,8 @@ def test_host_collects_current_database_size_without_blocking_status_on_failure(
     assert '"$backup_root" "$database_bytes"' in host
     assert "size_multiplier_percent / 100 + minimum_free_bytes" in backup
     assert "backupHeadroomAlert(platform)" in page
-    assert "Margem baixa para o próximo backup PostgreSQL" in page
+    assert "ticker.backupWarning" in page
+    assert "Margem baixa para o próximo backup PostgreSQL" in (SCRIPT.parents[1] / "app/static/locales/pt-BR.json").read_text()
 
 
 def test_isolated_restore_verifier_never_targets_the_production_database():

@@ -288,6 +288,54 @@ def test_par_replacement_localizes_rejection_without_replaying_or_losing_input(a
     assert page.evaluate('logCalls.map(c=>c[1])') == ['DELETE','PUT']
 
 
+def test_operational_ticker_translates_current_alert_without_replaying_reads(shell):
+    page = shell
+    html = (STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      window.calls=[];
+      window.RaijinPanelReads={fetchLong:path=>new Promise((resolve,reject)=>calls.push({path,resolve,reject}))};
+      window.openOperationalMessage=(_,view)=>window.opened=view;
+    }""")
+    page.add_script_tag(path=str(STATIC/'button-tooltips.js'))
+    page.add_script_tag(content='\n'.join(line for line in html.splitlines()
+        if line.startswith(('const fmt = ', 'const bytes = ', 'function operationalMessageTarget(')))+
+        html[html.index('let operationalMessages=[]'):html.index('let activeSettingsTopic=[];')])
+    ticker = page.locator('#statusbar-ticker')
+    button = ticker.locator('button')
+    page.evaluate('void refreshOperationalMessages()')
+    assert button.text_content() == 'Consultando estado operacional.'
+    page.evaluate("setLanguage('en')")
+    assert button.text_content() == 'Operational status is loading.'
+    page.evaluate("calls[0].resolve({tasks:{failed:1234},transfers:{stalled:1}})")
+    assert button.text_content() == '1,234 failed tasks require operator action.'
+    page.evaluate('calls[1].resolve({available:true})')
+    button.dispatch_event('animationend')
+    button.focus()
+    assert button.text_content().startswith('1 transfer has gone')
+    assert button.get_attribute('aria-label').endswith('Open Queue.')
+    page.evaluate("setLanguage('pt')")
+    assert button.text_content().startswith('1 transferência está')
+    assert button.get_attribute('aria-label').endswith('Abrir Queue.')
+    assert button.evaluate('el=>el===document.activeElement')
+    assert page.evaluate('operationalMessages[0]').startswith('1.234 tarefas')
+    assert page.evaluate('calls.length') == 2
+    button.press('Enter')
+    assert page.evaluate('opened') == 'queue'
+    page.evaluate('void refreshOperationalMessages()')
+    page.evaluate("calls[2].reject(Error('offline'));calls[3].resolve({available:true})")
+    assert 'Os alertas anteriores continuam visíveis.' in page.evaluate('operationalMessages.at(-1)')
+    page.evaluate("setLanguage('en')")
+    assert 'Previous alerts are still shown.' in page.evaluate('operationalMessages.at(-1)')
+    assert page.evaluate('calls.length') == 4
+    page.evaluate('updateOperationalMessages({disk:{free:0}},null,null)')
+    assert button.text_content() == 'Persistent disk space is below 10 GB: 0 B free.'
+    page.evaluate('updateOperationalMessages({},null,null)')
+    assert ticker.text_content() == 'No active operational alert.'
+    page.evaluate("setLanguage('pt')")
+    assert ticker.text_content() == 'Nenhum alerta operacional ativo.'
+
+
 def test_about_translates_all_copy_and_formats_cached_heartbeat_without_a_new_read(shell):
     page = shell
     html = (STATIC/'index.html').read_text()
