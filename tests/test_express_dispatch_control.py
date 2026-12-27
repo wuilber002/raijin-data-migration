@@ -339,6 +339,77 @@ def test_first_dispatch_backlog_observes_grant_scope_and_revocation(pilot):
     assert not db.scalar(select(main.RestoreAttempt.id))
 
 
+@pytest.mark.parametrize('clock', ['available_at', 'retry_at'])
+def test_restore_pressure_stops_at_dispatch_expiry(pilot, monkeypatch, clock):
+    from app import express_admission as admission
+
+    db, batch, _, post = pilot
+    settings = main.runtime_settings(db)
+    expiry = post('authorize')['expires_at']
+    real_worker.release_dynamic_restore_horizon(db, settings)
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, real_worker)
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    now = main.utcnow()
+    point = snapshot(now)
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(priority, 'published', lambda *_, **__: point)
+    point['payload'].update(windows=[], minimum_slack_seconds=None, restored_bytes=0)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    item.state, item.available_at, item.retry_at = 'RETRY_WAIT', now, now
+    archive = main.Wave(restore_days=1)
+
+    def pressure():
+        db.commit()
+        return admission.preflight(db, archive, 8_250_000_000_000, False).reason
+
+    setattr(item, clock, expiry - timedelta(microseconds=1))
+    assert pressure() == 'EXPRESS_PRESSURE'
+    setattr(item, clock, expiry)
+    assert pressure() == 'NO_EXPRESS'
+    setattr(item, clock, expiry + timedelta(seconds=1))
+    assert pressure() == 'NO_EXPRESS'
+    # An operator can renew while Sei waits for the lane barrier. The
+    # second query must use the new cutoff, not the pre-lock decision.
+    prior = control.active_window(db)
+    extended = control.DispatchWindow(prior.revision + 2, expiry + timedelta(minutes=1))
+    with monkeypatch.context() as changed:
+        reads = iter([prior, extended])
+        changed.setattr(control, 'active_window', lambda _: next(reads))
+        assert pressure() == 'EXPRESS_DEMAND_CHANGED'
+    with monkeypatch.context() as changed:
+        from sqlalchemy.exc import OperationalError
+
+        def unavailable(_):
+            raise OperationalError(None, None, RuntimeError('grant read failed'))
+
+        changed.setattr(control, 'active_window', unavailable)
+        assert pressure() == 'PILOT_SCOPE_UNVERIFIED'
+    assert item.state == 'RETRY_WAIT' and not item.attempts and not item.lease_token
+    assert not db.scalar(select(main.RestoreAttempt.id))
+    assert batch.matches(db)
+    # The operator may explicitly renew the same dispatch later. Only that
+    # new decision puts this retry back inside the authorized interval.
+    monkeypatch.setattr(control, '_now', lambda: now + timedelta(minutes=2))
+    assert post('revoke', 1)['state'] == 'REVOKED'
+    assert post('authorize', 2)['expires_at'] > expiry + timedelta(seconds=1)
+    assert pressure() == 'EXPRESS_PRESSURE'
+    assert post('revoke', 3)['state'] == 'REVOKED'
+    assert pressure() == 'NO_EXPRESS'
+    # Neither revocation nor a future retry releases already committed work.
+    item.state, item.lease_token = 'LEASED', 'live'
+    item.lease_expires_at = now + timedelta(minutes=3)
+    assert pressure() == 'RESTORE_RISK'
+    item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
+    db.execute(windows.reservation.insert().values(id=1, token='e'*32, item_id=item.id,
+        lease_token='live', part_count=1, reserved_bytes=item.size_bytes, valid_until=now))
+    assert pressure() == 'RESTORE_RISK'
+    assert db.scalar(select(windows.reservation.c.token)) == 'e'*32
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
 def test_drained_lane_needs_measured_capacity_even_with_a_live_grant(pilot, monkeypatch):
     db, batch, _, post = pilot
     settings = main.runtime_settings(db)

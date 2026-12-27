@@ -10,6 +10,23 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Limit future restore pressure to the current dispatch window
+
+- EXPRESS-03.39 (isolated): four SQLite/PostgreSQL reproductions
+  deferred a new temporary restore for a P0 file unavailable until
+  authorization expiry. Both the initial and locked checks now use
+  the validated grant's exclusive deadline for availability and retry.
+  The aggregate uses that same cutoff. The tests still charge a release
+  one microsecond before expiry, detect a renewal across the barrier,
+  hold on a failed control read, and protect live and unresolved work.
+- Sei reused one manifest and issued one simulated job after the retry
+  moved to the cutoff. The parked file retained its schedule and attempts.
+  Focused regression: 64 passed, two SQLite variants skipped for PostgreSQL
+  locks. Separate expanded checks: four grant-boundary cases and ten
+  simulated Sei cases passed across SQLite and PostgreSQL 16.
+  No change to the pilot switches, existing jobs, or provider requests.
+  See the [admission rehearsal](express-pilot-readiness.md).
+
 ### 2026-12-26 — Recheck the first-file proposal after observation
 
 - EXPRESS-04.14aa (isolated): the original shadow input was a prior
@@ -2910,6 +2927,8 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Run the admission and retry horizon cases in test_express_priority,
       test_express_admission and test_restore_preparation. No pilot switch
       or provider changes.
+- [x] EXPRESS-03.39 (isolated) — exclude unclaimed releases outside the
+      current dispatch grant from new temporary restore pressure.
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
       Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.

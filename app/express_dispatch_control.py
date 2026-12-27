@@ -1,6 +1,7 @@
 """Runtime brake for a separately released, single-file transfer artifact."""
 from datetime import datetime, timedelta, timezone
 import re
+from typing import NamedTuple
 
 from fastapi import HTTPException
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, case, func, literal, select
@@ -64,7 +65,15 @@ def _state(row, batch, maintenance_active, generation, boot):
     return 'AUTHORIZED'
 
 
-def active_revision(session, *, lock=False, bounded=False):
+class DispatchWindow(NamedTuple):
+    revision: int
+    expires_at: datetime
+
+
+def active_window(session, *, lock=False, bounded=False):
+    """Return the revision and exclusive expiry from the same validated row."""
+    from app import main
+
     batch = artifact()
     if not batch:
         return None
@@ -79,7 +88,12 @@ def active_revision(session, *, lock=False, bounded=False):
     row = session.execute(query).first()
     if row and _state(row, batch, row.active, row.current_generation,
                       runtime_context.boot_identity()) == 'AUTHORIZED':
-        return row.revision
+        return DispatchWindow(row.revision, main.utc_timestamp(row.expires_at))
+
+
+def active_revision(session, *, lock=False, bounded=False):
+    window = active_window(session, lock=lock, bounded=bounded)
+    return window.revision if window else None
 
 
 def paused_checkpoint(batch, wave_id):

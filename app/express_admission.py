@@ -233,19 +233,37 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
     leased = (q.state == 'LEASED') & ~priority.ordinary(q.wave_id)
     reserved = select(reservation.c.id).where(reservation.c.id == 1, reservation.c.reserved_bytes > 0)
-    future_demand = select(q.id).where(queued).exists()
     committed_demand = select(q.id).where(leased).exists() | reserved.exists()
+
+    def future_work():
+        # A later authorization is a new decision. Neither a delayed release
+        # nor a retry can start at the exclusive end of this one. Read again
+        # under the lane barrier; never apply this cutoff to committed work.
+        if approved is None or not priority.PILOT_ENABLED:
+            return queued
+        from app.express_dispatch_control import active_window
+        try:
+            window = active_window(session)
+        except SQLAlchemyError:
+            # An unreadable grant is not evidence of an idle Express lane.
+            return None
+        if window is None:
+            return False
+        return queued & (q.available_at < window.expires_at) & or_(
+            q.retry_at.is_(None), q.retry_at < window.expires_at)
 
     def approved_scope():
         try:
-            if priority.PILOT_ENABLED and not priority.dispatch_permitted(session):
-                return False
             return approved.matches(session, propagate_database_error=True)
         except SQLAlchemyError:
             # The scope verifier rolled back its own savepoint.
             return None
 
     def has_demand():
+        predicate = future_work()
+        if predicate is None:
+            return None
+        future_demand = select(q.id).where(predicate).exists()
         future, committed = session.execute(select(future_demand, committed_demand)).one()
         if committed or not future or approved is None:
             return committed or future
@@ -321,10 +339,16 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     deadline = demand_deadline(budget, started, wave.restore_days)
     # Recheck under the lane barrier. This never refunds an active lease or
     # unresolved provider reservation.
-    scope = True if approved is None else (approved_scope() if session.scalar(select(future_demand)) else False)
+    future = future_work()
+    if future is None:
+        return Decision('PILOT_SCOPE_UNVERIFIED')
+    scope = True
+    if approved is not None:
+        present = session.scalar(select(q.id).where(future).limit(1))
+        scope = approved_scope() if present is not None else False
     if scope is None:
         return Decision('PILOT_SCOPE_UNVERIFIED')
-    volume, deferred = _queued_demand(session, q, queued, future_bytes, started, deadline) if scope else (0, [])
+    volume, deferred = _queued_demand(session, q, future, future_bytes, started, deadline) if scope else (0, [])
     # Scope verification and the demand aggregate can outlive the original
     # measurement. Check live risk, cap and the three indexed samples after
     # that work, while the lane and publication are still locked.

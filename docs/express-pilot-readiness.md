@@ -137,6 +137,17 @@ Raiju must still reconcile the upload before reusing any part.
 Rehearse with `test_restore_pressure_counts_only_checkpointed_resume_remainder`
 and `test_sei_reuses_manifest_when_confirmed_express_parts_release_capacity`.
 
+For a scoped pilot, a queued file can delay a **new** temporary restore
+only if both availability and any retry are strictly before the current
+dispatch authorization expires. A retry at the exact expiry cannot run.
+Never advance the retry or assume a renewal. After an explicit reissue
+the next preflight uses the new deadline. A failed control read holds the
+decision; a live lease or unresolved part reservation still consumes
+capacity even after revocation. This rule does not cancel existing jobs
+or permit a transfer. Rehearse with
+`test_restore_pressure_stops_at_dispatch_expiry` and the
+`retry_at_grant_expiry` case in `test_restore_preparation.py`.
+
 To reproduce the reopened-part handoff, use the disposable loopback
 `maintenance_test` database and `RAIJIN_TEST_POSTGRES_URL` described below.
 Run `python3 -m pytest tests/test_express_raiju_restart.py -k 'postgres and reconciled_parts_hold' -rs`
