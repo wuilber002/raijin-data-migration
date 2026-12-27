@@ -365,9 +365,12 @@ def dispatch_scope(session, *, lock=False):
     return (True, window.batch) if window and window.batch else (False, None)
 
 
-def standard_preparable(wave_id, session=None):
-    """Screen queued Sei work before paging; the worker verifies the exact batch."""
+def standard_preparable(wave_id, session=None, *, express_only=False):
+    """Screen work before paging; Shin can help only the authorized UI singleton."""
     permitted, approved = dispatch_scope(session)
+    if express_only:
+        return (ui_build() and permitted and approved is not None and approved.max_objects == 1
+                and wave_id.in_(_approved_waves(approved, preparation=True)))
     if not permitted:
         return ordinary(wave_id)
     if approved is None:

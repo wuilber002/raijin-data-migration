@@ -1,6 +1,6 @@
 """The control grants local preparation only, never transfer."""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -52,8 +52,55 @@ def test_normal_release_read_only_and_admin_boundary(operator):
     assert not priority.incremental_discovery_enabled(source, db)
 
 
-@pytest.mark.parametrize('key', ['shared/only.bin', 'error.parquet'])
-def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key):
+def exercise_controller_preparation(db, monkeypatch):
+    """Sei is busy on a different wave; only the approved singleton may pass."""
+    from sqlalchemy.orm import sessionmaker
+    from app import express_dispatch_control as dispatch
+    from test_restored_transfer_priority import queued
+
+    task = db.scalars(select(main.Task)).one()
+    _, other, _, unrelated = queued(db, 'other-source')
+    db.delete(unrelated)
+    other.status = 'RESTORE_DRAINING'
+    poll = main.Task(wave_id=other.id, kind='POLL_RESTORE', state='RUNNING', worker_id='sei',
+                     lease_expires_at=main.utcnow() + timedelta(minutes=5))
+    ordinary = main.Task(wave_id=other.id, kind='PREPARE_STANDARD',
+                         available_at=main.utcnow() - timedelta(minutes=1))
+    db.add_all([poll, ordinary])
+    db.commit()
+    with monkeypatch.context() as controller:
+        controller.setattr(real_worker, 'WORKER_ID', 'shin')
+        controller.setattr(real_worker, 'WORKER_ROLE', 'raikou-shin')
+        controller.setattr(real_worker, 'SessionLocal', sessionmaker(bind=db.bind))
+        # Keep the real maintenance wrapper, claim, checkpoints and queue handoff.
+        for name in ('reconcile_controller_sources', 'refresh_due_global_aws_pricing',
+                     'replan_controller_sources', 'materialize_dynamic_pipeline_horizon',
+                     'reconcile_restored_transfer_lane'):
+            controller.setattr(real_worker, name, lambda *a, **kw: None)
+        with monkeypatch.context() as expired:
+            expired.setattr(dispatch, '_now', lambda: main.utcnow() + timedelta(hours=2))
+            assert real_worker.claim_task(db, 300, express_preparation_only=True) is None
+            db.rollback()
+        if db.bind.dialect.name == 'postgresql':
+            # An overlapping Sei claim has not yet committed its lease.
+            with sessionmaker(bind=db.bind)() as sei:
+                sei.execute(select(main.Task.id).where(main.Task.id == task.id).with_for_update())
+                assert real_worker.claim_task(db, 300, express_preparation_only=True) is None
+                db.rollback()
+        real_worker.run_once('raikou-shin')
+        db.expire_all()
+        assert (task.state, task.worker_id, task.attempts) == ('SUCCEEDED', 'shin', 1), task.error
+        assert (poll.state, poll.worker_id) == ('RUNNING', 'sei')
+        assert (ordinary.state, ordinary.attempts) == ('READY', 0)
+        assert real_worker.claim_task(db, 300, express_preparation_only=True) is None
+        db.rollback()
+
+
+@pytest.mark.parametrize('key,consumer', [
+    ('shared/only.bin', 'sei'), ('error.parquet', 'sei'),
+    ('error.parquet', 'shin'), ('shared/only.bin', 'shin'),
+])
+def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, consumer):
     from app import express_dispatch_control as dispatch, restore_submission
     from app.express_window_reservation import WindowUnavailable, commit_intent
     from sqlalchemy.orm import sessionmaker
@@ -136,14 +183,26 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key):
     assert authorize()['state'] == 'AUTHORIZED'
     assert priority.dispatch_permitted(db)
     real_worker.release_dynamic_restore_horizon(db, settings)
-    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
-    assert task and task.kind == 'PREPARE_STANDARD'
-    restore_submission.submit(db, task, settings, real_worker)
+    monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('Unexpected provider call'))
+    monkeypatch.setattr(real_worker, 'capture_source_completion_estimate',
+                        lambda *_: pytest.fail('P0 must not aggregate the entire source'))
+    if consumer == 'shin':
+        exercise_controller_preparation(db, monkeypatch)
+    else:
+        task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+        assert task and task.kind == 'PREPARE_STANDARD'
+        restore_submission.submit(db, task, settings, real_worker)
     db.expire_all()
     item = db.scalars(select(main.TransferQueueItem)).one()
     assert item.state == 'READY' and not db.scalar(select(main.RestoreAttempt.id))
     assert db.get(main.ObjectRecord, item.object_id).object_key == key
     stamp = main.utcnow()
+    with monkeypatch.context() as risk:
+        point = snapshot(stamp)
+        point['payload']['reason'] = 'AT_RISK'
+        risk.setattr(priority, 'published', lambda *_, **__: point)
+        assert priority.candidate(db, {source.id}, stamp, claim=True) is None
+        assert not item.lease_token and not item.attempts
     db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
     obj = db.get(main.ObjectRecord, item.object_id)
     obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'marker', 16777216

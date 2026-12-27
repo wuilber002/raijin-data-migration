@@ -1269,11 +1269,19 @@ def task_lease_heartbeat(task_id: int, lease_seconds: int):
         thread.join()
 
 
-def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None = None) -> Task | None:
+def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None = None,
+               *, express_preparation_only: bool = False) -> Task | None:
     from app.main import source_region_aligned_condition
     if maintenance.locked_control(session.connection(), shared=True)["active"]:
         session.rollback()
         return None
+    if express_preparation_only:
+        # Shin may help with one local preparation, never Sei's general queue.
+        # Use the same task lock, lease and admission filters as the regular consumer.
+        approved_wave = express_priority.standard_preparable(Task.wave_id, session, express_only=True)
+        if approved_wave is False:
+            return None
+        allowed_kinds = frozenset({'PREPARE_STANDARD'})
     now = utcnow()
     # The worker id is stable for this single-VM architecture.  After a
     # controlled service/VM restart, the replacement process can therefore
@@ -1310,8 +1318,11 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
             Wave.pipeline_run_id.not_in(import_pipeline_pool.blocked_submission_runs())))
         # Recover RUNNING leases so Sei can park their checkpoint on rollback.
         # Do not spend attempts or hide accepted-job polls behind held READY work.
-        query = query.where(or_(Task.state != TaskState.READY,
-            Task.kind != 'PREPARE_STANDARD', express_priority.standard_preparable(Task.wave_id, session)))
+        if express_preparation_only:
+            query = query.where(approved_wave, or_(Task.state == TaskState.READY, Task.worker_id == WORKER_ID))
+        else:
+            query = query.where(or_(Task.state != TaskState.READY,
+                Task.kind != 'PREPARE_STANDARD', express_priority.standard_preparable(Task.wave_id, session)))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
     if (not express_priority.PILOT_ENABLED or express_priority.APPROVED_BATCH is not None) and (
@@ -1334,7 +1345,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
                                 express_priority.ordinary(Task.wave_id), ready))
     candidates = list(session.scalars(
         query.order_by(Task.available_at, Task.id)
-        .with_for_update(skip_locked=True, of=Task).limit(64)
+        .with_for_update(skip_locked=True, of=Task).limit(1 if express_preparation_only else 64)
     ))
     task = None
     # An interrupted dispatcher always resumes its own durable task before a
@@ -7515,7 +7526,11 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
                 event(session, "DISCOVERY_FAILED", source.discovery_error, source_id=source.id); session.commit()
             return
         database_activity.mark(session,role,'task')
-        task = claim_task(session, settings.task_lease_seconds, allowed_task_kinds)
+        if role == 'raikou-shin':
+            controller_checkpoint()
+            task = claim_task(session, settings.task_lease_seconds, express_preparation_only=True)
+        else:
+            task = claim_task(session, settings.task_lease_seconds, allowed_task_kinds)
         if not task:
             return
         try:

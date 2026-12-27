@@ -151,6 +151,7 @@ def _check(session, task, worker):
         if not permitted or (
                 approved is not None and not approved.matches(session, required_wave_id=task.wave_id)):
             raise ExpressScopeHeld('PILOT_SCOPE_UNVERIFIED')
+    return status.express
 
 
 def _check_region_before_cloud(session, source_id):
@@ -317,11 +318,14 @@ def submit(session, task, settings, worker):
         config = session.get(m.WaveCreationConfiguration, wave.creation_configuration_id)
         if config and config.mode == m.incremental_pipeline.CHILD_MODE:
             raise worker.RestoreSubmissionError('preparation checkpoint', 'Incremental waves cannot request restore')
-    _check(session, task, worker)
+    express = _check(session, task, worker)
     if not session.scalar(select(store.preparations.c.task_id).where(store.preparations.c.task_id == task.id)):
         if wave.batch_job_id:
             raise worker.RestoreSubmissionError('preparation checkpoint', 'legacy accepted job requires reconciliation, not resubmission')
-        worker.capture_source_completion_estimate(session, source, settings)
+        # A local P0 handoff is not a paid restore. Avoid a source-wide inventory
+        # sum while holding its dispatch grant, regardless of who won the lease.
+        if not express:
+            worker.capture_source_completion_estimate(session, source, settings)
         context = dict(source_bucket=source.s3_bucket, region=source.aws_region,
             operation={}, restore_days=wave.restore_days,
             restore_tier=wave.restore_tier, requests={})
