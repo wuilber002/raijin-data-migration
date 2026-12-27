@@ -69,8 +69,9 @@ def test_single_file_admin_workflow(page):
     page.get_by_text('Criar wave de um arquivo', exact=True).click()
     panel.get_by_text('Finalizar preparação', exact=True).click()
     dispatch = page.locator('#express-dispatch')
-    dispatch.locator('fieldset').wait_for()
-    assert dispatch.locator('[data-dispatch-copy="authorize"]').is_disabled()
+    dispatch.get_by_text('Autorizar por uma hora', exact=True).wait_for()
+    assert dispatch.locator('[data-dispatch-copy="authorize"]').is_enabled()
+    assert not dispatch.locator('input').count()
     posts = page.evaluate('writes')
     assert all(row['type'] == 'application/json' for row in posts)
     assert [row['path'].split('/')[-1] for row in posts] == [

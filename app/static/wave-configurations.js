@@ -61,13 +61,11 @@
   const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
   const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
   const dispatchPanel=el('express-dispatch');
-  const checks=[...dispatchPanel.querySelectorAll('input')];
   const dispatchText=(key,values={})=>window.t('expressDispatch.'+key,values);
   const restoreIndexReady=value=>['READY','NOT_REQUIRED'].includes(value.restore_index);
   let dispatch=null,dispatchBusy=false,dispatchError=false;
   function resetDispatch(value){
     dispatch=value;dispatchError=false;
-    for(const input of checks)input.checked=false;
     if(!value)dispatchPanel.open=false;
     renderDispatch();
   }
@@ -96,14 +94,11 @@
     const busy=dispatchBusy||!listTrusted||dispatchError||saving||Boolean(creationRequests);
     const authorize=dispatchPanel.querySelector('[data-dispatch-copy="authorize"]');
     const revoke=dispatchPanel.querySelector('[data-dispatch-copy="revoke"]');
-    dispatchPanel.querySelector('fieldset').classList.toggle('hidden',!canAuthorize);
-    for(const input of checks)input.disabled=busy||!canAuthorize;
     authorize.classList.toggle('hidden',!canAuthorize);
-    authorize.disabled=busy||!canAuthorize||!canWrite()||!checks.every(input=>input.checked);
+    authorize.disabled=busy||!canAuthorize||!canWrite();
     revoke.classList.toggle('hidden',off||blocked||delivered);
     revoke.disabled=busy||off||blocked||delivered;
   }
-  dispatchPanel.addEventListener('change',renderDispatch);
   dispatchPanel.addEventListener('click',async event=>{
     const button=event.target.closest('button');
     const action=button?.dataset.dispatchCopy,source=context,snapshot=dispatch,token=requestId;
@@ -114,8 +109,8 @@
     const {revision,job_id,build,boot,generation}=snapshot;
     const payload={revision,job_id,build,confirm:true};
     if(authorize){
-      if(!restoreIndexReady(snapshot)||!canWrite()||!checks.every(input=>input.checked))return;
-      Object.assign(payload,{boot,generation,gates_accepted:Object.fromEntries(checks.map(i=>[i.value,i.checked]))});
+      if(!restoreIndexReady(snapshot)||!canWrite()||!['OFF','REVOKED'].includes(snapshot.state))return;
+      Object.assign(payload,{boot,generation});
     }
     dispatchBusy=true;renderDispatch();
     try{

@@ -30,11 +30,15 @@ Never change source code or flags to start this flow.
    the wave. Check the discovery number and size in **P0 · Authorize one
    transfer**. The server binds the batch and candidate fingerprints from
    verified materialization, never from the browser. No second build.
-4. Only after actual UI-ASYNC acceptance, destination verification, safe
-   capacity, rollback rehearsal and approval for an attended pilot, check
-   the five confirmations and authorize one hour. A missing or incompatible
-   restore protection index blocks authorization (see below). Do not check
-   boxes for evidence you do not have. No test or update approves a pilot.
+4. Choose **Authorize for one hour** and confirm the single-file transfer.
+   This is an administrator decision, not an attestation of UI-ASYNC acceptance,
+   a release rollback rehearsal, OCI write access or instantaneous spare capacity.
+   Keep rollout reviews separate from individual authorizations. The server
+   verifies the frozen source, OCI route, file and restore protection index.
+   A missing or incompatible index blocks authorization (see below).
+   Shin can process the authorized local PREPARE_STANDARD task while Sei polls
+   another wave. Both use the same task lease and durable checkpoints. Neither
+   queues an AWS restore or grants a transfer slot by preparing the file.
 5. Watch the Queue. Workers can wait for a safe window. **Revoke authorization**
    blocks new admissions and writes; already-issued calls may settle.
    Keep multipart checkpoints and incomplete reservations. Expiry, maintenance,

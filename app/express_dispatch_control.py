@@ -301,8 +301,13 @@ def change(session, source_id, actor_id, payload, *, revoke):
     if not batch or batch.source_id != source_id:
         raise HTTPException(409, 'EXPRESS_DISPATCH_DISABLED')
     required = {'revision', 'job_id', 'build', 'confirm'}
+    # Frozen pilots retain their original contract. The single-file UI confirms
+    # only the operator's decision, never a rehearsal or a capacity measurement.
+    require_evidence = not revoke and not priority.ui_build()
     if not revoke:
-        required.update(('boot', 'generation', 'gates_accepted'))
+        required.update(('boot', 'generation'))
+    if require_evidence:
+        required.add('gates_accepted')
     if (payload.keys() != required or payload['confirm'] is not True
             or type(payload['revision']) is not int or type(payload['job_id']) is not int
             or payload['job_id'] != batch.job_id or payload['build'] != main.RAIJIN_BUILD_REVISION):
@@ -313,10 +318,12 @@ def change(session, source_id, actor_id, payload, *, revoke):
         fence = maintenance.locked_control(session.connection(), shared=True)
         lock_grant_issuance(session)
         boot = runtime_context.boot_identity()
-        checks = payload['gates_accepted']
-        if (not isinstance(checks, dict) or checks.keys() != GATES
-                or not all(checked is True for checked in checks.values())
-                or not re.fullmatch('[a-f0-9]{40}', payload['build'])
+        if require_evidence:
+            checks = payload['gates_accepted']
+            if (not isinstance(checks, dict) or checks.keys() != GATES
+                    or not all(checked is True for checked in checks.values())):
+                raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
+        if (not re.fullmatch('[a-f0-9]{40}', payload['build'])
                 or not boot or boot != payload['boot'] or fence['active'] is not False
                 or type(payload['generation']) is not int or fence['generation'] != payload['generation']
                 or session.scalar(select(grants.c.id).where(grants.c.proposal.is_not(None)))
@@ -360,7 +367,7 @@ def change(session, source_id, actor_id, payload, *, revoke):
         session.execute(dispatch_control.insert().values(id=1, **values))
     main.auth_audit(session, event, actor_user_id=actor_id, target=f'source:{source_id}',
                     detail=dict(revision=revision, job_id=batch.job_id, build=main.RAIJIN_BUILD_REVISION,
-                                gates=sorted(GATES) if not revoke else []))
+                                gates=sorted(GATES) if require_evidence else []))
     # A locked checkpoint or reservation must not roll back a revocation.
     # Acknowledge the decision only. The panel refreshes in a new transaction.
     if revoke:

@@ -42,7 +42,7 @@ def test_dispatch_panel(page):
         page.evaluate("index=>{currentLocale='en-US';grant.restore_index=index;return loadWaveConfigurations()}", index)
         assert en in panel.inner_text()
         assert authorize.is_disabled() and not authorize.is_visible()
-        assert not panel.locator('fieldset').is_visible()
+        assert not panel.locator('fieldset, input').count()
         page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
         assert pt in panel.inner_text()
         assert page.evaluate('writes.length') == 0
@@ -63,14 +63,14 @@ def test_dispatch_panel(page):
         page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
         assert pt in panel.inner_text()
     page.evaluate("currentLocale='en-US';grant.state='OFF';loadWaveConfigurations()")
-    assert authorize.is_disabled()
-    checks = panel.locator('input')
-    assert checks.count() == 5
-    for check in checks.all():
-        assert authorize.is_disabled()
-        check.check()
+    assert authorize.is_enabled()
+    assert not panel.locator('fieldset, input').count()
+    assert 'waits for safe capacity' in panel.inner_text()
+    assert 'UI-ASYNC' not in panel.inner_text()
     page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'Autorizar por uma hora' in panel.inner_text()
+    assert 'aguarda uma janela segura' in panel.inner_text()
+    assert 'UI-ASYNC' not in panel.inner_text()
     authorize.click()
     assert page.evaluate('writes.length') == 0
     page.evaluate('window.ask=async()=>true')
@@ -89,18 +89,15 @@ def test_dispatch_panel(page):
     panel.get_by_text('Autorização revogada.', exact=False).wait_for()
     assert not authorize.is_visible()
     page.evaluate("grant.restore_index='READY';loadWaveConfigurations()")
-    assert authorize.is_disabled()
+    assert authorize.is_enabled()
     posts = page.evaluate('writes')
     assert [row['path'] for row in posts] == ['/api/express-dispatch/34/' + a for a in ('authorize','revoke')]
     assert all(row['csrf'] == 'csrf-removal-test' for row in posts)
     assert all(row['type'] == 'application/json' for row in posts)
     grant = dict(build='a'*40, confirm=True, job_id=91)
-    assert posts[0]['body'] == dict(**grant, revision=0, generation=3, boot='test',
-        gates_accepted=dict(ui_async=True, destination=True, capacity=True, rollback=True, attended_pilot=True))
+    assert posts[0]['body'] == dict(**grant, revision=0, generation=3, boot='test')
     assert posts[1]['body'] == dict(**grant, revision=1)
     page.evaluate('window.dropReply=true')
-    for check in checks.all():
-        check.check()
     authorize.click()
     panel.get_by_text('Não foi possível confirmar a decisão.', exact=False).wait_for()
     assert authorize.is_disabled()

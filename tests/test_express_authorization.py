@@ -170,10 +170,11 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
 
     def authorize(**overrides):
         payload = {k: state[k] for k in ('revision', 'job_id', 'build', 'generation', 'boot')}
-        payload.update(confirm=True, gates_accepted=dict.fromkeys(dispatch.GATES, True))
+        payload.update(confirm=True)
         return main.manage_express_dispatch(source.id, 'authorize', payload | overrides, request, db)
 
-    for invalid in (dict(job_id=job_id+1), dict(gates_accepted={}), dict(boot='b'*36)):
+    for invalid in (dict(job_id=job_id+1), dict(confirm=False), dict(boot='b'*36),
+                    dict(gates_accepted=dict.fromkeys(dispatch.GATES, True))):
         with pytest.raises(HTTPException):
             authorize(**invalid)
         db.rollback()
@@ -181,6 +182,9 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
     real_worker.release_dynamic_restore_horizon(db, settings)
     assert not db.scalar(select(main.Task.id))
     assert authorize()['state'] == 'AUTHORIZED'
+    audit = db.scalars(select(main.ConsoleAuthAuditEvent).where(
+        main.ConsoleAuthAuditEvent.event_type == 'EXPRESS_DISPATCH_AUTHORIZED')).one()
+    assert json.loads(audit.detail_json)['gates'] == []
     assert priority.dispatch_permitted(db)
     real_worker.release_dynamic_restore_horizon(db, settings)
     monkeypatch.setattr(real_worker, 'aws_clients', lambda *_: pytest.fail('Unexpected provider call'))
