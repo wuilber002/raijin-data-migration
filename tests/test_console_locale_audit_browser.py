@@ -64,3 +64,32 @@ def test_header_status_and_queue_switch_retains_search_and_open_help(shell):
         assert active in page.locator('#view-queue').text_content()
         assert tooltip.is_visible() and help_text in tooltip.inner_text()
         assert page.locator(f'#view-queue [data-help*="{restore}"]').count()==1
+
+
+def test_operational_fields_hints_and_aws_dialogs(shell):
+    page = shell
+    page.evaluate("""() => {
+        document.querySelector('#settings-topic-modal-content')
+            .replaceChildren(document.querySelector('#settings-operational'));
+        document.querySelector('#settings-topic-modal').classList.remove('hidden');
+    }""")
+    field = page.locator('#set-throughput')
+    field.evaluate("el => el.value = '777'")
+    page.locator('#settings-form .help').first.focus()
+    for lang, limit, horizon, heading, cost, secret in [
+        ('en', 'no network limit', 'Initial horizon', 'AWS connection API limits',
+         'Cost estimation rates', 'Loading compatible secrets'),
+        ('pt', 'sem limite de rede', 'Horizonte inicial', 'Limites de API da conexão AWS',
+         'Tarifas para estimativa de custo', 'Carregando Secrets compatíveis'),
+    ]:
+        page.evaluate('lang=>setLanguage(lang)', lang)
+        assert field.input_value() == '777'
+        assert limit in page.locator('#raijin-context-tooltip').inner_text()
+        assert horizon in page.locator('#settings-form').text_content()
+        assert page.locator('#aws-connection-limits-title').text_content() == heading
+        assert page.locator('#cost-pricing-title').text_content() == cost
+        assert secret in page.locator('#aws-secret-cache-status').text_content()
+        assert page.locator('#settings-form [data-help]').count() == 19
+        if lang == 'en':
+            assert page.locator('#settings-form [data-help]').evaluate_all(
+                "nodes=>nodes.every(n=>!/[áéíóúçãõ]/i.test(n.dataset.help))")

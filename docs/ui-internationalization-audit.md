@@ -9,7 +9,7 @@ customer data, IDs, storage classes, protocol codes or log contents.
 | --- | --- | --- |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
-| Operational settings, AWS, OCI and cost | Pending | Fields, limits, options, tooltips, validation and confirmation. |
+| Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |
 | Migrations | Pending | Projects, sources, inventory, discovery, wave creation and history, reports, exports, audit and recovery. |
 | Login and accounts | Pending | Sign-in, password change, MFA, profile, users, sessions and errors. |
 | Operational dialogs | Pending | Backups, logs, diagnostics, updates, maintenance, notifications and About. |
