@@ -155,6 +155,7 @@ def _check(session, task, worker):
     if status.planner_mode == 'P0_IMPORT':
         from app.express_import_restore import guard
         guard(session, task.wave_id)
+        return True
     if status.express:
         if status.kind != 'PREPARE_STANDARD' or task.kind != status.kind:
             raise worker.RestoreSubmissionError('preparation checkpoint', 'Express waves cannot request restore')

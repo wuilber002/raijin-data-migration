@@ -4022,13 +4022,19 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
         raise ValueError('Object outside the frozen Express scope')
     new_items = []
     for obj, prior_item in restored:
+        if wave.planner_mode == 'P0_IMPORT':
+            from app import express_import_authority
+            if not express_import_authority.bind(session, wave, obj, observed_at):
+                continue
         score, band, reason, details = transfer_priority(
             obj.restore_expires_at, float(obj.planned_transfer_seconds or 0), settings, observed_at,
             wave_available_ratio=restored_ratio,
             source_business_priority=express_priority.scoring_priority(decision.evidence(), wave.source.business_priority),
             size_bytes=int(obj.size_bytes or 0),
         )
-        if policy:
+        if wave.planner_mode == 'P0_IMPORT':
+            details.update(express_priority.resolve(0, None).evidence())
+        elif policy:
             details.update(decision.evidence())
         has_multipart_checkpoint = bool(
             obj.multipart_upload_id
@@ -4131,7 +4137,7 @@ def mark_restore_reapproval_required(
         return False
 
     detected_at = detected_at or utcnow()
-    if standard_only:
+    if standard_only and wave.planner_mode != 'P0_IMPORT':
         # A contradictory queue deadline must block Express, not turn an
         # approved STANDARD file into a request for a paid restore.
         express_decisions.record(session, wave.id, item.id, "STANDARD_SOURCE_MISMATCH", detected_at)

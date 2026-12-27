@@ -110,6 +110,9 @@ publicação não implica implantação ou aceite):
   PostgreSQL com duas configurações e recarga das evidências: o status
   COMPLETED não basta se faltar o checksum de uma das entregas OCI.
   Controlador ainda não habilitado para essa prioridade.
+- [x] P0-03C.1 — autorização individual ancorada na primeira disponibilidade,
+  sem renovação implícita. A fila normal exclui P0. Testes de prazo e
+  revogação em SQLite e PostgreSQL. Não habilita cópia.
 - [ ] P0-03C — despacho prioritário, proteção das janelas e retomada.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
 

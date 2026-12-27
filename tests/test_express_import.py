@@ -117,6 +117,46 @@ def test_global_slot_waits_for_every_oci_receipt_across_restart(inventory, monke
     assert second and second.id!=wave.id and objects[2].wave_id==second.id
 
 
+@pytest.mark.parametrize('tier', ['STANDARD', 'DEEP_ARCHIVE'])
+def test_copy_deadline_restarts_do_not_renew_and_revocation_stops_it(inventory, monkeypatch, tier):
+    from datetime import timedelta
+    from app import express_import_sequence as sequence, express_import_authority as auth
+    from test_express_admission import observation, AT
+    db, source, objects = inventory
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a,**kw: dict(payload=observation()))
+    obj=objects[0]
+    obj.storage_class=tier
+    db.commit()
+    data=request_for(source,[obj])
+    scope=m.preview_prioritized_wave_import(source.id,data,session=db)['express']['scope']
+    run=m.express_import.reserve(db,source.id,data,actor_id=1,scope=scope)
+    wave=sequence.advance(db,run,m.runtime_settings(db))
+    db.commit()
+    assert db.scalar(m.select(m.express_priority.requires_window(wave.id)))
+    assert db.scalar(m.select(m.Wave.id).where(m.Wave.id==wave.id,m.express_priority.ordinary(m.Wave.id))) is None
+    obj.restored_at=AT+timedelta(days=2)
+    obj.state='RESTORED'
+    wave.status='RESTORED'
+    db.commit()
+    at=m.utc_timestamp(obj.restored_at)
+    expires=at+timedelta(hours=1)
+    if tier=='DEEP_ARCHIVE':
+        assert not auth.bind(db,wave,obj,at)
+        expires=at+timedelta(hours=75)
+        obj.restore_expires_at=expires
+    assert m.enqueue_available_transfer_objects(db,wave,at)==1
+    db.commit()
+    db.expire_all()
+    assert auth.authority(db,wave,obj,at,lock=True)==expires
+    assert not auth.bind(db,wave,obj,expires)
+    assert not auth.authority(db,wave,obj,expires)
+    p=m.express_import
+    db.execute(p.approvals.update().where(p.approvals.c.run_id==run.id).values(revoked_at=at))
+    db.commit()
+    assert not auth.authority(db,wave,obj,at)
+
+
 def test_reservation_rechecks_version_before_writing(inventory):
     db, source, objects = inventory
     data = request_for(source, objects[:2])

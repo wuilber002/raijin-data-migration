@@ -188,7 +188,8 @@ def _protected_waves():
     by_batch = select(waves.c.id).join(
         batch_runs, batch_runs.c.run_id == waves.c.pipeline_run_id
     ).where(batch_runs.c.priority == 0)
-    return by_policy.union_all(by_batch)
+    by_import = select(waves.c.id).where(waves.c.planner_mode == 'P0_IMPORT')
+    return by_policy.union_all(by_batch, by_import)
 
 
 def ordinary(wave_id):
@@ -205,7 +206,8 @@ def requires_window(wave_id):
         policies.c.wave_id == wave_id, policies.c.priority == 0)
     by_batch = select(wave.c.id).join(batch_runs, batch_runs.c.run_id == wave.c.pipeline_run_id).where(
         wave.c.id == wave_id, batch_runs.c.priority == 0)
-    return by_policy.exists() | by_batch.exists()
+    by_import = select(wave.c.id).where(wave.c.id == wave_id, wave.c.planner_mode == 'P0_IMPORT')
+    return by_policy.exists() | by_batch.exists() | by_import.exists()
 
 
 _BLANK = ' \t\r\n'
