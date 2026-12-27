@@ -242,8 +242,12 @@ def test_natural_archive_frontier_and_exact_key_plans_do_not_scan_other_artifact
 
 
 def test_schema64_adds_metadata_and_defers_existing_v2_proof_work(pair):
+    from app import console_flight_live_inputs
+
     finish(pair)
     with pair.engine.begin() as connection:
+        # A legacy database cannot contain the modern fixture's v148 live evidence.
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(update(proof.control).values(policy_version=2, phase='DONE', comparisons=11))
         for name in ('archive_ceiling_attempt', 'archive_ceiling_key'):
             connection.execute(text('ALTER TABLE console_batch_validation_control DROP COLUMN '+name))
