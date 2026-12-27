@@ -20,6 +20,7 @@ def domain(request,monkeypatch):
     tables={cls.__table__ for cls in (m.RuntimeSettings,m.Source,m.MigrationProject,m.DynamicPipelineRun,
         m.Wave,m.Task,m.Event,m.WaveCreationConfiguration,m.ObjectRecord)}
     tables.add(m.Base.metadata.tables['express_prepared_file'])
+    tables.add(m.Base.metadata.tables['express_import_active_wave'])
     while True:
         parents={fk.column.table for table in tables for fk in table.foreign_keys}
         if parents<=tables:break

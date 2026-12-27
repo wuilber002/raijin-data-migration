@@ -243,6 +243,7 @@ def test_import_claim_with_ordinary_peer_and_without_pilot(archive_dispatch, mon
         q.state, q.lease_token, q.lease_expires_at = 'READY', None, None
         q.available_at = peer.available_at = at
         obj.state = 'RESTORED'
+        db.get(main.Wave, q.wave_id).status = 'RESTORING'
         db.commit()
         assert worker._continuous_ready_item_count(db, src.id, at) == 2
         assert priority.candidate(db, {src.id}, at) == q

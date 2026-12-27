@@ -74,7 +74,9 @@ def protect_restores(session):
     if not ui_build():
         return False
     from app.express_dispatch_control import prepared_file
-    return session.scalar(select(prepared_file.c.id).where(prepared_file.c.id == 1)) is not None
+    from app.express_import import active
+    return session.scalar(select(select(prepared_file.c.id).where(prepared_file.c.id == 1).exists()
+                                 | select(active.c.slot).where(active.c.slot == 1).exists()))
 
 
 def operational_build():

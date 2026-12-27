@@ -61,12 +61,22 @@ def guard(session, wave_id):
     from sqlalchemy import select
     from app import main as m, express_import as p
     from app.restore_submission import ExpressScopeHeld
+    from app.express_preparation import destination_route_conflict
     approved = session.scalar(select(p.approvals.c.run_id)
         .join(p.active, p.active.c.run_id == p.approvals.c.run_id)
         .join(m.Wave, m.Wave.id == p.active.c.wave_id)
+        .join(m.Source, m.Source.id == m.Wave.source_id)
+        .join(m.MigrationProject, m.MigrationProject.id == m.Source.migration_project_id)
         .join(m.DynamicPipelineRun, m.DynamicPipelineRun.id == p.active.c.run_id)
         .join(m.WaveCreationConfiguration, m.WaveCreationConfiguration.id == p.approvals.c.configuration_id)
         .where(p.active.c.slot == 1, p.active.c.wave_id == wave_id,
+               m.express_priority.active_owner(m.Source, m.MigrationProject),
+               m.Source.continuous_transfer_drain_requested.is_(False),
+               m.MigrationProject.continuous_transfer_drain_requested.is_(False),
+               select(m.RuntimeSettings.id).where(m.RuntimeSettings.id == 1,
+                   m.RuntimeSettings.continuous_transfer_drain_requested.is_(False)).exists(),
+               m.Wave.restore_reapproval_required.is_(False),
+               m.Wave.status.not_in(('PAUSED', 'SUPERSEDED', 'RESTORE_REAPPROVAL_REQUIRED')),
                m.Wave.pipeline_run_id == p.approvals.c.run_id,
                m.Wave.planner_mode == 'P0_IMPORT',
                m.DynamicPipelineRun.planner_version == p.PLANNER,
@@ -80,7 +90,7 @@ def guard(session, wave_id):
                m.Wave.creation_configuration_id == p.approvals.c.configuration_id,
                m.WaveCreationConfiguration.revision == p.approvals.c.revision,
                p.approvals.c.revoked_at.is_(None)))
-    if not approved:
+    if not approved or destination_route_conflict(session, session.get(m.Wave, wave_id).source):
         raise ExpressScopeHeld('P0_IMPORT_HELD')
 
 

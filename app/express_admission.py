@@ -236,6 +236,22 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     reserved = select(reservation.c.id).where(reservation.c.id == 1, reservation.c.reserved_bytes > 0)
     committed_demand = select(q.id).where(leased).exists() | reserved.exists()
 
+    def import_work():
+        # Temporary copies already contribute to the restore forecast. Count
+        # only approved direct-access work that can still use the shared lane.
+        from app.express_import_authority import scheduled, COPY_STATES
+        owners = (select(w.id).join(s, s.id == w.source_id).join(p, p.id == s.migration_project_id)
+                  .where(w.planner_mode == 'P0_IMPORT', w.status.in_(COPY_STATES),
+                         w.restore_reapproval_required.is_(False), priority.active_owner(s, p),
+                         s.continuous_transfer_drain_requested.is_(False),
+                         p.continuous_transfer_drain_requested.is_(False),
+                         main.source_region_aligned_condition()))
+        if blocked_sources:
+            owners = owners.where(w.source_id.not_in(blocked_sources))
+        return (q.wave_id.in_(owners) & q.restore_expires_at.is_(None)
+                & q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME'))
+                & scheduled(q, main.utcnow()))
+
     def future_work():
         # A later authorization is a new decision. Neither a delayed release
         # nor a retry can start at the exclusive end of this one. Read again
@@ -269,7 +285,13 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
         if predicate is None:
             return None
         future_demand = select(q.id).where(predicate).exists()
-        future, committed = session.execute(select(future_demand, committed_demand)).one()
+        # The older single-file artifact may remain after expiry or revocation.
+        # Its fingerprint must never authorize or hide a continuous import.
+        if priority.ui_build():
+            import_demand = select(q.id).where(import_work()).exists()
+            future, committed = session.execute(select(future_demand, committed_demand | import_demand)).one()
+        else:
+            future, committed = session.execute(select(future_demand, committed_demand)).one()
         if committed or not future or approved is None:
             return committed or future
         return approved_scope()
@@ -357,6 +379,9 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
         scope = approved_scope() if present is not None else False
     if scope is None:
         return Decision('PILOT_SCOPE_UNVERIFIED')
+    if priority.ui_build():
+        future = or_(future, import_work()) if scope else import_work()
+        scope = True
     volume, deferred = _queued_demand(session, q, future, future_bytes, started, deadline) if scope else (0, [])
     # Scope verification and the demand aggregate can outlive the original
     # measurement. Check live risk, cap and the three indexed samples after

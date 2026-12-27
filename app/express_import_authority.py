@@ -5,7 +5,9 @@ from sqlalchemy import select
 
 from app import express_import as p
 
-COPY_STATES = ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING', 'RESTORE_DRAINING')
+# A sibling may still be restoring. Only the individually verified member is eligible.
+COPY_STATES = ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING', 'RESTORE_DRAINING',
+               'RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 
 
 def scheduled(queue, now):
@@ -121,13 +123,15 @@ def bind(session, wave, obj, now):
 def authority(session, wave, obj, now, *, lock=False):
     """Validate the exact version, route and current global owner on every use."""
     from app import main as m
+    from app.express_preparation import destination_route_conflict
     a, b, slot = p.approvals.c, p.members.c, p.active.c
     run, config, item = m.DynamicPipelineRun, m.WaveCreationConfiguration, m.ImportPipelineItem
     if (wave.planner_mode != 'P0_IMPORT' or wave.restore_reapproval_required
             or wave.status in ('PAUSED', 'SUPERSEDED', 'FAILED', 'RESTORE_REAPPROVAL_REQUIRED')
             or obj.wave_id != wave.id or obj.source_id != wave.source_id or not obj.is_current_revision
             or not obj.restored_at or obj.state not in ('RESTORED','TRANSFERRING')
-            or m.express_priority.has_delivery_evidence(obj)):
+            or m.express_priority.has_delivery_evidence(obj)
+            or destination_route_conflict(session, wave.source)):
         return None
     statement = select(b.expires_at).select_from(p.members).join(p.approvals, a.run_id == b.run_id).join(
         p.active, slot.run_id == a.run_id).join(run, run.id == a.run_id).join(
