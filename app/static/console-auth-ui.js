@@ -761,14 +761,28 @@
     releaseNotesModal.setAttribute("aria-labelledby", "console-release-notes-title");
     releaseNotesModal.innerHTML = `<div class="modal-panel console-update-commits-panel"><div class="modal-header"><h2 id="console-release-notes-title" data-console-i18n="updateFlow.notes">Notas da versão</h2><button type="button" class="secondary" data-close-release-notes>Fechar</button></div><div id="console-release-notes-content" role="status"></div></div>`;
     document.body.append(releaseNotesModal);
+    function updateHelp(button,key,title){
+      if (!button || !window.t) return;
+      window.RaijinButtonTooltips?.set(button, {
+        title:title || button.textContent.trim(), description:window.t('updateFlow.'+key)
+      });
+    }
     function localizeNotes(){
       const title=releaseNotesModal.querySelector('h2');
       title.textContent=window.t?.('updateFlow.notes') || 'Notas da versão';
+      const close=releaseNotesModal.querySelector('[data-close-release-notes]');
+      close.textContent=window.t?.('Fechar') || 'Fechar';
+      updateHelp(close,'closeNotes');
+      for (const node of releaseNotesModal.querySelectorAll('[data-note-label]')) {
+        node.textContent=window.t?.(node.dataset.noteLabel) || node.dataset.noteLabel;
+      }
       const summary=releaseNotesModal.querySelector('[data-shown]');
       if(summary){
         const number=value=>value==='—'?value:Number(value).toLocaleString(window.raijinLocale?.()||'pt-BR');
         const shown=number(summary.dataset.shown),total=number(summary.dataset.total);
-        summary.textContent=window.t?.('updateFlow.incomplete',{shown,total}) || `Histórico incompleto: ${shown} de ${total} commits.`;
+        summary.textContent=total==='—'
+          ? window.t?.('updateFlow.unknownCount',{shown}) || `Exibindo ${shown} commits. Total indisponível.`
+          : window.t?.('updateFlow.incomplete',{shown,total}) || `Histórico incompleto: ${shown} de ${total} commits.`;
       }
     }
     const cancelNotes = () => releaseNotesModal.querySelector('#console-release-notes-content').notesRequest?.abort();
@@ -1025,16 +1039,18 @@
     const renderUpdateCommits = () => {
       const impact = latestUpdateState?.impact || {};
       const commits = Array.isArray(impact.commits) ? impact.commits : [];
-      const count = Number.isInteger(Number(impact.commit_count)) ? Number(impact.commit_count) : commits.length;
+      const count = impact.commit_count;
       updateCommitsModal.querySelector("#console-update-commits-range").innerHTML = `<span><strong>${escapeHtml(uiText("Revisão instalada"))}:</strong> <code>${escapeHtml(latestUpdateState?.current_revision || "—")}</code></span><span><strong>${escapeHtml(uiText("Revisão disponível"))}:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></span>`;
       updateCommitsModal.querySelector("#console-update-commits-list").innerHTML = commits.length
         ? commits.map(commit => `<li><code>${escapeHtml(String(commit.revision || "").slice(0, 12))}</code><span>${escapeHtml(commit.subject || "—")}</span></li>`).join("")
         : `<li class="hint">${escapeHtml(uiText("Nenhum commit adicional foi informado para esta atualização."))}</li>`;
+      updateCommitsModal.querySelectorAll('li span').forEach(node=>window.raijinExplicitLocale?.(node));
       const truncated = updateCommitsModal.querySelector("#console-update-commits-truncated");
       truncated.classList.toggle("hidden", !impact.commits_truncated);
-      truncated.textContent = impact.commits_truncated
-        ? uiText("Exibindo os primeiros {{shown}} de {{total}} commits.", {
-          shown: commits.length.toLocaleString(window.raijinLocale()), total: count.toLocaleString(window.raijinLocale())}) : "";
+      const shown = commits.length.toLocaleString(window.raijinLocale());
+      truncated.textContent = !impact.commits_truncated ? "" : Number.isSafeInteger(count) && count > commits.length
+        ? uiText("Exibindo os primeiros {{shown}} de {{total}} commits.", {shown,total:count.toLocaleString(window.raijinLocale())})
+        : uiText('updateFlow.unknownCount',{shown});
     };
     const showUpdateCommits = () => {
       renderUpdateCommits();
@@ -1048,7 +1064,13 @@
       const {signal} = request;
       content.notesRequest = request;
       const finish = window.RaijinPanelReads?.progress?.(content, signal);
-      content.textContent = 'Carregando notas da atualização…';
+      const message = label => {
+        const node=document.createElement('span');
+        node.dataset.noteLabel=label;
+        node.textContent=window.t?.(label) || label;
+        content.replaceChildren(node);
+      };
+      message('Carregando notas da atualização…');
       if (window.openModal) window.openModal('#console-release-notes-modal');
       else releaseNotesModal.classList.remove('hidden');
       try {
@@ -1060,13 +1082,13 @@
         const impact = state?.impact || {};
         const commits = Array.isArray(impact.commits) ? impact.commits : [];
         if (!commits.length) {
-          content.textContent = 'Histórico da última atualização indisponível para a revisão instalada.';
+          message('Histórico da última atualização indisponível para a revisão instalada.');
           return;
         }
         const visible = commits.filter(commit => commit.release_skip !== true);
         const incomplete = impact.commits_truncated || Number(impact.commit_count) > commits.length;
         if (!visible.length && !incomplete) {
-          content.textContent = 'Esta atualização contém apenas alterações técnicas.';
+          message('Esta atualização contém apenas alterações técnicas.');
           return;
         }
         let catalogue;
@@ -1080,26 +1102,31 @@
           const note = commit.release_note || catalogue?.[commit.revision];
           const valid = typeof note?.title === 'string' && typeof note?.description === 'string';
           if (valid) described++;
-          const title = valid ? note.title : commit.subject || 'Sem descrição cadastrada';
-          return `<li><code>${escapeHtml(String(commit.revision).slice(0,12))}</code> <strong>${escapeHtml(title)}</strong>${valid ? `<p>${escapeHtml(note.description)}</p>` : ''}</li>`;
+          const title = valid ? note.title : commit.subject;
+          return `<li><code>${escapeHtml(String(commit.revision).slice(0,12))}</code> <strong${title?'':' data-note-label="Sem descrição cadastrada"'}>${escapeHtml(title||'')}</strong>${valid ? `<p>${escapeHtml(note.description)}</p>` : ''}</li>`;
         });
         content.innerHTML = `<ul>${items.join('')}</ul>`;
+        // Authored release notes and commit subjects are not UI catalog keys.
+        content.querySelectorAll('li strong, li p').forEach(node=>window.raijinExplicitLocale?.(node));
         if (described < items.length) {
-          content.insertAdjacentHTML('beforeend', described
-            ? '<p class="hint">Lista parcial: nem todas as alterações possuem notas descritivas. Para as demais, exibimos o resumo do commit.</p>'
-            : '<p class="hint">Notas descritivas indisponíveis para esta atualização. Exibindo os commits registrados.</p>');
+          const hint=document.createElement('p');
+          hint.className='hint';
+          hint.dataset.noteLabel=described
+            ? 'Lista parcial: nem todas as alterações possuem notas descritivas. Para as demais, exibimos o resumo do commit.'
+            : 'Notas descritivas indisponíveis para esta atualização. Exibindo os commits registrados.';
+          content.append(hint);
         }
         if (incomplete) {
           const summary = document.createElement('p');
           summary.className = 'hint';
           summary.dataset.shown = commits.length;
-          summary.dataset.total = Number(impact.commit_count) || '—';
+          summary.dataset.total = Number.isSafeInteger(impact.commit_count) && impact.commit_count>commits.length ? impact.commit_count : '—';
           content.append(summary);
-          localizeNotes();
         }
+        localizeNotes();
       } catch (_) {
         if (signal.aborted) return;
-        content.textContent = 'Não foi possível carregar as notas da atualização.';
+        message('Não foi possível carregar as notas da atualização.');
       } finally {
         finish?.();
         if (content.notesRequest === request) delete content.notesRequest;
@@ -1166,7 +1193,7 @@
         : value.installation_strategy === "WEB_ONLY_ROLLING"
         ? uiText("Esta atualização trocará somente a interface web; os workers e transferências em curso continuarão ativos.")
         : uiText("Esta atualização exige backup e reinício controlado da plataforma.");
-      const requiredSchema = Number.isInteger(Number(value.required_database_schema_revision)) ? `v${Number(value.required_database_schema_revision)}` : "—";
+      const requiredSchema = Number.isInteger(value.required_database_schema_revision) ? `v${value.required_database_schema_revision}` : "—";
       return `<section class="console-update-impact"><h3>${escapeHtml(uiText("Impacto da atualização"))}</h3><p><strong>${escapeHtml(uiText("Classificação"))}:</strong> ${escapeHtml(classification)}</p><p><strong>${escapeHtml(uiText("Componentes alterados"))}:</strong> ${escapeHtml(components)}</p><p><strong>${escapeHtml(uiText("Schema exigido"))}:</strong> <code>${escapeHtml(requiredSchema)}</code></p><p><strong>${escapeHtml(uiText("Impacto nas transferências"))}:</strong> ${escapeHtml(transferImpact)}</p><p class="hint">${escapeHtml(phaseOne)}</p></section>`;
     };
     const updateCancellationMessage = state => {
@@ -1436,6 +1463,7 @@
       button.setAttribute("aria-label", uiText(busy ? "Verificando" : "Verificar atualizações"));
       button.innerHTML = `<span class="console-update-check-idle" data-console-i18n="Verificar atualizações"></span><span class="console-update-check-progress" role="status"><span data-console-i18n="Verificando"></span><span class="console-update-check-spinner" aria-hidden="true"></span></span>`;
       applyAuthTranslations(button);
+      updateHelp(button,'checkHelp',button.getAttribute('aria-label'));
     };
     const waitForUpdateCheck = requestId => new Promise((resolve, reject) => {
       let stream = null, pollTimer = null, deadlineTimer = null, finished = false;
@@ -1687,7 +1715,8 @@
       }).catch(()=>{
         if(updateRead!==updateReadEpoch)return;
         const node=query('#console-update-status');
-        if(node)node.textContent=uiText('Não foi possível carregar o estado da atualização. Tente novamente.');
+        render.updateError=()=>uiText('Não foi possível carregar o estado da atualização. Tente novamente.');
+        if(node)node.textContent=render.updateError();
         const apply=query('#console-update-apply');
         apply.disabled=true;
         apply.classList.add('hidden');
@@ -1784,7 +1813,11 @@
       delete query("#console-web-bind-status").dataset.consoleI18n;
       localizeNetwork();
       if(webBind.pending){clearTimeout(updateRefreshTimer);updateRefreshTimer=window.setTimeout(()=>render().catch(()=>{}),3000)}
-      function renderUpdateStatus(updateState){
+      function renderUpdateStatus(updateState,languageOnly=false){
+      if (!languageOnly) {
+        render.updateError=null;
+        render.localizeUpdate=()=>renderUpdateStatus(updateState,true);
+      }
       const updatePending = Boolean(updateState.pending);
       const updateAvailable = updateState.state === "AVAILABLE" && /^[0-9a-f]{40}$/.test(updateState.available_revision || "");
       const updateMessage = {
@@ -1799,8 +1832,8 @@
         ROLLED_BACK: uiText("A nova revisão falhou; a revisão anterior foi restaurada."),
         CANCELLED: updateCancellationMessage(updateState),
       }[updateState.state] || updateDiagnostic(updateState.message);
-      latestUpdateState = updateState;
-      const resumedRequestId = sessionStorage.getItem("raijin-update-request-id");
+      if(!languageOnly)latestUpdateState = updateState;
+      const resumedRequestId = !languageOnly && sessionStorage.getItem("raijin-update-request-id");
       if (resumedRequestId && updateState.request_id === resumedRequestId &&
           ["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(updateState.state) && !updateState.pending) {
         sessionStorage.removeItem("raijin-update-request-id");
@@ -1814,14 +1847,16 @@
       }
       const impactPreview = updateAvailable ? updateImpactMarkup(updateState.impact) : "";
       const failedUpdate = ["FAILED", "ROLLED_BACK", "REJECTED"].includes(updateState.state);
-      const schemaRevision = Number.isInteger(Number(updateState.database_schema_revision)) ? `v${Number(updateState.database_schema_revision)}` : "—";
+      const schemaRevision = Number.isInteger(updateState.database_schema_revision) ? `v${updateState.database_schema_revision}` : "—";
       const commitCount = Number.isInteger(Number(updateState.impact?.commit_count)) ? Number(updateState.impact.commit_count) : 0;
       const availableRevision = escapeHtml(updateState.available_revision || "—");
       const availableRevisionMarkup = updateAvailable && commitCount > 0
-        ? `<span class="console-update-revision" id="console-update-commits-button" role="button" tabindex="0" data-popup-text="${escapeHtml(uiText("Ver commits desta atualização"))}" aria-label="${escapeHtml(uiText("Ver commits desta atualização"))}"><code>${availableRevision}</code><span>(${commitCount})</span></span>`
+        ? `<span class="console-update-revision" id="console-update-commits-button" role="button" tabindex="0" data-popup-text="${escapeHtml(uiText("Ver commits desta atualização"))}" aria-label="${escapeHtml(uiText("Ver commits desta atualização"))}"><code>${availableRevision}</code><span>(${commitCount.toLocaleString(window.raijinLocale?.()||'pt-BR')})</span></span>`
         : `<code>${availableRevision}</code>`;
+      const focused=languageOnly && document.activeElement?.id==='console-update-commits-button';
       query("#console-update-status").innerHTML = `<p class="console-update-revision-line"><strong>${uiText("Revisão instalada")}:</strong><code>${escapeHtml(updateState.current_revision || "—")}</code></p><p class="console-update-revision-line"><strong>${uiText("Revisão disponível")}:</strong>${availableRevisionMarkup}</p><p><strong>${uiText("Schema do banco")}:</strong> <code>${escapeHtml(schemaRevision)}</code></p><p class="${failedUpdate ? "console-update-status-error" : "hint"}"><strong>${uiText("Estado")}:</strong> ${escapeHtml(updateState.state || "UNKNOWN")} — ${escapeHtml(updateMessage)}</p>`;
       const commitTrigger = query("#console-update-commits-button");
+      if(focused)commitTrigger?.focus({preventScroll:true});
       commitTrigger?.addEventListener("click", showUpdateCommits);
       commitTrigger?.addEventListener("keydown", event => {
         if (event.key !== "Enter" && event.key !== " ") return;
@@ -1833,6 +1868,8 @@
         failureBanner.textContent = `${uiText("Atualização da plataforma não foi concluída")}: ${updateMessage}`;
       } else failureBanner?.remove();
       query("#console-update-impact-slot").innerHTML = impactPreview;
+      // A language change is not a new host observation or permission to install.
+      if(languageOnly)return;
       // A request is processed by the host agent asynchronously. Keep the
       // progress indication visible through its pending state, not only while
       // the short API request that creates it is in flight.
@@ -2468,10 +2505,16 @@
       showWebBindConfirmation({host:form.host.value, port:Number(form.port.value), transport:form.transport.value, trusted_upstream_ips});
     });
     const installedNotes = query("#console-installed-notes-template")?.content.querySelector("#console-installed-notes");
+    function updateHints(){
+      if(installedNotes)updateHelp(installedNotes,'notesHelp',Array.from(installedNotes.querySelectorAll('span'),s=>s.textContent).join(' '));
+      updateHelp(query('#console-update-apply'),'applyHelp');
+      updateHelp(query('[data-close-update-commits]'),'closeNotes');
+    }
     if (installedNotes) {
       applyAuthTranslations(installedNotes);
       installedNotes.addEventListener("click", () => void showReleaseNotes());
     }
+    updateHints();
     query("#console-update-section").addEventListener("raijin:update-section-closed", () => {
       updateDialogEpoch++;
       checkedRequestId = null;
@@ -2496,7 +2539,10 @@
       } catch (error) {
         updateCheckInProgress = false;
         renderUpdateCheckButton(false, Boolean(latestUpdateState?.pending));
-        if (epoch === updateDialogEpoch) query("#console-update-status").textContent = updateDiagnostic(error.message);
+        if (epoch === updateDialogEpoch) {
+          render.updateError=()=>updateDiagnostic(error.message);
+          query("#console-update-status").textContent=render.updateError();
+        }
       }
     });
     query("#console-update-apply").addEventListener("click", async () => {
@@ -2540,7 +2586,16 @@
       if (installedNotes) applyAuthTranslations(installedNotes);
       const updates=query('#console-update-section');
       if(updates)applyAuthTranslations(updates);
+      if(settingsTopicModal?.contains(updates)){
+        const title=query('#settings-topic-modal-title');
+        if(title)title.textContent=updates.querySelector('h2').textContent;
+      }
+      render.localizeUpdate?.();
+      if(render.updateError)query('#console-update-status').textContent=render.updateError();
+      const check=query('#console-update-check');
+      if(check)renderUpdateCheckButton(updateCheckInProgress,check.disabled);
       applyAuthTranslations(updateCommitsModal);
+      updateHints();
       if(!updateCommitsModal.classList.contains('hidden'))renderUpdateCommits();
       localizeNotes();
       localizeConfirmation?.();
@@ -2565,7 +2620,6 @@
         if (activeSessionPage || sessionHistoryData) renderSessionPagination();
         return;
       }
-      render().catch(() => {});
     });
     document.addEventListener("raijin:open-auth-audit", event => {
       const form = query("#console-audit-filter");

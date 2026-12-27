@@ -1,4 +1,9 @@
 {
+  "updateFlow.notesHelp": "Exibir as notas da última atualização instalada.",
+  "updateFlow.closeNotes": "Voltar às atualizações da plataforma.",
+  "updateFlow.checkHelp": "Verificar se há uma revisão aprovada sem instalá-la.",
+  "updateFlow.applyHelp": "Revisar o impacto e os requisitos de manutenção antes de confirmar a instalação.",
+  "updateFlow.unknownCount": "Exibindo {{shown}} commits. Total indisponível.",
   "An update is still in progress": "Uma atualização ainda está em andamento.",
   "Outra manutenção já está ativa; encerre-a explicitamente antes de mudar a revisão alvo.": "Outra manutenção já está ativa; encerre-a explicitamente antes de mudar a revisão alvo.",
   "Execução de manutenção não corresponde à solicitação.": "Execução de manutenção não corresponde à solicitação.",

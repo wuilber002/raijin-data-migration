@@ -1,4 +1,9 @@
 {
+  "updateFlow.notesHelp": "Show the release notes for the last installed update.",
+  "updateFlow.closeNotes": "Return to platform updates.",
+  "updateFlow.checkHelp": "Check for an approved revision without installing it.",
+  "updateFlow.applyHelp": "Review the impact and maintenance requirements before confirming installation.",
+  "updateFlow.unknownCount": "Showing {{shown}} commits. The total is unavailable.",
   "An update is still in progress": "An update is still in progress.",
   "Outra manutenção já está ativa; encerre-a explicitamente antes de mudar a revisão alvo.": "Another maintenance session is active. End it explicitly before changing the target revision.",
   "Execução de manutenção não corresponde à solicitação.": "The maintenance session does not match this request.",

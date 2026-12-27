@@ -42,6 +42,107 @@ def shell(browser):
     assert not errors
 
 
+@pytest.fixture
+def updates(shell):
+    page = shell
+    page.evaluate("""()=>{
+      window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+      window.closeModal=id=>document.querySelector(id).classList.add('hidden');
+      window.calls=[];
+      window.EventSource=undefined;
+      window.update={state:'AVAILABLE',request_id:'old',current_revision:'b'.repeat(40),
+        available_revision:'a'.repeat(40),database_schema_revision:null,
+        impact:{commits:[{revision:'a'.repeat(40),subject:'Salvar'}],commit_count:1234,
+          commits_truncated:true,classification:'FULL_PLATFORM',required_database_schema_revision:null}};
+      window.api=async(path,options={})=>{
+        calls.push([path,options.method||'GET']);
+        if(path==='/api/auth/me')return {enabled:true,user:{id:1,role:'ADMIN',username:'demo'}};
+        if(path==='/api/admin/updates')return structuredClone(window.update);
+        if(path==='/api/admin/updates/check')return new Promise(resolve=>window.finishCheck=()=>{
+          window.update.request_id='new';resolve({request_id:'new'});
+        });
+        if(path==='/api/admin/updates/release-notes')return new Promise((resolve,reject)=>{
+          window.release={resolve,reject};
+        });
+        return {};
+      };
+    }""")
+    for script in ('console-panel-reads.js','button-tooltips.js','console-auth-ui.js'):
+        page.add_script_tag(path=str(STATIC/script))
+    page.wait_for_function("!!document.querySelector('#console-update-commits-button')")
+    page.evaluate("""()=>{
+      const modal=document.querySelector('#settings-topic-modal');
+      modal.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-update-section'));
+      modal.querySelector('.settings-header-actions').prepend(document.querySelector('#console-installed-notes-template').content);
+      modal.classList.remove('hidden');
+    }""")
+    return page
+
+
+def test_update_notes_switch_during_read_keep_authored_text_and_partial_history(updates):
+    page=updates
+    notes=page.locator('#console-installed-notes')
+    notes.click()
+    content=page.locator('#console-release-notes-content')
+    before=page.evaluate('calls.length')
+    page.evaluate("setLanguage('en')")
+    assert 'Loading release notes' in content.inner_text()
+    page.evaluate("""()=>release.resolve({impact:{commits:[
+      {revision:'aaa',release_note:{title:'Fechar',description:'Salvar'}},
+      {revision:'bbb',subject:'Cancelar'}],commit_count:1234}})""")
+    page.wait_for_function("document.querySelector('#console-release-notes-content [data-shown]')")
+    close=page.locator('[data-close-release-notes]')
+    close.focus()
+    for lang,total,partial,label in [('en','2 of 1,234','Partial list','Close'),('pt','2 de 1.234','Lista parcial','Fechar')]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        assert total in content.inner_text() and partial in content.inner_text()
+        assert content.locator('strong').all_inner_texts()==['Fechar','Cancelar']
+        assert content.locator('li p').inner_text()=='Salvar'
+        assert close.inner_text()==label and close.evaluate('node=>node===document.activeElement')
+        assert page.evaluate('calls.length')==before
+    close.click()
+    notes.click()
+    page.evaluate("release.reject(Error('raw detail'))")
+    assert 'Não foi possível' in content.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'Could not load release notes.' in content.inner_text()
+    assert page.evaluate('calls.length')==before+1
+
+
+def test_update_revision_switch_keeps_authorization_and_pending_check(updates):
+    page=updates
+    check=page.locator('#console-update-check')
+    install=page.locator('#console-update-apply')
+    commits=page.locator('#console-update-commits-button')
+    commits.focus()
+    before=page.evaluate('calls.length')
+    page.evaluate("setLanguage('en')")
+    assert commits.evaluate('node=>node===document.activeElement')
+    assert '1,234' in commits.inner_text()
+    assert 'View commits' in commits.get_attribute('aria-label')
+    assert 'v0' not in page.locator('#console-update-section').inner_text()
+    assert check.is_visible() and install.is_hidden()
+    commits.press('Enter')
+    page.evaluate("setLanguage('pt')")
+    assert '1.234' in page.locator('#console-update-commits-truncated').inner_text()
+    page.evaluate("setLanguage('en')")
+    assert page.locator('#console-update-commits-list li span').inner_text()=='Salvar'
+    assert page.evaluate('calls.length')==before
+    page.locator('[data-close-update-commits]').click()
+    check.click()
+    page.evaluate("setLanguage('pt')")
+    assert check.is_disabled() and check.get_attribute('aria-label')=='Verificando'
+    assert page.evaluate('calls.length')==before+1
+    page.evaluate('finishCheck()')
+    install.wait_for(state='visible')
+    after=page.evaluate('calls.length')
+    page.evaluate("setLanguage('en')")
+    assert install.is_enabled() and install.is_visible() and check.is_hidden()
+    assert 'maintenance' in install.get_attribute('data-tooltip-description')
+    assert page.evaluate('calls.length')==after
+    assert page.evaluate("calls.filter(c=>c[1]==='POST')")==[['/api/admin/updates/check','POST']]
+
+
 def test_backup_dialog_preserves_job_evidence_drafts_and_scheduler_scope(shell):
     page = shell
     page.evaluate("""() => {
