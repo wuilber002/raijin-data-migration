@@ -75,6 +75,7 @@
   "expressPrep.dispatchReady": "Use o painel de autorização de transferência para o arquivo preparado.",
   "expressPrep.key": "Chave S3 exata (arquivo ou pasta/arquivo, sem o bucket)",
   "expressPrep.invalidKey": "Informe uma única chave S3 exata (arquivo ou pasta/arquivo), sem barra inicial, s3:// ou nome do bucket.",
+  "expressPrep.checkFailed": "Não foi possível concluir a verificação local. Atualize a lista e tente novamente. Nenhum arquivo foi autorizado.",
   "expressPrep.NOT_IN_INVENTORY": "Arquivo não encontrado nesta fonte. Confira o caminho e as letras maiúsculas e minúsculas no último inventário.",
   "expressPrep.OUTSIDE_FIRST_FILE_SCOPE": "Escolha um arquivo STANDARD maior que 16 MiB na raiz do bucket ou em uma pasta desta fonte.",
   "expressPrep.REVIEW_REVISION": "O inventário não confirmou uma única versão elegível do arquivo. Confira os metadados e o destino.",

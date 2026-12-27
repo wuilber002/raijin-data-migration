@@ -75,6 +75,7 @@
   "expressPrep.dispatchReady": "Use the transfer authorization panel for the prepared file.",
   "expressPrep.key": "Exact S3 key (file or folder/file, without the bucket)",
   "expressPrep.invalidKey": "Enter one exact S3 key (file or folder/file) without a leading slash, s3:// or the bucket name.",
+  "expressPrep.checkFailed": "The local check could not be completed. Refresh the list and try again. No file was authorized.",
   "expressPrep.NOT_IN_INVENTORY": "File not found in this source. Check the path and capitalization against the latest inventory.",
   "expressPrep.OUTSIDE_FIRST_FILE_SCOPE": "Choose a STANDARD file larger than 16 MiB at the bucket root or in a folder within this source.",
   "expressPrep.REVIEW_REVISION": "The inventory cannot confirm a unique, eligible file revision. Check its metadata and destination.",

@@ -23,7 +23,9 @@ def test_single_file_admin_workflow(page):
           observed_bytes:23000000,historical_objects:0,admitted_objects:0,admitted_bytes:0,excluded_count:0}};
       window.fetch=async(path,options={})=>{
         if(options.method==='POST'){
-          writes.push({path,body:JSON.parse(options.body)});
+          writes.push({path,body:JSON.parse(options.body),type:options.headers.get('content-type')});
+          if(window.reviewError&&path.endsWith('/review'))return new Response(
+            JSON.stringify({detail:window.reviewError}),{status:422});
           if(path.endsWith('/review'))return new Response(JSON.stringify({local_checks_passed:true,
             project_id:2,source_id:34,size_bytes:23000000,candidate_fingerprint:'f'.repeat(64)}));
           if(path.endsWith('/authorize'))Object.assign(prep,{state:'AUTHORIZED',revision:1,selection:'EXACT_KEY'});
@@ -40,6 +42,21 @@ def test_single_file_admin_workflow(page):
     panel.locator('summary').click()
     assert not panel.locator('#express-selection').is_visible()
     assert 'file or folder/file' in panel.inner_text()
+    key = panel.locator('#express-inventory-key')
+    key.fill('shared/one.bin')
+    page.evaluate("window.reviewError=[{loc:['body'],type:'dict_type'}]")
+    panel.get_by_text('Check locally', exact=True).click()
+    panel.get_by_text('The local check could not be completed.', exact=False).wait_for()
+    assert panel.locator('[data-prep-copy="authorize"]').is_disabled()
+    page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Não foi possível concluir a verificação local' in panel.inner_text()
+    page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    key.fill('/invalid')
+    page.evaluate("window.reviewError='EXPRESS_INVALID_PROPOSAL'")
+    panel.get_by_text('Check locally', exact=True).click()
+    panel.get_by_text('Enter one exact S3 key', exact=False).wait_for()
+    assert panel.locator('[data-prep-copy="authorize"]').is_disabled()
+    page.evaluate("window.reviewError=null;writes.length=0")
     panel.locator('#express-inventory-key').fill('error.parquet')
     panel.get_by_text('Check locally', exact=True).click()
     panel.get_by_text('Authorize and check in S3').wait_for()
@@ -54,7 +71,9 @@ def test_single_file_admin_workflow(page):
     dispatch = page.locator('#express-dispatch')
     dispatch.locator('fieldset').wait_for()
     assert dispatch.locator('[data-dispatch-copy="authorize"]').is_disabled()
-    assert [row['path'].split('/')[-1] for row in page.evaluate('writes')] == [
+    posts = page.evaluate('writes')
+    assert all(row['type'] == 'application/json' for row in posts)
+    assert [row['path'].split('/')[-1] for row in posts] == [
         'review', 'authorize', 'incremental-scope', 'revoke']
 
 

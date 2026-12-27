@@ -19,7 +19,8 @@ def test_dispatch_panel(page):
       window.ask=async()=>false;
       window.fetch=async(path,options={})=>{
         if(options.method==='POST'){
-          writes.push({path,body:JSON.parse(options.body),csrf:options.headers.get('x-raijin-csrf-token')});
+          writes.push({path,body:JSON.parse(options.body),csrf:options.headers.get('x-raijin-csrf-token'),
+            type:options.headers.get('content-type')});
           if(window.dropReply)throw new Error();
           grant.state=path.endsWith('/authorize')?'AUTHORIZED':'REVOKED';grant.revision++;
           grant.expires_at='2026-12-26T15:00:00Z';
@@ -92,6 +93,7 @@ def test_dispatch_panel(page):
     posts = page.evaluate('writes')
     assert [row['path'] for row in posts] == ['/api/express-dispatch/34/' + a for a in ('authorize','revoke')]
     assert all(row['csrf'] == 'csrf-removal-test' for row in posts)
+    assert all(row['type'] == 'application/json' for row in posts)
     grant = dict(build='a'*40, confirm=True, job_id=91)
     assert posts[0]['body'] == dict(**grant, revision=0, generation=3, boot='test',
         gates_accepted=dict(ui_async=True, destination=True, capacity=True, rollback=True, attended_pilot=True))

@@ -124,7 +124,8 @@
       const accepted=typeof confirmLocalizedAction==='function'
         ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
       if(!accepted||!valid()||(authorize&&!canWrite()))return;
-      await api('/api/express-dispatch/'+source+'/'+action,{method:'POST',body:JSON.stringify(payload)});
+      await api('/api/express-dispatch/'+source+'/'+action,
+        {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
       if(valid())await loadWaveConfigurations(false,{postMutation:true});
     }catch{
       if(valid()){dispatchError=true;listTrusted=false;sync();}
@@ -229,15 +230,18 @@
       }
       if(!valid())return;
       const result=await api('/api/express-preparation/'+source+'/'+action,
-        {method:'POST',body:JSON.stringify(payload)});
+        {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
       if(!valid())return;
       if(checking)review=result;
       else if(await loadWaveConfigurations(false,{postMutation:true})){
         if(revoke&&sameSource()&&source===context&&dispatch?.state==='OFF')dispatchPanel.open=true;
       }
-    }catch{
+    }catch(error){
       if(valid()){
-        review=null;prepError=action!=='review'?'unknown':mode==='INVENTORY'?'invalidKey':'invalid';
+        review=null;
+        if(action!=='review')prepError='unknown';
+        else if(mode!=='INVENTORY')prepError='invalid';
+        else prepError=error?.status===422&&error.message==='EXPRESS_INVALID_PROPOSAL'?'invalidKey':'checkFailed';
         if(action!=='review'){listTrusted=false;sync();}
       }
     }finally{prepBusy=false;renderPreparation();}
