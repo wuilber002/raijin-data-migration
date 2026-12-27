@@ -121,7 +121,11 @@ publicação não implica implantação ou aceite):
 - [x] P0-03C.3 — seleção de um arquivo autorizado por vez, sem elevar a
   prioridade da source. Teste com fila comum concorrente, espera de retry
   e revogação, sem autorização do piloto antigo, em SQLite e PostgreSQL.
-- [ ] P0-03C — admissão do restore, controlador e liberação pela interface.
+- [x] P0-03C.4 — revalidar membros, HEAD e capacidade antes de emitir
+  o primeiro pedido pago, mesmo após reiniciar com manifesto pronto.
+  A urgência da fila não dispensa o orçamento P0. Testes com provedores
+  simulados em SQLite e PostgreSQL, sem pedidos reais.
+- [ ] P0-03C — controlador e liberação pela interface.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
 
 | ID | Estado | Entrega e critério de conclusão |

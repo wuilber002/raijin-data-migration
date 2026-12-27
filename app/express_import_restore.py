@@ -64,15 +64,53 @@ def guard(session, wave_id):
     approved = session.scalar(select(p.approvals.c.run_id)
         .join(p.active, p.active.c.run_id == p.approvals.c.run_id)
         .join(m.Wave, m.Wave.id == p.active.c.wave_id)
+        .join(m.DynamicPipelineRun, m.DynamicPipelineRun.id == p.active.c.run_id)
         .join(m.WaveCreationConfiguration, m.WaveCreationConfiguration.id == p.approvals.c.configuration_id)
         .where(p.active.c.slot == 1, p.active.c.wave_id == wave_id,
                m.Wave.pipeline_run_id == p.approvals.c.run_id,
+               m.Wave.planner_mode == 'P0_IMPORT',
+               m.DynamicPipelineRun.planner_version == p.PLANNER,
+               m.DynamicPipelineRun.source_id == m.Wave.source_id,
+               m.DynamicPipelineRun.scheduled_restores.is_(True),
+               m.express_priority.active_run(m.DynamicPipelineRun),
+               m.DynamicPipelineRun.restore_days == m.Wave.restore_days,
+               m.DynamicPipelineRun.restore_tier == m.Wave.restore_tier,
+               m.WaveCreationConfiguration.pipeline_run_id == p.active.c.run_id,
                m.Wave.source_id == p.approvals.c.source_id,
                m.Wave.creation_configuration_id == p.approvals.c.configuration_id,
                m.WaveCreationConfiguration.revision == p.approvals.c.revision,
                p.approvals.c.revoked_at.is_(None)))
     if not approved:
         raise ExpressScopeHeld('P0_IMPORT_HELD')
+
+
+def verify_attempt(session, wave, source, item, *, client=None, now=None):
+    """Recheck the finite manifest after restart, before a new paid request."""
+    from sqlalchemy import select
+    from app import main as m, express_import as p
+    from app.express_import_plan import PAGE
+    from app.restore_submission import ExpressScopeHeld, ImportEvidenceHeld
+    witness, entry, obj = m.RestoreObjectResult, m.ImportPipelineItem, m.ObjectRecord
+    rows = session.execute(select(obj, p.members.c.identity).select_from(witness)
+        .join(obj, obj.id == witness.object_id)
+        .join(entry, entry.object_id == obj.id)
+        .join(p.members, p.members.c.object_id == obj.id)
+        .where(witness.attempt_id == item['attempt_id'], entry.pipeline_run_id == wave.pipeline_run_id,
+               entry.wave_id == wave.id, obj.wave_id == wave.id, obj.source_id == source.id,
+               obj.state == 'WAVE_ASSIGNED', obj.is_current_revision.is_(True),
+               p.members.c.run_id == wave.pipeline_run_id)
+        .limit(PAGE + 1).execution_options(populate_existing=True)).all()
+    if (not 0 < len(rows) <= PAGE or len(rows) != item['objects']
+            or len({record.id for record, _ in rows}) != len(rows)
+            or sum(record.size_bytes for record, _ in rows) != item.get('size_bytes')
+            or any(p.identity(source, record) != expected for record, expected in rows)):
+        raise ExpressScopeHeld('P0_SELECTION_CHANGED')
+    if client is not None:
+        for record, _ in rows:
+            guard(session, wave.id)
+            evidence = observe(client, source, record, now())
+            if evidence.state != 'ARCHIVED':
+                raise ImportEvidenceHeld('P0_' + evidence.state)
 
 
 def classify_page(session, wave, source, objects, client, worker, checkpoint):

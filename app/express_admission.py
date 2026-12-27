@@ -276,7 +276,11 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
 
     lane = main.RuntimeLaneControlState
     lock = select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)
-    demand = has_demand()
+    # A P0 submission is itself protected demand, even on an empty queue.
+    imported = getattr(wave, 'planner_mode', None) == 'P0_IMPORT'
+    if imported:
+        continuity_due = False
+    demand = True if imported else has_demand()
     if demand is None:
         return Decision('PILOT_SCOPE_UNVERIFIED')
     if not demand:
@@ -347,7 +351,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     future = future_work()
     if future is None:
         return Decision('PILOT_SCOPE_UNVERIFIED')
-    scope = True
+    scope = future is not False
     if approved is not None:
         present = session.scalar(select(q.id).where(future).limit(1))
         scope = approved_scope() if present is not None else False

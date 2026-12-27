@@ -146,7 +146,7 @@ def _check(session, task, worker):
             or status[2] in {'PAUSED', 'SUPERSEDED', 'COMPLETED', 'VERIFIED', 'RESTORE_REAPPROVAL_REQUIRED'}):
         raise SubmissionHeld('Restore preparation held by durable execution policy')
     # Park a claimed Express task at its checkpoint, not RUNNING until lease expiry.
-    if status.express and status.kind == 'PREPARE_STANDARD' and not status.active_owner:
+    if status.express and not status.active_owner:
         raise ExpressScopeHeld('PILOT_SCOPE_UNVERIFIED')
     if status[3] is not None or status[4] == 'PAUSED':
         raise SubmissionHeld('Restore preparation held by durable execution policy')
@@ -292,10 +292,13 @@ def _manifest(session, attempt, source_bucket, has_versions):
 def _check_express_capacity(session, task, wave, settings, item):
     from app import express_admission, express_priority, main as m
 
-    if not wave.pipeline_run_id or not express_priority.protect_restores(session):
+    imported = wave.planner_mode == 'P0_IMPORT'
+    if not imported and (not wave.pipeline_run_id or not express_priority.protect_restores(session)):
         return
     run = session.get(m.DynamicPipelineRun, wave.pipeline_run_id)
     if run is None or not run.scheduled_restores:
+        if imported:
+            raise ExpressScopeHeld('P0_IMPORT_HELD')
         return
     size = item.get('size_bytes')
     if size is None:
@@ -316,7 +319,9 @@ def _check_express_capacity(session, task, wave, settings, item):
     lead = max(0., float(wave.predicted_restore_first_seconds or m.restore_forecast_seconds(wave.restore_tier)[0]))
     legacy = m.global_restore_expiry_preflight(session, wave, restore_lead_seconds=lead, now=now,
                                               candidate_bytes=size)
-    decision = express_admission.preflight(session, wave, size, due,
+    if imported and not legacy['safe']:
+        raise ExpressCapacityHeld('RESTORE_RISK')
+    decision = express_admission.preflight(session, wave, size, due and not imported,
                                            legacy_safe=legacy['safe'], issuing_task_id=task.id)
     if not decision.allow:
         raise ExpressCapacityHeld(decision.reason)
@@ -500,6 +505,9 @@ def submit(session, task, settings, worker):
         item = progress['families'][family]
         attempt = session.get(m.RestoreAttempt, item['attempt_id'])
         if item['phase'] == 'PREPARED':
+            if wave.planner_mode == 'P0_IMPORT':
+                from app.express_import_restore import verify_attempt
+                verify_attempt(session, wave, source, item)
             operation = context['operation']
             attempt.manifest_key = f"{operation['control_prefix'].rstrip('/')}/manifests/wave-{wave.id}/attempt-{attempt.id}.csv"
             _check_region_before_cloud(session, source.id)
@@ -535,7 +543,10 @@ def submit(session, task, settings, worker):
             # sent CreateJob. Reconcile it using the exact frozen request.
             if item.get('issue_started') is False:
                 from app.express_admission import CAPACITY_HOLD_PREFIX
-                if family == 'GLACIER':
+                if wave.planner_mode == 'P0_IMPORT':
+                    from app.express_import_restore import verify_attempt
+                    verify_attempt(session, wave, source, item, client=cloud(context)[0], now=worker.utcnow)
+                if family == 'GLACIER' or wave.planner_mode == 'P0_IMPORT':
                     _check_express_capacity(session, task, wave, settings, item)
                 item['issue_started'] = True
                 # A previously parked retry is potentially issued from

@@ -83,7 +83,14 @@ def _express_wave(inv, monkeypatch, responses):
     db = inv.session
     inv.add(len(responses))
     records = list(db.scalars(select(m.ObjectRecord).order_by(m.ObjectRecord.id)))
-    pipeline = m.DynamicPipelineRun(source_id=inv.source.id, planner_version=p.PLANNER)
+    from test_express_priority import snapshot
+    inv.source.migration_project = m.MigrationProject(name='p0')
+    pipeline = m.DynamicPipelineRun(source_id=inv.source.id, planner_version=p.PLANNER,
+        scheduled_restores=True, status='IN_PROGRESS', restore_days=inv.wave.restore_days,
+        restore_tier=inv.wave.restore_tier)
+    db.add(m.RuntimeLaneControlState(id=1, approved_workers=1, effective_worker_cap=1))
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: snapshot(m.utcnow()))
+    monkeypatch.setattr(m, 'global_restore_expiry_preflight', lambda *a, **kw: {'safe':True})
     db.add(pipeline)
     db.flush()
     config = m.wave_configurations.record(db, inv.source, 'import-pipeline', {}, run=pipeline)
@@ -95,6 +102,7 @@ def _express_wave(inv, monkeypatch, responses):
         configuration_id=config.id, revision=config.revision, scope='a'*64, actor_id=1, created_at=w.utcnow()))
     for i, obj in enumerate(records):
         obj.etag = 'tag'
+        obj.planned_transfer_seconds = 1
         db.add(m.ImportPipelineItem(pipeline_run_id=pipeline.id, object_id=obj.id, sequence=i+1, wave_id=inv.wave.id))
         db.execute(p.members.insert().values(run_id=pipeline.id, object_id=obj.id, identity=p.identity(inv.source,obj)))
     db.commit()
@@ -117,6 +125,39 @@ def test_p0_mixed_existing_copy_and_new_restore(inventory, monkeypatch):
     assert archived.state=='RESTORE_REQUESTED'
     assert len(inv.requests)==1
     assert list(inv.session.scalars(select(m.RestoreObjectResult.object_id)))==[archived.id]
+
+
+@pytest.mark.parametrize('change', ['capacity', 'version', 'restoring', 'unsafe'])
+def test_p0_manifest_rechecked_before_first_paid_request(inventory, monkeypatch, change):
+    inv = inventory
+    obj, = _express_wave(inv, monkeypatch, [{}])
+    s3 = w.aws_clients()[0]
+    upload = s3.put_object
+    original = m.express_priority.published
+
+    def after_manifest(**kwargs):
+        result = upload(**kwargs)
+        if change == 'version':
+            inv.session.execute(update(m.ObjectRecord).where(m.ObjectRecord.id == obj.id).values(etag='new'))
+        elif change == 'restoring':
+            head = s3.head_object
+            s3.head_object = lambda **kw: dict(head(**kw), Restore='ongoing-request="true"')
+        elif change == 'unsafe':
+            monkeypatch.setattr(m, 'global_restore_expiry_preflight', lambda *a, **kw: {'safe':False})
+        else:
+            monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: None)
+        return result
+
+    s3.put_object = after_manifest
+    with pytest.raises({'version':prep.ExpressScopeHeld, 'restoring':prep.ImportEvidenceHeld}.get(
+            change, prep.ExpressCapacityHeld)):
+        run(inv)
+    assert not inv.requests and len(inv.uploads) == 1
+    if change == 'capacity':
+        inv.session.rollback()
+        monkeypatch.setattr(m.express_priority, 'published', original)
+        run(inv)
+        assert len(inv.requests) == len(inv.uploads) == 1
 
 
 def test_p0_in_progress_no_duplicate(inventory, monkeypatch):
