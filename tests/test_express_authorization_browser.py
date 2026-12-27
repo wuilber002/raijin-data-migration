@@ -42,17 +42,20 @@ def test_preparation_panel(page, resume):
     assert not authorize.is_visible() and not panel.locator('button:visible').count()
     page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'Revogue a autorização de transferência anterior' in panel.inner_text()
-    for state, revocable in [('MULTIPART_PENDING', False), ('MULTIPART_HELD', True), ('CONTROL_UNAVAILABLE', False)]:
+    for state, revocable, pt, en in [
+        ('MULTIPART_PENDING', False, 'reserva multipart', 'multipart reservation'),
+        ('MULTIPART_HELD', True, 'reserva multipart', 'multipart reservation'),
+        ('PREVIOUS_DISPATCH_HELD', False, 'antes de preparar outro arquivo', 'before preparing another file'),
+        ('CONTROL_UNAVAILABLE', False, 'Verificações da preparação indisponíveis', 'Preparation checks are unavailable'),
+    ]:
         page.evaluate("state=>{currentLocale='pt-BR';grant.state=state;return loadWaveConfigurations()}", state)
         warning = panel.locator('#express-prep-state.warning')
-        assert ('Verificações da preparação indisponíveis' if state=='CONTROL_UNAVAILABLE'
-                else 'reserva multipart') in warning.inner_text()
+        assert pt in warning.inner_text()
         assert not panel.locator('input:visible').count()
         assert panel.locator('button:visible').count() == int(revocable)
         assert panel.locator('[data-prep-copy="revoke"]').is_visible() == revocable
         page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
-        assert ('Preparation checks are unavailable' if state=='CONTROL_UNAVAILABLE'
-                else 'multipart reservation') in warning.inner_text()
+        assert en in warning.inner_text()
         assert not authorize.is_visible() and not page.evaluate('writes.length')
     page.evaluate("currentLocale='en-US';grant.state='OFF';loadWaveConfigurations()")
     assert authorize.is_disabled()

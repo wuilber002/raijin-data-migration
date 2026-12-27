@@ -101,21 +101,24 @@ def paused_checkpoint(batch, wave_id):
     return _checkpoint_state(batch, paused_wave_id=wave_id)
 
 
-def _checkpoint_state(batch, *, paused_wave_id=None):
-    """Probe only the singleton's local checkpoint, never the whole inventory."""
+def _only_object(job_id):
+    """Probe at most two links per step, including for the previous grant."""
     from app import incremental_pipeline as inc, main
-    member, obj = main.ImportPipelineItem, main.ObjectRecord
-    queue, part = main.TransferQueueItem, main.MultipartCheckpointPart
+    member = main.ImportPipelineItem
 
     def singleton(column, condition):
-        ids = select(column.label('id')).where(condition).limit(2).subquery()
+        ids = select(column.label('id')).where(condition).correlate(dispatch_control).limit(2).subquery()
         return select(case((func.count() == 1, func.min(ids.c.id)))).scalar_subquery()
 
-    run_id = singleton(inc.batch_runs.c.run_id, inc.batch_runs.c.job_id == batch.job_id)
-    only_id = singleton(member.object_id, member.pipeline_run_id == run_id)
+    run_id = singleton(inc.batch_runs.c.run_id, inc.batch_runs.c.job_id == job_id)
+    return singleton(member.object_id, member.pipeline_run_id == run_id)
+
+
+def _delivered():
+    from app.main import MultipartCheckpointPart as part, ObjectRecord as obj, TransferQueueItem as queue
     # Completed copies keep their audit JSON and part width. Do not mistake
     # that history for a damaged checkpoint or infer remote settlement here.
-    delivered = (obj.state.in_(('TRANSFERRED', 'VERIFIED')) & obj.transferred_at.is_not(None)
+    return (obj.state.in_(('TRANSFERRED', 'VERIFIED')) & obj.transferred_at.is_not(None)
         & (obj.delivery_integrity_algorithm == 'SHA256_MULTIPART')
         & (obj.delivery_integrity_status == 'OCI_ACCEPTED')
         & obj.multipart_upload_id.is_(None) & obj.multipart_upload_marker.is_(None)
@@ -123,6 +126,37 @@ def _checkpoint_state(batch, *, paused_wave_id=None):
         & select(queue.id).where(queue.object_id == obj.id, queue.source_id == obj.source_id,
             queue.wave_id == obj.wave_id, queue.size_bytes == obj.size_bytes,
             queue.state == 'TRANSFERRED', queue.transferred_at.is_not(None)).exists())
+
+
+def previous_dispatch_held():
+    """A revoked grant can still own a lease or an upload without a part reservation."""
+    from app.main import ObjectRecord as obj, TransferQueueItem as queue
+
+    d = dispatch_control.c
+    leased = select(queue.id).where(queue.object_id == obj.id,
+        (queue.state == 'LEASED') | queue.lease_token.is_not(None) | queue.lease_owner.is_not(None)
+        | queue.lease_expires_at.is_not(None)).exists()
+    clean = (obj.multipart_upload_marker.is_(None) & obj.multipart_upload_id.is_(None)
+             & priority.empty_multipart_checkpoint(obj) & (obj.transfer_progress_bytes == 0)
+             & priority.no_delivery_evidence(obj) & ~obj.state.in_(('TRANSFERRING', 'TRANSFERRED', 'VERIFIED'))
+             & ~select(queue.id).where(queue.object_id == obj.id,
+                 (queue.state == 'TRANSFERRED') | queue.transferred_at.is_not(None)).exists())
+    # An incomplete receipt vetoes a replacement even if replay of the
+    # original object is already blocked by both completion stamps.
+    settled = (_delivered() & (obj.delivery_integrity_verified_at <= obj.transferred_at)
+               & (func.trim(obj.delivery_integrity_checksum, ' \t\r\n') != ''))
+    # No membership, ambiguous membership or a changed owner is not proof
+    # of a clean handoff. Never let a new batch overwrite that decision.
+    cleared = select(obj.id).where(obj.id == _only_object(d.job_id), obj.source_id == d.source_id,
+                                   ~leased, clean | settled).correlate(dispatch_control).exists()
+    return select(d.id).where(d.id == 1, d.revoked_at.is_not(None), ~cleared).correlate(None).exists()
+
+
+def _checkpoint_state(batch, *, paused_wave_id=None):
+    """Probe only the singleton's local checkpoint, never the whole inventory."""
+    from app import main
+    queue, obj = main.TransferQueueItem, main.ObjectRecord
+    only_id = _only_object(batch.job_id)
     # A prepared object may not have a queue row yet. Once one exists,
     # contradictory delivery evidence must also veto a fresh grant.
     recorded = select(queue.id).where(queue.object_id == obj.id,
@@ -149,7 +183,7 @@ def _checkpoint_state(batch, *, paused_wave_id=None):
                source.continuous_transfer_drain_requested.is_(False),
                project.continuous_transfer_drain_requested.is_(False))
         .correlate(obj).exists())
-    return select(case((delivered, 'DELIVERY_RECORDED'),
+    return select(case((_delivered(), 'DELIVERY_RECORDED'),
                        (ready, case((active, 'READY'), else_='LIFECYCLE_HELD')),
                        else_='CHECKPOINT_HELD')
         ).where(obj.id == only_id, obj.source_id == batch.source_id).scalar_subquery()
@@ -193,6 +227,7 @@ def status(session, source_id):
         fence.generation.label('current_generation'),
         index.label('restore_index'),
         multipart_reserved().label('reserved'),
+        previous_dispatch_held().label('previous_held'),
         _checkpoint_state(batch).label('checkpoint_state'),
         grants.c.proposal.is_not(None).label('preparation_pending'))
         .select_from(anchor.outerjoin(dispatch_control, dispatch_control.c.id == anchor.c.id)
@@ -207,6 +242,8 @@ def status(session, source_id):
         state = 'PREPARATION_PENDING'
     elif state in ('OFF', 'REVOKED') and info.reserved:
         state = 'MULTIPART_PENDING'
+    elif state == 'REVOKED' and not _matches(row, batch) and info.previous_held:
+        state = 'PREVIOUS_DISPATCH_HELD'
     elif state == 'REVOKED' and _matches(row, batch) and info.checkpoint_state != 'READY':
         state = info.checkpoint_state or 'CHECKPOINT_HELD'
     return dict(state=state, job_id=batch.job_id, source_id=source_id, project_id=batch.project_id,
@@ -263,6 +300,8 @@ def change(session, source_id, actor_id, payload, *, revoke):
                 queue.state == 'LEASED', ~priority.ordinary(queue.wave_id)).limit(1)):
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         reissue = row is not None and _matches(row, batch)
+        if row and not reissue and session.scalar(select(previous_dispatch_held())):
+            raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         if reissue and session.scalar(select(_checkpoint_state(batch))) != 'READY':
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         if not batch.matches(session, first_dispatch=not reissue):

@@ -10,6 +10,25 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Preserve prior dispatch evidence across source changes
+
+- EXPRESS-04.14ab (isolated): reproduced both preparation and a new
+  dispatch accepting a different source after a revoked one-file grant
+  left a creation marker without an upload ID or a lane reservation.
+  Both now check the previous grant's single member before replacement.
+  The original transfer may still use its independent resume checks.
+- SQLite and PostgreSQL cases cover a missing link, a delayed marker,
+  an expired but unreleased lease, a partial receipt and completion with
+  retained audit JSON. The preparation scope is suspended on a late
+  hold. Both panels show a warning in EN-US and PT-BR. Revoking an
+  existing decision remains independent of checkpoint reads.
+- The PostgreSQL Raiju restart rehearsal with simulated providers
+  confirmed that the previous upload held replacement across revocation.
+  The urgent restore ran first. Reauthorizing the same batch sent only
+  the final byte, committed once and cleared this check after revocation.
+- This does not settle an ambiguous OCI call, reconstruct an overwritten
+  grant, authorize a pilot or change the normal release's switches.
+
 ### 2026-12-26 — Distinguish first releases outside the Express grant
 
 - EXPRESS-06.39 (isolated): the read-only PostgreSQL snapshot reported
@@ -3217,6 +3236,8 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       intact. Verify redaction and EN-US/PT-BR warnings.
 - [x] EXPRESS-04.14aa (isolated) — verify local eligibility and control
       continuity at the edges of the proposed first-file observation.
+- [x] EXPRESS-04.14ab (isolated) — a new scope cannot replace the
+      previous dispatch while its worker or upload is unresolved.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

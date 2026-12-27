@@ -57,6 +57,68 @@ def pilot(first_batch, prepared, monkeypatch):
     return db, prepared, principal, post
 
 
+def previous_dispatch(db):
+    """A different source was revoked after saving an upload creation marker."""
+    from app.incremental_pipeline import batch_runs
+    from test_restored_transfer_priority import queued
+
+    source, wave, obj, item = queued(db, 'previous-private')
+    run = main.DynamicPipelineRun(source_id=source.id)
+    db.add(run)
+    db.flush()
+    wave.pipeline_run_id = run.id
+    db.add(main.ImportPipelineItem(pipeline_run_id=run.id, object_id=obj.id, sequence=1, wave_id=wave.id))
+    db.execute(batch_runs.insert().values(run_id=run.id, job_id=9001, priority=0))
+    stamp = main.utcnow() - timedelta(hours=2)
+    db.execute(control.dispatch_control.insert().values(id=1, revision=2, source_id=source.id,
+        job_id=9001, build='b'*40, boot='old-boot', generation=0, candidate='c'*64,
+        fingerprint='d'*64, issued_at=stamp, expires_at=stamp + timedelta(hours=1),
+        revoked_at=stamp + timedelta(minutes=30)))
+    obj.multipart_upload_marker = 'private-marker'
+    item.state = 'MULTIPART_RESUME'
+    db.commit()
+    return obj, item
+
+
+def test_new_batch_cannot_replace_unsettled_dispatch(pilot):
+    db, batch, _, post = pilot
+    obj, item = previous_dispatch(db)
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 2)
+    db.rollback()
+    panel = control.status(db, batch.source_id)
+    assert panel['state'] == 'PREVIOUS_DISPATCH_HELD' and 'private' not in str(panel)
+    assert obj.multipart_upload_marker == 'private-marker'
+    assert db.scalar(select(control.dispatch_control.c.job_id)) == 9001
+    assert not db.scalar(select(windows.reservation.c.id))
+    assert not db.scalar(select(main.ConsoleAuthAuditEvent.id))
+
+    obj.multipart_upload_marker = None
+    item.state = 'LEASED'
+    item.lease_token = 'private-lease'
+    item.lease_expires_at = main.utcnow() - timedelta(hours=1)
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
+        post('authorize', 2)
+    db.rollback()
+    assert control.status(db, batch.source_id)['state'] == 'PREVIOUS_DISPATCH_HELD'
+
+    # A complete receipt can retain audit JSON without holding the lane.
+    item.lease_token = item.lease_expires_at = None
+    item.state = obj.state = 'TRANSFERRED'
+    item.transferred_at = obj.transferred_at = main.utcnow()
+    obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
+    obj.multipart_upload_marker = None
+    obj.multipart_parts_json = '{"1":"retained-audit-history"}'
+    db.commit()
+    assert control.status(db, batch.source_id)['state'] == 'PREVIOUS_DISPATCH_HELD'
+    obj.delivery_integrity_verified_at = obj.transferred_at
+    obj.delivery_integrity_checksum = 'private-checksum'
+    db.commit()
+    assert control.status(db, batch.source_id)['state'] == 'REVOKED'
+    assert post('authorize', 2)['state'] == 'AUTHORIZED'
+
+
 def test_scenario_snapshot_distinguishes_unrevoked_from_effective_dispatch(pilot, monkeypatch):
     from app.express_scenario_capture import control_point
 

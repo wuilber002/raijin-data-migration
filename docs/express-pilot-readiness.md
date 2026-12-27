@@ -705,6 +705,26 @@ transfer can still finish its own work. Revocation remains available and
 does not clear a reservation. Inspect the lane as described below before
 requesting another grant. Refresh after reconciliation.
 
+**Previous dispatch held (`PREVIOUS_DISPATCH_HELD`).** A revoked
+transfer can still own a worker or upload even when the lane has no
+part reservation. In particular, a marker saved before CreateMultipartUpload
+without a returned upload ID is not proof that nothing happened.
+This blocks preparation and replacement of the dispatch decision for
+another batch, including on another source. If preparation was already
+authorized, its scope is withheld and the operator can still revoke it.
+The original artifact retains its own checkpoint and reauthorization
+rules; a valid parked upload must resume there, not under a new job.
+
+Review the original grant, queue lease, membership and upload evidence
+read-only. Missing or ambiguous membership, incomplete receipts and
+unreleased leases (including expired ones) require investigation. A
+clean, unstarted object or matching local completion records with a
+verified multipart receipt and no active checkpoint can clear this
+particular check. Retained audit JSON alone does not block a completed
+delivery. This check covers the most recent recorded dispatch, not
+earlier overwritten decisions or remote OCI state. Do not clear a
+marker, replace a job or restart an upload to bypass it.
+
 If a preparation or dispatch panel times out reading dependent metadata,
 Raijin retries **only the decision read**, under the same PostgreSQL
 limits (100 ms lock, 250 ms statement, or less if already restricted).

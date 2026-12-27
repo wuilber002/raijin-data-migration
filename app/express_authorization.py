@@ -26,7 +26,8 @@ grants = Table('express_preparation_control', MetaData(),
 
 
 def _read(session, *, lock=False):
-    query = select(grants).where(grants.c.id == 1, ~multipart_reserved())
+    from app.express_dispatch_control import previous_dispatch_held
+    query = select(grants).where(grants.c.id == 1, ~multipart_reserved(), ~previous_dispatch_held())
     if lock:
         query = query.with_for_update(read=True)
     return session.execute(query).first()
@@ -67,7 +68,7 @@ def _scope_from_grant(source, row):
 
 
 def _panel_row(session, source_id, *, include_scope=False):
-    from app.express_dispatch_control import dispatch_control
+    from app.express_dispatch_control import dispatch_control, previous_dispatch_held
     p, d = grants.c, dispatch_control.c
     # Status-only reads never fetch the proposal. The configuration page
     # needs the private identity only to reconstruct this source's scope.
@@ -78,6 +79,7 @@ def _panel_row(session, source_id, *, include_scope=False):
     anchor = select(literal(1).label('id')).subquery()
     return session.execute(select(p.source_id, p.build, p.revision, p.expires_at, *fields,
         multipart_reserved().label('reserved'),
+        previous_dispatch_held().label('previous_held'),
         (d.id.is_not(None) & d.revoked_at.is_(None)).label('dispatch_pending'))
         .select_from(anchor.outerjoin(grants, p.id == anchor.c.id)
                            .outerjoin(dispatch_control, d.id == anchor.c.id))).one()
@@ -92,6 +94,8 @@ def _panel_status(row, source_id):
         state = 'DISPATCH_PENDING'
     elif row.reserved and state in ('OFF', 'AUTHORIZED'):
         state = 'MULTIPART_PENDING' if state == 'OFF' else 'MULTIPART_HELD'
+    elif row.previous_held and state in ('OFF', 'AUTHORIZED'):
+        state = 'PREVIOUS_DISPATCH_HELD' if state == 'OFF' else 'REVOKE_ONLY'
     return dict(state=state, enabled=True, revision=row.revision or 0,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None,
                 build=main.RAIJIN_BUILD_REVISION)
@@ -237,12 +241,14 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
             raise ValueError('Missing fingerprint')
         if maintenance.locked_control(session.connection(), shared=True)['active']:
             raise HTTPException(409, 'EXPRESS_MAINTENANCE')
-        from app.express_dispatch_control import dispatch_control
+        from app.express_dispatch_control import dispatch_control, previous_dispatch_held
         lock_grant_issuance(session)
         if session.scalar(select(dispatch_control.c.id).where(dispatch_control.c.revoked_at.is_(None))):
             raise HTTPException(409, 'EXPRESS_REVOKE_FIRST')
         if session.scalar(select(multipart_reserved())):
             raise HTTPException(409, 'EXPRESS_MULTIPART_PENDING')
+        if session.scalar(select(previous_dispatch_held())):
+            raise HTTPException(409, 'EXPRESS_PREVIOUS_DISPATCH_HELD')
         wave_configurations.lock_source(session, source_id, nowait=True)
     row = session.execute(select(grants).where(grants.c.id == 1).with_for_update()).first()
     if (row.revision if row else 0) != revision:
