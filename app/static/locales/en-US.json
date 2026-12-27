@@ -1,4 +1,10 @@
 {
+  "authError.names": "Enter your first and last names.",
+  "authError.displayName": "The display name contains invalid characters.",
+  "authError.label": "The authenticator name contains invalid characters.",
+  "authError.notFound": "Authenticator not found.",
+  "authError.network": "Unable to connect to the console. Try again.",
+  "authError.email": "The email address is invalid.",
   "login.title": "Raijin Console sign-in",
   "login.language": "Interface language",
   "login.intro": "Sign in with your individual console account.",

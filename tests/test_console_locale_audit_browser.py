@@ -42,6 +42,89 @@ def shell(browser):
     assert not errors
 
 
+def test_user_menu_profile_and_mfa_preserve_pending_input_and_opaque_values(shell):
+    page = shell
+    page.evaluate("""()=>{
+      window.calls = [];
+      window.api = async path => {
+        calls.push(path);
+        if (path === '/api/auth/me') return {enabled:true,user:{username:'Salvar',role:'VIEWER'}};
+        if (path === '/api/auth/profile') return {username:'Salvar',first_name:'Jo',last_name:'Smith',
+          mfa_enabled:true, mfa_authenticators:[{id:9,label:'Fechar',last_used_at:'2026-12-24T14:00:00Z'}]};
+        if (path === '/api/auth/password') throw Error('Current password is invalid');
+        if (path === '/api/auth/mfa/enrollment') return {secret:'FAKE',qr_code_url:'/qr'};
+        if (path === '/api/auth/mfa/enrollment/confirm') return {recovery_codes:['FAKE-01','FAKE-02']};
+        throw Error(path);
+      };
+    }""")
+    for script in ('button-tooltips.js','console-auth-ui.js'):
+        page.add_script_tag(content=(STATIC/script).read_text())
+    page.click('.console-user-menu-trigger')
+    page.get_by_role('menuitem', name='Meu perfil').click()
+    page.locator('[data-remove-mfa]').wait_for()
+    page.fill('#console-profile-form [name=first_name]', 'Edited')
+    for name,value in [('current_password','dummy'),('new_password','another-test-password'),
+                       ('confirmation','another-test-password')]:
+        page.fill(f'#console-password-form [name={name}]',value)
+    page.click('#console-password-form button')
+    assert 'incorreta' in page.inner_text('#console-profile-message')
+    page.evaluate("setLanguage('en')")
+    page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))")
+    assert page.inner_text('.console-user-menu-identity') == 'Salvar'
+    assert page.inner_text('#console-mfa-state') == 'Authenticator configured.'
+    assert 'incorrect' in page.inner_text('#console-profile-message')
+    assert page.input_value('[name=first_name]') == 'Edited'
+    row = page.locator('#console-mfa-authenticators tbody tr')
+    assert row.locator('td').first.inner_text() == 'Fechar'
+    assert '12/24/2026' in row.inner_text() and 'Remove' in row.inner_text()
+    page.click('#console-mfa-start')
+    page.fill('#console-mfa-code','123')
+    page.click('#console-mfa-confirm')
+    page.evaluate("setLanguage('pt')")
+    assert page.input_value('#console-mfa-code') == '123'
+    assert page.input_value('#console-mfa-secret') == 'FAKE'
+    assert 'seis dígitos' in page.inner_text('#console-mfa-message')
+    assert 'configurar' in page.get_attribute('#console-mfa-qr','alt')
+    assert '24/12/2026' in row.inner_text()
+    page.fill('#console-mfa-code','123456')
+    page.click('#console-mfa-confirm')
+    page.evaluate("setLanguage('en')")
+    assert 'recovery codes' in page.inner_text('#console-mfa-complete')
+    assert 'FAKE-01' in page.inner_text('#console-mfa-complete')
+    assert page.evaluate('calls') == ['/api/auth/me','/api/auth/profile','/api/auth/password',
+                                      '/api/auth/mfa/enrollment','/api/auth/mfa/enrollment/confirm']
+
+
+def test_profile_limit_hint_and_required_fields_keep_language_and_focus(shell):
+    page = shell
+    page.evaluate("""()=>{
+      window.api = async path => path === '/api/auth/me'
+        ? {enabled:true,user:{username:'demo',role:'VIEWER'}}
+        : {username:'demo',mfa_enabled:true,mfa_authenticators:[{id:1,label:'A'},{id:2,label:'B'}]};
+    }""")
+    for script in ('button-tooltips.js','console-auth-ui.js'):
+        page.add_script_tag(content=(STATIC/script).read_text())
+    page.click('.console-user-menu-trigger')
+    page.get_by_role('menuitem',name='Meu perfil').click()
+    page.locator('[data-remove-mfa]').first.wait_for()
+    page.click('#console-profile-form button')
+    assert page.locator('[name=first_name]').evaluate('field=>field===document.activeElement')
+    start = page.locator('#console-mfa-start')
+    assert start.is_disabled()
+    start.hover(force=True)
+    hint = page.locator('#raijin-button-tooltip')
+    assert 'dois autenticadores' in hint.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'two authenticators' in hint.inner_text()
+    assert 'required fields' in page.inner_text('#console-profile-message')
+    page.fill('#console-password-form [name=current_password]','test')
+    page.fill('#console-password-form [name=new_password]','short')
+    page.click('#console-password-form button')
+    assert '14 characters' in page.inner_text('#console-profile-message')
+    page.evaluate("setLanguage('pt')")
+    assert '14 caracteres' in page.inner_text('#console-profile-message')
+
+
 def test_header_status_and_queue_switch_retains_search_and_open_help(shell):
     page = shell
     page.evaluate("""()=>{

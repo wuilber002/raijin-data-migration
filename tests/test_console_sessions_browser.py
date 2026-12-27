@@ -8,6 +8,10 @@ from test_console_panel_reads_browser import page,script
 
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
 SOURCE=Path('app/static/console-auth-ui.js').read_text()
+# The isolated render excerpts run outside install(), which normally supplies
+# the authenticated role and the queue timeline form/reader.
+ADMIN_CONTEXT = """const consoleRole='ADMIN', timelineReader={load(){},reset(){}},
+    timelineForm={querySelector:()=>({})};"""
 
 
 def test_profile_can_close_during_loading_and_ignore_previous_result(page):
@@ -306,7 +310,7 @@ def test_settings_session_reads_allow_late_response_without_clearing_rows(page):
 def test_settings_render_starts_other_reads_without_waiting_for_sessions(page):
     start=SOURCE.index('    const render = async () => {')
     end=SOURCE.index('      const bindForm =',start)
-    prefix=SOURCE[start:end]
+    prefix=ADMIN_CONTEXT+SOURCE[start:end]
     page.add_script_tag(content='''(()=>{
       const activeSessionReader={load:()=>new Promise(()=>{})};
       const historySessionReader={load:()=>new Promise(()=>{})};
@@ -324,7 +328,7 @@ def test_settings_render_starts_other_reads_without_waiting_for_sessions(page):
 def test_update_status_starts_without_waiting_for_other_settings(page):
     start=SOURCE.index('    const render = async () => {')
     end=SOURCE.index('      const bindForm =',start)
-    prefix=SOURCE[start:end]
+    prefix=ADMIN_CONTEXT+SOURCE[start:end]
     page.add_script_tag(content='''(()=>{
       const settingsTopicModal=null,query=()=>null;let sessionTab='active',updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{};
       const auditReader={load:()=>{}},authPolicyReader={load:()=>{}};
@@ -543,7 +547,7 @@ def test_full_admin_script_shows_update_while_other_settings_remain_pending(page
 def test_user_list_starts_without_waiting_for_network_settings(page):
     start=SOURCE.index('    const render = async () => {')
     end=SOURCE.index('      const bindForm =',start)
-    prefix=SOURCE[start:end]
+    prefix=ADMIN_CONTEXT+SOURCE[start:end]
     page.add_script_tag(content='''(()=>{
       const settingsTopicModal={classList:{contains:()=>false},contains:()=>true},query=()=>null;let sessionTab='active',updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{};
       const auditReader={load:()=>{}},authPolicyReader={load:()=>{}};
@@ -693,7 +697,7 @@ def test_repeated_admin_refresh_keeps_original_wait_timer_until_latest_response(
       const auditReader={load:()=>{}},authPolicyReader={load:()=>{}},activeSessionReader={load:()=>{}},historySessionReader={load:()=>{}};
       const renderUpdateStatus=()=>{},renderUsers=()=>{};window.updateResolves=[];
       const apiCall=path=>path==='/api/admin/updates'?new Promise(resolve=>updateResolves.push(resolve)):new Promise(()=>{});
-    '''+SOURCE[notice_start:notice_end]+SOURCE[start:end]+'''return true;};window.testRender=render;})();''')
+    '''+ADMIN_CONTEXT+SOURCE[notice_start:notice_end]+SOURCE[start:end]+'''return true;};window.testRender=render;})();''')
     page.evaluate('()=>{testRender();testRender()}')
     page.wait_for_function('updateResolves.length===1')
     assert page.evaluate('timers.size') == 6
@@ -709,7 +713,7 @@ def test_repeated_admin_refresh_keeps_original_wait_timer_until_latest_response(
 def test_update_refresh_coalesces_and_keeps_install_disabled_until_latest_result(page):
     start=SOURCE.index('    const render = async () => {')
     end=SOURCE.index('      const bindForm =',start)
-    prefix=SOURCE[start:end]
+    prefix=ADMIN_CONTEXT+SOURCE[start:end]
     page.add_script_tag(content='''(()=>{
       const apply={disabled:false},settingsTopicModal=null,query=s=>s==='#console-update-apply'?apply:null;window.apply=apply;let sessionTab='active',updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{};
       const auditReader={load:()=>{}},authPolicyReader={load:()=>{}};
@@ -735,7 +739,7 @@ def test_settings_session_reads_only_start_in_open_users_topic_and_stop_on_close
     middle=SOURCE.index('    const auditReader=',start)
     render_start=SOURCE.index('    const render = async () => {',middle)
     end=SOURCE.index('      const bindForm =',render_start)
-    prefix=SOURCE[start:middle]+'const auditReader={load:()=>{},reset:()=>{}},authPolicyReader={load:()=>{},reset:()=>{}};'+SOURCE[render_start:end]
+    prefix=ADMIN_CONTEXT+SOURCE[start:middle]+'const auditReader={load:()=>{},reset:()=>{}},authPolicyReader={load:()=>{},reset:()=>{}};'+SOURCE[render_start:end]
     page.set_content('<div id="settings-topic-modal" class="hidden"><div id="settings-topic-modal-content"><section id="console-users-section"></section></div></div>')
     page.add_script_tag(content='''(()=>{
       window.events=[];const query=s=>document.querySelector(s),auditQuery=()=>'';let sessionTab='active';
@@ -763,11 +767,11 @@ def test_real_topic_navigation_cancels_inflight_session_reads(page):
     middle=SOURCE.index('    const auditReader=',start)
     render_start=SOURCE.index('    const render = async () => {',middle)
     end=SOURCE.index('      const bindForm =',render_start)
-    prefix=SOURCE[start:middle]+'const auditReader={load:()=>{},reset:()=>{}},authPolicyReader={load:()=>{},reset:()=>{}};'+SOURCE[render_start:end]
+    prefix=ADMIN_CONTEXT+SOURCE[start:middle]+'const auditReader={load:()=>{},reset:()=>{}},authPolicyReader={load:()=>{},reset:()=>{}};'+SOURCE[render_start:end]
     page.set_content('''<div id="view-settings"><section id="console-users-section"><h2>Usuários</h2><div id="active"></div><div id="history"></div></section>
       <section id="console-general-section"><h2>Geral</h2></section></div>
       <div id="settings-topic-modal" class="hidden"><h2 id="settings-topic-modal-title"></h2><div id="settings-topic-modal-content"></div></div>''')
-    page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.calls=[];
+    page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.calls=[];window.raijinConsoleRole='ADMIN';
       window.api=(path,options)=>{if(path.startsWith('/api/admin/web-bind'))return Promise.resolve({addresses:[],host:'127.0.0.1',port:8080,transport:'http'});
         calls.push({path,signal:options.signal});return new Promise(()=>{})};
       window.raijinLocale=()=> 'pt-BR'}''')

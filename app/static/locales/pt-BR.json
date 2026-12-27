@@ -1,4 +1,10 @@
 {
+  "authError.names": "Informe seu nome e sobrenome.",
+  "authError.displayName": "O nome de exibição contém caracteres inválidos.",
+  "authError.label": "O nome do autenticador contém caracteres inválidos.",
+  "authError.notFound": "Autenticador não encontrado.",
+  "authError.network": "Não foi possível conectar à console. Tente novamente.",
+  "authError.email": "O endereço de e-mail é inválido.",
   "login.title": "Login na console Raijin",
   "login.language": "Idioma da interface",
   "login.intro": "Acesse a console com sua conta individual.",

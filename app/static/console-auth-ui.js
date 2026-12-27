@@ -283,7 +283,6 @@
     userMenuTrigger.dataset.consoleI18nAriaLabel = "Menu do usuário";
     userMenuTrigger.setAttribute("aria-haspopup", "menu");
     userMenuTrigger.setAttribute("aria-expanded", "false");
-    userMenuTrigger.dataset.consoleI18nTitle = "Menu do usuário";
     userMenuTrigger.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5Zm0 2.1c-4.48 0-8.1 2.18-8.1 4.87V21h16.2v-2.03c0-2.69-3.62-4.87-8.1-4.87Z"/></svg>';
     const userMenuPanel = document.createElement("div");
     userMenuPanel.className = "console-user-menu-panel hidden";
@@ -292,6 +291,7 @@
     const userIdentity = document.createElement("div");
     userIdentity.className = "console-user-menu-identity";
     userIdentity.textContent = identity.user.username;
+    window.raijinExplicitLocale?.(userIdentity);
     userIdentity.setAttribute("role", "presentation");
     const profile = document.createElement("button");
     profile.type = "button"; profile.className = "console-user-menu-action";
@@ -362,10 +362,33 @@
     mfaModal.setAttribute("role", "dialog"); mfaModal.setAttribute("aria-modal", "true");
     mfaModal.innerHTML = `<div class="modal-panel console-mfa-enrollment-panel"><h2>RAIJIN</h2><div id="console-mfa-enrollment-body"><p class="hint" data-console-i18n="Escaneie o QR Code e confirme o código de seis dígitos do autenticador."></p><div class="console-mfa-fields"><label class="field"><span data-console-i18n="Chave de configuração"></span><input id="console-mfa-secret" readonly></label><figure class="console-mfa-qr"><img id="console-mfa-qr" alt="" width="224" height="224"></figure><label class="field"><span data-console-i18n="Código de autenticação"></span><input id="console-mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label></div><p id="console-mfa-message" class="hint" role="status"></p></div><div id="console-mfa-complete" class="console-mfa-complete hidden" role="status"><h3 data-console-i18n="Autenticação em duas etapas ativada."></h3><p data-console-i18n="O autenticador foi configurado com sucesso para esta conta."></p><p class="warning" data-console-i18n="Guarde estes códigos de recuperação em local seguro. Eles não serão exibidos novamente."></p><code id="console-mfa-recovery-codes"></code></div><div class="console-mfa-actions"><button type="button" id="console-mfa-confirm" data-console-i18n="Ativar autenticação em duas etapas"></button><button type="button" class="secondary" data-close-mfa data-console-i18n="Cancelar"></button></div></div>`;
     document.body.append(mfaModal); applyAuthTranslations(mfaModal);
-    let profileMessageSource = "";
-    const profileMessage = value => {
+    let profileMessageSource = "", profileMessageParams;
+    const profileMessage = (value, params) => {
       profileMessageSource = value || "";
-      profileModal.querySelector("#console-profile-message").textContent = profileMessageSource ? uiText(profileMessageSource) : "";
+      profileMessageParams = params;
+      profileModal.querySelector("#console-profile-message").textContent = authMessage(profileMessageSource, params);
+    };
+    const authMessage = (value, params) => {
+      if (!value) return "";
+      const translated = window.raijinAuthError?.(value);
+      return translated ? uiText(...translated) : uiText(value, params);
+    };
+    profileModal.addEventListener("invalid", event => {
+      event.preventDefault();
+      const field = event.target;
+      if (field !== field.form?.querySelector(":invalid")) return;
+      field.focus();
+      if (field.validity.tooShort) profileMessage("authError.length", {amount:field.minLength});
+      else profileMessage("login.required");
+    }, true);
+    const localizeAuthenticators = () => {
+      const list = profileModal.querySelector("#console-mfa-authenticators");
+      list.querySelectorAll("[data-last-use]").forEach(cell => { cell.textContent = localTime(cell.dataset.lastUse); });
+      const start = profileModal.querySelector("#console-mfa-start");
+      window.RaijinButtonTooltips?.set(start, {
+        title:uiText("Configurar autenticador"),
+        description:start.dataset.limitReached === "true" ? uiText("O limite de dois autenticadores já foi atingido.") : ""
+      });
     };
     let profileRead;
     const cancelProfile = () => profileRead?.abort();
@@ -381,7 +404,9 @@
       if (!refresh) {
         form.reset();
         profileModal.querySelector("#console-password-form").reset();
-        profileModal.querySelector("#console-mfa-state").textContent = "";
+        const state = profileModal.querySelector("#console-mfa-state");
+        delete state.dataset.consoleI18n;
+        state.textContent = "";
         profileModal.querySelector("#console-mfa-authenticators").replaceChildren();
       }
       const controls = profileModal.querySelectorAll("input:not([name=username]),button:not([data-close-profile])");
@@ -394,7 +419,7 @@
         data = panels?.fetchLong
           ? await panels.fetchLong("/api/auth/profile", {signal, priority:2})
           : await apiCall("/api/auth/profile", {signal, readTimeoutMs:0});
-        if (!data?.username) throw Error(uiText("Resposta de perfil incompatível."));
+        if (!data?.username) throw Error("Resposta de perfil incompatível.");
       } catch (error) {
         if (!signal.aborted) profileMessage(error.message);
         return;
@@ -404,10 +429,14 @@
       controls.forEach(control => { control.disabled = false; });
       ["username", "first_name", "last_name"].forEach(field => { form.elements[field].value = data[field] || ""; });
       form.elements.username.value = data.email || data.username || "";
-      profileModal.querySelector("#console-mfa-state").textContent = data.mfa_enabled ? uiText("Autenticador configurado.") : uiText("Nenhum autenticador configurado.");
+      const state = profileModal.querySelector("#console-mfa-state");
+      state.dataset.consoleI18n = data.mfa_enabled ? "Autenticador configurado." : "Nenhum autenticador configurado.";
+      state.textContent = uiText(state.dataset.consoleI18n);
       const authenticators = Array.isArray(data.mfa_authenticators) ? data.mfa_authenticators : [];
       const list = profileModal.querySelector("#console-mfa-authenticators");
-      list.innerHTML = authenticators.length ? `<table><thead><tr><th>${uiText("Autenticador")}</th><th>${uiText("Último uso")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${authenticators.map(item => `<tr><td>${escapeHtml(item.label)}</td><td>${localTime(item.last_used_at)}</td><td><button type="button" class="danger" data-remove-mfa="${item.id}">${uiText("Remover")}</button></td></tr>`).join("")}</tbody></table>` : "";
+      list.innerHTML = authenticators.length ? `<table><thead><tr><th data-console-i18n="Autenticador"></th><th data-console-i18n="Último uso"></th><th data-console-i18n="Ação"></th></tr></thead><tbody>${authenticators.map(item => `<tr><td>${escapeHtml(item.label)}</td><td data-last-use="${escapeHtml(item.last_used_at || "")}"></td><td><button type="button" class="danger" data-remove-mfa="${item.id}" data-console-i18n="Remover"></button></td></tr>`).join("")}</tbody></table>` : "";
+      list.querySelectorAll("tbody td:first-child").forEach(cell => window.raijinExplicitLocale?.(cell));
+      applyAuthTranslations(list);
       list.querySelectorAll("[data-remove-mfa]").forEach(button => button.addEventListener("click", async () => {
         if (!window.confirm(uiText("Remover este autenticador? As outras sessões serão encerradas."))) return;
         try {
@@ -418,7 +447,8 @@
       }));
       const start = profileModal.querySelector("#console-mfa-start");
       start.disabled = authenticators.length >= 2;
-      start.title = authenticators.length >= 2 ? uiText("O limite de dois autenticadores já foi atingido.") : "";
+      start.dataset.limitReached = String(start.disabled);
+      localizeAuthenticators();
     };
     profile.addEventListener("click", () => {
       closeUserMenu();
@@ -461,7 +491,11 @@
         form.reset(); profileMessage("Senha alterada. As demais sessões foram encerradas.");
       } catch (error) { profileMessage(error.message); }
     });
-    const mfaMessage = value => { mfaModal.querySelector("#console-mfa-message").textContent = value ? uiText(value) : ""; };
+    let mfaMessageSource = "";
+    const mfaMessage = value => {
+      mfaMessageSource = value || "";
+      mfaModal.querySelector("#console-mfa-message").textContent = authMessage(mfaMessageSource);
+    };
     const startMfaEnrollment = async () => {
       try {
         const data = await apiCall("/api/auth/mfa/enrollment", {method:"POST"});
@@ -489,7 +523,9 @@
         const code = mfaModal.querySelector("#console-mfa-code").value;
         if (!/^\d{6}$/.test(code)) { mfaMessage("Informe um código de seis dígitos."); return; }
         const data = await apiCall("/api/auth/mfa/enrollment/confirm", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({code})});
-        mfaModal.querySelector("#console-mfa-recovery-codes").textContent = data.recovery_codes.join("  ");
+        const recovery = mfaModal.querySelector("#console-mfa-recovery-codes");
+        window.raijinExplicitLocale?.(recovery);
+        recovery.textContent = data.recovery_codes.join("  ");
         mfaModal.querySelector("#console-mfa-enrollment-body").classList.add("hidden");
         mfaModal.querySelector("#console-mfa-complete").classList.remove("hidden");
         mfaModal.querySelector("#console-mfa-confirm").classList.add("hidden");
@@ -503,7 +539,10 @@
       applyAuthTranslations(profileModal);
       applyAuthTranslations(mfaModal);
       userMenuPanel.setAttribute("aria-label", uiText("Ações do usuário"));
-      profileMessage(profileMessageSource);
+      profileMessage(profileMessageSource, profileMessageParams);
+      localizeAuthenticators();
+      mfaMessage(mfaMessageSource);
+      mfaModal.querySelector("#console-mfa-qr").alt = uiText("QR Code para configurar o autenticador");
       if (adminMfaAlert && !adminMfaAlert.classList.contains("hidden")) renderAdminMfaAlert(false);
     });
     }
