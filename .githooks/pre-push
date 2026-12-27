@@ -5,4 +5,5 @@ while read -r local_ref tip remote_ref base; do
     [ "$remote_ref" = refs/heads/main ] || continue
     [ "$tip" != "$zero" ] || continue
     python3 scripts/release_notes.py "$base" "$tip" </dev/null
+    python3 scripts/check_release_schema.py "$tip" </dev/null
 done
