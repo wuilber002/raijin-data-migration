@@ -1066,24 +1066,39 @@ threshold without identifying the individual keys. With
 fingerprint is printed.
 This does not replace the other gates or authorize preparing a live batch.
 
-For the first file, keep the successful local check private and use
-its output, **not** the original candidate JSON. Use a fresh output
-path for each run and check the exit status before proceeding.
+For the first file, keep the successful standalone check private for
+the later scope comparison. On an observer build, use the same private
+proposal as input to the integrated check below. Add
+`--expected-fingerprint HEX` to pin the previous candidate fingerprint.
+Use a new output path for each run and check the exit status.
 
 ```sh
 sudo podman exec -i -e PYTHONPATH=/app raijin-app \
-  python3 -m app.express_shadow --count 121 --interval 5 --explain \
-  --candidate-report < first-file-check.json > express-shadow.json
+  python3 -m app.express_first_file --observe < candidate.json > express-shadow.json
 ```
 
-The report must come from the same build and VM boot. For either bound
+The command checks the route and exact key in separate read-only
+transactions before and after 121 polls at five-second intervals. The
+report contains a correlation tag and `candidate_file.local_review`
+(local state and two timestamps), not the key or fingerprint. This
+checks the two endpoints, not continuous availability or cloud state.
+Exit 0 means the observation completed, even if capacity was unsafe.
+Exit 1 means the initial check held or the final evidence changed.
+Exit 2 means invalid input or an unavailable check. On either failure
+discard the output and repeat the standalone check to review the hold.
+Do not combine this mode with `--inventory-only`.
+
+For historical diagnostics, `express_shadow --explain --candidate-report`
+still accepts the redacted standalone report on stdin. It does not
+repeat the preflight and provides no `local_review`. The report must
+come from the same build and VM boot. For any bound
 input, the collector requires an observer build before sampling and again
 before emitting the tagged result. A configured scope or approval alone
 is enough to refuse the run, even if the effective switches are off.
 On refusal, discard the empty output and check the installed artifact;
 do not substitute an unbound simulation. The collector
 uses the exact byte count and derives a correlation tag from that size
-and the proposed request. It does not repeat the preflight. For general
+and the proposed request. For general
 simulations only, use `--candidate-bytes BYTES` instead of
 `--candidate-report`. Either mode adds a separate `candidate_file`
 summary and preserves the standard 50 GB comparison. It reads neither
@@ -1451,7 +1466,7 @@ Never release a hold based on a timeout or on the absence of grants.
 This flag does not cover orphaned creation markers or prove continuous
 inactivity between readings.
 
-Bound observations (`--candidate-report` or `--prepared-scope`) stop
+Bound observations (`--observe`, `--candidate-report` or `--prepared-scope`) stop
 before polling when either decision is unknown or unrevoked or the lane
 reservation is present or unknown, and discard
 the result if the final read differs or fails. Unbound diagnostics remain
@@ -1497,8 +1512,8 @@ even if it names the correct revision.
 
 1. **Observe with the pilot disabled.** After the restore backlog changes,
    record the installed revision and run the shadow collector for ten
-   minutes at five-second intervals. Use `--explain --candidate-report`
-   with the successful first-file check on stdin. For an already
+   minutes at five-second intervals. Use `express_first_file --observe`
+   with the private first-file proposal on stdin. For an already
    prepared but unstarted wave, follow [the repeat procedure](#repeating-the-observation-after-preparation)
    instead. Generate the diagnostic
    bundle immediately afterward on the same boot and revision. Run

@@ -481,13 +481,16 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None, bou
                     start=initial_switch, end=express_priority.PILOT_ENABLED is True))
 
 
-def _checked_input(raw):
+def _parse_input(raw):
+    if len(raw) > 16384:
+        raise ValueError('Oversized first-file report')
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
+
+
+def _checked_report(data):
     from app import express_priority
     if not express_priority.observer_build():
         raise ValueError('Bound observations require an observer build')
-    if len(raw) > 16384:
-        raise ValueError('Oversized first-file report')
-    data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
     if (not isinstance(data, dict)
             or data.get('pilot_authorized') is not False or data.get('preparation_authorized') is not False
             or any(type(data.get(k)) is not int or not 0 < data[k] < 2**63
@@ -505,7 +508,11 @@ def _checked_input(raw):
 
 def checked_candidate(raw):
     """Read only the redacted proposal; this does not revalidate eligibility."""
-    data = _checked_input(raw)
+    return candidate_identity(_parse_input(raw))
+
+
+def candidate_identity(data):
+    _checked_report(data)
     if (data.get('local_checks_passed') is not True or data.get('reason') not in ('NEW', 'AVAILABLE')
             or type(data.get('size_bytes')) is not int
             or not raiju_multipart.DIRECT_SHA_LIMIT < data['size_bytes'] <= 10 * 1024**4):
@@ -515,7 +522,7 @@ def checked_candidate(raw):
 
 def checked_prepared_scope(raw):
     from app.express_pilot_scope import SCOPE_FORMAT
-    data = _checked_input(raw)
+    data = _checked_report(_parse_input(raw))
     size = data.get('bytes')
     if (data.get('reason') != 'MATCH'
             or any(data.get(key) is not True for key in (

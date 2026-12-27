@@ -10,6 +10,19 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Recheck the first-file proposal after observation
+
+- EXPRESS-04.14aa (isolated): the original shadow input was a prior
+  preflight, so a local ownership change could go unnoticed even when
+  the request fingerprint stayed the same. The integrated observer
+  now checks both edges without holding a connection between polls.
+  A PostgreSQL rehearsal shortened only the polling loop. Two exact-key
+  lookups, no writes, and a redacted offline review succeeded. Inventory
+  registration during sampling and a new drain both withheld the result.
+  The reviewer rejected malformed or out-of-window review metadata.
+- This is not live pilot evidence. The approved prefix, exact file and
+  route, operational window and all existing gates remain outstanding.
+
 ### 2026-12-26 — Account for assisted Express completion without a second copy
 
 - EXPRESS-06.38 (isolated): after a simulated lost commit response, the
@@ -1944,15 +1957,16 @@ em vez do comando abaixo. Não repetir discovery.
 
 Antes da preparação, validar localmente o
 [primeiro arquivo e a rota](express-pilot-readiness.md#check-the-proposed-file-before-creating-a-batch).
-Usar somente o relatório privado aprovado nas verificações locais, gerado
-na mesma revisão e inicialização da VM, não o JSON original do candidato.
+Usar a mesma proposta privada do primeiro arquivo. A coleta repete a
+verificação local antes e depois da amostragem. Para conferir também a
+identidade anterior, adicionar `--expected-fingerprint HEX` com o valor
+do relatório privado. Não enviar a proposta nem esse relatório.
 Usar um caminho de saída novo. Se a validação ou a coleta falhar, parar;
 não substituir por uma observação sem vínculo.
 
 ```bash
 sudo podman exec -i -e PYTHONPATH=/app raijin-app \
-  python3 -m app.express_shadow --count 121 --interval 5 --explain \
-  --candidate-report < first-file-check.json > express-shadow.json
+  python3 -m app.express_first_file --observe < candidate.json > express-shadow.json
 ```
 
 A coleta dura cerca de 10 minutos. Manter o limite de banda e a revisão
@@ -3169,6 +3183,8 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Check again before listing, when reserving the file, on frozen
       scope review and at the SDK boundary. Keep the pending upload
       intact. Verify redaction and EN-US/PT-BR warnings.
+- [x] EXPRESS-04.14aa (isolated) — verify local eligibility and control
+      continuity at the edges of the proposed first-file observation.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer

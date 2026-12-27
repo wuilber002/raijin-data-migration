@@ -508,6 +508,20 @@ def observer_evidence(path):
                                    or any(type(value) is not bool for value in switch.values())):
             raise ValueError('Invalid observer switch evidence')
         switches[key] = switch
+    if candidate is not None and 'local_review' in diagnostics['candidate_file']:
+        review = diagnostics['candidate_file']['local_review']
+        if (not isinstance(review, dict) or set(review) != {'state', 'before', 'after'}
+                or review['state'] not in ('NEW', 'AVAILABLE')
+                or not candidate['multipart_size_eligible'] or candidate['size_bytes'] > 10 * 1024**4
+                or not isinstance(tag, str) or not re.fullmatch('[0-9a-f]{64}', tag)
+                or prepared_tag is not None or grant_gaps(edges, edges['end'])
+                or any(switches[k] != dict(start=False, end=False)
+                       for k in ('express_pilot_switch', 'express_preparation_switch'))):
+            raise ValueError('Invalid local first-file review')
+        before, after = instant(review['before']), instant(review['after'])
+        if not before <= start <= end <= after:
+            raise ValueError('First-file review does not bracket observation')
+        candidate['local_review'] = dict(state=review['state'], before=before.isoformat(), after=after.isoformat())
     read_timing = data.get('poll_read_timing')
     if read_timing is not None:
         if not isinstance(read_timing, dict) or set(read_timing) != {

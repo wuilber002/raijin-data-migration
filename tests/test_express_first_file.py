@@ -302,6 +302,104 @@ def test_first_file_rechecks_local_route_and_blockers(proposed, monkeypatch):
     assert reason() == 'TRANSFER_DRAIN'
 
 
+def test_observe_rechecks_exact_source_after_sampling(proposed, monkeypatch, capsys, tmp_path):
+    from pathlib import Path
+    import subprocess
+    import sys
+    from zipfile import ZipFile
+
+    from app import express_shadow, runtime_context
+
+    db, source, record = proposed
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL read-only transaction contract')
+    payload = json.dumps(record).encode()
+    candidate = check.parse_candidate(payload)
+    fingerprint = check.inspect_candidate(db, candidate)['candidate_fingerprint']
+    db.commit()
+    for module in (express_shadow, runtime_context):
+        monkeypatch.setattr(module, 'RAIJIN_BUILD_REVISION', 'a'*40)
+        monkeypatch.setattr(module, 'boot_identity', lambda: '12345678-1234-4567-89ab-123456789abc')
+    monkeypatch.setattr(main, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(main, 'engine', db.bind)
+    collect = express_shadow.collect
+    polls = []
+    statements = []
+
+    def trace(conn, cursor, query, *_):
+        statements.append(' '.join(query.lower().split()))
+
+    def sample(engine, count, interval, **kwargs):
+        assert (count, interval) == (121, 5)
+        assert kwargs == dict(explain=True, candidate_bytes=record['size_bytes'], bound=True)
+        polls.append(1)
+        # Keep the observer's real grant and budget reads, shortening only the poll loop.
+        result = collect(engine, 1, interval, **kwargs)
+        if change:
+            change()
+            db.commit()
+        return result
+
+    def observe():
+        monkeypatch.setattr(check.sys, 'argv', ['first', '--observe', '--expected-fingerprint', fingerprint])
+        monkeypatch.setattr(check.sys, 'stdin', SimpleNamespace(buffer=BytesIO(payload)))
+        return check.run()
+
+    monkeypatch.setattr(express_shadow, 'collect', sample)
+    change = None
+    event.listen(db.bind, 'before_cursor_execute', trace)
+    try:
+        assert observe() == 0
+    finally:
+        event.remove(db.bind, 'before_cursor_execute', trace)
+    out = capsys.readouterr()
+    assert not out.err and not any(v in out.out for v in ('private', fingerprint, 'config-bucket', 'target'))
+    assert all(q.startswith(('set ', 'select ')) and 'for update' not in q for q in statements)
+    assert sum(' from objects ' in q and 'object_key =' in q for q in statements) == 2
+    report = json.loads(out.out)
+    measured = report['diagnostics']['candidate_file']
+    assert measured['observation_tag'] == express_shadow.observation_tag(fingerprint, record['size_bytes'])
+    assert measured['local_review']['state'] == 'NEW'
+    assert measured['local_review']['before'] <= report['start'] <= report['end'] <= measured['local_review']['after']
+
+    observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision=report['build_revision'],
+            boot_id=report['boot_id'], express_pilot_enabled=False, express_preparation_enabled=False,
+            express_grants=report['express_grants']['end'])))
+    script = Path(__file__).resolve().parents[1]/'scripts/express-pilot-evidence.py'
+
+    def review():
+        observer.write_text(json.dumps(report))
+        return subprocess.run([sys.executable, str(script), str(observer), str(bundle), '--express-only'],
+                              capture_output=True, text=True)
+
+    reviewed = review()
+    assert reviewed.returncode == 0, reviewed.stderr
+    evidence = json.loads(reviewed.stdout)
+    assert evidence['observer']['candidate_file']['local_review'] == measured['local_review']
+    assert not evidence['pilot_authorized'] and 'SHORT_OBSERVER_SAMPLE' in evidence['observer']['gaps']
+    assert measured['observation_tag'] not in reviewed.stdout
+    original = measured['local_review']
+    for invalid in (dict(original, before='2099-01-01T00:00:00Z'), dict(original, state='BLOCKED'),
+                    dict(original, key='private')):
+        measured['local_review'] = invalid
+        rejected = review()
+        assert rejected.returncode == 2 and 'private' not in rejected.stdout + rejected.stderr
+
+    def add_inventory():
+        db.add(main.ObjectRecord(source_id=source.id, object_key=candidate.key,
+            destination_object_key=candidate.key, size_bytes=candidate.size_bytes, storage_class='STANDARD',
+            last_modified=candidate.last_modified, etag=candidate.etag))
+
+    for change in (add_inventory, lambda: setattr(source, 'continuous_transfer_drain_requested', True),
+                   None):
+        assert observe() == 1
+        output = capsys.readouterr()
+        assert not output.out and output.err and 'private' not in output.err
+    assert len(polls) == 3  # The last run was already draining at the first check.
+
+
 def test_preflight_cli_is_read_only_and_redacted(proposed, monkeypatch, capsys):
     from app import express_shadow, runtime_context
     db, source, record = proposed

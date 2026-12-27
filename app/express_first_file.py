@@ -155,17 +155,63 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
     return report(state, candidate_fingerprint=scope.request_id)
 
 
-def run():
+def _snapshot(candidate, expected, *, inventory_only=False, observe=False):
     from app import main
     from app.express_pilot_scope import bound_pilot_reads
-    from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
+    from app import express_grant_observation as controls, runtime_context
+
+    # Each edge is a separate read-only snapshot. Never hold an inventory
+    # transaction, connection or lock through the observation interval.
+    with main.SessionLocal() as session:
+        session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+        bound_pilot_reads(session)
+        captured_at = session.scalar(text('SELECT statement_timestamp()'))
+        report = inspect_candidate(session, candidate, expected, inventory_only=inventory_only)
+        report.update(build_revision=runtime_context.RAIJIN_BUILD_REVISION, boot_id=runtime_context.boot_identity(),
+                      captured_at=captured_at.isoformat())
+        if observe and report['local_checks_passed']:
+            grants = controls.snapshot(session.connection())
+            controls.require_inactive(grants)
+            report['grants'] = grants
+        return report
+
+
+def _observe(candidate, before):
+    from app import express_shadow as shadow, main
+
+    size, tag = shadow.candidate_identity(before)
+    report = shadow.collect(main.engine, 121, 5, explain=True, candidate_bytes=size, bound=True)
+    after = _snapshot(candidate, before['candidate_fingerprint'], observe=True)
+    if not after['local_checks_passed']:
+        return None
+    # NEW and AVAILABLE can have identical fingerprints. An intervening
+    # change of local ownership still needs an independent review.
+    if (before['reason'] != after['reason']
+            or shadow.candidate_identity(after) != (size, tag)
+            or any(before[k] != report[k] or before[k] != after[k] for k in ('boot_id', 'build_revision'))
+            or before['grants'] != after['grants']
+            or report['express_grants'] != dict(start=before['grants'], end=after['grants'])
+            or not (datetime.fromisoformat(before['captured_at']) <= datetime.fromisoformat(report['start'])
+                    <= datetime.fromisoformat(report['end']) <= datetime.fromisoformat(after['captured_at']))):
+        return None
+    report['diagnostics']['candidate_file'].update(observation_tag=tag,
+        local_review=dict(state=before['reason'], before=before['captured_at'], after=after['captured_at']))
+    return report
+
+
+def run():
+    from app.express_grant_observation import GrantConflict
 
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--expected-fingerprint', help='Compare with a previous local first-file check.')
     mode.add_argument('--inventory-only', action='store_true',
                       help='Look up one exact key locally. The result is not a candidate report.')
+    parser.add_argument('--observe', action='store_true',
+                        help='Check the proposal before and after a ten-minute read-only observation.')
     args = parser.parse_args()
+    if args.observe and args.inventory_only:
+        parser.error('Observation requires the full proposal, not an inventory locator.')
     expected = args.expected_fingerprint
     try:
         if expected is not None and not re.fullmatch('[0-9a-f]{64}', expected):
@@ -177,14 +223,19 @@ def run():
     except (ValueError, OverflowError, RecursionError):
         parser.exit(2, 'Invalid first-file JSON or fingerprint. No check was performed.\n')
     try:
-        with main.SessionLocal() as session:
-            session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
-            bound_pilot_reads(session)
-            captured_at = session.scalar(text('SELECT statement_timestamp()'))
-            report = inspect_candidate(session, candidate, expected, inventory_only=args.inventory_only)
-            report.update(build_revision=RAIJIN_BUILD_REVISION, boot_id=boot_identity(),
-                          captured_at=captured_at.isoformat())
-    except (SQLAlchemyError, HTTPException, LookupError, ValueError, TypeError, AttributeError, RecursionError):
+        report = _snapshot(candidate, expected, inventory_only=args.inventory_only, observe=args.observe)
+        if args.observe:
+            if not report['local_checks_passed']:
+                print('First-file check failed. Review the proposal before observing.', file=sys.stderr)
+                return 1
+            observed = _observe(candidate, report)
+            if observed is None:
+                print('First-file evidence changed. Review the proposal and repeat the observation.', file=sys.stderr)
+                return 1
+            print(json.dumps(observed, allow_nan=False))
+            return 0
+    except (SQLAlchemyError, HTTPException, LookupError, ValueError, TypeError, AttributeError, RecursionError,
+            GrantConflict, OSError, OverflowError):
         parser.exit(2, 'First-file inspection unavailable. No preparation was authorized.\n')
     print(json.dumps(report))
     if args.inventory_only:
