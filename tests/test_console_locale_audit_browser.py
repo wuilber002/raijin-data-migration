@@ -227,6 +227,67 @@ def accounts(shell):
     return page
 
 
+@pytest.fixture
+def application_logs(accounts):
+    page = accounts
+    page.evaluate("""()=>{
+      document.querySelector('#settings-topic-modal-content').replaceChildren(
+        document.querySelector('#console-application-logs-section'));
+      window.logCalls=[];
+      window.logResult={pending:false,available:true,status:'SUCCEEDED',content:'Salvar'};
+      window.api=async (path,options={})=>{
+        const method=options.method || 'GET';
+        logCalls.push([path,method]);
+        if(method==='DELETE') return {};
+        if(method==='PUT') throw Object.assign(Error('A PAR não está válida para leitura e sobrescrita (HTTP 403)'),{status:422});
+        if(method==='POST') throw Object.assign(Error('A log collection is already being processed'),{status:409});
+        return logResult;
+      };
+    }""")
+    return page
+
+
+def test_application_logs_keep_host_content_and_localize_empty_and_error_states(application_logs):
+    page = application_logs
+    page.evaluate('raijinLoadApplicationLogs()')
+    content = page.locator('#console-log-content')
+    for lang, title in [('en','Application logs'), ('pt','Logs da aplicação')]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        assert page.inner_text('#settings-topic-modal-title') == title
+        assert content.text_content() == 'Salvar'
+    page.evaluate("()=>{logResult={pending:false,status:'IDLE'};return raijinLoadApplicationLogs()}")
+    page.locator('#console-log-collect').evaluate('el=>el.click()')
+    for lang, empty, message in [
+        ('en','No logs collected yet.','A log collection is already being processed'),
+        ('pt','Nenhum log coletado ainda.','Já existe uma coleta de logs em andamento'),
+    ]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        assert content.text_content() == empty
+        assert page.inner_text('#console-log-status') == message
+    assert page.evaluate('logCalls.map(c=>c[1])') == ['GET','GET','POST']
+
+
+def test_par_replacement_localizes_rejection_without_replaying_or_losing_input(application_logs):
+    page = application_logs
+    page.locator('#console-diagnostic-par-replace').evaluate('el=>el.click()')
+    page.locator('[data-confirm-par-replace]').evaluate('el=>el.click()')
+    form = page.locator('#console-diagnostic-par-form')
+    form.evaluate("""el=>{
+      el.querySelector('#console-diagnostic-par').value='https://example.invalid/test';
+      el.querySelector('#console-diagnostic-par-prefix').value='Salvar/';
+      el.requestSubmit();
+    }""")
+    for lang, save, reason in [
+        ('en','Save PAR','The PAR does not allow reading and overwriting (HTTP 403)'),
+        ('pt','Salvar PAR','A PAR não está válida para leitura e sobrescrita (HTTP 403)'),
+    ]:
+        page.evaluate('lang=>setLanguage(lang)',lang)
+        assert form.locator('button[type=submit]').text_content() == save
+        assert page.inner_text('#console-diagnostic-par-reason') == reason
+        assert form.locator('#console-diagnostic-par-prefix').input_value() == 'Salvar/'
+    assert page.evaluate('logCalls.map(c=>c[1])') == ['DELETE','PUT']
+
+
 def test_security_alerts_translate_stale_data_keep_focus_and_open_audit(shell):
     page = shell
     html = (STATIC/'index.html').read_text()

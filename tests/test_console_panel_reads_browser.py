@@ -148,7 +148,9 @@ def test_log_monitor_polls_metadata_only_and_closes_without_replaying_collection
     page.add_script_tag(content=close+"\nlet activeSettingsTopic=[];")
     page.add_script_tag(content="""(()=>{
       const apiCall=window.api,query=window.$,queryAll=s=>document.querySelectorAll(s),uiText=t=>t;
-    """+auth[auth.index('    let logRead=null;'):auth.index('    const diagnosticStatus =')]+"})();")
+      const resetDiagnosticBundleResult=()=>{};
+    """+auth[auth.index('    const diagnosticMessages ='):auth.index('    let localizeUploadedBundle,')]
+       +auth[auth.index('    let logRead=null;'):auth.index('    const diagnosticStatus =')]+"})();")
     page.evaluate('void raijinLoadApplicationLogs()')
     page.wait_for_function('calls.length===1')
     page.click('#console-log-collect')
@@ -870,6 +872,7 @@ def test_navigation_settles_if_post_render_callback_never_finishes(page):
 
 def install_routing(page):
     page.evaluate("""() => {
+      window.fmt = value => Number(value).toLocaleString(raijinLocale());
       for(const name of ['loadTransferQueuePanel','loadDeepAuditPanel','refreshActiveOperations','loadDiscoveryQueue',
         'loadSources','raijinRefreshObservabilityPanel','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary','raijinRefreshNotificationCenter',
         'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability','refreshOperationalMessages','raijinRefreshOperationsPanel'])
@@ -931,15 +934,15 @@ def test_publication_during_existing_read_refreshes_after_that_read(page):
     }''')
     page.wait_for_function('calls.length===1')
     page.evaluate('''()=>{window.publication=RaijinPublicationRefresh.refresh([
-      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:null}
     ],{view:'dashboard',projectId:'2',sourceId:''});
       window.publication2=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:null}
       ],{view:'dashboard',projectId:'2',sourceId:''});
-      apiReadCache.set('/api/operations?project_id=2',{pending:true});}''')
-    page.evaluate("apiReadCache.get('/api/operations?project_id=2').pending=false;calls[0].resolve({value:'old'})")
+      apiReadCache.set('/api/operations',{pending:true});}''')
+    page.evaluate("apiReadCache.get('/api/operations').pending=false;calls[0].resolve({value:'old'})")
     page.wait_for_function('calls.length===2',timeout=3000)
-    assert page.evaluate("apiReadCache.has('/api/operations?project_id=2')") is False
+    assert page.evaluate("apiReadCache.has('/api/operations')") is False
     page.evaluate("calls[1].resolve({value:'new'})")
     page.evaluate('Promise.all([first,publication,publication2])')
     assert page.evaluate('calls.length')==2

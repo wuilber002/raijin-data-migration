@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from test_restore_statistics_browser import browser
-from test_console_export_login_browser import login
+from test_console_export_login_browser import enable_login, login
 
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in local Chromium')
 
@@ -161,7 +161,7 @@ def test_par_can_be_renewed_and_same_collection_retried_without_new_collection(b
 
 
 @pytest.mark.parametrize('mode', ['password', 'mfa', 'change', 'recommend'])
-def test_diagnostic_login_preserves_fixed_destination_through_authentication(browser, mode):
+def test_diagnostic_login_preserves_fixed_destination_through_authentication(browser, mode, enable_login):
     page, calls = login(browser, '?diagnostics=1', mode)
     assert urlsplit(page.url).path == '/diagnostics'
     page.close()
