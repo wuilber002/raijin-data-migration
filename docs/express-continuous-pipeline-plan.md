@@ -1,11 +1,105 @@
 # Pipeline contínuo incremental com prioridade P0 — Express
 
-23/12/2026 · Desenvolvimento isolado iniciado por solicitação do operador.
-O aceite integral da [UI-ASYNC](ui-async-delivery-tracker.md) permanece
-obrigatório para o piloto. Este documento não autoriza
-ativação, restore, discovery ou mudanças em produção.
+Início: 23/12/2026 · Revisão de escopo: 27/12/2026 · EXPRESS-01 em andamento.
+Este plano não autoriza ativação, restore, discovery ou mudanças em produção.
 
-## Tarefa interna EXPRESS-01 — em andamento
+## P0 por waves na pipeline contínua
+
+**Decisão de produto, ainda não implementada.** P0 será uma prioridade da
+pipeline contínua existente, não uma fila paralela. O primeiro aceite é a
+entrega de **dois arquivos DEEP_ARCHIVE** na mesma source de uma pipeline
+normal ativa, sem pausar nem esperar a conclusão dessa pipeline.
+
+**Base disponível em `ced08efb`:** o [piloto de arquivo único](express-pilot-readiness.md#admin-controlled-single-file-pilot-schema-172)
+continua limitado a um arquivo STANDARD maior que 16 MiB em source livre,
+sem restore AWS. Sua autorização não vale para lotes ou restores. A revisão
+da [UI-ASYNC](ui-async-delivery-tracker.md) é separada da autorização do
+operador. Os registros de RC1/RC2 abaixo documentam o piloto anterior;
+não são a fila de entregas desta evolução.
+
+### Regras de execução
+
+1. **Configuração não é wave.** Em Configurar wave → Pipeline contínua,
+   escolher P0 e importar uma ou mais URIs S3 exatas ou selecionar um ou mais
+   prefixos S3 da mesma source. A configuração pode abranger vários TB, sem
+   teto agregado de 1 TB. Preservar a rota OCI da source. Validar o escopo,
+   eliminar sobreposições por objeto e versão e apresentar quantidade,
+   volume total, volume a restaurar e pendências antes da confirmação.
+2. **Planejar apenas o próximo lote seguro.** Usar o limite configurado,
+   perfil dos arquivos, vazão conservadora, capacidade dos Raijus, trabalho
+   em curso, prazos de restore e margem para retentativas. Recalcular a
+   cada liberação. Se a folga for insuficiente ou desconhecida, exibir o
+   motivo, aguardar e reavaliar sem pedir novos restores.
+3. **Limite por wave.** Para waves que exigem restore, aplicar o teto
+   recomendado de **1 TB decimal (1.000.000.000.000 bytes)** ao volume
+   total da wave, inclusive em lotes mistos. Dividir a seleção por padrão.
+   Acima do teto, exigir aceite explícito e auditado do risco de expiração
+   para aquela wave antes do restore. Um arquivo individual acima do teto
+   fica sozinho. O aceite não dispensa as proteções de capacidade.
+4. **Uma wave ativa por configuração.** Pode haver uma prévia da próxima,
+   mas não liberar seu restore nem sua transferência até comprovar no OCI
+   a entrega de **todos** os objetos da anterior. Revalidar essa condição
+   após reinício. Fila vazia, 100% de bytes ou resposta de commit incerta
+   não comprovam entrega. Falha definitiva exige intervenção: corrigir e
+   reprocessar ou revisar o escopo com exclusão explícita e auditada, sem
+   contabilizar o excluído como entregue.
+5. **Priorizar os arquivos, não a source inteira.** Aceitar todas as classes
+   de armazenamento. Verificar a situação real de cada objeto: copiar sem
+   restore quando possível, acompanhar pedidos existentes e reutilizar
+   restaurações válidas. Se já pertencer a outra wave, priorizar só o item,
+   preservando vínculo e checkpoints. Reconciliar evidência incerta antes
+   de repetir um pedido. Não duplicar reservas, restores, cópias ou volume
+   na previsão. Uma entrega já comprovada não gera nova cópia.
+6. **Prioridade no restore e na transferência.** Liberar cada arquivo
+   assim que disponível e seguro, sem esperar o restante da wave. Proteger
+   prazos dos restores em curso, não interromper cópias abruptamente e
+   preservar checkpoints multipart entre janelas. Sem demanda P0, devolver
+   a capacidade à fila normal.
+7. **Autorização delimitada.** Vincular a aprovação aos arquivos, versões
+   e destino confirmados. Separar a espera pelo restore da validade da
+   autorização de cópia, iniciando esta na disponibilidade do arquivo.
+   Respeitar revogação e expiração, sem renovação implícita. Arquivos
+   descobertos depois não herdam autorização de restore.
+
+### Parâmetros iniciais propostos para validação
+
+- Começar com uma wave P0 ativa **globalmente**, além da regra por
+  configuração. Verificar concorrência entre duas configurações antes de
+  ampliar esse limite.
+- Para classes compatíveis, sugerir restore STANDARD e retenção de 72 h.
+  Dimensionar a cópia para até 25% da retenção (18 h nesse exemplo), sempre
+  limitada pela folga real. É uma meta de planejamento, não uma reserva
+  de 25% do link nem garantia de conclusão. Usar a expiração observada
+  quando disponível; não inventar prazo para classes sem cópia temporária.
+
+### Controle de entregas
+
+Registrar por ID a revisão, os testes, a publicação e a evidência de aceite
+separadamente. Não registrar URIs privadas, credenciais ou identificadores
+de upload. P0-05 e P0-06 não bloqueiam o caso real.
+
+Ordem de desenvolvimento (cada entrega deve registrar revisão e testes;
+publicação não implica implantação ou aceite):
+
+- [ ] P0-01A — prioridade na importação contínua, sem ativação prematura.
+- [ ] P0-01B — prévia vinculada às URIs e à rota.
+- [ ] P0-02A — coexistência e reserva sem duplicidade.
+- [ ] P0-02B — classificação e restore dos objetos.
+- [ ] P0-03A — planejamento por capacidade e política de volume.
+- [ ] P0-03B — sequência condicionada aos recibos OCI.
+- [ ] P0-03C — despacho prioritário, proteção das janelas e retomada.
+- [ ] P0-04 — aceite operacional autorizado separadamente.
+
+| ID | Estado | Entrega e critério de conclusão |
+| --- | --- | --- |
+| P0-01 | Próxima | Prioridade P0 na pipeline contínua por importação. Prévia das duas URIs, versões, classes, destino e volumes; duplicatas e itens ausentes identificados. |
+| P0-02 | Pendente | Restore por objeto conforme classe e disponibilidade. Testar DEEP_ARCHIVE, Intelligent-Tiering, lote misto, pedido em andamento e arquivo já disponível. |
+| P0-03 | Pendente | Planejamento conservador e convivência com pipeline ativa. Testar limites abaixo, igual e acima de 1 TB, arquivo maior, disputa pelo mesmo objeto, revogação e retomada. Com duas waves, comprovar que a segunda permanece bloqueada até o último recibo válido da primeira, inclusive após reinício. |
+| P0-04 | Aguardando P0-01 a P0-03 e autorização operacional | Aceite assistido: dois arquivos DEEP_ARCHIVE em uma wave se couberem com segurança, ou em sequência. Registrar 2/2 entregas confirmadas no OCI, sem duplicações, perda de checkpoints ou expirações atribuíveis à P0, com progresso da pipeline normal. |
+| P0-05 | Posterior | Seleção manual por múltiplos prefixos S3, com deduplicação, mesmas regras de admissão e nenhuma wave se não houver novidades. |
+| P0-06 | Futuro | Discovery periódico por prefixos, opcional via checkbox desligado por padrão. Testar ativação, desativação, retomada e autorização de novos itens. |
+
+## Histórico da tarefa EXPRESS-01 — piloto de um arquivo
 
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
@@ -1429,7 +1523,7 @@ No service rollout, cloud request, production measurement or grant.
 
 ## Condições de início do piloto
 
-**Decisão atual: não habilitar.** A validação OCI da reconciliação assistida
+**Decisão do piloto inicial: não habilitar.** A validação OCI da reconciliação assistida
 foi concluída, e a integração da reserva ao despachante fica atrás do
 piloto desativado. O ensaio integrado de reversão e a calibração continuam
 pendentes. Ver [checklist de entrada, parada e reversão](express-pilot-readiness.md).
@@ -1610,9 +1704,9 @@ do consolidador. Nenhuma consulta extra é feita para essa medição.
 
 ## Cenário e decisão de produto
 
-O escopo desta entrega continua sendo o P0 incremental para arquivos
-`STANDARD` que não exigem restore. Uma wave avulsa P0 para arquivos
-arquivados na mesma origem de um pipeline ativo fica para outra entrega.
+O cenário, a jornada e a política abaixo descrevem o piloto incremental
+original, restrito a `STANDARD` sem restore. Para a evolução que inclui
+arquivos arquivados em uma source ativa, ver o [plano vigente](#p0-por-waves-na-pipeline-contínua).
 
 | | Pipeline principal | Pipeline Express |
 |---|---|---|
