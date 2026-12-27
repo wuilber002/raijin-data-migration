@@ -1670,6 +1670,18 @@ windows, sum bytes and divide by total elapsed time; do not average P95s.
 - `completed_mbps` counts each eligible file's full bytes once at completion,
   even if it started earlier. Unfinished parts contribute nothing. This
   is not link utilization. `small_files` uses the direct checksum limit.
+- `assisted_files` and `assisted_bytes` are **included** in completions,
+  not extra transfers. They identify Express commits confirmed after a
+  lost response. The completion clock is the time of local settlement, not
+  the original OCI request. The worker interval still has zero byte credit;
+  the report does not change occupancy, add a retry or invent a new start.
+  Older reports lack these counters. Do not infer zero assisted work.
+- For an assisted receipt require the queue decision, matching multipart
+  verification and settlement times, consistent closed segments and exactly
+  one retained `EXPRESS_MULTIPART_COMMIT_RECONCILED` event for that source,
+  wave and item. A missing or conflicting event or simultaneous worker
+  credit leaves the evidence partial. Check the original records; do not
+  resend the object or repeat settlement to repair a report.
 - Wait is queue creation to first recorded dispatch for **completed**
   files only, including holds. It cannot rule out starvation of work still
   queued. Redispatch includes checkpoint resumes, not just failures.

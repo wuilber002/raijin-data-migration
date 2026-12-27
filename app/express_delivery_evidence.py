@@ -51,6 +51,10 @@ WITH receipts AS MATERIALIZED (
      LIMIT :object_limit
 ), members AS MATERIALIZED (
     SELECT o.wave_id, o.source_id, o.size_bytes, o.transferred_at, q.id AS item_id, q.created_at,
+           q.decision_reason IS NOT DISTINCT FROM
+             'OCI multipart commit independently verified by operator' AS assisted,
+           q.transferred_at = o.transferred_at AND o.delivery_integrity_verified_at = o.transferred_at
+             AND o.delivery_integrity_algorithm = 'SHA256_MULTIPART' AS atomic_receipt,
            CASE
              WHEN o.delivery_integrity_status = 'OCI_PREEXISTING' THEN 'PREEXISTING'
              WHEN q.id IS NULL OR q.source_id <> o.source_id OR q.size_bytes <> o.size_bytes
@@ -71,7 +75,7 @@ WITH receipts AS MATERIALIZED (
       LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
       LEFT JOIN incremental_batch_runs b ON b.run_id = w.pipeline_run_id
 ), segments AS MATERIALIZED (
-    SELECT s.queue_item_id, s.started_at, s.bytes_transferred,
+    SELECT s.queue_item_id, s.started_at, s.completed_at, s.bytes_transferred,
            (s.source_id = m.source_id AND s.wave_id = m.wave_id
             AND s.completed_at IS NOT NULL AND s.completed_at >= s.started_at
             AND s.bytes_transferred IN (0, m.size_bytes)) AS consistent
@@ -79,25 +83,43 @@ WITH receipts AS MATERIALIZED (
      WHERE m.lane IN ('EXPRESS','RESTORED','ORDINARY')
      LIMIT :segment_limit
 ), starts AS (
-    SELECT queue_item_id, min(started_at) AS first_at, count(*) AS dispatches,
+    SELECT queue_item_id, min(started_at) AS first_at, max(completed_at) AS last_at, count(*) AS dispatches,
            bool_and(consistent) AS consistent,
            count(*) FILTER (WHERE bytes_transferred > 0) AS credits
       FROM segments GROUP BY queue_item_id
-), measured AS (
-    SELECT lane, size_bytes, dispatches, credits,
+), checked AS MATERIALIZED (
+    SELECT lane, size_bytes, dispatches, credits, assisted,
+           -- An assisted commit has no successful transfer segment. Check
+           -- its retained receipt once, only for these rare candidates.
+           -- Count a duplicate even if its clock is inconsistent.
+           CASE WHEN assisted AND lane = 'EXPRESS' AND atomic_receipt AND consistent
+                     AND first_at >= created_at AND last_at <= transferred_at THEN
+             (SELECT CASE WHEN count(*) > 1 THEN 2
+                          WHEN min(event_at) BETWEEN m.transferred_at AND statement_timestamp() THEN 1
+                          ELSE 0 END FROM (
+                 SELECT e.created_at AS event_at FROM events e
+                  WHERE e.wave_id = m.wave_id AND e.source_id = m.source_id
+                    AND e.kind = 'EXPRESS_MULTIPART_COMMIT_RECONCILED'
+                    AND e.message = concat('Queue item ', m.item_id, ': OCI commit verified without retransmission')
+                  LIMIT 2
+             ) matching_events)
+           ELSE 0 END AS recoveries,
            CASE WHEN consistent AND first_at BETWEEN created_at AND transferred_at
                 THEN extract(epoch FROM first_at - created_at) END AS wait_s
-      FROM members LEFT JOIN starts ON queue_item_id = item_id
+      FROM members m LEFT JOIN starts ON queue_item_id = item_id
 )
 SELECT lane, count(*) AS files, sum(size_bytes) AS bytes,
        count(*) FILTER (WHERE size_bytes <= :direct) AS small_files,
        count(*) FILTER (WHERE dispatches > 1) AS redispatched_files,
-       count(*) FILTER (WHERE credits > 1) AS multiple_credit_files,
-       count(*) FILTER (WHERE size_bytes > 0 AND coalesce(credits, 0) = 0) AS missing_credit_files,
+       count(*) FILTER (WHERE recoveries = 1 AND credits = 0) AS assisted_files,
+       sum(size_bytes) FILTER (WHERE recoveries = 1 AND credits = 0) AS assisted_bytes,
+       count(*) FILTER (WHERE credits > 1 OR recoveries > 1 OR (assisted AND credits > 0)) AS multiple_credit_files,
+       count(*) FILTER (WHERE (size_bytes > 0 OR assisted) AND coalesce(credits, 0) + recoveries = 0)
+           AS missing_credit_files,
        count(wait_s) AS wait_samples, min(wait_s) AS min_wait_s,
        percentile_disc(0.95) WITHIN GROUP (ORDER BY wait_s) AS p95_wait_s,
        max(wait_s) AS max_wait_s, (SELECT count(*) FROM segments) AS segment_count
-  FROM measured GROUP BY lane ORDER BY lane
+  FROM checked GROUP BY lane ORDER BY lane
 """)
 
 
@@ -184,6 +206,7 @@ def measure(engine, start, end):
         report['lanes'][row.lane] = dict(
             files=row.files, bytes=int(row.bytes), completed_mbps=int(row.bytes) * 8 / seconds / 1e6,
             small_files=row.small_files, redispatched_files=row.redispatched_files,
+            assisted_files=row.assisted_files, assisted_bytes=int(row.assisted_bytes or 0),
             multiple_credit_files=row.multiple_credit_files, missing_credit_files=row.missing_credit_files,
             wait_samples=row.wait_samples,
             **{key: float(row[key]) if row[key] is not None else None

@@ -340,8 +340,9 @@ def test_open_dispatch_refresh_uses_original_snapshot_on_postgres(session, reade
         wave_id=active.wave_id, started_at=now)
     session.add(segment)
     session.commit()
-    # Pin the edges around the real database midpoint. Simulate the poll
-    # and start times only; both controls and historical reads use real SQL.
+    # Pin both edges to the simulated polls, not just the start. A slow
+    # test host can otherwise put the real final read outside the artificial
+    # two-second tolerance. The SQL reader still rejects unfinished windows.
     middle = main.utcnow()
     stamps = iter(middle + timedelta(seconds=i) for i in (-2, 0, 2))
     sample = shadow.sample
@@ -349,8 +350,14 @@ def test_open_dispatch_refresh_uses_original_snapshot_on_postgres(session, reade
     def poll(*args, **kwargs):
         return dict(sample(*args, **kwargs), at=next(stamps))
 
-    initial = [middle - timedelta(seconds=3)]
-    monkeypatch.setattr(capture, 'now', lambda: initial.pop() if initial else main.utcnow())
+    def capture_clock():
+        yield middle - timedelta(seconds=3)  # before controls
+        yield main.utcnow()  # wait until the real database window is closed
+        yield middle + timedelta(seconds=3)  # after controls
+        while True:
+            yield main.utcnow()
+
+    monkeypatch.setattr(capture, 'now', capture_clock().__next__)
     monkeypatch.setattr(shadow, 'sample', poll)
     monkeypatch.setattr(shadow, 'time', SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
     statements = []

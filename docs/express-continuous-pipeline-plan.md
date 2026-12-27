@@ -10,6 +10,25 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Account for assisted Express completion without a second copy
+
+- EXPRESS-06.38 (isolated): after a simulated lost commit response, the
+  restart rehearsal delivered one 67,108,865-byte file but the historical
+  report returned PARTIAL. The parked worker correctly recorded zero bytes.
+  [Delivery evidence](express-pilot-readiness.md#delivery-window-report)
+  now recognizes one matching assisted settlement independently of worker
+  credit. Offline comparisons expose its file and byte subtotals without
+  increasing throughput or attributing a new dispatch.
+- PostgreSQL 16 and offline regression: 124 delivery, scenario, lane and
+  panel comparison tests passed, nine SQLite variants skipped. The separate
+  Raiju lost-commit process test passed: one delivery, the original segment
+  still at zero, replay refused. The scenario test simulates both control
+  timestamps to match its accelerated clock; real SQL still checks closure.
+- No change to worker history, OCI verification, recovery actions, dispatch
+  or UI readers. Local evidence does not establish absence of duplicate
+  provider calls in production. Exact scope, operational measurements,
+  reversal, UI-ASYNC acceptance and pilot authorization remain open.
+
 ### 2026-12-26 — Hand off the historical deadline to first-file observation
 
 - EXPRESS-01.3f: reconciled the five wave subtotals against the historical

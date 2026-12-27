@@ -55,7 +55,7 @@ def _wait(group):
     return samples
 
 
-def _delivery(group, seconds):
+def _delivery(group, seconds, lane):
     files = _count(group['files'])
     small = _count(group['small_files'])
     _require(files > 0 and files == _wait(group) and small <= files)
@@ -66,8 +66,20 @@ def _delivery(group, seconds):
     _require(size >= (files-small)*(DIRECT_SHA_LIMIT+1) and (small < files or size <= small*DIRECT_SHA_LIMIT))
     rate = size * 8 / seconds / 1e6
     _require(isclose(rate, _number(group['completed_mbps'])))
-    return dict(completed_mbps=rate, completed_files=files, completed_bytes=size,
-                small_files=small, large_files=files-small)
+    result = dict(completed_mbps=rate, completed_files=files, completed_bytes=size,
+                  small_files=small, large_files=files-small)
+    # Older captures did not measure assisted settlement. Do not invent
+    # zeroes or subtract assisted bytes twice from completion throughput.
+    if 'assisted_files' in group or 'assisted_bytes' in group:
+        assisted = _count(group['assisted_files'])
+        volume = _count(group['assisted_bytes'])
+        _require((lane == 'EXPRESS' or not assisted) and assisted <= files-small)
+        _require(bool(assisted) == bool(volume) and volume >= assisted*(DIRECT_SHA_LIMIT+1))
+        other_large = files-small-assisted
+        _require(size-volume >= other_large*(DIRECT_SHA_LIMIT+1)
+                 and (other_large or size-volume <= small*DIRECT_SHA_LIMIT))
+        result.update(assisted_files=assisted, assisted_bytes=volume)
+    return result
 
 
 def _dispatch(group, seconds):
@@ -222,7 +234,7 @@ def scenario(reports):
     for lane in LANES:
         metrics = {}
         if lane in deliveries['lanes']:
-            metrics.update(_delivery(deliveries['lanes'][lane], seconds))
+            metrics.update(_delivery(deliveries['lanes'][lane], seconds, lane))
         if lane in dispatches['lanes']:
             metrics.update(_dispatch(dispatches['lanes'][lane], seconds))
         if lane in backlog['lanes']:

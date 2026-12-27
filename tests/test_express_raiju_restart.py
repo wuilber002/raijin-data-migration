@@ -566,6 +566,19 @@ def test_lost_commit_fences_restart_until_assisted_delivery(listing, restart_lan
     assert not db.scalar(select(commit_intent.c.token))
     assert len(db.scalars(select(main.Event.id).where(
         main.Event.kind == 'EXPRESS_MULTIPART_COMMIT_RECONCILED')).all()) == 1
+    # Verification settles a delivery but never invents a successful
+    # Raiju segment for the timed-out provider call.
+    from app import express_delivery_evidence as delivery
+    db.commit()
+    end = db.scalar(text('SELECT statement_timestamp()'))
+    report = delivery.measure(engine, end - timedelta(minutes=15), end)
+    assert report['status'] == 'OBSERVED', report
+    lane = report['lanes']['EXPRESS']
+    assert lane['assisted_files'] == lane['files'] == 1
+    assert lane['bytes'] == lane['assisted_bytes'] == FILE_BYTES
+    assert lane['missing_credit_files'] == lane['multiple_credit_files'] == 0
+    assert db.scalars(select(main.TransferLaneSegment.bytes_transferred).where(
+        main.TransferLaneSegment.queue_item_id == item.id)).all() == [0]
 
 
 @pytest.mark.parametrize('first_batch', [FILE_BYTES], indirect=True, ids=['one-file'])

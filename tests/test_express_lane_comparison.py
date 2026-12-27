@@ -149,6 +149,36 @@ def test_compare_backlog_and_first_dispatch_not_receipt_wait():
     assert restored['retry_returns'] == 1
 
 
+def test_assisted_receipt_is_a_subset_of_completion_not_an_extra_dispatch():
+    pressure = scenario(2)
+    delivery = pressure[0]['lanes']
+    delivery['EXPRESS'] = dict(delivery['RESTORED'], assisted_files=1, assisted_bytes=599_999_999)
+    result = comparison.compare(scenario(1), pressure=pressure)
+    observed = result['scenarios']['pressure']
+    assert not observed['express_dispatched']
+    assert 'assisted_files' not in observed['lanes']['RESTORED']
+    lane = observed['lanes']['EXPRESS']
+    assert lane['completed_files'] == 2 and lane['completed_mbps'] == 8
+    assert lane['assisted_files'] == 1 and lane['assisted_bytes'] == 599_999_999
+    assert result['changes_from_baseline']['pressure']['EXPRESS']['assisted_files'] is None
+
+
+@pytest.mark.parametrize('lane,files,volume', [
+    ('RESTORED', 1, 599_999_999), ('EXPRESS', 0, 1), ('EXPRESS', True, 599_999_999),
+    ('EXPRESS', 1, 1), ('EXPRESS', 2, 600_000_000), ('EXPRESS', 1, 600_000_001),
+    ('EXPRESS', 1, 100_000_000), ('EXPRESS', 1, None), ('EXPRESS', None, 0)])
+def test_assisted_counters_must_describe_only_large_express_deliveries(lane, files, volume):
+    pressure = scenario(2)
+    lanes = pressure[0]['lanes']
+    group = lanes[lane] = lanes.pop('RESTORED')
+    if files is not None:
+        group['assisted_files'] = files
+    if volume is not None:
+        group['assisted_bytes'] = volume
+    with pytest.raises(ValueError):
+        comparison.compare(scenario(1), pressure=pressure)
+
+
 def test_pilot_label_is_not_proof_of_express_dispatch():
     result = comparison.compare(scenario(1), pilot=scenario(2))
     assert result['status'] == 'INCOMPLETE' and not result['scenarios']['pilot']['express_dispatched']
