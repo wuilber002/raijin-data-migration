@@ -122,10 +122,15 @@
       }catch(e){if(epoch===token)result.replaceChildren(bindLabel(node('span',''),()=>message('suggestions')))}
     },300);
   };
+  function rejectionReason(row){
+    if(!row.code)return row.reason;
+    const where=row.conflicting_line?message('line',{line:row.conflicting_line}):message('current');
+    return message('reason.'+row.code,{defaultValue:row.reason,uri:row.conflicting_uri,where});
+  }
   function download(rows){
     const cell=v=>'"'+String(v).replace(/^\s*[=+\-@\t\r]/,"'$&").replaceAll('"','""')+'"';
-    const csv=[message('csvHeader'),...rows.map(r=>[r.line,r.uri,r.reason].map(cell).join(';'))];
-    const a=node('a','');a.download='prefixos-rejeitados.csv';
+    const csv=[message('csvHeader'),...rows.map(r=>[r.line,r.uri,rejectionReason(r)].map(cell).join(';'))];
+    const a=node('a','');a.download=message('filename');
     a.href=URL.createObjectURL(new Blob(['\ufeff',csv.join('\r\n')],{type:'text/csv'}));
     a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
@@ -134,15 +139,25 @@
     clear();
     const token=epoch, source=selectedSource;
     const current=()=>active()&&token===epoch&&selectedSource===source;
+    function fail(read){
+      if(!current())return;
+      result.className='error';
+      result.replaceChildren(bindLabel(node('span',''),()=>read()+' '+window.t('Nenhum prefixo adicionado.')));
+      pruneLabels();
+    }
     validating=true;sync();
     result.replaceChildren(bindLabel(node('span',''),()=>message('validating')));
     validation=new AbortController();
     try{
       const raw=input.value.trim();
-      if(!upload&&!raw)throw Error('Informe um prefixo.');
-      if(upload?.size>8388608)throw Error('Arquivo maior que 8 MiB.');
-      const content=upload?new TextDecoder('utf-8',{fatal:true}).decode(await upload.arrayBuffer()):
-        raw.startsWith('s3://')?raw:uri(raw);
+      if(!upload&&!raw)return fail(()=>message('empty'));
+      if(upload?.size>8388608)return fail(()=>message('tooLarge'));
+      let content;
+      if(upload){
+        const data=await upload.arrayBuffer();
+        try{content=new TextDecoder('utf-8',{fatal:true}).decode(data)}
+        catch{return fail(()=>message('reason.INVALID_UTF8'))}
+      }else content=raw.startsWith('s3://')?raw:uri(raw);
       if(!current())return;
       const report=await api(path()+'prefix-validation',{method:'POST',signal:validation.signal,
         headers:{'content-type':'application/json'},body:JSON.stringify({content,existing:entries})});
@@ -160,7 +175,7 @@
           bindLabel(button('',()=>download(rejected)),()=>message('export')));
         return;
       }
-      if(!total||accepted.length!==total)throw Error('Resposta incompleta. Revalide o arquivo.');
+      if(!total||accepted.length!==total)return fail(()=>message('incomplete'));
       const accept=()=>{
         if(!current())return;
         clear();entries.push(...accepted);if(!upload)input.value='';
@@ -173,7 +188,9 @@
       actions.append(button('Cancelar',()=>{clear();sync()}),button('Adicionar',accept));
       result.append(actions);
     }catch(e){
-      if(current()){result.className='error';result.textContent=e.message+' Nenhum prefixo adicionado.'}
+      if(e.code==='PREFIX_COUNT_INVALID')fail(()=>message('limit'));
+      else if(e.code?.startsWith('PREFIX_'))fail(()=>message('reason.'+e.code.slice(7),{defaultValue:e.message}));
+      else fail(()=>window.uiText(e.message));
     }finally{if(current()){validating=false;sync()}}
   }
   el('pipeline-add').onclick=()=>validate(null);

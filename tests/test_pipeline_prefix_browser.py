@@ -51,6 +51,27 @@ def test_prefix_atomic_import_and_mode_changes(console):
     for row in rejected:
         assert row['Motivo'] and row['Motivo'] not in result.text_content()
         assert row['Prefixo'] not in result.text_content()
+    assert rejected[0]['Motivo'] == 'Sobreposição: s3://test-source/next-00 (lista atual).'
+    writes = sum(r['path'].endswith('/prefix-validation') for r in requests)
+    page.evaluate("setLanguage('en')")
+    with page.expect_download() as translated:
+        result.get_by_text('Export rejections as CSV').click()
+    assert translated.value.suggested_filename == 'rejected-prefixes.csv'
+    with translated.value.path().open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.DictReader(stream, delimiter=';'))
+    assert [r['Reason'] for r in rows] == [
+        'Overlap: s3://test-source/next-00 (current list).', 'Bucket does not match the source.']
+    assert [r['Prefix'] for r in rows] == [r['Prefixo'] for r in rejected]
+    page.set_input_files('#pipeline-file', dict(name='bad.txt', mimeType='text/plain', buffer=b'\xff'))
+    result.get_by_text('Invalid UTF-8 encoding. No prefixes added.').wait_for()
+    page.evaluate("setLanguage('pt')")
+    result.get_by_text('Codificação UTF-8 inválida. Nenhum prefixo adicionado.').wait_for()
+    assert sum(r['path'].endswith('/prefix-validation') for r in requests) == writes
+    upload('# comment only')
+    result.get_by_text('Informe prefixos. Limite de 2000 por configuração.').wait_for()
+    page.evaluate("setLanguage('en')")
+    result.get_by_text('Enter at least one prefix. Maximum: 2000 per configuration.').wait_for()
+    page.evaluate("setLanguage('pt')")
     assert page.locator('#pipeline-list button').count()==1
     batch = 's3://test-source/next-01\ns3://test-source/next-02'
     upload(batch)

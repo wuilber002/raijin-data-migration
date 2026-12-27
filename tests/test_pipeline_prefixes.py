@@ -46,6 +46,9 @@ def test_scoped_preview_and_rejections(inventory):
         content=uri+'\ns3://config-bucket/object-1\n'+uri))
     assert not result['accepted']
     assert [r['line'] for r in result['rejected']] == [1, 2, 3]
+    assert [r['code'] for r in result['rejected']] == ['DUPLICATE', 'OUT_OF_SCOPE', 'DUPLICATE']
+    assert result['rejected'][0]['conflicting_uri'] == uri
+    assert result['rejected'][0]['conflicting_line'] == 3
     assert 'escopo' in result['rejected'][1]['reason']
     preview = m.pipeline_preview(source.id, m.DynamicWaveCreate(
         restore_days=3, restore_tier='BULK', prefixes=[uri]), db)
@@ -60,6 +63,9 @@ def test_atomic_import_and_revalidation(inventory):
         content='\n'.join(['# ignored','',base+'object-10',base+'object-1',base+'object-2',
             base+'missing','s3://other/ok','bad',base+'object-4'])))
     assert [r['line'] for r in report['rejected']] == [3,4,5,6,7,8]
+    assert [r['code'] for r in report['rejected']] == [
+        'OVERLAP', 'OVERLAP', 'DUPLICATE', 'NOT_FOUND', 'WRONG_BUCKET', 'INVALID_URI']
+    assert report['rejected'][2]['conflicting_line'] == 0
     assert report['accepted']==[]
     assert pp.validate(db,source,pp.PrefixRequest(content=base+'object-0'))['accepted']==[base+'object-0']
     items[0].is_current_revision=False
