@@ -127,7 +127,7 @@ try:
         # Kernel events/clock are in the current snapshot; do not duplicate
         # those same 24h events in all 120 history samples.
         current['container_evidence'] = {key:evidence.get(key) for key in (
-            'generated_at','boot_id','uptime_seconds','containers','swap','pressure')}
+            'generated_at','boot_id','uptime_seconds','containers','swap','pressure','postgres')}
 except Exception:
     pass
 history.append(current)

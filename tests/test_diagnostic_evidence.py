@@ -59,6 +59,8 @@ def test_host_probe_is_single_bounded_whitelist_and_keeps_restart_evidence(tmp_p
     cg=tmp_path/'cgroups'; (cg/'test').mkdir(parents=True)
     for name,value in {'memory.current':'2048','memory.peak':'4096','memory.max':'8192',
             'memory.swap.current':'512','memory.swap.max':'1024',
+            'cpu.max':'320000 100000','cpu.stat':'nr_throttled 12\nother 3',
+            'memory.stat':'anon 300\nfile 1300\nshmem 5\nother 8',
             'memory.events':'oom 1\noom_kill 1\nmax 20\n'}.items():
         (cg/'test'/name).write_text(value)
     calls=[]
@@ -80,6 +82,9 @@ def test_host_probe_is_single_bounded_whitelist_and_keeps_restart_evidence(tmp_p
     assert row['process']==dict(rss_bytes=1048576,swap_bytes=262144,peak_rss_bytes=2097152,threads=10,start_ticks=12345)
     assert row['cgroup']['memory.events']['oom_kill']==1
     assert row['cgroup']['memory.max']==8192
+    assert row['cgroup']['cpu.max']==3.2
+    assert row['cgroup']['cpu.stat']=={'nr_throttled':12}
+    assert row['cgroup']['memory.stat']=={'anon':300,'file':1300,'shmem':5}
     assert result['clock']['NTPSynchronized']=='yes'
 
 

@@ -102,6 +102,21 @@ def cgroup_memory(pid, proc=Path('/proc'), root=Path('/sys/fs/cgroup')):
             if key in ('low', 'high', 'max', 'oom', 'oom_kill', 'oom_group_kill')}
     except (OSError, ValueError):
         result['memory.events'] = None
+    for filename, allowed in (
+        ('cpu.stat', ('usage_usec', 'nr_periods', 'nr_throttled', 'throttled_usec')),
+        ('memory.stat', ('anon', 'file', 'shmem', 'inactive_file', 'active_file',
+                         'workingset_refault_file')),
+    ):
+        try:
+            result[filename] = {key: int(value) for key, value in
+                (line.split() for line in read(target / filename).splitlines()) if key in allowed}
+        except (OSError, ValueError):
+            result[filename] = None
+    try:
+        quota, period = read(target / 'cpu.max', 128).split()
+        result['cpu.max'] = None if quota == 'max' else int(quota) / int(period)
+    except (OSError, ValueError, ZeroDivisionError):
+        result['cpu.max'] = None
     return result
 
 
@@ -167,6 +182,70 @@ def snapshot(run=subprocess.run, proc=Path('/proc'), cgroups=Path('/sys/fs/cgrou
     return evidence
 
 
+COUNTERS = ('blks_read', 'blks_hit', 'temp_files', 'temp_bytes', 'deadlocks',
+            'xact_commit', 'xact_rollback', 'io_reads', 'io_evictions', 'bulk_reads')
+
+
+def postgres_sample(run=subprocess.run):
+    """One bounded statistics read per host timer tick; never scan user tables."""
+    sql = """
+        SELECT row_to_json(t) FROM (
+          SELECT extract(epoch from pg_postmaster_start_time()) AS started,
+                 extract(epoch from clock_timestamp()) AS observed,
+                 extract(epoch from stats_reset) AS reset, blks_read, blks_hit,
+                 temp_files, temp_bytes, deadlocks, xact_commit, xact_rollback,
+                 io.*
+          FROM pg_stat_database CROSS JOIN (
+            SELECT sum(reads) AS io_reads, sum(evictions) AS io_evictions,
+                   sum(reads) FILTER (WHERE context='bulkread') AS bulk_reads,
+                   extract(epoch from max(stats_reset)) AS io_reset
+            FROM pg_stat_io WHERE object='relation'
+          ) io WHERE datname=current_database()
+        ) t
+    """
+    try:
+        result = run(['podman', 'exec', '-e',
+                      'PGOPTIONS=-c statement_timeout=1000 -c default_transaction_read_only=on',
+                      'raijin-postgres', 'psql', '-X', '-U', 'migration', '-d', 'migration', '-Atqc', sql],
+                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True)
+        if len(result.stdout) > 2048:
+            return None
+        row = json.loads(result.stdout.decode('ascii'))
+        fields = COUNTERS + ('started', 'observed', 'reset', 'io_reset')
+        if not isinstance(row, dict) or any(type(row.get(k)) not in (int, float)
+                and not (k in ('reset', 'io_reset') and row.get(k) is None) for k in fields):
+            return None
+        return {k: row.get(k) for k in fields}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def postgres_interval(before, after):
+    """Database counters are local; pg_stat_io is cluster-wide. Skip discontinuities."""
+    try:
+        a, b = before['postgres'], after['postgres']
+        seconds = b['observed'] - a['observed']
+        if not 0 < seconds <= 150 or any(a[k] != b[k] for k in ('started', 'reset', 'io_reset')):
+            return None
+        delta = {k: b[k] - a[k] for k in COUNTERS}
+        if min(delta.values()) < 0:
+            return None
+    except (TypeError, KeyError):
+        return None
+    delta['seconds'] = round(seconds, 3)
+    try:
+        old, new = [next(c for c in sample['containers'] if c['name'] == 'raijin-postgres')
+                    for sample in (before, after)]
+        if before['boot_id'] == after['boot_id'] and old['started_at'] == new['started_at']:
+            cpu = {k: new['cgroup']['cpu.stat'][k] - old['cgroup']['cpu.stat'][k]
+                   for k in ('usage_usec', 'nr_periods', 'nr_throttled', 'throttled_usec')}
+            if min(cpu.values()) >= 0:
+                delta['cpu'] = cpu
+    except (KeyError, TypeError, StopIteration):
+        pass
+    return delta
+
+
 def main():
     import sys
     output = Path(sys.argv[1])
@@ -175,7 +254,9 @@ def main():
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='runtime-diagnostics.',
                 dir=str(output.parent), delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(snapshot(), stream, separators=(',', ':'))
+            evidence = snapshot()
+            evidence['postgres'] = postgres_sample()
+            json.dump(evidence, stream, separators=(',', ':'))
         os.chmod(str(temporary), 0o644)
         os.replace(str(temporary), str(output))
     finally:

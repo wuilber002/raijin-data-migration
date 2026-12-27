@@ -7456,6 +7456,12 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
                temp_files, temp_bytes, deadlocks, conflicts, stats_reset
         FROM pg_stat_database WHERE datname = current_database()
     """)
+    collect("relation_io", """
+        SELECT backend_type, context, reads, hits, evictions, reuses,
+               read_time, write_time, stats_reset
+        FROM pg_stat_io WHERE object='relation'
+        ORDER BY backend_type, context LIMIT 64
+    """)
     collect("sessions_by_state_and_wait", """
         SELECT COALESCE(state, 'unknown') AS state,
                COALESCE(wait_event_type, 'CPU') AS wait_event_type,
@@ -7501,7 +7507,8 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
         snapshot['queries']['blocking_sessions'] = graph[:100]
     collect("largest_tables", """
         SELECT relname AS table_name, n_live_tup, n_dead_tup,
-               seq_scan, idx_scan, n_mod_since_analyze,
+               seq_scan, idx_scan, n_mod_since_analyze, last_autovacuum,
+               last_autoanalyze, autovacuum_count, autoanalyze_count,
                pg_total_relation_size(relid) AS total_size_bytes
         FROM pg_stat_user_tables
         ORDER BY pg_total_relation_size(relid) DESC NULLS LAST, relname
@@ -7511,6 +7518,11 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
         SELECT current_setting('server_version') AS server_version,
                current_setting('max_connections') AS max_connections,
                current_setting('shared_buffers') AS shared_buffers,
+               current_setting('maintenance_work_mem') AS maintenance_work_mem,
+               current_setting('autovacuum_work_mem') AS autovacuum_work_mem,
+               current_setting('autovacuum_max_workers') AS autovacuum_max_workers,
+               current_setting('autovacuum_vacuum_scale_factor') AS vacuum_scale,
+               current_setting('autovacuum_analyze_scale_factor') AS analyze_scale,
                current_setting('work_mem') AS work_mem,
                current_setting('effective_cache_size') AS effective_cache_size,
                current_setting('track_io_timing', true) AS track_io_timing
@@ -7550,9 +7562,11 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
             timing = ("total_time", "mean_time", "max_time")
         if {"queryid", "calls", "rows", "dbid", *timing} <= names:
             total, mean, maximum = timing  # identifiers come only from the fixed allowlist above
+            metrics = ''.join(', ' + col for col in ('shared_blks_hit', 'shared_blks_read',
+                'temp_blks_read', 'temp_blks_written', 'blk_read_time', 'blk_write_time') if col in names)
             rows = collect("statement_fingerprints", f"""
                 SELECT queryid::text AS query_id, calls, {total} AS total_exec_time,
-                       {mean} AS mean_exec_time, {maximum} AS max_exec_time, rows
+                       {mean} AS mean_exec_time, {maximum} AS max_exec_time, rows{metrics}
                 FROM {relation}
                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
                 ORDER BY {total} DESC NULLS LAST LIMIT 20
@@ -7583,6 +7597,10 @@ def platform_status_history(limit: int = 120) -> dict:
             "services": value.get("services") or {},
             "container_evidence": value.get("container_evidence"),
         } for value in values[-limit:] if isinstance(value, dict)]
+        from app.diagnostic_host import postgres_interval
+        for previous, current in zip(samples, samples[1:]):
+            current['postgres_interval'] = postgres_interval(
+                previous.get('container_evidence'), current.get('container_evidence'))
         return {"available": True, "samples": samples}
     except (OSError, ValueError, json.JSONDecodeError):
         return {"available": False, "samples": []}

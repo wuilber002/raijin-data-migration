@@ -166,6 +166,7 @@ def test_real_postgres_diagnostics_leave_session_usable(postgres):
         snapshot = main.postgres_diagnostic_snapshot(session)
         assert snapshot["available"]
         assert snapshot["queries"]["database"][0]["database_size_bytes"] > 0
+        assert snapshot["queries"]["relation_io"]
         assert "settings" in snapshot["queries"]
         assert snapshot["optional"]["statement_fingerprints"]["reason"] in {
             "EXTENSION_NOT_INSTALLED", "AVAILABLE", "PRELOAD_REQUIRED", "INSUFFICIENT_PRIVILEGE",
