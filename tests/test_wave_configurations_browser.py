@@ -240,7 +240,8 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.locator('[data-config-edit="1"]').click()
         assert page.locator('#wave-configuration-size').input_value()=='5'
         assert page.locator('#wave-configuration-unit').input_value()=='TB'
-        assert page.locator('#wave-configuration-edit-form input,#wave-configuration-edit-form select').count()==7
+        assert page.locator('#wave-configuration-edit-form input,#wave-configuration-edit-form select').count()==8
+        page.locator('#wave-configuration-description').fill('Updated description')
         assert page.locator('#wave-configuration-base-name').is_editable()
         assert page.locator('#wave-configuration-edit-form .wave-name-counter').is_disabled()
         page.locator('#wave-configuration-size').fill('700')
@@ -253,7 +254,7 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         put=page.evaluate("window.calls.find(call=>call.options.method==='PUT')")
         assert put['path']=='/api/sources/34/wave-configurations/1'
         assert put['options']['headers']['content-type']=='application/json'
-        assert json.loads(put['options']['body'])==dict(revision=1,wave_name='',max_bytes=700*1024**3,size_unit='GB',restore_days=9,restore_tier='STANDARD',transfer_strategy='AFTER_ALL_RESTORED')
+        assert json.loads(put['options']['body'])==dict(revision=1,wave_name='',description='Updated description',max_bytes=700*1024**3,size_unit='GB',restore_days=9,restore_tier='STANDARD',transfer_strategy='AFTER_ALL_RESTORED')
         page.locator('[data-config-delete="2"]').click()
         page.wait_for_function("window.calls.some(call=>call.options.method==='DELETE')")
         assert page.evaluate("window.calls.find(call=>call.options.method==='DELETE').path")=='/api/sources/34/wave-configurations/2?revision=1'

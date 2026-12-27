@@ -121,8 +121,10 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
     assert key not in str(checked)
     del body['proposal']
     body.update(inventory_key=key, fingerprint=checked['candidate_fingerprint'])
-    grant = post('authorize', **body)
+    grant = post('authorize', description='Single object', **body)
     job_id = grant['discovery']['job_id']
+    config = db.query(main.WaveCreationConfiguration).filter_by(source_id=source.id, mode=inc.MODE).one()
+    assert main.wave_configurations.describe(db, config, source)['parameters']['description'] == 'Single object'
     assert not priority.dispatch_permitted(db)
     calls = []
     scope = priority.preparation_scope(db)

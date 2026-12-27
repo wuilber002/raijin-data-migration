@@ -357,18 +357,37 @@ def test_wave_parameters_are_traceable_to_their_configuration(inventory):
     assert all(wave['creation_configuration_id']==item.id for wave in m.list_wave_heads(source.id,session))
 
 
+@pytest.mark.parametrize('mode', ['dynamic', 'import-pipeline'])
+def test_description_history_and_legacy_edits(inventory, mode):
+    session, source, objects = inventory
+    note = 'São Paulo <A> & B'
+    options = dict(description=f'  {note}  ')
+    _, item = (dynamic(session, source, **options) if mode == 'dynamic'
+               else imported(session, source, objects, **options))
+    assert config.describe(session, item, source)['parameters']['description'] == note
+    for change, expected in [({'description': 'Next'}, 'Next'), ({}, 'Next'), ({'description': ''}, '')]:
+        result = config.edit(session, source.id, item.id, edit_payload(item, **change))
+        assert result['parameters']['description'] == expected
+        assert result['initial_parameters']['description'] == note
+        assert config.CURRENT_DESCRIPTION not in result['parameters']
+    with pytest.raises(ValidationError):
+        edit_payload(item, description='a' * 501)
+
+
 @pytest.mark.parametrize('mode',['manual','automatic','prefix','priority-import'])
 def test_other_creation_methods_record_read_only_configuration(inventory,mode):
     session,source,objects=inventory
+    options=dict(max_bytes=20,restore_days=4,restore_tier='BULK',description='Batch 1')
     if mode=='manual':
-        m.create_wave(source.id,m.WaveCreate(name='manual-wave',max_bytes=20,restore_days=4,restore_tier='BULK'),session)
+        m.create_wave(source.id,m.WaveCreate(name='manual-wave',**options),session)
     elif mode in ('automatic','prefix'):
-        m.create_automatic_waves(source.id,m.AutomaticWaveCreate(max_bytes=20,restore_days=4,restore_tier='BULK',
+        m.create_automatic_waves(source.id,m.AutomaticWaveCreate(**options,
             prefix='object-1' if mode=='prefix' else ''),session)
     else:
         m.create_prioritized_import_waves(source.id,m.PrioritizedWaveImport(content=f's3://{source.s3_bucket}/{objects[0].object_key}',
-            max_bytes=20,restore_days=4,restore_tier='BULK'),session)
+            **options),session)
     item=session.scalar(select(m.WaveCreationConfiguration))
+    assert config.describe(session,item,source)['parameters']['description']=='Batch 1'
     assert item.mode==mode and not item.pipeline_run_id
     assert item.activated_at and not config.describe(session,item,source)['can_edit']
     assert not config.describe(session,item,source)['can_delete']

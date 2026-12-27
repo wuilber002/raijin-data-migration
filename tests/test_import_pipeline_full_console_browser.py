@@ -193,6 +193,9 @@ def console(http_runtime, monkeypatch, request):
 @pytest.mark.parametrize('console',['ADMIN'],indirect=True)
 def test_p0_import_admin_confirms_and_revokes(console):
     page, requests, errors, _, _ = console
+    page.set_default_timeout(7000)
+    note = 'Prioridade <img src=x> & revisão'
+    page.fill('#dynamic-wave-description', note)
     with m.SessionLocal.begin() as db:
         db.get(m.RuntimeSettings, 1).continuous_transfer_drain_requested = False
     page.locator('#import-pipeline-priority').select_option('0')
@@ -208,6 +211,14 @@ def test_p0_import_admin_confirms_and_revokes(console):
     with page.expect_response('**/waves/import-pipeline') as saved:
         page.click('#confirm-modal-submit')
     assert saved.value.ok, saved.value.text()
+    assert saved.value.request.post_data_json['description'] == note
+    page.locator('[data-p0-action="revoke"]').wait_for()
+    listing = page.locator('#wave-configurations-list')
+    listing.get_by_text('View parameters', exact=True).first.click()
+    modal = page.locator('#wave-configuration-parameters-modal')
+    assert modal.locator('dd[data-wave-description]').first.inner_text() == note
+    assert not modal.locator('dd[data-wave-description] img').count()
+    page.keyboard.press('Escape')
     page.locator('[data-p0-action="revoke"]').click()
     page.click('#confirm-modal-submit')
     page.locator('#wave-configurations-list').get_by_text('Authorization revoked',exact=False).wait_for()
@@ -241,6 +252,35 @@ def test_p0_import_priority_is_preview_only_in_both_languages(console):
     assert not page.evaluate("'pipeline_priority' in importPipelinePayload()")
     assert not errors
     assert not any(r['path'].endswith('/waves/import-pipeline') for r in requests)
+
+
+def test_pipeline_description_survives_filter_and_language_changes(console):
+    page, _, errors, _, _ = console
+    page.set_default_timeout(5000)
+    field = page.locator('#dynamic-wave-description')
+    row = page.locator('#dynamic-wave-form .wave-description-field')
+    page.uncheck('#pipeline-filter-enabled')
+    field.fill('Nome')
+    for lang, label, phrase in [('pt', 'Descrição', 'até 500 caracteres'),
+                                ('en', 'Description', 'up to 500 characters')]:
+        page.evaluate(f"setLanguage('{lang}')")
+        assert field.get_attribute('aria-label') == label
+        row.locator('.help').hover()
+        assert phrase in page.locator('#raijin-context-tooltip').inner_text()
+        for mode in [None, '', 'prefixes', 'objects', None]:
+            page.set_checked('#pipeline-filter-enabled', mode is not None)
+            if mode:
+                page.select_option('#pipeline-filter-type', mode)
+            assert field.is_visible() and field.input_value() == 'Nome'
+            assert page.locator('#wave-creation-card .wave-description-field:visible').count() == 1
+            assert page.evaluate("""() => {
+                const box = id => document.getElementById(id).getBoundingClientRect();
+                const field = box('dynamic-wave-description');
+                return field.top >= box('dynamic-transfer-release-policy').bottom &&
+                       field.bottom <= box('pipeline-filter-enabled').top &&
+                       Math.abs(field.right - box('dynamic-wave-form').right) < 2;
+            }""")
+    assert not errors
 
 
 def test_wave_configuration_language_preserves_history_and_draft(console):
@@ -296,12 +336,15 @@ def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
         source = session.get(m.Source, 34)
         files = list(session.scalars(select(m.ObjectRecord).where(
             m.ObjectRecord.source_id == 34, m.ObjectRecord.object_key.like('next-%')).limit(3)))
-        _, configuration = imported(session, source, files, wave_name='Original')
+        _, configuration = imported(session, source, files, wave_name='Original', description='Original note')
         config_id = configuration.id
     page.evaluate('loadWaveConfigurations()')
     page.locator(f'[data-config-edit="{config_id}"]').click()
     field = page.get_by_role('textbox', name='Nome base da wave', exact=True)
     assert field.input_value() == 'original'
+    description = page.locator('#wave-configuration-description')
+    assert description.input_value() == 'Original note'
+    description.fill('New note')
     help_icon = page.locator('#wave-configuration-edit-form .field').first.locator('.help')
     help_icon.focus()
     tooltip = page.locator('#raijin-context-tooltip')
@@ -330,6 +373,7 @@ def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
     assert [r['status'] for r in writes] == [422, 200]
     page.locator(f'[data-config-edit="{config_id}"]').click()
     assert field.input_value() == 'genesys'
+    assert description.input_value() == 'New note'
     page.evaluate("setLanguage('pt')")
     page.get_by_role('heading', name=f'Editar configuração #{config_id}').wait_for()
     assert page.get_by_role('textbox', name='Nome base da wave', exact=True).input_value() == 'genesys'
@@ -346,10 +390,12 @@ def test_incremental_configuration_and_manual_listing(console, monkeypatch):
     p.check('#incremental-enabled')
     assert p.is_disabled('#dynamic-restore-days') and p.is_disabled('#dynamic-restore-tier')
     assert p.is_hidden('#pipeline-filter')
+    p.fill('#dynamic-wave-description', 'Incremental note')
     assert p.is_disabled('#wave-create-submit')
     p.uncheck('#incremental-enabled')
     assert p.is_enabled('#dynamic-restore-days') and p.is_visible('#pipeline-filter')
     p.check('#incremental-enabled')
+    assert p.input_value('#dynamic-wave-description') == 'Incremental note'
     p.fill('#incremental-prefix','s3://test-source/validated/')
     assert p.locator('#incremental-priority').input_value() == '0'
     p.click('#wave-create-submit')
@@ -357,6 +403,8 @@ def test_incremental_configuration_and_manual_listing(console, monkeypatch):
     assert not any(r['path'].endswith('/waves/dynamic') for r in requests)
     with m.SessionLocal() as db:
         assert not db.scalar(select(m.DiscoveryJob.id))
+        config = db.query(m.WaveCreationConfiguration).filter_by(mode=m.incremental_pipeline.MODE).one()
+        assert 'Incremental note' in config.parameters_json
     p.locator('[data-action="DISCOVER"][data-incremental]').click()
     p.get_by_text('Listando prefixo',exact=True).wait_for()
     with m.SessionLocal() as db:

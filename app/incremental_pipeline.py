@@ -81,7 +81,7 @@ class DiscoveryRequest(BaseModel):
     revision: int = Field(ge=1)
 
 
-class Configuration(BaseModel):
+class Configuration(wave_configurations.DescribedWaveConfiguration):
     model_config = ConfigDict(extra='forbid', strict=True)
     incremental: Literal[True]
     prefix_uri: str | None = Field(default=None, min_length=1, max_length=3200)
@@ -146,6 +146,8 @@ def configure(session, source_id, payload):
         raise HTTPException(409, 'O piloto incremental não está habilitado.')
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     params = parameters(session, source, payload)
+    if payload.description:
+        params['description'] = payload.description
     if (params.get('selection') == 'EXACT_KEY' and express_priority.operational_build()
             and payload.preparation_revision is None):
         raise HTTPException(409, 'EXPRESS_REFRESH_REQUIRED')
@@ -177,7 +179,7 @@ def parameters(session, source, payload):
         payload = payload.model_copy(update={'prefix_uri': f's3://{scope.bucket}/{quote(scope.prefix)}'})
     exact_key = scope.key if scope is not None and scope.selection == 'EXACT_KEY' else None
     prefix = validate_route(session, source, payload, exact_key=exact_key)
-    params = dict(payload.model_dump(exclude={'preparation_revision'}), approved_prefix=prefix, approved_bucket=source.s3_bucket,
+    params = dict(payload.model_dump(exclude={'preparation_revision', 'description'}), approved_prefix=prefix, approved_bucket=source.s3_bucket,
                   approved_destination=source.destination_bucket, approved_route=source.destination_prefix,
                   approved_project=source.migration_project_id, approved_connection=source.aws_connection_id,
                   approved_region=source.aws_connection_region_id, transfer_strategy='AS_OBJECTS_AVAILABLE')
@@ -194,7 +196,8 @@ def approved(session, source, configuration_id, revision):
     if not config or config.source_id != source.id or config.mode != MODE:
         raise HTTPException(404, 'Configuração incremental não encontrada.')
     stored = json.loads(config.parameters_json)
-    payload = Configuration(**{key: stored[key] for key in Configuration.model_fields if key != 'preparation_revision'})
+    payload = Configuration(**{key: stored[key] for key in Configuration.model_fields
+                               if key not in ('preparation_revision', 'description')})
     current = parameters(session, source, payload)
     if (config.revision != revision or stored.get('selection') != current.get('selection')
             or any(stored.get(key) != value for key, value in current.items())):

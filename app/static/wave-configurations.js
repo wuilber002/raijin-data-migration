@@ -55,6 +55,31 @@
   const dataRetryAfter = new Map(), dataBusyAttempts = new Map(), dataBusyUntil = new Map(), dataRetryDelay = 300000, dataRetryLimit = 256;
   let totalsRunning=null, totalsResume=null, totalsRetryTimer=null;
   const el = id => document.getElementById(id);
+  const descriptionLabel=()=>window.t?.('waveConfiguration.description')??'Description';
+  function localizeDescriptions(){
+    const label=descriptionLabel(),help=window.t?.('waveConfiguration.descriptionHelp')??label;
+    for(const row of document.querySelectorAll('.wave-description-field')){
+      row.querySelector('[data-description-label]').textContent=label;
+      row.querySelector('input').setAttribute('aria-label',label);
+      const icon=row.querySelector('.help');
+      icon.dataset.popupText=help;
+      icon.setAttribute('aria-label',help);
+    }
+  }
+  // The continuous pipeline owns one input for all filter modes, including file imports.
+  for(const [container,id] of Object.entries({
+    'wave-form':'wave-description','automatic-wave-form':'automatic-wave-description',
+    'prefix-wave-form':'prefix-wave-description','priority-import-wave-form':'priority-import-wave-description',
+    'dynamic-wave-form':'dynamic-wave-description','wave-configuration-edit-form':'wave-configuration-description',
+    'express-preparation':'express-description'
+  })){
+    const form=el(container),row=el('wave-description-template').content.firstElementChild.cloneNode(true);
+    row.querySelector('input').id=id;
+    const before=container==='express-preparation'?el('express-prep-result'):form.querySelector(':scope > .row');
+    form.insertBefore(row,before);
+  }
+  localizeDescriptions();
+  window.raijinI18nReady?.then(localizeDescriptions);
   const visible = () => !document.querySelector(modalId).classList.contains('hidden');
   const currentSource = () => sources.find(item => String(item.id) === String(selectedSource));
   const sameSource = () => context && String(selectedSource) === context;
@@ -134,6 +159,7 @@
   function resetPreparation(next){
     control=next;review=null;prepError=null;proposal.value='';
     inventoryKey.value='';
+    el('express-description').value='';
     selection.value='INVENTORY';
     if(!control)prep.open=false;
     renderPreparation();
@@ -159,6 +185,8 @@
     const inventory=selection.value==='INVENTORY';
     inventoryKey.closest('label').classList.toggle('hidden',!open||!inventory);
     inventoryKey.disabled=!!busy;
+    el('express-description').closest('label').classList.toggle('hidden',!guided||!open||!!review?.resume_job);
+    el('express-description').disabled=!!busy;
     proposal.closest('label').classList.toggle('hidden',!open||inventory);
     proposal.disabled=!!busy;
     button('review').classList.toggle('hidden',!open);
@@ -213,6 +241,7 @@
         Object.assign(payload,{revision:snapshot.revision,build:snapshot.build,confirm:true});
         const finish=revoke&&snapshot.inventory_only&&dispatch?.state==='PREPARATION_PENDING';
         const start=!revoke&&snapshot.inventory_only&&!payload.resume_job;
+        if(start&&el('express-description').value.trim())payload.description=el('express-description').value.trim();
         const prompt=()=>({message:prepText(finish?'confirmFinish':revoke?'confirmRevoke':payload.resume_job?'confirmResume':
           start?'confirmCheckS3':
           mode!=='PREFIX'?'confirmExact':'confirmAuthorize',
@@ -466,6 +495,8 @@
       pipeline_priority:Number(el('incremental-priority').value),max_bytes:dynamicWaveMaxBytes(),
       size_unit:el('dynamic-wave-unit').value,destination_bucket:source.destination_bucket,
       destination_prefix:source.destination_prefix};
+    const description=el('dynamic-wave-description').value.trim();
+    if(description)payload.description=description;
     creationRequests++;sync();
     try{
       const result=await api('/api/sources/'+id+'/waves/incremental',{method:'POST',
@@ -565,7 +596,8 @@
   loadSummary = async function(){try{await originalSummary();}finally{sync();syncSourceMenu();}};
 
   function parametersMarkup(parameters,set,includeReport=true) {
-    return `<dl data-parameter-set="${set}">${Object.entries(parameters).filter(([key]) => labels[key]).map(([key,value]) => {
+    return `<dl data-parameter-set="${set}">${Object.entries(parameters).filter(([key]) => labels[key]||key==='description').map(([key,value]) => {
+      if(key==='description')return `<div class="wave-configuration-parameter"><dt>${escape(descriptionLabel())}</dt><dd data-wave-description>${escape(value||'—')}</dd></div>`;
       let text = value ?? ui('Não registrado');
       if(typeof value==='boolean')text=ui(value?'Sim':'Não');
       if(key==='pipeline_priority'&&value!=null)text='P'+value;
@@ -586,6 +618,10 @@
     const strategy=ui(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis');
     return `<b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(readCopy('waveCreated',{date:date(wave.created_at)}))}<br>${bytes(wave.max_bytes)} · ${escape(readCopy('days',{count:fmt(wave.restore_days)}))} · ${escape(wave.restore_tier)} · ${escape(strategy)}`;
   }
+  function preserveDescriptions(){
+    el('wave-configuration-parameters-content').querySelectorAll('[data-wave-description]')
+      .forEach(node=>window.raijinExplicitLocale?.(node));
+  }
   function refreshParameterLanguage(){
     const content=el('wave-configuration-parameters-content');
     const history=content.querySelector('details[data-configuration-waves]');
@@ -598,6 +634,7 @@
       const node=content.querySelector(`dl[data-parameter-set="${set}"]`);
       if(node)node.outerHTML=parametersMarkup(item[set],set,false);
     }
+    preserveDescriptions();
     for(const node of history.querySelectorAll('p')){
       const wave=waveHistoryRows.get(node),copy=readingLabels.get(node);
       if(wave)node.innerHTML=waveHistoryMarkup(wave);
@@ -610,6 +647,7 @@
     parameterController?.abort();parameterController=null;
     renderParameterHeading(item);
     el('wave-configuration-parameters-content').innerHTML=`${parametersMarkup(item.parameters,'parameters')}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters,'initial_parameters')}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details>`;
+    preserveDescriptions();
     openModal(parametersModalId);
   }
   function incrementalActions(item) {
@@ -896,6 +934,7 @@
     el('wave-creation-card').classList.add('hidden');
     renderEditContext(item);
     el('wave-configuration-base-name').value=p.wave_name??'';
+    el('wave-configuration-description').value=p.description??'';
     el('wave-configuration-size').value=p.max_bytes/factor;
     el('wave-configuration-unit').value=p.size_unit;
     el('wave-configuration-days').value=p.restore_days;
@@ -915,6 +954,8 @@
     // Read all values before disabling the form; submit uses exactly this payload.
     const payload={revision:item.revision,wave_name:el('wave-configuration-base-name').value.trim(),max_bytes:maxBytes,size_unit:unit,restore_days:Number(el('wave-configuration-days').value),
       restore_tier:el('wave-configuration-tier').value,transfer_strategy:el('wave-configuration-strategy').value};
+    const description=el('wave-configuration-description').value.trim();
+    if(description!==(item.parameters.description??''))payload.description=description;
     saving=true;for(const control of controls)control.disabled=true;
     form.setAttribute('aria-busy','true');button.classList.add('wave-config-save-busy');button.textContent='Salvando…';
     saveFeedback('Salvando configuração… Aguarde a confirmação do servidor. Waves existentes e jobs AWS serão preservados.');
@@ -1015,6 +1056,7 @@
     }
   }
   document.addEventListener('raijin:language-changed',()=>{
+    localizeDescriptions();
     if(el('import-pipeline-priority')?.value==='0')sync();
     renderDispatch();
     renderPreparation();
@@ -1131,6 +1173,8 @@
       const unitId={manual:'wave-size-unit',automatic:el('wave-creation-method').value==='prefix'?'prefix-wave-unit':'automatic-wave-unit',
         'prioritized-import':'priority-import-wave-unit','import-pipeline':'dynamic-wave-unit',dynamic:'dynamic-wave-unit'}[method];
       data.size_unit=el(unitId)?.value||'TB';
+      const description=el(unitId)?.form?.querySelector('.wave-description-field input')?.value.trim();
+      if(description)data.description=description;
       if(method==='dynamic')data.transfer_strategy=el('dynamic-transfer-release-policy').value;
       if(method==='import-pipeline')data.transfer_release_policy=el('dynamic-transfer-release-policy').value;
       options={...options,body:JSON.stringify(data)};

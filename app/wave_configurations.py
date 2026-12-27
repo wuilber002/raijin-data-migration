@@ -22,9 +22,21 @@ TERMINAL = ("COMPLETED", "HISTORICAL")
 UNITS = {"MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 SOURCE_BUSY_CODE = "SOURCE_CONFIGURATION_BUSY"
 FUTURE_WAVE_NAME = "future_wave_name"
+CURRENT_DESCRIPTION = "current_description"
 
 
-class NamedWaveConfiguration(BaseModel):
+class DescribedWaveConfiguration(BaseModel):
+    description: str = Field(default="", max_length=500)
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str) -> str:
+        if any(char in value for char in ("\x00", "\r", "\n")):
+            raise ValueError("Description must be a single line of text")
+        return value.strip()
+
+
+class NamedWaveConfiguration(DescribedWaveConfiguration):
     wave_name: str = Field(default="", max_length=64)
 
     @field_validator("wave_name")
@@ -191,6 +203,8 @@ def record(session, source, mode, payload, *, run=None, waves=(), imported=None,
            total_objects=None, total_size_bytes=None):
     from app import main as m
     parameters = payload.model_dump() if hasattr(payload, "model_dump") else dict(payload)
+    if not parameters.get("description"):
+        parameters.pop("description", None)
     content = parameters.pop("content", None)
     if content is not None:
         parameters["import_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -268,7 +282,10 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
     parameters = json.loads(config.parameters_json)
     parameters.pop(data_totals.KEY, None)
     future_name = parameters.pop(FUTURE_WAVE_NAME, None)
+    description = parameters.pop(CURRENT_DESCRIPTION, None)
     initial = dict(parameters)
+    if description is not None:
+        parameters["description"] = description
     if future_name is not None:
         parameters["wave_name"] = future_name
     if run:
@@ -368,12 +385,17 @@ def edit(session, source_id, config_id, payload):
         raise HTTPException(409, "Only continuous configurations with waves still to create can be edited")
     previous_name = custom_wave_name(config)
     before = {**run_parameters(run, config.size_unit), "wave_name": previous_name}
-    # Older clients can omit the field. An explicit empty string restores the
-    # method default without overwriting the original configuration history.
+    # Omitted fields preserve the current values. Empty strings explicitly
+    # clear them without overwriting the original configuration history.
+    stored = json.loads(config.parameters_json)
+    changes = {}
     if "wave_name" in payload.model_fields_set and payload.wave_name != previous_name:
-        stored = json.loads(config.parameters_json)
-        stored[FUTURE_WAVE_NAME] = payload.wave_name
-        config.parameters_json = json.dumps(stored, sort_keys=True)
+        changes[FUTURE_WAVE_NAME] = payload.wave_name
+    previous_description = stored.get(CURRENT_DESCRIPTION, stored.get("description", ""))
+    if "description" in payload.model_fields_set and payload.description != previous_description:
+        changes[CURRENT_DESCRIPTION] = payload.description
+    if changes:
+        config.parameters_json = json.dumps({**stored, **changes}, sort_keys=True)
     run.target_max_bytes = payload.max_bytes
     run.restore_days, run.restore_tier = payload.restore_days, payload.restore_tier
     run.transfer_strategy = payload.transfer_strategy
