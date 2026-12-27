@@ -110,7 +110,7 @@ def console(http_runtime, monkeypatch, request):
             wave.status='RESTORING';wave.batch_job_id=f'already-accepted-test-job-{wave.id}'
         run.status='IN_PROGRESS'
         source.discovery_generation=2
-        current.add_all(m.ObjectRecord(source_id=34,object_key=f'next-{i:04d}',size_bytes=2*1024**3,
+        current.add_all(m.ObjectRecord(source_id=34,object_key=f'next-{i:04d}',size_bytes=2*1024**3,etag='tag',
             storage_class='DEEP_ARCHIVE',state=m.ObjectState.DISCOVERED) for i in range(1288))
         current.commit()
     role=getattr(request,'param','OPERATOR')
@@ -160,7 +160,7 @@ def console(http_runtime, monkeypatch, request):
             if path.endswith('/prioritized-import/preview') and controls['hold_preview']:
                 controls['held'].append(r)
                 return
-            core=path.startswith('/api/sources') or path in [
+            core=path.startswith(('/api/sources','/api/express-import/')) or path in [
                 '/api/auth/me','/api/settings','/api/global-aws-pricing/settings','/api/migration-projects','/api/maintenance']
             if core:
                 headers={k:v for k,v in r.request.headers.items() if k in ['content-type','x-raijin-csrf-token']}
@@ -188,6 +188,33 @@ def console(http_runtime, monkeypatch, request):
         yield page,requests,errors,old_run,controls
         browser.close()
     client.close()
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_p0_import_admin_confirms_and_revokes(console):
+    page, requests, errors, _, _ = console
+    with m.SessionLocal.begin() as db:
+        db.get(m.RuntimeSettings, 1).continuous_transfer_drain_requested = False
+    page.locator('#import-pipeline-priority').select_option('0')
+    assert page.input_value('#dynamic-restore-tier') == 'STANDARD'
+    upload(page)
+    page.click('#wave-create-submit')
+    page.locator('#confirm-modal-message').get_by_text('Autorizar P0',exact=False).wait_for()
+    page.evaluate("finishConfirmation(false)")
+    assert not any(r['path'].endswith('/waves/import-pipeline') for r in requests)
+    page.evaluate("setLanguage('en')")
+    page.click('#wave-create-submit')
+    page.locator('#confirm-modal-message').get_by_text('Authorize P0',exact=False).wait_for()
+    with page.expect_response('**/waves/import-pipeline') as saved:
+        page.click('#confirm-modal-submit')
+    assert saved.value.ok, saved.value.text()
+    page.locator('[data-p0-action="revoke"]').click()
+    page.click('#confirm-modal-submit')
+    page.locator('#wave-configurations-list').get_by_text('Authorization revoked',exact=False).wait_for()
+    assert not errors
+    with m.SessionLocal() as db:
+        assert db.scalar(select(m.express_import.approvals.c.revoked_at))
+        assert not db.scalar(select(m.Wave.id).where(m.Wave.planner_mode == 'P0_IMPORT'))
 
 
 def test_p0_import_priority_is_preview_only_in_both_languages(console):

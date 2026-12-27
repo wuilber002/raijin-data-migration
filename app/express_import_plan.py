@@ -20,6 +20,11 @@ class Slice:
     risk_scope: str | None = None
 
 
+def risk_token(scope, run_id, object_id, size):
+    binding = json.dumps([scope, run_id, object_id, size], separators=(',', ':'))
+    return hashlib.sha256(binding.encode()).hexdigest()
+
+
 def plan(objects, settings, run, budget, now, *, scope, accepted=None):
     from app import main as m
     selected = []
@@ -58,8 +63,7 @@ def plan(objects, settings, run, budget, now, *, scope, accepted=None):
             return Slice(reason)
         if restore and size > TB:
             # Only an indivisible object can cross the recommended ceiling.
-            binding = json.dumps([scope, run.id, obj.id, size], separators=(',', ':'))
-            risk = hashlib.sha256(binding.encode()).hexdigest()
+            risk = risk_token(scope, run.id, obj.id, size)
             if accepted != risk:
                 return Slice('RISK_APPROVAL_REQUIRED', size=size, risk_scope=risk)
         temporary = restore

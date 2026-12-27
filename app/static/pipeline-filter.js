@@ -16,6 +16,14 @@
     bindLabel(el('import-priority-label'),()=>window.t('expressImport.priority'));
     bindLabel(priority.options[0],()=>window.t('expressImport.source'));
     priority.addEventListener('change',()=>{
+      if(priority.value==='0'){
+        el('dynamic-wave-size').value='1';
+        el('dynamic-wave-unit').value='TB';
+        el('dynamic-wave-size').dataset.unit='TB';
+        el('dynamic-restore-days').value='3';
+        el('dynamic-restore-tier').value='STANDARD';
+        el('dynamic-transfer-release-policy').value='AS_OBJECTS_AVAILABLE';
+      }
       sync();
       if(importPipelineContent)previewImportPipelineFile();
     });

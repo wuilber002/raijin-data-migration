@@ -2384,6 +2384,7 @@ class PrioritizedWaveImport(wave_configurations.NamedWaveConfiguration):
     """A plain-text, ordered list of S3 URIs selected for priority waves."""
     # Omission preserves source priority. Never coerce False to priority zero.
     pipeline_priority: int | None = Field(default=None, strict=True, ge=0, le=0)
+    approved_import_scope: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$', exclude=True)
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
     discovery_draft_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -2858,7 +2859,7 @@ def login_throttled(failures_in_window: int, failures_in_short_window: int) -> b
 
 def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     """Central deny-by-default route policy; keep worker APIs out of human RBAC."""
-    if (path.startswith(("/api/express-preparation/", "/api/express-dispatch/"))
+    if (path.startswith(("/api/express-preparation/", "/api/express-dispatch/", "/api/express-import/"))
             or (method == "POST" and express_priority.ui_build() and path.startswith("/api/sources/")
                 and path.endswith(("/waves/incremental", "/incremental-scope", "/incremental-discovery")))):
         return ConsoleRole.ADMIN
@@ -19547,6 +19548,17 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
         ))
 
 
+@app.post("/api/express-import/{source_id}/{run_id}/{action}")
+def control_express_import(source_id: int, run_id: int, action: str, payload: dict,
+                           request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
+    principal = console_principal(request)
+    if principal["role"] != ConsoleRole.ADMIN:
+        raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
+    express_import.change(session, source_id, run_id, action, payload, principal['id'])
+    session.commit()
+    return {"pipeline_run_id": run_id, "action": action}
+
+
 @app.post("/api/express-dispatch/{source_id}/{action}")
 def manage_express_dispatch(source_id: int, action: str, payload: dict, request: FastAPIRequest,
                             session: Session = Depends(get_session)) -> dict:
@@ -19641,6 +19653,7 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
     principal = getattr(request.state, "console_principal", None) if request else None
     admin = principal and principal["role"] == ConsoleRole.ADMIN
+    controls = express_import.controls(session, runs, admin)
     return {"source_id": source_id, "incremental_enabled": bool((admin or not express_priority.ui_build())
             and express_priority.discovery_in_scope(source, preparation)),
             **({"express_control": preparation_status,
@@ -19650,7 +19663,8 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
                 preparation_scope=preparation,
                 totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
                 run=runs.get(item.pipeline_run_id), defer_editability=defer_editability,
-                prefetched_holds=holds.get(item.pipeline_run_id)) for item in rows[:limit]],
+                prefetched_holds=holds.get(item.pipeline_run_id)) | controls.get(item.pipeline_run_id, {})
+                for item in rows[:limit]],
             "next_before_incremental": bool(incremental_first and len(rows) > limit
                                             and rows[limit - 1].mode == incremental_pipeline.MODE),
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
@@ -19926,7 +19940,7 @@ def retry_import_discovery(source_id: int,draft_id: str,request: FastAPIRequest,
 @app.post("/api/sources/{source_id}/waves/prioritized-import", status_code=201)
 def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImport,
                                     session: Session = Depends(get_session), request: FastAPIRequest = None) -> dict:
-    if payload.pipeline_priority is not None:
+    if payload.pipeline_priority is not None or payload.approved_import_scope is not None:
         raise HTTPException(422, 'P0 requires a continuous import pipeline.')
     if payload.discovery_draft_id:raise HTTPException(422,'Exact-key discovery drafts are reserved for continuous import pipelines')
     source = active_source_or_409(session, source_id)
@@ -19980,8 +19994,17 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     to replay. The route's maintenance admission covers the whole request.
     """
     if payload.pipeline_priority == 0:
-        raise HTTPException(409, 'P0 import is preview-only.',
-                            headers={'X-Raijin-Error-Code': 'P0_PREVIEW_ONLY'})
+        if not request or not payload.approved_import_scope:
+            raise HTTPException(409, 'P0_CONFIRMATION_REQUIRED')
+        principal = console_principal(request)
+        if principal["role"] != ConsoleRole.ADMIN:
+            raise HTTPException(403, 'EXPRESS_ADMIN_REQUIRED')
+        run = express_import.authorize(session, source_id, payload, principal['id'])
+        response = dict(pipeline_run_id=run.id, status=run.status)
+        session.commit()
+        return response
+    if payload.approved_import_scope:
+        raise HTTPException(422, 'P0_PRIORITY_REQUIRED')
     for attempt in range(3):
         try:
             return _create_import_continuous_pipeline_once(source_id, payload, session, request)

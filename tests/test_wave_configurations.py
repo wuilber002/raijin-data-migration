@@ -55,11 +55,12 @@ def test_continuous_p0_preview_cannot_fall_back_to_regular_import(inventory):
     for value in (False, '0', 1, -1):
         with pytest.raises(ValidationError):
             m.PrioritizedWaveImport(**options, pipeline_priority=value)
-    payload = m.PrioritizedWaveImport(**options, pipeline_priority=0)
-    for handler in (m.create_import_continuous_pipeline, m.create_prioritized_import_waves):
-        with pytest.raises(HTTPException) as error:
-            handler(source.id, payload, session)
-        assert error.value.status_code in {409, 422}
+    for partial in (dict(pipeline_priority=0), dict(approved_import_scope='a'*64)):
+        payload = m.PrioritizedWaveImport(**options, **partial)
+        for handler in (m.create_import_continuous_pipeline, m.create_prioritized_import_waves):
+            with pytest.raises(HTTPException) as error:
+                handler(source.id, payload, session)
+            assert error.value.status_code in {409, 422}
     assert session.scalar(select(func.count()).select_from(m.DynamicPipelineRun)) == 0
     assert objects[0].wave_id is None
 

@@ -503,8 +503,12 @@
     if(imported&&!imports)return blocked('IMPORT_VALIDATOR_UNAVAILABLE','A validação do import não foi carregada. Feche o modal e recarregue a página.');
     const state=imports?.status?.()||(imports?.blocked?.()?blocked('PREVIEW_REQUIRED','Revalide a lista antes de salvar.'):{blocked:false,code:'READY',message:''});
     if(imported&&!state.blocked){
-      if(el('wave-creation-method').value==='import-pipeline'&&el('import-pipeline-priority')?.value==='0')
-        return blocked('P0_PREVIEW_ONLY',window.t('expressImport.previewOnly'));
+      if(el('wave-creation-method').value==='import-pipeline'&&el('import-pipeline-priority')?.value==='0'){
+        if(window.raijinConsoleRole!=='ADMIN')return blocked('P0_PREVIEW_ONLY',window.t('expressImport.previewOnly'));
+        const params=importPipelinePayload();
+        if(params.storage_class||params.transfer_release_policy!=='AS_OBJECTS_AVAILABLE')
+          return blocked('P0_PARAMETERS',window.t('expressImport.parameters'));
+      }
       const form=el(el('wave-creation-method').value==='import-pipeline'?'dynamic-wave-form':'priority-import-wave-form');
       const payload=el('wave-creation-method').value==='import-pipeline'?importPipelinePayload():prioritizedWaveImportPayload();
       if(!payload.max_bytes||payload.max_bytes>10*1024**4||[...form.elements].some(control=>control.willValidate&&!control.validity.valid))return blocked('INVALID_PARAMETERS','Revise os parâmetros: tamanho válido até 10 TB por wave e retenção entre 1 e 30 dias.');
@@ -648,8 +652,42 @@
       if(sameSource()&&source===context)say(error.message,true);
     }finally{creationRequests--;sync();}
   }
+  const p0Text=(key,values)=>window.t('expressImport.'+key,values);
+  function importActions(item){
+    const info=item.express_import;
+    if(!info?.scope||window.raijinConsoleRole!=='ADMIN')return '';
+    const action=(name,label)=>`<button type="button" class="secondary" data-p0-id="${item.id}" data-p0-action="${name}">${escape(p0Text(label))}</button>`;
+    return (info.risk?action('accept-risk','risk'):'')+action('revoke','revoke');
+  }
+  async function changeImport(button){
+    const item=rows.find(row=>row.id===Number(button.dataset.p0Id)), info=item?.express_import;
+    if(!info?.scope||!listTrusted||saving||creationRequests||!sameSource()||window.raijinConsoleRole!=='ADMIN')return;
+    const source=context, risk=button.dataset.p0Action==='accept-risk', id=item.pipeline_run_id;
+    const confirmed=await confirmLocalizedAction(()=>({
+      message:risk?p0Text('riskConfirm',{id,key:info.risk.key,size:bytes(info.risk.size)}):p0Text('revokeConfirm',{id}),
+      confirmLabel:p0Text(risk?'risk':'revoke')
+    }),true);
+    if(!confirmed||!visible()||!sameSource()||source!==context||!rows.includes(item)||!listTrusted||saving||creationRequests)return;
+    const payload={scope:info.scope};
+    if(risk)Object.assign(payload,{token:info.risk.token,accept_expiry:true});
+    creationRequests++;sync();
+    try{
+      await api('/api/express-import/'+source+'/'+id+'/'+button.dataset.p0Action,
+        {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+      if(sameSource()&&source===context)await loadWaveConfigurations();
+    }catch(error){say(p0Text('refresh'),true);}
+    finally{creationRequests--;sync();}
+  }
   function configurationStatus(item) {
     const lines=[ui(states[item.status]||item.status)];
+    const info=item.express_import;
+    if(info){
+      const reason=info.reason;
+      lines.push('P0');
+      if(info.revoked)lines.push(p0Text('revoked'));
+      else if(reason)lines.push(p0Text(reason==='RISK_APPROVAL_REQUIRED'?'risk':
+        reason==='AWAITING_OCI_RECEIPTS'?'receipts':'waiting',{reason}));
+    }
     if(item.source_blocked_by_run_id)
       lines.push(inc('history.blocked','Bloqueio/validação no pipeline #{{id}}',{id:item.source_blocked_by_run_id}));
     else if(item.queued_behind_run_id)
@@ -663,7 +701,7 @@
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
       <td><b>#${item.id} · ${escape(ui(modes[item.mode]||item.mode))}</b><br>${escape(inc('history.created','Cadastro: {{date}}',{date:date(item.created_at)}))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
-      <td>${configurationStatus(item)}</td>
+      <td>${configurationStatus(item)}${importActions(item)}</td>
       <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>
       <td>${item.mode==='incremental'?incrementalActions(item):item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:item.can_edit===null&&canWrite()?'<span role="status">Edição não verificada</span>':'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : `<p>${escape(ui('Nenhuma configuração cadastrada para esta source.'))}</p>`;
@@ -999,6 +1037,8 @@
     sync();
   });
   el('wave-configurations-list').addEventListener('click',event=>{
+    const p0=event.target.closest('[data-p0-action]');
+    if(p0)return void changeImport(p0);
     const incremental=event.target.closest('[data-incremental]');
     if(incremental)return void incrementalAction(incremental);
     const edit=event.target.closest('[data-config-edit]'),remove=event.target.closest('[data-config-delete]'),parameters=event.target.closest('[data-config-parameters]');

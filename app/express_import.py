@@ -139,3 +139,74 @@ def reserve(session, source_id, payload, *, actor_id, scope):
                    f'Run #{run.id}: {len(objects)} exact revisions approved by #{actor_id}.',
                    source_id=source_id)
     return run
+
+
+def authorize(session, source_id, payload, actor):
+    """Only an explicit exact-scope confirmation can reserve a continuous import."""
+    from app import main as m, express_restore_index
+    from app.express_preparation import source_etag
+    if not m.express_priority.ui_build():
+        raise HTTPException(409, 'P0_IMPORT_HELD')
+    if session.get_bind().dialect.name == 'postgresql' and express_restore_index.status(
+            session.connection()) != 'READY':
+        raise HTTPException(409, 'P0_INDEX_REQUIRED')
+    run = reserve(session, source_id, payload, actor_id=actor, scope=payload.approved_import_scope)
+    item, obj = m.ImportPipelineItem, m.ObjectRecord
+    query = select(obj.etag, obj.size_bytes, m.express_priority.empty_multipart_checkpoint(obj),
+                   obj.multipart_upload_marker, obj.multipart_upload_id, m.express_priority.no_delivery_evidence(obj)
+                   ).join(item, item.object_id == obj.id).where(item.pipeline_run_id == run.id)
+    for tag, size, empty, marker, upload, undelivered in session.execute(query):
+        if not source_etag(tag) or not size or not empty or marker or upload or not undelivered:
+            raise HTTPException(409, 'P0_UNSAFE_OBJECT')
+    return run
+
+
+def _risk(session, approval):
+    from app import main as m
+    from app.express_import_plan import risk_token
+    item, obj = m.ImportPipelineItem, m.ObjectRecord
+    row = session.execute(select(obj.id, obj.size_bytes, obj.object_key).join(item, item.object_id == obj.id)
+        .where(item.pipeline_run_id == approval.run_id, item.wave_id.is_(None))
+        .order_by(item.sequence).limit(1)).first()
+    if row and row.size_bytes > TB:
+        return dict(token=risk_token(approval.scope, approval.run_id, row.id, row.size_bytes),
+                    key=row.object_key, size=row.size_bytes)
+
+
+def controls(session, runs, admin):
+    ids = [r.id for r in runs.values() if r.planner_version == PLANNER]
+    if not ids:
+        return {}
+    result = {}
+    for row in session.execute(select(approvals).where(approvals.c.run_id.in_(ids))).mappings():
+        control = dict(revoked=bool(row.revoked_at), reason=row.hold_reason)
+        if admin and not row.revoked_at and not runs[row.run_id].completed_at:
+            control['scope'] = row.scope
+            if row.hold_reason == 'RISK_APPROVAL_REQUIRED':
+                control['risk'] = _risk(session, row)
+        result[row.run_id] = {'express_import': control}
+    return result
+
+
+def change(session, source_id, run_id, action, payload, actor):
+    from app import main as m
+    if action not in ('revoke', 'accept-risk') or not actor:
+        raise HTTPException(422, 'EXPRESS_INVALID_ACTION')
+    m.wave_configurations.lock_source(session, source_id, nowait=True)
+    row = session.execute(select(approvals).where(approvals.c.run_id == run_id,
+        approvals.c.source_id == source_id).with_for_update()).mappings().first()
+    if not row or row.revoked_at or payload.get('scope') != row.scope:
+        raise HTTPException(409, 'P0_SELECTION_CHANGED')
+    if action == 'revoke':
+        changes = dict(revoked_at=m.utcnow(), revoked_by=actor, hold_reason='P0_IMPORT_HELD')
+        kind = 'P0_IMPORT_REVOKED'
+    else:
+        risk = _risk(session, row)
+        if (row.hold_reason != 'RISK_APPROVAL_REQUIRED' or not risk
+                or payload.get('token') != risk['token'] or payload.get('accept_expiry') is not True):
+            raise HTTPException(409, 'P0_SELECTION_CHANGED')
+        changes = dict(risk_actor=actor, risk_at=m.utcnow(), risk_scope=risk['token'], hold_reason=None)
+        kind = 'P0_IMPORT_EXPIRY_ACCEPTED'
+    session.execute(approvals.update().where(approvals.c.run_id == run_id).values(**changes))
+    m.record_event(session, kind, f'P0 run #{run_id}: {action} by #{actor}.'
+        + (f" Scope: {changes['risk_scope']}." if action == 'accept-risk' else ''), source_id=source_id)

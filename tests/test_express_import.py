@@ -126,6 +126,7 @@ def test_copy_deadline_restarts_do_not_renew_and_revocation_stops_it(inventory, 
     monkeypatch.setattr(m, 'utcnow', lambda: AT)
     monkeypatch.setattr(m.express_priority, 'published', lambda *a,**kw: dict(payload=observation()))
     obj=objects[0]
+    source.migration_project = m.MigrationProject(name='capacity')
     obj.storage_class=tier
     db.commit()
     data=request_for(source,[obj])
@@ -149,12 +150,27 @@ def test_copy_deadline_restarts_do_not_renew_and_revocation_stops_it(inventory, 
     db.commit()
     db.expire_all()
     assert auth.authority(db,wave,obj,at,lock=True)==expires
+    assert m.express_priority.protect_restores(db)
+    from app import express_admission
+    monkeypatch.setattr(m, 'utcnow', lambda: at)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: None)
+    ordinary = m.Wave(restore_days=3)
+    decision = express_admission.preflight(db, ordinary, 1, False)
+    assert decision.reason == ('UNKNOWN_BUDGET' if tier == 'STANDARD' else 'NO_EXPRESS')
+    if tier == 'STANDARD':
+        from types import SimpleNamespace
+        from app import express_dispatch_control
+        stale = SimpleNamespace(job_id=1, source_id=source.id, project_id=source.migration_project_id)
+        monkeypatch.setattr(express_dispatch_control, 'artifact', lambda *_: stale)
+        monkeypatch.setattr(express_dispatch_control, 'active_window', lambda *_: None)
+        assert express_admission.preflight(db, ordinary, 1, False).reason == 'UNKNOWN_BUDGET'
     assert not auth.bind(db,wave,obj,expires)
     assert not auth.authority(db,wave,obj,expires)
     p=m.express_import
     db.execute(p.approvals.update().where(p.approvals.c.run_id==run.id).values(revoked_at=at))
     db.commit()
     assert not auth.authority(db,wave,obj,at)
+    assert express_admission.preflight(db, ordinary, 1, False).reason == 'NO_EXPRESS'
 
 
 @pytest.mark.parametrize('tier', ['STANDARD', 'DEEP_ARCHIVE'])
@@ -189,6 +205,36 @@ def test_controller_releases_only_authorized_wave_once(inventory, monkeypatch, t
         assert db.scalar(m.select(m.Task.id).where(m.Task.id == task.id,
             m.express_priority.standard_preparable(m.Task.wave_id, db))) == task.id
     assert not wave.batch_job_id
+
+
+def test_admin_confirmation_and_revocation(inventory):
+    from types import SimpleNamespace
+    db, source, objects = inventory
+    a, b = objects[:2]
+    a.etag = b.etag = 'tag'
+    a.size_bytes = 10**12 + 1
+    db.commit()
+    payload = request_for(source, [a, b])
+    scope = m.preview_prioritized_wave_import(source.id, payload, session=db)['express']['scope']
+    payload.approved_import_scope = scope
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1, role=m.ConsoleRole.OPERATOR)))
+    with pytest.raises(HTTPException, match='EXPRESS_ADMIN_REQUIRED'):
+        m.create_import_continuous_pipeline(source.id, payload, db, request)
+    request.state.console_principal['role'] = m.ConsoleRole.ADMIN
+    result = m.create_import_continuous_pipeline(source.id, payload, db, request)
+    run_id = result['pipeline_run_id']
+    run = db.get(m.DynamicPipelineRun, run_id)
+    p = m.express_import
+    assert not db.query(m.Task).count() and not db.query(m.Wave).count()
+    db.execute(p.approvals.update().values(hold_reason='RISK_APPROVAL_REQUIRED'))
+    info = p.controls(db, {run_id:run}, True)[run_id]['express_import']
+    assert 'scope' not in p.controls(db, {run_id:run}, False)[run_id]['express_import']
+    with pytest.raises(HTTPException, match='P0_SELECTION_CHANGED'):
+        p.change(db, source.id, run_id, 'accept-risk', dict(scope=scope, token='wrong', accept_expiry=True), 1)
+    p.change(db, source.id, run_id, 'accept-risk', dict(scope=scope, token=info['risk']['token'], accept_expiry=True), 1)
+    assert db.scalar(m.select(p.approvals.c.risk_actor)) == 1
+    m.control_express_import(source.id, run_id, 'revoke', dict(scope=scope), request, db)
+    assert db.scalar(m.select(p.approvals.c.revoked_by)) == 1
 
 
 def test_reservation_rechecks_version_before_writing(inventory):

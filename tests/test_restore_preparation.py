@@ -115,6 +115,68 @@ def _express_wave(inv, monkeypatch, responses):
     return records
 
 
+@pytest.mark.parametrize('hold', ['project', 'source', 'global', 'route'])
+def test_p0_stops_before_restore_on_late_hold(inventory, monkeypatch, hold):
+    from app.express_import_restore import guard
+    from app.restore_submission import ExpressScopeHeld
+    inv = inventory
+    _express_wave(inv, monkeypatch, [{}, {}])
+    guard(inv.session, inv.wave.id)
+    if hold == 'route':
+        inv.session.add(m.Source(name='peer', s3_bucket='other', aws_region='us-east-1',
+                                 destination_bucket=inv.source.destination_bucket))
+    else:
+        owner = {'project':inv.source.migration_project, 'source':inv.source, 'global':inv.settings}[hold]
+        owner.continuous_transfer_drain_requested = True
+    inv.session.commit()
+    with pytest.raises(ExpressScopeHeld):
+        guard(inv.session, inv.wave.id)
+    assert not inv.requests
+
+
+def test_two_archives_from_confirmed_import_to_single_batch(inventory, monkeypatch):
+    from app import express_import_sequence as sequence
+    from test_express_import import request_for
+    from test_express_priority import snapshot
+    from test_wave_configurations import imported
+
+    inv = inventory
+    db, source = inv.session, inv.source
+    inv.wave.status = 'COMPLETED'
+    inv.task.state = 'COMPLETED'
+    source.migration_project = m.MigrationProject(name='shared')
+    db.add(m.RuntimeLaneControlState(id=1, approved_workers=1, effective_worker_cap=1))
+    objects = [m.ObjectRecord(source_id=source.id, object_key=f'folder/file{i}', size_bytes=6,
+               storage_class='DEEP_ARCHIVE', state='DISCOVERED', etag='tag') for i in range(3)]
+    db.add_all(objects)
+    db.commit()
+    monkeypatch.setattr(m, 'release_dynamic_restore_horizon', lambda *_: 0)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: snapshot(m.utcnow()))
+    monkeypatch.setattr(m, 'global_restore_expiry_preflight', lambda *a, **kw: dict(safe=True, candidate_bytes=12))
+    normal, _ = imported(db, source, objects[2:])
+    payload = request_for(source, objects[:2])
+    payload.approved_import_scope = m.preview_prioritized_wave_import(source.id, payload, session=db)['express']['scope']
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1, role=m.ConsoleRole.ADMIN)))
+    result = m.create_import_continuous_pipeline(source.id, payload, db, request)
+    pipeline = db.get(m.DynamicPipelineRun, result['pipeline_run_id'])
+    wave = sequence.advance(db, pipeline, inv.settings)
+    db.commit()
+    assert wave and wave.restore_days == 3 and wave.restore_tier == 'STANDARD'
+    w.release_dynamic_restore_horizon(db, inv.settings)
+    task = db.query(m.Task).filter_by(wave_id=wave.id).one()
+    assert task.kind == 'SUBMIT_BATCH_RESTORE'
+    task.worker_id, task.state = w.WORKER_ID, 'RUNNING'
+    db.commit()
+    s3, batch, account = w.aws_clients()
+    s3.head_object = lambda **kw:dict(ETag='tag', ContentLength=6, StorageClass='DEEP_ARCHIVE')
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args: (s3, batch, account))
+    w.submit_restore(db, task, inv.settings)
+    db.expire_all()
+    assert len(inv.requests) == 1
+    assert set(db.scalars(select(m.RestoreObjectResult.object_id))) == {o.id for o in objects[:2]}
+    assert objects[2].wave_id != wave.id and normal.status not in ('HISTORICAL', 'COMPLETED')
+
+
 def test_p0_mixed_existing_copy_and_new_restore(inventory, monkeypatch):
     inv=inventory
     current, archived = _express_wave(inv, monkeypatch, [
