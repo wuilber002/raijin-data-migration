@@ -101,10 +101,12 @@ def advance(engine, *, now=None):
 
 def page(session, query, total):
     """Join only the ten selected identities; never load manifests or inventory."""
+    from app import express_priority
     from app.main import WaveCreationConfiguration as config, WaveRecoverySnapshot as history
     heads = query.subquery()
     h, p = heads.c, points.c
-    statement = select(heads, p.metrics, p.observed_at, p.next_check, p.failures,
+    statement = select(heads, express_priority.requires_window(h.id).label("express_p0"),
+        p.metrics, p.observed_at, p.next_check, p.failures,
         p.status.label("sample_status"), history.wave_id.label("historical"),
         func.substr(config.parameters_json, 1, 16385).label("parameters")
     ).outerjoin(points, (p.wave_id == h.id) & (p.source_id == h.source_id) & (p.created_at == h.created_at)

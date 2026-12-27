@@ -100,6 +100,7 @@
     if(!allowed)return;
     for(const node of dispatchPanel.querySelectorAll('[data-dispatch-copy]'))
       node.textContent=dispatchText(node.dataset.dispatchCopy);
+    window.RaijinPriorityBadge?.prepend(dispatchPanel.querySelector('summary'),window.RaijinPriorityBadge.crown());
     el('express-dispatch-scope').textContent=dispatchText('scope',{project:dispatch.project_id,source:context,
       job:dispatch.job_id,size:bytes(dispatch.size_bytes),build:dispatch.build});
     const state=el('express-dispatch-state');
@@ -169,6 +170,7 @@
     prep.classList.toggle('hidden',!allowed);
     if(!allowed)return;
     for(const node of prep.querySelectorAll('[data-prep-copy]'))node.textContent=prepText(node.dataset.prepCopy);
+    window.RaijinPriorityBadge?.prepend(prep.querySelector('summary'),window.RaijinPriorityBadge.crown());
     const state=control.enabled?control.state:'disabled';
     const status=el('express-prep-state');
     const guided=control.inventory_only===true;
@@ -611,12 +613,13 @@
   }
   function renderParameterHeading(item) {
     el('wave-configuration-parameters-title').textContent=inc('parameterTitle',"Parâmetros da configuração #{{id}}",{id:item.id});
+    window.RaijinPriorityBadge?.prepend(el('wave-configuration-parameters-title'),window.RaijinPriorityBadge.configuration(item));
     el('wave-configuration-parameters-context').textContent=inc('parameterContext',"Source: {{source}} · {{mode}}",{source:currentSource()?.name||context,mode:ui(modes[item.mode]||item.mode)});
   }
   const waveHistoryRows=new WeakMap();
   function waveHistoryMarkup(wave){
     const strategy=ui(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis');
-    return `<b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(readCopy('waveCreated',{date:date(wave.created_at)}))}<br>${bytes(wave.max_bytes)} · ${escape(readCopy('days',{count:fmt(wave.restore_days)}))} · ${escape(wave.restore_tier)} · ${escape(strategy)}`;
+    return `${window.RaijinPriorityBadge?.wave(wave)||''}<b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(readCopy('waveCreated',{date:date(wave.created_at)}))}<br>${bytes(wave.max_bytes)} · ${escape(readCopy('days',{count:fmt(wave.restore_days)}))} · ${escape(wave.restore_tier)} · ${escape(strategy)}`;
   }
   function preserveDescriptions(){
     el('wave-configuration-parameters-content').querySelectorAll('[data-wave-description]')
@@ -737,7 +740,7 @@
   }
   function render() {
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
-      <td><b>#${item.id} · ${escape(ui(modes[item.mode]||item.mode))}</b><br>${escape(inc('history.created','Cadastro: {{date}}',{date:date(item.created_at)}))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
+      <td>${window.RaijinPriorityBadge?.configuration(item)||''}<b>#${item.id} · ${escape(ui(modes[item.mode]||item.mode))}</b><br>${escape(inc('history.created','Cadastro: {{date}}',{date:date(item.created_at)}))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
       <td>${configurationStatus(item)}${importActions(item)}</td>
       <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>

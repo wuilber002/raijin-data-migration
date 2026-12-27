@@ -3,6 +3,8 @@
   const modal = document.querySelector('#monitor-overview');
   const refresh = modal.querySelector('[data-refresh]');
   const close = modal.querySelector('[data-close]');
+  const expressOnly = modal.querySelector('[data-p0-only]');
+  const included = wave => !expressOnly.checked || wave.express_p0 === true;
   const note = modal.querySelector('[role=status]');
   const viewport = modal.querySelector('.raijin-list-viewport');
   const copy = (key, values) => window.t('waveOverview.' + key, values);
@@ -40,6 +42,7 @@
     const tr = document.createElement('tr');
     write(tr.insertCell(), wave.project_name || '—');
     write(tr.insertCell(), '#' + wave.wave_id + ' ' + (wave.wave_name || ''));
+    window.RaijinPriorityBadge?.markWave(tr.cells[1], wave);
     write(tr.insertCell(), deadline(wave));
     const tiers = Object.entries(wave.tier_totals || {}).sort(([a],[b]) => a.localeCompare(b));
     for (const [key, format] of [['bytes', bytes], ['objects', fmt]]) {
@@ -76,12 +79,12 @@
     modal.querySelector('thead tr').append(th);
     return {key, th, button};
   });
-  function message() {
+  function message(size = 0) {
     note.classList.toggle('warning', failed || stale);
     if (controller) return write(note, progress ? copy('progress', progress) : window.t('restoreMonitor.loading'));
     if (failed) return write(note, copy(rows ? 'refreshError' : 'error'));
-    const count = rows?.length ? window.t('restoreMonitor.loaded', {count: fmt(rows.length)}) : copy('empty');
-    write(note, [stale && copy('stale'), count, rows?.length && copy('totals')].filter(Boolean).join(' · '));
+    const count = size ? window.t('restoreMonitor.loaded', {count: fmt(size)}) : copy(expressOnly.checked ? 'noExpress' : 'empty');
+    write(note, [stale && copy('stale'), count, size && copy('totals')].filter(Boolean).join(' · '));
   }
   function draw(reset = false) {
     write(modal.querySelector('#monitor-overview-title'), copy('title'));
@@ -90,6 +93,7 @@
     help.setAttribute('aria-label', copy('help'));
     write(close, window.t('Fechar'));
     write(refresh, window.t('Atualizar'));
+    write(expressOnly.nextElementSibling, copy('expressOnly'));
     for (const {key, th, button} of headers) {
       const active = key === sort;
       if (active) th.setAttribute('aria-sort', direction === 1 ? 'ascending' : 'descending');
@@ -101,13 +105,13 @@
     }
     const collator = new Intl.Collator(window.raijinLocale(), {numeric:true, sensitivity:'base'});
     const value = columns[sort];
-    const ordered = [...(rows || [])].sort((a,b) => {
+    const ordered = (rows || []).filter(included).sort((a,b) => {
       const x = value(a), y = value(b);
       if (x == null || y == null) return Number(x == null) - Number(y == null) || a.wave_id - b.wave_id;
       return direction * (typeof x === 'number' ? x - y : collator.compare(x,y)) || a.wave_id - b.wave_id;
     });
     pager.set(ordered, {reset});
-    message();
+    message(ordered.length);
   }
   async function load() {
     if (controller) return;
@@ -155,11 +159,13 @@
     }
   }
   refresh.onclick = load;
+  expressOnly.onchange = () => draw(true);
   close.onclick = () => closeModal('#monitor-overview');
   modal.onclick = event => { if (event.target === modal) close.click(); };
   modal.addEventListener('raijin:modal-closed', () => {
     controller?.abort();
     controller = rows = null;
+    expressOnly.checked = false;
     stale = false;
     pager.set([], {reset:true});
     modal._returnFocus = document.querySelector('#monitor-overview-open');

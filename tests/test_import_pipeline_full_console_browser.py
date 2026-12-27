@@ -199,6 +199,7 @@ def test_p0_import_admin_confirms_and_revokes(console):
     with m.SessionLocal.begin() as db:
         db.get(m.RuntimeSettings, 1).continuous_transfer_drain_requested = False
     page.locator('#import-pipeline-priority').select_option('0')
+    page.locator('#wave-method-import-pipeline .p0-crown').wait_for()
     assert page.input_value('#dynamic-restore-tier') == 'STANDARD'
     upload(page)
     page.click('#wave-create-submit')
@@ -214,6 +215,7 @@ def test_p0_import_admin_confirms_and_revokes(console):
     assert saved.value.request.post_data_json['description'] == note
     page.locator('[data-p0-action="revoke"]').wait_for()
     listing = page.locator('#wave-configurations-list')
+    assert 'Express priority' in listing.locator('.p0-crown').first.get_attribute('aria-label')
     listing.get_by_text('View parameters', exact=True).first.click()
     modal = page.locator('#wave-configuration-parameters-modal')
     assert modal.locator('dd[data-wave-description]').first.inner_text() == note
@@ -222,6 +224,7 @@ def test_p0_import_admin_confirms_and_revokes(console):
     page.locator('[data-p0-action="revoke"]').click()
     page.click('#confirm-modal-submit')
     page.locator('#wave-configurations-list').get_by_text('Authorization revoked',exact=False).wait_for()
+    assert listing.locator('.p0-crown').count() == 1
     assert not errors
     with m.SessionLocal() as db:
         assert db.scalar(select(m.express_import.approvals.c.revoked_at))
@@ -262,6 +265,7 @@ def test_source_wave_statistics_switch_languages_without_inventory_reads(console
     assert "—" in panel.locator(".wave-progress-cell").first.inner_text()
     with m.SessionLocal() as session:
         wave = session.scalar(select(m.Wave).order_by(m.Wave.id.desc()))
+        wave.planner_mode = 'P0_IMPORT'
         config = session.get(m.WaveCreationConfiguration, wave.creation_configuration_id)
         config.parameters_json = json.dumps(dict(json.loads(config.parameters_json),
             description='Source <b>description</b>'))
@@ -275,6 +279,8 @@ def test_source_wave_statistics_switch_languages_without_inventory_reads(console
         assert panel.locator("th").nth(4).inner_text().strip() == label
         assert "%" in panel.locator(".wave-progress-cell").first.inner_text()
         assert panel.locator(".wave-pause-action").count()
+        assert ('Configuration #' if language == 'en' else 'Configuração #') in (
+            panel.locator('.sw-table .p0-crown').first.get_attribute('data-popup-text'))
         popup = panel.locator("td .help[data-popup-text]").first.get_attribute("data-popup-text")
         assert text in popup and "Source <b>description</b>" in popup
     page.evaluate("""() => {
@@ -874,6 +880,7 @@ def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     p.set_default_timeout(7000)
     reads=[]
     waves=[dict(wave_id=i,wave_name=f'Batch <{i}>',project_name=f'Project {7-i}',
+                express_p0=i==6,
                 status='RESTORING' if i<6 else 'TRANSFER_DRAINING',total_bytes=i*1024,total_files=7-i,
                 tier_totals={'GLACIER':dict(objects=6-i,bytes=1024*(i-1)), 'STANDARD':dict(objects=1,bytes=1024)},
                 expiry_clock=dict(has_restore=i>1,expires_at=f'2026-12-0{7-i}T00:00:00Z'))
@@ -901,6 +908,7 @@ def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     first=modal.locator('tbody tr').first
     first.wait_for()
     assert '#6 Batch <6>' in first.inner_text() and 'GLACIER' in first.inner_text()
+    assert first.locator('.p0-crown').count() == 1
     assert 'Tamanho por tier' in modal.inner_text()
     icon=modal.locator('h2 .help')
     popup=p.locator('#raijin-context-tooltip')
@@ -909,6 +917,13 @@ def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     assert 'prontos para retomada' in popup.inner_text()
     p.evaluate("setLanguage('en')")
     assert 'Size by tier' in modal.inner_text()
+    # This fixture does not provide platform health. Dismiss its unrelated
+    # alert just as an operator would before interacting with the toolbar.
+    p.evaluate("dismissTopAlert('platform-unavailable')")
+    modal.get_by_label('P0 only').check()
+    assert modal.locator('tbody tr').count() == 1
+    assert '#6 Batch' in first.inner_text()
+    modal.get_by_label('P0 only').uncheck()
     icon.hover()
     assert 'manually paused' in popup.inner_text()
     assert 'already copying' in popup.inner_text()

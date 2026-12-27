@@ -10,7 +10,9 @@
 #monitor-overview-open:hover, #monitor-overview th button:hover { text-decoration: underline; }
 #monitor-overview .modal-panel { width: min(1380px, 100%); }
 #monitor-overview header { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-#monitor-overview h2 { margin: 0 auto 0 0; }
+#monitor-overview h2 { margin: 0; }
+#monitor-overview .express-only { display: inline-flex; align-items: center; gap: .35rem; margin-inline-end: auto; cursor: pointer; }
+#monitor-overview .express-only input { width: auto; margin: 0; accent-color: var(--p0-gold); }
 #monitor-overview .raijin-list-viewport { --raijin-page-height: clamp(13rem, 62dvh, 42rem); }
 #monitor-overview table { min-width: 64rem; }
 #monitor-overview th:nth-child(2) { width: 22%; }

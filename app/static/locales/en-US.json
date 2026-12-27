@@ -1,4 +1,8 @@
 {
+  "waveOverview.expressOnly": "P0 only",
+  "waveOverview.noExpress": "No P0 waves in this view.",
+  "priorityBadge.express": "P0 — Express priority",
+  "priorityBadge.configuration": "P0 — Express priority · Configuration #{{id}}",
   "sourceWaves.wave": "Wave",
   "sourceWaves.configuration": "Config.",
   "sourceWaves.status": "Status",

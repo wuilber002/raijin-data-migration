@@ -103,6 +103,7 @@
     ? format(done) + ' / ' + format(total) : '';
   const failed = state => ['FAILED','RESTORE_REQUEST_FAILED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED'].includes(state);
   function renderLive(current) {
+    markPriority(current);
     identity(current);
     const row = {...selected,...current};
     const restore = current?.restore || {};
@@ -163,6 +164,7 @@
     render: data => { reportData = data; renderReport(data); },
   });
   function renderReport(data) {
+    markPriority(data);
     const target = $('#queued-restore-report');
     const earlier = target.querySelector('details');
     const expanded = earlier?.open;
@@ -210,9 +212,15 @@
     target.dataset.restoreNotice = key;
     target.textContent = copy(key);
   }
+  function markPriority(data) {
+    const badges = window.RaijinPriorityBadge;
+    badges?.prepend($('#wave-restore-title'), badges.wave(data) || badges.wave(selected)
+      || badges.wave(liveData) || badges.wave(reportData));
+  }
   function localize() {
     if (!visible()) return;
     $('#wave-restore-title').textContent = copy('title',{id:wave});
+    markPriority(selected);
     $(modal).querySelector('.modal-close').textContent = copy('close');
     sourceButton.textContent = copy(opening ? 'opening' : 'goToSource');
     if (liveData !== undefined || selected) renderLive(liveData);

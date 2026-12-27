@@ -73,6 +73,7 @@
           const row = document.createElement("tr");
           cell(row, item.object_key || "#" + fmt(item.id));
           cell(row, (item.source_name || "—") + " · #" + fmt(item.wave_id));
+          window.RaijinPriorityBadge?.markWave(row.cells[1], item);
           cell(row, reasonName(item.reason || selected));
           cell(row, bytes(item.size_bytes));
           cell(row, when(item.retry_at));

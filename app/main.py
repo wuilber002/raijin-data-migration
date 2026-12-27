@@ -367,7 +367,7 @@ express_multipart_part_requests_table.to_metadata(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
-from app import express_priority, incremental_pipeline, express_decisions
+from app import express_priority, incremental_pipeline, express_decisions, express_identity
 from app import express_authorization, express_import
 for table in express_import.metadata.sorted_tables:
     table.to_metadata(Base.metadata)
@@ -9622,7 +9622,7 @@ def active_operations(session: Session = Depends(get_session),
         return persisted
     if persisted is not None:
         _note_diagnostic_reader(request, 'PERSISTED', project_id)
-        return persisted
+        return dict(persisted, items=express_identity.rows(session, persisted["items"]))
     projection = console_read_panels.current(session)
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if projection is None and managed_read and not console_read_admission.try_admit(session, 'active-operations', scope_id):
@@ -9724,7 +9724,8 @@ def active_operations(session: Session = Depends(get_session),
             item["last_event_kind"] = None
             item["last_event_at"] = None
     items.sort(key=lambda item: utc_timestamp(item["started_at"] or now), reverse=True)
-    return {"items": items, "shown": len(items), "limit_per_kind": 20, "generated_at": now}
+    return {"items": items if projection is not None else express_identity.rows(session, items),
+            "shown": len(items), "limit_per_kind": 20, "generated_at": now}
 
 
 @app.get("/api/operational-alerts")
@@ -9980,7 +9981,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     # Read only the persisted ceiling; never run adaptive admission on a dashboard read.
     ceiling = session.scalar(select(RuntimeSettings.dynamic_restore_max_slots).where(RuntimeSettings.id == 1))
     if persisted is not None:
-        return {**persisted, "restore_max_slots": ceiling}
+        return {**persisted, "restore_max_slots": ceiling,
+                "items": express_identity.rows(session, persisted["items"])}
     if managed_read and not console_read_admission.try_admit(session, 'restore-monitor', project_id or 0):
         return console_read_admission.pending()
     eligible = console_restore_monitor.navigation(project_id, overview=overview)
@@ -10000,7 +10002,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     ids = [wave.id for wave, *_ in selected]
     from app import restore_monitor_totals
     totals = restore_monitor_totals.read(session, ObjectRecord.__table__, ids)
-    return {"project_id": project.id if project else None,
+    result = {"project_id": project.id if project else None,
         "restoring_waves": selected[0].restoring_waves if selected else 0,
         "restore_max_slots": ceiling,
         "available_waves": selected[0].available_waves if selected else 0,
@@ -10016,6 +10018,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
         "page": current_page, "page_size": limit, "total_items": total_items,
         "total_pages": max(1, (total_items + limit - 1) // limit),
         "generated_at": utcnow()}
+    result["items"] = express_identity.rows(session, result["items"])
+    return result
 
 
 @app.post("/api/waves/{wave_id}/restore-monitor/dismiss")
@@ -10065,7 +10069,7 @@ def transfer_queue_retries(session: Session = Depends(get_session)) -> dict:
     """Explain the current global Retry / resume card using persisted queue rows."""
     from app import transfer_retry_report
     try:
-        return transfer_retry_report.snapshot(session, utcnow())
+        return express_identity.retries(session, transfer_retry_report.snapshot(session, utcnow()))
     except DBAPIError:
         session.rollback()
         raise HTTPException(503, "Transfer retry report temporarily unavailable") from None
@@ -10085,8 +10089,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         _note_diagnostic_reader(request,'PERSISTED',project_id)
         if project_id is None and express_priority.protect_restores(session):
             from app import express_queue
-            return dict(persisted, express=express_queue.read(session, persisted['read_model']))
-        return persisted
+            persisted = dict(persisted, express=express_queue.read(session, persisted['read_model']))
+        return express_identity.queue(session, persisted)
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if console_read_panels.current(session) is None and managed_read and not console_read_admission.try_admit(session, 'transfer-queue', scope_id):
         _note_diagnostic_reader(request,'WAITING',project_id)
@@ -10110,7 +10114,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             TransferQueueItem.state == TransferQueueState.LEASED,
         ).group_by(TransferQueueItem.wave_id))} if wave_ids else {}
         settings = runtime_settings(session)
-        return {
+        return express_identity.queue(session, {
             "project_id": project.id if project else None,
             "project_name": project.name if project else None,
             "operational_summary": True,
@@ -10136,7 +10140,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
                 "completed_at": settings.continuous_transfer_drain_completed_at,
             }, "projects": {}, "sources": {}},
             "generated_at": utcnow(),
-        }
+        })
     bound_operational_read(session)
     # The queue still has one physical lane.  A project filter is an
     # observability lens only: it never changes admission, autoscaling or the
@@ -10874,7 +10878,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "blocked_by_global": bool(settings.continuous_transfer_drain_requested),
             "blocked_by_project": bool(source.blocked),
         }
-    return {
+    result = {
         "project_id": project.id if project else None,
         "project_name": project.name if project else None,
         "waves": waves,
@@ -10889,6 +10893,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         }, "projects": project_controls, "sources": source_controls},
         "generated_at": now,
     }
+    return result if projection else express_identity.queue(session, result)
 
 
 @app.get("/api/flight-board/availability")
@@ -10986,7 +10991,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         raise
     if persisted is not None:
         note('PERSISTED')
-        return persisted
+        return {**persisted, "waves": express_identity.rows(session, persisted["waves"])}
     if published_only:
         note('DISABLED')
         # Automatic refresh must never fall through to legacy aggregation
@@ -11782,7 +11787,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     ).limit(1)) is not None
     timeline_future_padding_seconds = 2 * 24 * 60 * 60 if active_pipeline else 0
     timeline_end = timeline_content_end + timedelta(seconds=timeline_future_padding_seconds)
-    return {"waves": board_waves,
+    return {"waves": express_identity.rows(session, board_waves),
             "transfer_lane": {"enabled": True, "phases": transfer_lane_phases,
                               "idle_breakdown": lane_idle},
             "generated_at": now, "source_id": source_id, "project_id": project_id,
@@ -11895,6 +11900,10 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
 def pipeline_history_rows(session,runs,counts,*,unknown_counts=False):
     run_ids=[run.id for run in runs]
     if not run_ids:return []
+    # Incremental P0 runs share the ordinary import planner version.
+    batch = incremental_pipeline.batch_runs.c
+    express_runs = set(session.scalars(select(batch.run_id).where(
+        batch.run_id.in_(run_ids), batch.priority == 0)))
     # Two exact unique-key branches, not an OR over the complete lineage.
     recoveries=[]
     for column in (PipelineRecovery.original_run_id,PipelineRecovery.successor_run_id):
@@ -11913,6 +11922,7 @@ def pipeline_history_rows(session,runs,counts,*,unknown_counts=False):
             Wave.status.in_(RESTORE_VALIDATION_ACCEPTED_STATUSES),
         )))
     return [{"id": run.id, "status": run.status, "planner_version": run.planner_version,
+             **({"express_p0": True} if run.planner_version == express_import.PLANNER or run.id in express_runs else {}),
              "restore_validation_wave_id": run.restore_validation_wave_id,
              "restore_validation_can_release": run.status != "NEEDS_ATTENTION" and
                  (run.restore_validation_wave_id, run.id, run.source_id) in accepted,
@@ -18288,6 +18298,7 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
             "search": search, "prefix": prefix, "storage_class": storage_class,
             "state": state, "archive_status": archive_status, "oci_status": oci_status,
             "min_size_bytes": min_size_bytes, "max_size_bytes": max_size_bytes}
+    payload["items"] = express_identity.rows(session, payload["items"])
     # The ETag reflects the exact visible page, including object state. It is
     # computed after the bounded keyset read, so a changed transfer/restore
     # row cannot be hidden by a coarse source-level timestamp.
@@ -18299,7 +18310,7 @@ def object_detail(object_id: int, session: Session = Depends(get_session)) -> di
     obj = session.get(ObjectRecord, object_id)
     if not obj:
         raise HTTPException(status_code=404, detail="Object not found")
-    return {"id": obj.id, "source_id": obj.source_id, "wave_id": obj.wave_id, "key": obj.object_key,
+    return express_identity.detail(session, {"id": obj.id, "source_id": obj.source_id, "wave_id": obj.wave_id, "key": obj.object_key,
             "destination_key": object_destination_key(obj),
             "version_id": obj.version_id, "size_bytes": obj.size_bytes, "etag": obj.etag,
             "storage_class": obj.storage_class, "last_modified": obj.last_modified, "state": obj.state,
@@ -18311,7 +18322,7 @@ def object_detail(object_id: int, session: Session = Depends(get_session)) -> di
                           "delivery_checksum": obj.delivery_integrity_checksum,
                           "delivery_status": obj.delivery_integrity_status,
                           "delivery_verified_at": obj.delivery_integrity_verified_at}, "restored_at": obj.restored_at,
-            "transferred_at": obj.transferred_at}
+            "transferred_at": obj.transferred_at})
 
 
 @app.put("/api/objects/{object_id}/integrity")
@@ -19748,10 +19759,11 @@ def configuration_waves(source_id: int, configuration_id: int, after_id: int = Q
         Wave.source_id == source_id, Wave.id > after_id,
         Wave.pipeline_run_id == config.pipeline_run_id if config.pipeline_run_id else Wave.creation_configuration_id == config.id,
     ).order_by(Wave.id).limit(limit + 1)))
-    return {"items": [{"id": wave.id, "name": wave.name, "status": wave.status,
+    items = [{"id": wave.id, "name": wave.name, "status": wave.status,
                         "max_bytes": wave.max_bytes, "restore_days": wave.restore_days,
                         "restore_tier": wave.restore_tier, "transfer_strategy": wave.transfer_release_policy,
-                        "created_at": wave.created_at} for wave in rows[:limit]],
+                        "created_at": wave.created_at} for wave in rows[:limit]]
+    return {"items": express_identity.rows(session, items, "id"),
             "next_after_id": rows[limit - 1].id if len(rows) > limit else None}
 
 
@@ -22694,7 +22706,7 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
             if more else None} if limit is not None else {}),
         "project_id": project.id, "project_name": project.name,
         "sources": [{"id": source.id, "name": source.name} for source in sources_with_waves],
-        "waves": waves,
+        "waves": express_identity.rows(session, waves, "id"),
         "statistics_preparing_sources": statistics_preparing_sources,
         "statistics_unavailable_sources": statistics_unavailable_sources,
         "statistics_stale_sources": statistics_stale_sources,
@@ -22900,6 +22912,7 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     report = _read_wave_report(wave_id, session, managed_read)
     if isinstance(report, dict):
+        report = express_identity.detail(session, report)
         from app.restore_object_observation import LIMIT, observations, recovery
         pending_receipt = select(RestoreObjectResult.id).where(
             RestoreObjectResult.object_id == observations.c.object_id,
@@ -24612,7 +24625,7 @@ def task_details(task_id: int, session: Session = Depends(get_session), managed_
     if row is None:
         raise HTTPException(status_code=404, detail="Task not found")
     task, wave, source = row
-    return {
+    return express_identity.detail(session, {
         "id": task.id, "kind": task.kind, "state": task.state,
         "source_id": source.id, "source_name": source.name,
         "wave_id": wave.id, "wave_name": wave.name,
@@ -24620,7 +24633,7 @@ def task_details(task_id: int, session: Session = Depends(get_session), managed_
         "worker_id": task.worker_id,
         "available_at": task.available_at, "lease_expires_at": task.lease_expires_at,
         "created_at": task.created_at, "error": task.error,
-    }
+    })
 
 
 @app.get("/api/tasks.csv")

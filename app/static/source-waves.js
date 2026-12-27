@@ -55,7 +55,7 @@
     const badge = stale ? `<small class="warning">${copy('previous')}</small>` : '';
     const dual = (done, total, format) => `${metric(done, format)} / ${metric(total, format)}`;
     return `<tr data-wave-status="${escape(row.status)}">
-      <td><span class="sw-name" tabindex="0" data-popup-text="${name}">#${row.id}: ${name}</span> ${details(row)}${badge}</td>
+      <td>${window.RaijinPriorityBadge?.wave(row)||''}<span class="sw-name" tabindex="0" data-popup-text="${name}">#${row.id}: ${name}</span> ${details(row)}${badge}</td>
       <td>${row.creation_configuration_id ? '#' + row.creation_configuration_id : '—'}</td>
       <td class="wave-status-cell">${escape(row.status)}</td>
       <td class="wave-progress-cell">${progress(row)}</td>

@@ -294,10 +294,21 @@ def test_partial_wave_does_not_fabricate_counts_sizes_or_progress(browser):
 
 def test_failed_wave_badge_is_red_with_white_text(browser):
     page = render(browser)
+    page.add_script_tag(path='app/static/priority-badge.js')
     page.evaluate('waves=>renderTransferQueue({waves,restore_monitor:true})', [
-        wave(wave_id=55, status='FAILED', operational_state='FAILED'),
+        wave(wave_id=55, status='FAILED', operational_state='FAILED', express_p0=True, express_configuration_id=42),
         wave(wave_id=67, status='PAUSED', operational_state='PAUSED'),
     ])
+    crown = page.locator('.restore-operation .p0-crown')
+    assert crown.count() == 1
+    assert crown.get_attribute('data-popup-text') == 'P0 — Prioridade Express · Configuração #42'
+    assert crown.evaluate('el=>getComputedStyle(el).color') == 'rgb(255, 215, 0)'
+    assert not crown.locator('title').count()
+    page.evaluate("""() => {
+        window.raijinLocale=()=> 'en-US';
+        document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    assert crown.get_attribute('aria-label') == 'P0 — Express priority · Configuration #42'
     badges = page.locator('.restore-operation tbody tr .queue-state')
     assert badges.nth(0).inner_text() == 'FAILED'
     assert badges.nth(0).evaluate('el=>getComputedStyle(el).backgroundColor') == 'rgb(153, 27, 27)'
@@ -369,6 +380,7 @@ def test_lane_tiers_are_scoped_centered_and_removed_on_refresh(browser):
 
 def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     page = render(browser, width=1470, queue_formatters=True)
+    page.add_script_tag(path=str(ROOT/'app/static/priority-badge.js'))
     shell = (ROOT/'app/static/index.html').read_text()
     page.evaluate("""()=>document.body.insertAdjacentHTML('afterbegin',
       '<section class="card raikou-shin-domain"><div id="activity"></div></section>')""")
@@ -402,6 +414,16 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert cards.evaluate_all("els=>els.slice(0,4).map(el=>getComputedStyle(el).borderTopColor)") == [
         'rgb(248, 113, 113)', 'rgb(251, 146, 60)', 'rgb(250, 204, 21)', 'rgb(129, 140, 248)']
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
+    page.evaluate("""() => {
+        data.continuous_lane.workers[0].express_p0=true;
+        renderTransferQueue(data);
+    }""")
+    assert cards.locator('.p0-crown').count() == 1
+    assert cards.first.evaluate('e=>getComputedStyle(e).borderTopColor') == 'rgb(255, 215, 0)'
+    assert 'CRÍTICA' in cards.first.inner_text()
+    page.evaluate('delete data.continuous_lane.workers[0].express_p0; renderTransferQueue(data)')
+    assert not cards.locator('.p0-crown').count()
+    assert cards.first.evaluate('e=>getComputedStyle(e).borderTopColor') == 'rgb(248, 113, 113)'
     assert cards.last.inner_text() == 'Raiju 11'
     assert cards.last.locator('.raiju-placeholder[aria-hidden=true] svg').count() == 4
     assert cards.evaluate_all("""cards=>{
