@@ -1,4 +1,10 @@
 {
+  "topAlerts.open.settings": "Open authentication audit",
+  "topAlerts.open.queue": "Open Queue",
+  "topAlerts.open.migrations": "Open Migrations",
+  "topAlerts.open.dashboard": "Open Status",
+  "topAlerts.dismiss": "Dismiss alert",
+  "topAlerts.hide": "Hide this alert without resolving the underlying condition.",
   "authAudit.event.AUTHORIZATION_DENIED": "Access denied",
   "authAudit.event.CSRF_REJECTED": "CSRF check failed",
   "authAudit.event.BOOTSTRAP_ADMIN_CREATED": "Initial administrator created",

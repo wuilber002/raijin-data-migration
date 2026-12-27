@@ -1061,7 +1061,41 @@ function say(text, severity=false, target=null){const stack=$('#notification-sta
 function sayProjectMoveComplete(projectId,projectName){const stack=$('#notification-stack'),id=`notification-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,item=document.createElement('section');item.id=id;item.className='notification ok notification-with-action';item.setAttribute('role','status');item.innerHTML=`<span class="notification-copy"><span class="notification-message">Source movida para o projeto “${escape(projectName)}”. Discovery e rota OCI foram preservados.</span></span><button type="button" class="secondary notification-action">Abrir projeto destino</button><button type="button" class="notification-dismiss" aria-label="Fechar notificação" title="Fechar" onclick="dismissNotification('${id}')">×</button>`;item.querySelector('.notification-action').addEventListener('click',()=>{dismissNotification(id);window.raijinSelectedProjectId=String(projectId);window.raijinSelectedProjectName=projectName||'';document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:String(projectId)}}));refreshMigration().catch(error=>say(`Abrir projeto: ${error.message}`,true))});stack.append(item);setTimeout(()=>dismissNotification(id),12000)}
 const dismissedTopAlerts=new Set();
 function dismissTopAlert(key){dismissedTopAlerts.add(key);document.querySelector(`#alerts [data-alert-key="${CSS.escape(key)}"]`)?.remove()}
-function renderTopAlerts(alerts){const activeKeys=new Set(alerts.map(([key])=>key));for(const key of dismissedTopAlerts){if(!activeKeys.has(key))dismissedTopAlerts.delete(key)}const container=$('#alerts');container.innerHTML=alerts.filter(([key])=>!dismissedTopAlerts.has(key)).map(([key,type,message])=>{const authAlert=String(key).startsWith('auth-'),view=authAlert?'settings':operationalMessageTarget(message);return `<div class="alert ${type}" data-alert-key="${escape(key)}"><button type="button" class="alert-link" data-alert-key="${escape(key)}" data-target="${view}" title="Abrir ${operationalTargetLabel(view)}">${escape(message)}</button><button type="button" class="alert-dismiss" aria-label="Fechar alerta" title="Fechar" onclick="dismissTopAlert('${escape(key)}')">×</button></div>`}).join('');container.querySelectorAll('.alert-link').forEach(button=>button.addEventListener('click',()=>{openOperationalMessage(button.textContent,button.dataset.target);if(button.dataset.alertKey?.startsWith('auth-'))document.dispatchEvent(new CustomEvent('raijin:open-auth-audit',{detail:{alertKey:button.dataset.alertKey}}))}))}
+function renderTopAlerts(alerts){
+  const activeKeys=new Set(alerts.map(([key])=>key));
+  for(const key of dismissedTopAlerts){if(!activeKeys.has(key))dismissedTopAlerts.delete(key)}
+  const container=$('#alerts');
+  const focused=container.contains(document.activeElement)?document.activeElement:null;
+  const focusedKey=focused?.closest('.alert')?.dataset.alertKey;
+  const controls=[];
+  let restoreFocus;
+  for(const [key,type,message] of alerts){
+    if(dismissedTopAlerts.has(key))continue;
+    const authAlert=String(key).startsWith('auth-'),view=authAlert?'settings':operationalMessageTarget(message);
+    const alert=document.createElement('div');
+    alert.className='alert '+type;
+    alert.dataset.alertKey=key;
+    alert.innerHTML='<button type="button" class="alert-link"></button><button type="button" class="alert-dismiss">×</button>';
+    const [link,dismiss]=alert.querySelectorAll('button');
+    link.dataset.alertKey=key;
+    link.dataset.target=view;
+    link.textContent=message;
+    const destination=window.t('topAlerts.open.'+view);
+    link.setAttribute('aria-description',destination);
+    window.RaijinButtonTooltips?.set(link,{title:destination,description:message});
+    link.onclick=()=>{
+      if(authAlert)document.dispatchEvent(new CustomEvent('raijin:open-auth-audit',{detail:{alertKey:key}}));
+      else openOperationalMessage(message,view);
+    };
+    dismiss.setAttribute('aria-label',window.t('topAlerts.dismiss'));
+    window.RaijinButtonTooltips?.set(dismiss,{title:window.t('topAlerts.dismiss'),description:window.t('topAlerts.hide')});
+    dismiss.onclick=()=>dismissTopAlert(key);
+    if(focusedKey===key)restoreFocus=focused.matches('.alert-dismiss')?dismiss:link;
+    controls.push(alert);
+  }
+  container.replaceChildren(...controls);
+  restoreFocus?.focus({preventScroll:true});
+}
 function apiErrorMessage(detail){if(Array.isArray(detail))return detail.map(issue=>{if(typeof issue==='string')return issue;const field=Array.isArray(issue?.loc)?issue.loc.filter(part=>part!=='query'&&part!=='body').join(' → '):'';return `${field?`${field}: `:''}${issue?.msg||'Dados inválidos.'}`}).join(' ');if(detail&&typeof detail==='object')return detail.message||detail.msg||JSON.stringify(detail);return String(detail||'A operação falhou.')}
 function consoleRoleDenied(error){return error?.code==='AUTH_FORBIDDEN'||String(error?.message||'')==='Insufficient console role'}
 const apiReadCache=new Map();

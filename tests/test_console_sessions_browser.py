@@ -78,7 +78,7 @@ def test_security_alerts_coalesce_managed_reads_and_preserve_existing_alerts(pag
 def test_security_alerts_retry_real_coordinator_and_reject_incomplete_summary(page):
     start=SOURCE.index('  const installAdminSecurityAlerts =')
     end=SOURCE.index('  const installAdminActiveSessionSummary =', start)
-    page.evaluate('''()=>{window.calls=[];window.rendered=[];window.setInterval=()=>0;
+    page.evaluate('''()=>{window.calls=[];window.rendered=[];window.setInterval=fn=>{window.refreshSecurity=fn;return 0};
       window.renderTopAlerts=rows=>rendered.push(rows);Math.random=()=>0;
       const original=window.setTimeout;
       window.setTimeout=(fn,ms,...args)=>ms===5000?(window.retrySecurity=fn,original(()=>{},ms)):original(fn,ms,...args);
@@ -96,6 +96,8 @@ def test_security_alerts_retry_real_coordinator_and_reject_incomplete_summary(pa
     page.evaluate('retrySecurity()')
     page.wait_for_function("rendered.at(-1).some(row=>row[0]==='auth-login-failures')")
     page.evaluate("document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert page.evaluate('calls.length') == 2
+    page.evaluate("refreshSecurity()")
     page.wait_for_function('calls.length === 3')
     page.evaluate('window.renderTopAlerts([["existing","warning","preserved"]])')
     assert page.evaluate("rendered.at(-1).some(row=>row[0]==='auth-login-failures')") is True

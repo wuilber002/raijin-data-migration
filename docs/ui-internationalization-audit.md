@@ -16,6 +16,7 @@ customer data, IDs, storage classes, protocol codes or log contents.
 | User administration | Checked | test_console_locale_audit_browser.py and test_action_menu_browser.py cover role codes, unsaved changes, action menus, protected users, create/edit/reset and deletion prompts. Language switches preserve credentials and names without replaying requests. |
 | Session administration | Checked | Status summary and settings tabs, history, expiry, eight revocation reasons, dates, roles and restricted actions. test_console_locale_audit_browser.py switches languages during a delayed revocation and after failure; test_console_sessions_browser.py covers paging, pending reads and keyboard focus. |
 | Authentication audit | Checked | test_console_locale_audit_browser.py covers applied vs draft filters, email actors, language changes during a pending read, escaped target names, codes, dates, invalid filters and empty results. test_frontend_contract.py checks both catalogs against the event codes emitted by the API, including P0. |
-| Security settings | Pending | Access policies, security alerts and errors. |
+| Security alerts | Checked | test_console_locale_audit_browser.py checks localized counts, retained alerts after failure, keyboard focus, popup labels, dismissal and navigation to audit filters. test_console_sessions_browser.py covers coalescing, delayed reads, recovery and partial responses. |
+| General settings | Pending | Access policy, Queue timeline settings and console endpoint workflow. |
 | Operational dialogs | Pending | Backups, logs, diagnostics, updates, maintenance, notifications and About. |
 | Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths. |

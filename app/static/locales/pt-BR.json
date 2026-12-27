@@ -1,4 +1,10 @@
 {
+  "topAlerts.open.settings": "Abrir auditoria de autenticação",
+  "topAlerts.open.queue": "Abrir Queue",
+  "topAlerts.open.migrations": "Abrir Migrações",
+  "topAlerts.open.dashboard": "Abrir Status",
+  "topAlerts.dismiss": "Fechar alerta",
+  "topAlerts.hide": "Ocultar este alerta sem resolver a condição que o gerou.",
   "authAudit.event.AUTHORIZATION_DENIED": "Acesso negado",
   "authAudit.event.CSRF_REJECTED": "Falha na verificação CSRF",
   "authAudit.event.BOOTSTRAP_ADMIN_CREATED": "Administrador inicial criado",

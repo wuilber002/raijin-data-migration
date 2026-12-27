@@ -89,22 +89,27 @@
     let operationalAlerts = [];
     window.renderTopAlerts = alerts => {
       operationalAlerts = Array.isArray(alerts) ? alerts : [];
-      baseRenderTopAlerts([...operationalAlerts, ...securityAlerts, ...(securityNotice ? [securityNotice] : [])]);
+      const translated = securityAlerts.map(([key,tone,format]) => [key,tone,format()]);
+      if (securityNotice) translated.push(securityNotice());
+      baseRenderTopAlerts([...operationalAlerts, ...translated]);
     };
     const message = (data, key) => {
-      const minutes = Math.max(1, Math.round(Number(data.window_seconds || 0) / 60));
+      const number = n => n.toLocaleString(window.raijinLocale?.() || 'pt-BR');
+      const minutes = number(Math.max(1, Math.round(Number(data.window_seconds || 0) / 60)));
       if (key === "bootstrap") return uiText("O bootstrap da autenticação administrativa requer intervenção no host.");
-      if (key === "lockout") return uiText("{{count}} origem(ns) está(ão) temporariamente bloqueada(s) por tentativas de login.", {count:data.active_lockouts});
-      if (key === "login") return uiText("{{count}} tentativa(s) de login negada(s) nos últimos {{minutes}} minutos.", {count:data.failed_logins, minutes});
-      return uiText("{{count}} tentativa(s) de acesso à console negada(s) nos últimos {{minutes}} minutos.", {count:data.authorization_denied, minutes});
+      if (key === "lockout") return uiText("{{count}} origem(ns) está(ão) temporariamente bloqueada(s) por tentativas de login.", {count:number(data.active_lockouts)});
+      if (key === "login") return uiText("{{count}} tentativa(s) de login negada(s) nos últimos {{minutes}} minutos.", {count:number(data.failed_logins), minutes});
+      return uiText("{{count}} tentativa(s) de acesso à console negada(s) nos últimos {{minutes}} minutos.", {count:number(data.authorization_denied), minutes});
     };
     let securityRead = null;
     const refreshSecurityAlerts = () => {
       if (securityRead) return securityRead;
       const controller = new AbortController();
       const pendingNotice = message => {
-        const last = lastSecurityReceived ? " " + uiText("Última resposta recebida em {{time}}.", {time:localTime(lastSecurityReceived)}) : "";
-        securityNotice = ["auth-summary-pending", "warning", uiText(message) + last];
+        securityNotice = () => {
+          const last = lastSecurityReceived ? " " + uiText("Última resposta recebida em {{time}}.", {time:localTime(lastSecurityReceived)}) : "";
+          return ["auth-summary-pending", "warning", uiText(message) + last];
+        };
         window.renderTopAlerts(operationalAlerts);
       };
       const timers = [window.setTimeout(() => pendingNotice("A atualização dos alertas de segurança está demorando mais que o habitual."), 120000),
@@ -124,20 +129,19 @@
           throw new Error("Incomplete security summary");
         }
         const alerts = [];
-        if (data.bootstrap_required) alerts.push(["auth-bootstrap", "bad", message(data, "bootstrap")]);
-        if (Number(data.active_lockouts || 0)) alerts.push(["auth-lockout", "bad", message(data, "lockout")]);
-        if (Number(data.failed_logins || 0) >= 5) alerts.push(["auth-login-failures", "warning", message(data, "login")]);
+        if (data.bootstrap_required) alerts.push(["auth-bootstrap", "bad", () => message(data, "bootstrap")]);
+        if (data.active_lockouts) alerts.push(["auth-lockout", "bad", () => message(data, "lockout")]);
+        if (data.failed_logins >= 5) alerts.push(["auth-login-failures", "warning", () => message(data, "login")]);
         if (Number(data.authorization_denied || 0) >= Number(data.denied_alert_threshold || 5)) {
-          alerts.push(["auth-authorization-denied", "warning", message(data, "denied")]);
+          alerts.push(["auth-authorization-denied", "warning", () => message(data, "denied")]);
         }
         securityAlerts = alerts;
         lastSecurityReceived = new Date(); securityNotice = null;
         window.renderTopAlerts(operationalAlerts);
       } catch (_) {
-        const text = lastSecurityReceived
+        securityNotice = () => ["auth-summary-unavailable", "warning", lastSecurityReceived
           ? uiText("Alertas de segurança indisponíveis; última resposta recebida em {{time}} pode estar desatualizada.", {time:localTime(lastSecurityReceived)})
-          : uiText("Alertas de segurança indisponíveis; nenhuma resposta foi recebida nesta sessão.");
-        securityNotice = ["auth-summary-unavailable", "warning", text];
+          : uiText("Alertas de segurança indisponíveis; nenhuma resposta foi recebida nesta sessão.")];
         window.renderTopAlerts(operationalAlerts);
       }
       })().finally(() => { timers.forEach(timer => window.clearTimeout(timer)); securityRead = null; });
@@ -145,7 +149,7 @@
     };
     refreshSecurityAlerts();
     setInterval(() => { if (document.visibilityState !== "hidden") refreshSecurityAlerts(); }, 60_000);
-    document.addEventListener("raijin:language-changed", refreshSecurityAlerts);
+    document.addEventListener("raijin:language-changed", () => window.renderTopAlerts(operationalAlerts));
   };
   const sessionError = (node,button,error) => {
     if (!node.contains(button)) return;
@@ -2456,11 +2460,12 @@
       if (!form) return;
       const key = event.detail?.alertKey || "";
       form.elements.actor.value = "";
-      form.elements.result.value = "DENIED";
+      form.elements.result.value = key === "auth-bootstrap" ? "SUCCEEDED"
+        : key.startsWith("auth-summary-") ? "" : "DENIED";
       form.elements.event_type.value = key === "auth-lockout" ? "LOGIN_RATE_LIMITED"
         : key === "auth-bootstrap" ? "BOOTSTRAP_ADMIN_CREATED" : "";
       applyAuditFilters();
-      render().then(() => card.scrollIntoView({block:"start", behavior:"smooth"})).catch(() => {});
+      window.openSettingsSection?.("console-audit-section");
     });
     // Settings now live in independent modals. Expose a refresh hook so a
     // topic opened after authentication always receives current values,

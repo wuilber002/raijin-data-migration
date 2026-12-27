@@ -170,6 +170,62 @@ def accounts(shell):
     return page
 
 
+def test_security_alerts_translate_stale_data_keep_focus_and_open_audit(shell):
+    page = shell
+    html = (STATIC/'index.html').read_text()
+    page.add_script_tag(content=html[html.index("function operationalMessageTarget("):html.index("function operationalTargetLabel(")]
+                        + html[html.index("const dismissedTopAlerts="):html.index("function apiErrorMessage(")])
+    page.evaluate("""()=>{
+      window.$ = selector=>document.querySelector(selector);
+      window.openSettingsSection = section=>window.opened=section;
+      window.openOperationalMessage = (message,view)=>window.opened=view;
+      window.securityCalls=0;
+      const original = window.setInterval;
+      window.setInterval=(fn,ms)=>ms===60000 && !window.refreshSecurity
+        ?(window.refreshSecurity=fn,0):original(fn,ms);
+      window.api=async path=>{
+        if(path==='/api/auth/me')return {enabled:true,user:{id:1,role:'ADMIN',username:'demo'}};
+        if(path==='/api/admin/auth-security-summary'){
+          if(++securityCalls>1)throw Error('offline');
+          return {bootstrap_required:true,active_lockouts:1,failed_logins:1234,authorization_denied:6,
+            window_seconds:300,denied_alert_threshold:5};
+        }
+        if(path.startsWith('/api/admin/active-sessions'))return {items:[],total:0,has_more:false};
+        return {};
+      };
+    }""")
+    for script in ('console-panel-reads.js','button-tooltips.js','console-auth-ui.js'):
+        page.add_script_tag(content=(STATIC/script).read_text())
+    page.wait_for_function("Boolean(window.raijinRefreshAdminSettings && window.refreshSecurity)")
+    page.evaluate("renderTopAlerts([['operational','warning','Queue']])")
+    link = page.locator('.alert-link[data-alert-key=auth-login-failures]')
+    link.wait_for()
+    assert '1.234' in link.inner_text()
+    page.evaluate('refreshSecurity()')
+    note=page.locator('.alert-link[data-alert-key=auth-summary-unavailable]')
+    note.wait_for()
+    link.focus()
+    page.evaluate("setLanguage('en')")
+    assert link.evaluate("node=>node===document.activeElement")
+    assert '1,234 denied login' in link.inner_text()
+    assert 'last response received' in note.inner_text()
+    assert link.get_attribute('data-tooltip-title') == 'Open authentication audit'
+    assert page.evaluate('securityCalls') == 2
+    page.locator('.alert-link[data-alert-key=auth-bootstrap]').click()
+    assert page.evaluate('opened') == 'console-audit-section'
+    assert page.input_value('#console-audit-filter [name=result]') == 'SUCCEEDED'
+    assert page.input_value('#console-audit-filter [name=event_type]') == 'BOOTSTRAP_ADMIN_CREATED'
+    page.locator('.alert-link[data-alert-key=auth-lockout]').click()
+    assert page.input_value('#console-audit-filter [name=result]') == 'DENIED'
+    assert page.input_value('#console-audit-filter [name=event_type]') == 'LOGIN_RATE_LIMITED'
+    page.locator('.alert[data-alert-key=auth-lockout] .alert-dismiss').click()
+    page.evaluate("setLanguage('pt')")
+    assert 'última resposta recebida' in note.inner_text()
+    assert not page.locator('.alert-link[data-alert-key=auth-lockout]').count()
+    page.locator('.alert-link[data-alert-key=operational]').click()
+    assert page.evaluate('opened') == 'queue'
+
+
 def test_audit_live_filter_and_event_codes(accounts):
     page = accounts
     page.evaluate("""()=>{
