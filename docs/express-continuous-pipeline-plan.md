@@ -5,7 +5,7 @@ Este plano não autoriza ativação, restore, discovery ou mudanças em produç�
 
 ## P0 por waves na pipeline contínua
 
-**Decisão de produto, ainda não implementada.** P0 será uma prioridade da
+**Candidata ao aceite por importação de arquivos.** P0 é uma prioridade da
 pipeline contínua existente, não uma fila paralela. O primeiro aceite é a
 entrega de **dois arquivos DEEP_ARCHIVE** na mesma source de uma pipeline
 normal ativa, sem pausar nem esperar a conclusão dessa pipeline.
@@ -128,17 +128,65 @@ publicação não implica implantação ou aceite):
 - [x] P0-03C.5 — conectar o controlador à wave global autorizada, mantendo
   cotas de projeto e de restore. Dois ciclos em SQLite e PostgreSQL geram
   uma única tarefa, com espera por orçamento para DEEP_ARCHIVE.
-- [ ] P0-03C — aprovação, revogação e liberação pela interface.
+- [x] P0-03C — aprovação, revogação e aceite de risco pela interface.
+  Operador pode conferir a prévia; administrador autoriza o escopo exato.
+  Chromium EN/PT: cancelamento, confirmação, revogação, prévia e fluxo normal.
+  SQLite e PostgreSQL: dois DEEP_ARCHIVE livres com importação normal na
+  mesma source até um único pedido Batch simulado para os dois arquivos.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
 
 | ID | Estado | Entrega e critério de conclusão |
 | --- | --- | --- |
 | P0-01 | Prévia validada localmente | Prioridade P0 na pipeline contínua por importação. Prévia das duas URIs, versões, classes, destino e volumes; duplicatas e itens ausentes identificados. |
-| P0-02 | Pendente | Restore por objeto conforme classe e disponibilidade. Testar DEEP_ARCHIVE, Intelligent-Tiering, lote misto, pedido em andamento e arquivo já disponível. |
-| P0-03 | Pendente | Planejamento conservador e convivência com pipeline ativa. Testar limites abaixo, igual e acima de 1 TB, arquivo maior, disputa pelo mesmo objeto, revogação e retomada. Com duas waves, comprovar que a segunda permanece bloqueada até o último recibo válido da primeira, inclusive após reinício. |
-| P0-04 | Aguardando P0-01 a P0-03 e autorização operacional | Aceite assistido: dois arquivos DEEP_ARCHIVE em uma wave se couberem com segurança, ou em sequência. Registrar 2/2 entregas confirmadas no OCI, sem duplicações, perda de checkpoints ou expirações atribuíveis à P0, com progresso da pipeline normal. |
+| P0-02 | Validado com S3 simulado | Restore por objeto conforme classe e disponibilidade. DEEP_ARCHIVE, Intelligent-Tiering, lote misto, pedido em andamento e arquivo já disponível. |
+| P0-03 | Validado localmente | Planejamento conservador, convivência com pipeline normal, limite de 1 TB, disputa pelo objeto, revogação e retomada. Segunda wave bloqueada até o último recibo válido da primeira, inclusive após recarregar o estado. |
+| P0-04 | Aguardando autorização operacional | Aceite assistido: dois arquivos DEEP_ARCHIVE em uma wave se couberem com segurança, ou em sequência. Registrar 2/2 entregas confirmadas no OCI, sem duplicações, perda de checkpoints ou expirações atribuíveis à P0, com progresso da pipeline normal. |
 | P0-05 | Posterior | Seleção manual por múltiplos prefixos S3, com deduplicação, mesmas regras de admissão e nenhuma wave se não houver novidades. |
 | P0-06 | Futuro | Discovery periódico por prefixos, opcional via checkbox desligado por padrão. Testar ativação, desativação, retomada e autorização de novos itens. |
+
+### Revisões da candidata (main)
+
+- P0-01A/B: `d86ab599`, `f98ca134` (prévia e escopo).
+- P0-02A/B: `773f99ab`, `0904a96e` (reserva e evidência S3).
+- P0-03A/B: `82c9ca54`, `a9c81687` (capacidade e recibos).
+- P0-03C: `81910033`, `c262b471`, `664dde86`, `c862cf1e`, `f2f8134b`
+  (prazo, multipart, seleção, revalidação e controlador);
+  `22607355` e `5c7a80ed` (proteções da fila e autorização administrativa).
+
+### Roteiro P0-04 — pendente, não executar sem autorização
+
+1. Na VDI, conferir se a revisão instalada contém a candidata, esquema
+   173 ou posterior, e se os serviços estão saudáveis. Consultas de leitura:
+
+   ```sh
+   sudo podman exec -e PYTHONPATH=/app raijin-app python3 -m app.express_restore_index check
+   sudo podman exec -e PYTHONPATH=/app raijin-app python3 -m app.express_shadow --count 1 --explain
+   ```
+
+   Exigir índice READY. Uma leitura isolada não comprova folga estável.
+   Sem orçamento recente e seguro, aguardar; não forçar a liberação.
+2. Em Migrações → source → Configurar wave → Pipeline contínua, importar
+   um TXT local com uma URI S3 exata por linha. Selecionar P0, todas as
+   classes, 1 TB, STANDARD, 3 dias e transferência assim que disponível.
+   Conferir na prévia: exatamente dois arquivos DEEP_ARCHIVE livres,
+   chaves, versões, volumes e destino esperados. Não usar o piloto antigo.
+   Parar na prévia se faltar autorização. Não enviar as URIs para o chat.
+3. Somente após autorização operacional, o administrador confirma P0.
+   Isso pode gerar custos AWS. Aguardar o controlador; nunca repetir o
+   envio se a resposta se perder. Atualizar a lista e conferir a configuração.
+   Para arquivo indivisível acima de 1 TB há um aceite adicional por arquivo.
+4. Registrar IDs da configuração e das waves, horários UTC, evidência
+   de disponibilidade e expiração por arquivo, entrega OCI com checksum
+   para ambos e progresso da pipeline normal. Sem 2/2 não há aceite.
+5. Para interromper novas emissões, usar **Revogar P0** e conferir o estado.
+   A revogação não desfaz chamadas emitidas. A wave ativa mantém o slot
+   e os checkpoints até comprovação ou reconciliação assistida. Não limpar
+   reservas, reenviar Batch ou renovar prazos por SQL.
+
+Esta candidata exige objetos livres, não vazios, com ETag, sem entrega
+prévia nem checkpoint anterior. Conflitos ou evidências inconclusivas
+exigem revisão. Não há migração de vínculo de wave nem reautorização
+automática. Prefixos e discovery periódico permanecem em P0-05/06.
 
 ## Histórico da tarefa EXPRESS-01 — piloto de um arquivo
 
