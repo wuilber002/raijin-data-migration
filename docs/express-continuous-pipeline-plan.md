@@ -102,7 +102,10 @@ publicação não implica implantação ou aceite):
   reconsulta, sem repetir o pedido. Oito casos simulados e seis testes de
   preparação em SQLite/PostgreSQL (incluindo lote misto). Não é aceite AWS.
   A execução continua bloqueada até P0-03.
-- [ ] P0-03A — planejamento por capacidade e política de volume.
+- [x] P0-03A — dimensionador interno: até 20 arquivos por ciclo de
+  verificação, limite da configuração, 1 TB em lotes com restore e meta
+  de 25% da retenção. Aceite de risco vinculado ao arquivo indivisível.
+  Onze testes locais de planejamento e capacidade. Sem liberação real.
 - [ ] P0-03B — sequência condicionada aos recibos OCI.
 - [ ] P0-03C — despacho prioritário, proteção das janelas e retomada.
 - [ ] P0-04 — aceite operacional autorizado separadamente.
