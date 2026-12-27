@@ -3,18 +3,19 @@ import os
 from pathlib import Path
 
 import pytest
+from test_aws_auth_blocker_browser import setup_console
 
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
 def setup(browser):
     page = browser.new_page()
-    page.route('http://raijin.test/',lambda route: route.fulfill(content_type='text/html',body='<main id="app"><button id="under">Ação de fundo</button></main>'))
-    page.goto('http://raijin.test/')
+    setup_console(page, '<main id="app"><button id="under">Ação de fundo</button></main>')
+    page.add_script_tag(content=Path('app/static/maintenance-ui.js').read_text())
     page.evaluate('''()=>{
       window.calls=[];window.approved=true;window.applied=0;window.messages=[];
       window.ask=async()=>approved;window.say=(...args)=>messages.push(args);
-      window.raijinMaintenance={refresh:async()=>{}};
+      window.raijinMaintenance.refresh=async()=>{};
       window.current={active:false,state:'NORMAL',workers:[]};
       window.api=async(path,options={})=>{calls.push({path,method:options.method||'GET'});
         if(options.method==='POST')return {active:true,state:'DRAINING',execution_id:'execution-1',generation:1,workers:[]};
@@ -22,6 +23,43 @@ def setup(browser):
     }''')
     page.add_script_tag(content=Path('app/static/regional-maintenance.js').read_text())
     return page
+
+
+def test_language_switch_preserves_worker_focus_and_never_repeats_maintenance():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True)
+        page=setup(browser)
+        page.set_default_timeout(5000)
+        page.evaluate("""()=>{
+          window.current={active:true,state:'DRAINING',protocol:1,generation:9,execution_id:'id',
+            blockers:['Execução local: HTTP GET /api/example'],
+            workers:[{component:'raikou-shin',state:'HELD',generation:9,protocol:1},
+                     {component:'raiju',state:'HELD',generation:8,protocol:1}]};
+          window.result=RaijinRegionalMaintenance.run(async()=>applied++);
+        }""")
+        panel=page.get_by_role('dialog')
+        panel.get_by_text('Execução local: HTTP GET /api/example').wait_for()
+        info=panel.locator('.regional-worker-info').first
+        info.focus()
+        page.evaluate("setLanguage('en')")
+        assert panel.get_by_role('heading',name='Preparing for maintenance').is_visible()
+        assert panel.locator('.held').all_inner_texts()==['Held']
+        assert panel.locator('.waiting').all_inner_texts()==['Waiting']*5
+        assert 'Local operation: HTTP GET /api/example' in panel.inner_text()
+        assert info.evaluate('el=>el===document.activeElement')
+        assert not info.get_attribute('title')
+        assert 'Coordinates planning' in info.get_attribute('data-popup-text')
+        page.evaluate("setLanguage('pt')")
+        assert 'Coordena o planejamento' in info.get_attribute('aria-label')
+        assert panel.locator('.held').inner_text()=='Retido'
+        assert page.evaluate("calls")==[{'path':'/api/maintenance','method':'GET'}]
+        page.evaluate("setLanguage('en')")
+        panel.get_by_role('button',name='Stop monitoring').click()
+        assert page.evaluate('result') is False
+        assert 'Maintenance may still be active' in page.evaluate('messages[0][0]')
+        assert page.evaluate("applied===0 && calls.every(item=>item.method==='GET')")
+        browser.close()
 
 
 def test_enters_only_with_consent_and_applies_after_safe_checkpoint():

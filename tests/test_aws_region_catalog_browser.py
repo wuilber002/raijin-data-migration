@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from test_aws_auth_blocker_browser import setup_console
 
 
 @pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
@@ -169,9 +170,9 @@ def test_region_route_health_is_displayed_and_tested_manually():
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True)
         page=browser.new_page()
-        page.set_content('<div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form>')
+        setup_console(page, '<div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form>')
         page.evaluate('''() => {
-          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';
+          window.$=s=>document.querySelector(s);
           window.escape=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
           window.RaijinAwsRegionCatalog={get:()=>({regions:[]})};window.say=()=>{};window.calls=[];
           window.regions=[{id:7,aws_region:'sa-east-1',control_bucket:'controle',active:true,
@@ -179,10 +180,17 @@ def test_region_route_health_is_displayed_and_tested_manually():
           window.api=async(path,options={})=>{calls.push({path,method:options.method});return options.method==='POST'?{}:regions};
         }''')
         page.add_script_tag(content=script)
-        page.evaluate('awsConnectionProfileId=2;renderAwsConnectionRegions()')
+        page.evaluate("regions[0].route_health.S3.observed_at='2026-12-24T10:00:00Z';awsConnectionProfileId=2;renderAwsConnectionRegions()")
         assert 'S3: TLS indisponível (TimeoutError)' in page.locator('#aws-connection-regions').inner_text()
         assert 'STS: TLS acessível' in page.locator('#aws-connection-regions').inner_text()
         assert 'não confirma autenticação' in page.locator('#aws-connection-regions').inner_text()
+        page.evaluate("setLanguage('en')")
+        panel=page.locator('#aws-connection-regions')
+        assert 'S3: TLS unavailable (TimeoutError)' in panel.inner_text()
+        assert 'STS: TLS reachable' in panel.inner_text()
+        assert panel.locator('time').evaluate('el=>el.innerText===new Date(el.dateTime).toLocaleString("en-US")')
+        page.evaluate("setLanguage('pt')")
+        assert page.evaluate('calls.length')==1
         page.get_by_role('button',name='Testar rota').click()
         page.wait_for_function("calls.some(c=>c.method==='POST'&&c.path==='/api/aws-connections/2/regions/7/test-route')")
         browser.close()
@@ -200,7 +208,7 @@ def test_region_profile_modes_and_catalog_selection_in_modal():
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
-        page.set_content('''<div id="aws-connection-profile-modal">
+        setup_console(page, '''<div id="aws-connection-profile-modal">
           <h2 id="aws-connection-profile-title"></h2><form id="aws-connection-roles-form"></form>
           <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form></div>''')
         page.add_style_tag(content=styles)
@@ -226,6 +234,15 @@ def test_region_profile_modes_and_catalog_selection_in_modal():
         assert 'STS e S3 Control sem URL usam endpoints públicos regionais' in page.locator('#aws-profile-access-note').inner_text()
         page.locator('#aws-profile-s3').fill('https://private.example')
         page.locator('#aws-profile-control-bucket').fill('control-bucket')
+        page.evaluate("setLanguage('en')")
+        assert page.locator('#aws-connection-profile-title').inner_text() == 'AWS regional configuration — Conta'
+        assert 'Enter the private S3 endpoint.' in page.locator('#aws-profile-access-note').inner_text()
+        assert page.locator('#aws-profile-region').input_value() == 'sa-east-1'
+        assert page.locator('#aws-profile-s3').input_value() == 'https://private.example'
+        assert page.locator('#aws-profile-control-bucket').input_value() == 'control-bucket'
+        page.evaluate("setLanguage('pt')")
+        assert 'Informe o endpoint S3 privado.' in page.locator('#aws-profile-access-note').inner_text()
+        assert page.evaluate('calls.length') == 0
         page.locator('#aws-connection-region-form button[type=submit]').click()
         page.wait_for_function('calls.length===1')
         assert page.evaluate('calls[0].aws_region') == 'sa-east-1'

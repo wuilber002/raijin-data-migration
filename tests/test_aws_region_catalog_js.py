@@ -109,7 +109,7 @@ def test_open_profile_shows_shell_before_loading_saved_catalog():
     ctx.eval('''
       globalThis.window=globalThis; let steps=[]; let awsConnectionProfileId=0,awsConnectionProfileController=null,awsConnectionProfileOpenSequence=0,awsConnectionRegionReadSequence=0,awsConnectionRegionEditSequence=0;
       globalThis.AbortController=class {constructor(){this.signal={aborted:false}} abort(){this.signal.aborted=true}};
-      globalThis.document={querySelectorAll:()=>[]};
+      globalThis.document={querySelectorAll:()=>[],createElement:tag=>({tag})};
       const awsConnections=[{id:1,label:'test'}];
       const elements={}; function $(s){return elements[s] ||= {replaceChildren(){},querySelectorAll(){return []}}};
       function escape(x){return x} function saveAwsConnectionRoles(){}
