@@ -140,7 +140,7 @@
     const data = globalOperations || {};
     const {projects, sources, objects, bytes: inventory, disk, console_presence: presence} = data;
     const resources = platform?.available ? platform.resources : null;
-    paint('#health', [locale(), projects, sources, objects, inventory, disk?.free, presence, resources], () => {
+    paint('#health', [locale(), projects, sources, objects, inventory, disk?.free, presence, resources, data.raijin_uptime], () => {
       renderPlatformHealthMetrics(data, resources);
       if (presence) renderConsolePresence(presence);
       document.querySelector('#active-transfers')?.replaceChildren();
@@ -260,7 +260,7 @@
   setInterval(() => { if (!document.hidden && visible()) hostReader.load({background: true}); }, 30000);
   document.addEventListener('raijin:language-changed', () => {
     if (queueVisible()) activity();
-    if (document.querySelector('#view-dashboard.active')) services();
+    if (document.querySelector('#view-dashboard.active')) { health(); services(); }
   });
   window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived,
     refreshDaily: options => Promise.allSettled([taskFeed.load(options), eventFeed.load(options)]),

@@ -166,6 +166,12 @@
     @media(max-width:690px){#activity.activity-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:510px){#activity.activity-grid{grid-template-columns:minmax(0,1fr)}}
     #health.platform-health-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:.6rem}
+    @media(min-width:1101px){
+      #health.platform-health-grid{grid-template-columns:repeat(20,minmax(0,1fr))}
+      #health .platform-health-metric{grid-column:span 4}
+      #health .platform-health-metric:nth-child(n+6){grid-column:span 5}
+    }
+    #health [data-status-metric="uptime"] .platform-health-number{font-size:clamp(1rem,1.6vw,1.85rem)}
     #health .platform-health-number{overflow-wrap:anywhere;white-space:normal}
     #services .worker-primary-value,#services .worker-secondary{display:block;text-align:center}
     #status-backups .table-wrap{overflow-x:auto}
@@ -3423,7 +3429,23 @@ function renderPlatformHealthMetrics(operations, resources={}){
   const memoryTotal=size(resources.memory_total_bytes).join(' ').trim();
   const memoryUsed=size(resources.memory_used_bytes).join(' ').trim();
   const presence=operations.console_presence;
+  const uptime=operations.raijin_uptime;
+  const seconds=measure(uptime?.seconds);
+  const stamp=value=>new Date(value).toLocaleString(window.raijinLocale());
+  const cause=['UPDATE','WEB_BIND','MANUAL'].includes(uptime?.cause)?uptime.cause:'UNKNOWN';
+  const clock=seconds==null?'—':[Math.floor(seconds/3600)%24,Math.floor(seconds/60)%60,Math.floor(seconds)%60]
+    .map(part=>String(part).padStart(2,'0')).join(':');
+  const elapsed=seconds>=86400?fmt(Math.floor(seconds/86400))+' d '+clock:clock;
+  const uptimeHelp=[window.t('uptime.help'),
+    uptime?.started_at && window.t('uptime.started',{time:stamp(uptime.started_at)}),
+    uptime && window.t('uptime.'+cause),
+    cause!=='UNKNOWN' && uptime.requested_by && uptime.requested_at &&
+      window.t('uptime.request',{name:uptime.requested_by,time:stamp(uptime.requested_at)}),
+    uptime?.host_rebooted===true && window.t('uptime.vmChanged'),
+    uptime?.host_rebooted===false && window.t('uptime.vmSame')].filter(Boolean).join('\n');
   const cards=[
+    ['uptime',window.t('uptime.title'),[elapsed,''],uptimeHelp,
+      uptime?.host_rebooted?window.t('uptime.vmRestart'):uptime?window.t('uptime.'+cause):''],
     ['projects',text('Projects','Projetos'),[quantity(operations.projects),''],text('Total registered migration projects.','Total de projetos de migração cadastrados.')],
     ['sources',text('Sources','Fontes'),[quantity(operations.sources),''],text('Registered sources across the platform.','Origens cadastradas em toda a plataforma.')],
     ['objects',text('Objects','Objetos'),[quantity(operations.objects),''],text('Objects recorded in the global inventory.','Objetos registrados no inventário global.')],

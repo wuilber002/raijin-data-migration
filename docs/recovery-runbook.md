@@ -4,6 +4,22 @@ Este roteiro recupera o plano de controle local do Raijin: inventário, fontes,
 ondas, fila, checkpoints multipart, eventos, duração acumulada do discovery e evidências de integridade. Ele
 **não** remove nem altera objetos S3 ou OCI.
 
+## Reinício manual com identificação
+
+Com o serviço ativo, entre em manutenção, aguarde o repouso e execute na VM:
+
+```bash
+sudo python3 /opt/raijin-data-migration/release/scripts/restart-raijin.py --confirm
+```
+
+O comando usa a conta de origem do sudo e não libera a manutenção. Valide os
+serviços e a fila antes de sair da manutenção. O card no Status informa o tempo
+da aplicação web na última coleta e mostra a solicitação no ícone de informação.
+Cada partida registra `RAIJIN_STARTED` na auditoria. A comparação entre dois
+inícios registrados distingue um novo boot da VM de um reinício da aplicação.
+Um comando direto via systemctl ou Podman não fornece o autor ao Raijin.
+Origem não confirmada não comprova falha nem reinício não programado.
+
 ## Recuperação após reboot ou parada acidental
 
 Para releases com protocolo de manutenção (schema 19), consultar também o

@@ -82,6 +82,7 @@ from app.oci_runtime import (
     resolve_object_storage_namespace,
 )
 from app.runtime_context import RAIJIN_BUILD_REVISION, RAIJIN_SERVICE_VERSION, boot_identity, load_runtime_context
+from app import platform_uptime
 from app.production_migrations import migrate as migrate_production_schema
 from app.web_auth import ConsoleRole, PasswordHasher, generate_csrf_token, generate_session_token, hash_opaque_token, load_web_auth_settings, normalize_username, read_password_file, validate_password
 
@@ -2993,6 +2994,7 @@ async def console_authentication_guard(request: FastAPIRequest, call_next):
                     utc_timestamp(browser_session.expires_at) > now:
                 user = browser_session.user
                 principal = {"id": user.id, "username": user.username, "role": user.role,
+                             "display_name": user.display_name,
                              "must_change_password": user.must_change_password, "mfa_enabled": user.mfa_enabled}
                 session_id, csrf_hash = browser_session.id, browser_session.csrf_hash
                 if (now - utc_timestamp(browser_session.last_seen_at)).total_seconds() >= 60:
@@ -3501,6 +3503,7 @@ def create_schema() -> None:
                          f"Pipeline run {run.id} now separates the AWS service window from operational safety",
                          source_id=run.source_id)
             session.commit()
+    platform_uptime.begin(app, SessionLocal)
     start_console_change_listener()
 
 
@@ -8164,8 +8167,10 @@ def console_apply_update(payload: ConsoleUpdateApply, request: FastAPIRequest,
             raise HTTPException(status_code=409, detail=str(error)) from error
         response = request_console_update("apply", revision=payload.revision, maintenance_id=entry["execution_id"],
                                           request_id=payload.request_id, locked_path=path)
-    auth_audit(session, "UPDATE_REQUESTED", actor_user_id=console_principal(request)["id"],
-               target=payload.revision, request=request)
+    principal = console_principal(request)
+    auth_audit(session, "UPDATE_REQUESTED", actor_user_id=principal["id"],
+               target=payload.revision, request=request, detail={"request_id": response.get("request_id"),
+                   "maintenance_id": entry["execution_id"], "display_name": principal.get("display_name")})
     session.commit()
     return response
 
@@ -8311,7 +8316,8 @@ def console_update_web_bind(payload: ConsoleWebBindUpdate, request: FastAPIReque
     try:
         request_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = request_file.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"host": host, "port": payload.port, "transport": payload.transport,
+        request_id = uuid.uuid4().hex
+        temporary.write_text(json.dumps({"request_id": request_id, "host": host, "port": payload.port, "transport": payload.transport,
                                          "trusted_upstream_ips": upstreams,
                                          "confirm_network_recreation": True}), encoding="utf-8")
         temporary.replace(request_file)
@@ -8319,7 +8325,8 @@ def console_update_web_bind(payload: ConsoleWebBindUpdate, request: FastAPIReque
         raise HTTPException(status_code=503, detail="Host console endpoint control channel is unavailable") from error
     auth_audit(session, "WEB_BIND_CHANGE_REQUESTED", actor_user_id=console_principal(request)["id"],
                target=f"{payload.transport}:{host}:{payload.port}", request=request,
-               detail={"trusted_upstream_ips": upstreams, "impact": impact,
+               detail={"request_id": request_id, "display_name": console_principal(request).get("display_name"),
+                       "trusted_upstream_ips": upstreams, "impact": impact,
                        "network_recreation_confirmed": True})
     session.commit()
     return {"accepted": True, **console_web_bind_state(session)}
@@ -9340,6 +9347,7 @@ def operations_route(request: FastAPIRequest, session: Session = Depends(get_ses
     result = operations_overview(session, project_id, managed_read, request)
     if project_id is None and isinstance(result, dict):
         now = utcnow()
+        result["raijin_uptime"] = platform_uptime.snapshot(app)
         result["activity"] = {**result.get("activity", {}),
                               "transfer_planning_rate": transfer_planning_rate.read(session, now),
                               **current_lane_rate(session, now)}

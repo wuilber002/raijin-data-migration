@@ -200,7 +200,15 @@ fi
     runtime_progress complete database-startup
     if [[ "$runtime_component" == full || "$runtime_component" == web ]]; then
       runtime_progress start api-startup
+      restart_context=()
+      if [[ -r /run/raijin-manual-restart.json && "$runtime_component" == full ]]; then
+        restart_context+=(-e "RAIJIN_MANUAL_RESTART=$(</run/raijin-manual-restart.json)")
+      fi
+      if [[ -r /proc/sys/kernel/random/boot_id ]]; then
+        restart_context+=(-e "RAIJIN_HOST_BOOT_ID=$(</proc/sys/kernel/random/boot_id)")
+      fi
       podman run -d --name raijin-app --replace --restart unless-stopped \
+      "${restart_context[@]}" \
       "${web_resource_arguments[@]}" \
       --network "$network" -p "$RAIJIN_WEB_BIND_PUBLISH" \
  \

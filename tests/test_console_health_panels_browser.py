@@ -178,6 +178,8 @@ def test_queue_operations_freshness_is_global_and_survives_project_change(health
 def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_catalog(health):
     """Load the actual HTML and every asset, not extracted loader functions."""
     data = health.evaluate("({ops,host,obs})")
+    data["ops"]["raijin_uptime"] = dict(seconds=90125,started_at="2026-12-26T12:00:00Z",
+        requested_by="Ana Silva",requested_at="2026-12-26T11:59:13Z",cause="MANUAL",host_rebooted=False)
     data["ops"]["read_model"] = {"availability": "AVAILABLE", "computed_at": "2026-12-26T12:58:37Z", "version": 73}
     errors, catalog_requests, unknown, operations_requests = [], [], [], []
     file_requests = []
@@ -245,12 +247,21 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
 
     health.route("http://raijin.test/**", route_request)
     health.goto("http://raijin.test/?view=dashboard", wait_until="domcontentloaded")
-    health.wait_for_function("document.querySelectorAll('#health .metric').length===8")
+    health.wait_for_function("document.querySelectorAll('#health .metric').length===9")
     health.wait_for_function("document.querySelectorAll('#services .service').length===9")
     assert health.locator("#health").inner_text().find("5") >= 0
     assert health.locator("#services .worker-primary-value").last.inner_text() == "5"
     assert health.locator("#workers-status").count() == 0
-    assert health.locator("#health [data-status-metric]").count() == 8
+    assert health.locator("#health [data-status-metric]").count() == 9
+    uptime=health.locator('#health [data-status-metric="uptime"]')
+    assert '1 d 01:02:05' in uptime.inner_text()
+    assert 'Reinício manual' in uptime.inner_text()
+    uptime.locator('.operational-card-info').hover(timeout=5000)
+    assert 'Solicitado por Ana Silva' in health.locator('.operational-card-tooltip').inner_text()
+    health.evaluate("setLanguage('en')")
+    uptime.locator('.operational-card-info').focus(timeout=5000)
+    assert 'Requested by Ana Silva' in health.locator('.operational-card-tooltip').inner_text()
+    health.evaluate("setLanguage('pt')")
     for key,value in [('projects','4'),('cpu','20'),('memory','50')]:
         assert health.locator(f'#health [data-status-metric="{key}"] .platform-health-number').inner_text() == value
     assert operations_requests and all('project_id=' not in url for url in operations_requests)
