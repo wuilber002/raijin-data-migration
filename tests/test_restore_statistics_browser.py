@@ -397,7 +397,8 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     assert 'teto seguro 11' in page.locator('.lane-flow-step.copying').inner_text()
     assert panel.locator('li').first.is_visible() and cards.first.is_visible()
     assert panel.locator('.raiju-sources:last-child h5').inner_text() == 'Origens em cópia'
-    assert cards.locator('.raiju-source-id').all_inner_texts() == ['#123']*6 + ['#45']*2
+    assert cards.locator('.raiju-wave-id').all_inner_texts() == ['#31']*6 + ['#32']*2
+    assert cards.first.locator('.raiju-wave-id').get_attribute('data-popup-text') == 'Onda #31'
     assert cards.evaluate_all("els=>els.slice(0,4).map(el=>getComputedStyle(el).borderTopColor)") == [
         'rgb(248, 113, 113)', 'rgb(251, 146, 60)', 'rgb(250, 204, 21)', 'rgb(129, 140, 248)']
     assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
@@ -455,6 +456,7 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     page.evaluate("window.raijinLocale=()=> 'en-US';renderTransferQueue(data)")
     assert panel.count() == 1 and panel.locator('li').first.is_visible()
     assert '8 copying now · 3 free' in summary.inner_text()
+    assert cards.first.locator('.raiju-wave-id').get_attribute('data-popup-text') == 'Wave #31'
     assert panel.locator('.raiju-sources h5').inner_text() == 'Active sources'
     assert 'safe limit 11' in page.locator('.lane-flow-step.copying').inner_text()
     role.focus()
@@ -489,13 +491,13 @@ def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
     page.evaluate("""renderTransferQueue(window.largeRateSnapshot={waves:[],continuous_lane:{...data.continuous_lane,
         worker_capacity:16,active_items:12,idle_workers:4,
         workers:Array.from({length:12},(_,i)=>({...data.continuous_lane.workers[i%8],slot:i+1,
-          source_id:i===11?12345:123,rate_mbps:[1431.65,10435.68,123456.78][i%3]})),
+          wave_id:i===11?12345:123,rate_mbps:[1431.65,10435.68,123456.78][i%3]})),
         copying_sources:Array.from({length:12},(_,i)=>({
           project_name:'Project',source_name:'source-'+i+'x'.repeat(55),files:1}))}})""")
     sources = panel.locator('.raiju-sources')
     assert sources.bounding_box()['y'] == cards.last.bounding_box()['y']
     assert sources.bounding_box()['width'] > 4 * cards.last.bounding_box()['width']
-    assert cards.locator('.raiju-source-id').evaluate_all("""ids=>ids.every(id=>
+    assert cards.locator('.raiju-wave-id').evaluate_all("""ids=>ids.every(id=>
         Math.abs(id.getBoundingClientRect().y-id.parentElement.querySelector('.help').getBoundingClientRect().y)<3)""")
     for width in (1470, 1458, 1024, 390):
         page.set_viewport_size({'width':width,'height':900})

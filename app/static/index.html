@@ -5758,9 +5758,9 @@ async function saveAwsConnectionRegion(event){
   .raiju-stat{gap:.25rem;font-size:.69rem;white-space:nowrap}
   .raiju-stat.long-rate{font-size:.6rem;letter-spacing:-.025em}
   .raiju-card b{height:1rem;font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
-  .raiju-source-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650;min-width:0;text-overflow:ellipsis;overflow:hidden}
-  .raiju-card b:has(.raiju-source-id.long-id){font-size:.625rem;letter-spacing:-.04em}
-  .raiju-source-id.long-id{font-size:.56rem}
+  .raiju-wave-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650;min-width:0;text-overflow:ellipsis;overflow:hidden}
+  .raiju-card b:has(.raiju-wave-id.long-id){font-size:.625rem;letter-spacing:-.04em}
+  .raiju-wave-id.long-id{font-size:.56rem}
   .raiju-card .help{width:.8rem;height:.8rem;margin:0;flex:none;font-size:.62rem}
   .raiju-card .help::before{content:"i"}
   .raiju-card.idle .help{color:inherit!important;border-color:currentColor!important}
@@ -5820,9 +5820,9 @@ async function saveAwsConnectionRegion(event){
         if(!w&&index<active)return `<div class="raiju-card incomplete"><b>${name}</b>${laneCopy('missingCopy')}</div>`;
         const info=w?laneCopy('raijuInfo',{source:w.source_name||'—',id:w.wave_id??'—',wave:w.wave_name||'—',file:w.object_key||'—'})
           :laneCopy('idleInfo',{name});
-        const sourceId=Number.isSafeInteger(w?.source_id)&&w.source_id>0
-          ? `<span class="raiju-source-id${w.source_id>=1000?' long-id':''}" data-popup-text="${laneCopy('sourceId',{id:w.source_id})}">#${w.source_id}</span>` : '';
-        const header=`<b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}"></span>${name}${sourceId}</b>`;
+        const waveId=Number.isSafeInteger(w?.wave_id)&&w.wave_id>0
+          ? `<span class="raiju-wave-id${w.wave_id>=1000?' long-id':''}" data-popup-text="${laneCopy('waveId',{id:w.wave_id})}">#${w.wave_id}</span>` : '';
+        const header=`<b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}"></span>${name}${waveId}</b>`;
         if(!w)return `<div class="raiju-card idle">${header}${placeholders}</div>`;
         const band=laneCopy('band.'+w.priority_band,{},w.priority_band||'—');
         return `<div class="raiju-card copying" data-priority="${escape(w.priority_band||'')}">${header}

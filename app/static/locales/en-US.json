@@ -176,7 +176,7 @@
   "transferLane.summaryOneFree": "Raijus — {{active}} copying now · {{free}} free",
   "transferLane.raijuRole": "Raiju copies files to the destination.",
   "transferLane.sourceSummary": "Active sources",
-  "transferLane.sourceId": "Source #{{id}}",
+  "transferLane.waveId": "Wave #{{id}}",
   "transferLane.raijuInfo": "Source: {{source}}\nWave #{{id}}: {{wave}}\nFile: {{file}}",
   "transferLane.copiedBytes": "Transferred",
   "transferLane.fileSize": "File size",
