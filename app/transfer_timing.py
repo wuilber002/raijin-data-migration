@@ -16,7 +16,8 @@ PHASES = frozenset(('executor_wait', 'completion_observation', 'slot_reuse',
     'async_finalize', 'finalizer_wait',
     'settle', 'settle_commit', 'priority_refresh', 'bandwidth_refresh',
     'wave_reconcile', 'lease_renewal', 'ready_count', 'capacity', 'capacity_policy',
-    'yield_check', 'critical_handoff', 'claim', 'submit', 'refill_commit'))
+    'yield_check', 'critical_handoff', 'claim', 'submit', 'refill_commit',
+    'guest_setup', 'source_switch'))
 SIZE_BUCKETS = (1024, 1024**2, 10 * 1024**2, 100 * 1024**2, 1024**3)
 _outbox = None
 _output_lock = threading.Lock()
@@ -24,8 +25,13 @@ _last_output = OrderedDict()
 _output_thread = None
 _cycle_lock = threading.Lock()
 _last_cycle_end = OrderedDict()
+_lane_turn = threading.local()
 NO_CLAIM_REASONS = frozenset(('no_ready', 'no_capacity', 'source_yield', 'region_hold',
     'auth_hold', 'pending_completions', 'claim_empty', 'submit_rejected', 'drain', 'shutdown'))
+
+
+def clear_handoff():
+    _lane_turn.previous = None
 
 
 def _remember_output(source, last, suppressed):
@@ -134,12 +140,23 @@ class TransferTiming:
         self.dispatch_session = {'samples': 0, 'segments_max': 0, 'identity_map_max': 0}
         self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
         self.cycle_gap_ms = None
+        self.switch_started = None
+
+    @_best_effort
+    def mark_handoff(self):
+        """Only the main dispatcher can request an immediate next turn."""
+        if self.enabled:
+            _lane_turn.previous = (self.source_id, self.clock())
 
     @_best_effort
     def start_cycle(self):
         """Same-process gap since this source's previous instrumented cycle."""
+        handoff = getattr(_lane_turn, 'previous', None)
+        clear_handoff()
         if not self.enabled:
             return
+        if handoff is not None and handoff[0] != self.source_id:
+            self.switch_started = handoff[1]
         now = self.clock()
         with _cycle_lock:
             previous = _last_cycle_end.pop(self.source_id, None)
@@ -251,6 +268,9 @@ class TransferTiming:
     def submitted(self, slot):
         if not self.enabled:
             return
+        if self.switch_started is not None:
+            started, self.switch_started = self.switch_started, None
+            self.observe('source_switch', self.clock() - started)
         previous = self.idle.pop(slot, None)
         if previous is not None:
             self.observe('slot_reuse', max(0.0, self.clock() - previous))
@@ -319,6 +339,7 @@ class TransferTiming:
             self.flush(final=True)
         self.enabled = enabled
         self.idle.clear()
+        self.switch_started = None
         if enabled:
             self.started = self.clock()
 

@@ -34,6 +34,16 @@ atualização das 18:47 nem representa todas as cópias.
   atingido, sempre entre lotes. Esses valores não são um intervalo de espera
   nem um prazo de entrega. Sem trabalho local, vagas podem ser emprestadas
   antes disso. Mudanças de perfil não reiniciam o relógio.
+- Com duas sources aptas e sem urgência, a convidada pode usar até metade
+  das vagas (arredondada para cima). Se a principal não tem fila pronta ou
+  a convidada é prioritária por risco ou P0 elegível, o limite é a capacidade
+  livre. Não há retirada de cópias em andamento. A escolha da convidada é
+  revista após 64 admissões ou 15 s, ou antes disso se houver trabalho
+  protegido. A renovação considera também as demais sources aptas.
+- Para comparar cargas semelhantes, relacionar as cessões por mil entregas
+  com `source_switch`, `guest_setup`, ocupação e entregas/minuto. Cessão
+  não significa reinício. Medir também espera das demais sources e prazos
+  dos restores; os testes sintéticos não demonstram ganho na VM.
 - Depois de um turno produtivo com cessão ou nova tarefa, o Raiju tenta
   uma nova seleção global sem a pausa fixa de 5 s. A entrada passa pela
   barreira de manutenção e pela seleção normal de tarefas. Se não conseguir

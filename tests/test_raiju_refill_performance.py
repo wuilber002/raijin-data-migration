@@ -14,6 +14,16 @@ from app import main, real_worker as worker
 from test_restored_transfer_priority import session, queued
 
 
+@pytest.mark.parametrize('target,active,free,expected', [
+    (4, 0, 3, 2), (4, 1, 2, 1), (4, 2, 1, 0), (3, 0, 1, 1), (3, 1, 2, 1),
+])
+def test_shared_capacity_is_work_conserving(target, active, free, expected):
+    limit = worker.shared_guest_limit
+    assert limit(target, active, free, owner_ready=True, protected=False) == expected
+    assert limit(target, active, free, owner_ready=True, protected=True) == free
+    assert limit(target, active, free, owner_ready=False, protected=False) == free
+
+
 def test_running_guest_with_safe_restore_does_not_veto_surplus_slots(session, monkeypatch):
     owner, _, _, _ = queued(session, 'ordinary-owner')
     guest, wave, _, item = queued(session, 'restored-guest', restored=True, expires=True)

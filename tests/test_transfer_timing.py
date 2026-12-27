@@ -31,6 +31,28 @@ def test_shared_slot_starts_are_windowed_and_disabled_with_telemetry():
     assert [row['shared_slot_refill_checks'] for row in reports] == [1, 0]
 
 
+@pytest.mark.parametrize('next_source,interrupt,expected', [
+    (2, False, 1), (1, False, 0), (2, True, 0),
+])
+def test_switch_times_first_submission_only_after_direct_handoff(next_source, interrupt, expected):
+    clock, reports = Clock(), []
+    previous = TransferTiming(1, clock=clock, emit=reports.append)
+    previous.mark_handoff()
+    if interrupt:
+        transfer_timing.clear_handoff()
+    clock.value = 1
+    with TransferTiming(next_source, clock=clock, emit=reports.append) as owner:
+        clock.value = 2
+        owner.submitted(1)
+        owner.submitted(2)
+        owner.call('guest_setup', lambda: None)
+    phases = reports[-1]['phases']
+    assert phases.get('source_switch', {}).get('count', 0) == expected
+    if expected:
+        assert phases['source_switch']['sum_ms'] == 2000
+    assert phases['guest_setup']['count'] == 1
+
+
 def test_aggregate_measures_wait_completion_and_slot_reuse_without_identifiers():
     clock = Clock(); reports = []
     timing = TransferTiming(31, clock=clock, emit=reports.append, interval=60)

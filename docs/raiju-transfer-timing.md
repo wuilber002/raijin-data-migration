@@ -39,6 +39,13 @@ mensagens de erro ou endpoints.
   intervalo. Não é uma medida isolada de gargalo.
 - `executor_wait`: submissão até o início da função no executor local, não o
   início comprovado da primeira requisição de rede.
+- `source_switch`: do commit final de um turno produtivo à primeira submissão
+  do próximo turno de outra source no mesmo despachante. Inclui seleção e
+  preparação; não mede o intervalo desde a última entrega OCI. Não contabiliza
+  nova seleção da mesma source, pausa por ociosidade ou recuo após erro.
+- `guest_setup`: tempo para obter o cliente AWS de uma source que compartilha
+  vagas. É medido no turno da source principal e pode coincidir com cópias em
+  andamento. Não somar esse valor como tempo ocioso da rede.
 - `settle` e `settle_commit`: tratamento do resultado e commits identificados
   na conciliação; um commit pode englobar vários objetos. `claim`, `ready_count`,
   `priority_refresh`, `bandwidth_refresh`, `wave_reconcile`, `lease_renewal`,

@@ -1055,7 +1055,8 @@ def test_region_change_returns_reserved_multipart_handoff(session, monkeypatch):
 
 @pytest.mark.parametrize("initial_objects", [1, 3])
 @pytest.mark.parametrize("competitor_after", [None, 0, 2])
-@pytest.mark.parametrize("lane_case", ["ordinary-to-restored", "restored-keeps-ordinary", "restored-to-earlier-restore", "ordinary-to-ordinary"])
+@pytest.mark.parametrize("lane_case", ["ordinary-to-restored", "ordinary-to-safe-restore",
+                                       "restored-keeps-ordinary", "restored-to-earlier-restore", "ordinary-to-ordinary"])
 def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         session, monkeypatch, initial_objects, competitor_after, lane_case):
     """Execute the real dispatch/settlement loop with deterministic futures.
@@ -1084,8 +1085,10 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     monkeypatch.setattr(worker, 'event', observe_event)
 
     def add_competitor():
-        urgent = lane_case in ("ordinary-to-restored", "restored-to-earlier-restore")
-        restored_source, restored_wave, _, item = queued(session, "competitor", restored=urgent, expires=urgent)
+        temporary = lane_case in ("ordinary-to-restored", "restored-to-earlier-restore", "ordinary-to-safe-restore")
+        restored_source, restored_wave, _, item = queued(session, "competitor", restored=temporary, expires=temporary)
+        if lane_case == "ordinary-to-safe-restore":
+            item.predicted_transfer_seconds = 30
         if lane_case == "restored-to-earlier-restore":
             item.restore_expires_at -= timedelta(days=1)
         session.add(main.Task(wave_id=restored_wave.id, kind="TRANSFER_CONTINUOUS"))
@@ -1149,7 +1152,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     assert task.state == main.TaskState.SUCCEEDED
     assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
         main.TransferQueueItem.state == main.TransferQueueState.LEASED))
-    if competitor_after is None or lane_case in ("restored-keeps-ordinary", "ordinary-to-ordinary"):
+    if competitor_after is None or lane_case in ("restored-keeps-ordinary", "ordinary-to-ordinary", "ordinary-to-safe-restore"):
         assert len(started) == (12 if competitor_after is None else 13)
         if competitor_after is None:
             assert not handoff
@@ -1160,6 +1163,9 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
             # A final handoff after all restored work was admitted is valid;
             # it must never drain a partial cohort while READY restores remain.
             assert all(amount == 12 for amount in yield_at)
+            if lane_case == "ordinary-to-safe-restore":
+                assert started[-1] == session.get(main.TransferQueueItem, competitor[0][1]).object_id
+                assert not yield_at
     else:
         expected = max(3, competitor[0][2])
         # The competing restore still gets the first available slot.
@@ -1183,7 +1189,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         assert session.get(main.Task, batch.task_id).state == main.TaskState.SUCCEEDED
 
 
-@pytest.mark.parametrize("mode", ["copy", "auth", "shutdown", "retry", "drain", "owner_done"])
+@pytest.mark.parametrize("mode", ["copy", "auth", "shutdown", "retry", "drain", "owner_done", "rotate", "urgent"])
 def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch, mode):
     source, anchor, large, primary = queued(session, 'long-copy')
     large.size_bytes = primary.size_bytes = 10 * 1024**3
@@ -1192,16 +1198,28 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
     settings = main.runtime_settings(session)
     session.add(task)
     session.commit()
-    other, wave, obj, first = queued(session, 'small-files')
+    competing = mode in ('rotate', 'urgent')
+    other, wave, obj, first = queued(session, 'small-files', restored=competing, expires=competing)
     other.destination_bucket = 'other-destination'
     obj.size_bytes = first.size_bytes = 0
     small = [first]
     for i, size in enumerate([0, 0, 0, 115, 114, 115]):
-        _, _, obj, item = queued(session, f'small-{i}', source=other)
+        _, _, obj, item = queued(session, f'small-{i}', source=other, restored=competing, expires=competing)
         obj.size_bytes = item.size_bytes = size
         small.append(item)
     guest = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS')
     session.add(guest)
+    if competing:
+        monkeypatch.setattr(worker, 'SAFE_RESTORE_TURN', (2, 1000))
+        for item in small:
+            item.predicted_transfer_seconds = 30
+        third, third_wave, third_obj, competitor = queued(session, 'third', restored=mode == 'urgent')
+        third_task = main.Task(wave_id=third_wave.id, kind='TRANSFER_CONTINUOUS')
+        if mode == 'urgent':
+            third_task.available_at = datetime.now(timezone.utc) + timedelta(hours=1)
+            competitor.restore_expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+            competitor.predicted_transfer_seconds = 30
+        session.add(third_task)
     session.commit()
     pending, started = {}, []
     stopping = False
@@ -1216,6 +1234,8 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
         def __exit__(self, *_): pass
         def submit(self, fn, client, namespace, bucket, destination, oid, *args):
             owner = source if oid == large.id else other
+            if competing and oid == third_obj.id:
+                owner = third
             assert (client, bucket, destination) == (owner.id, owner.s3_bucket, owner.destination_bucket)
             assert len(pending) < 2 and oid not in started
             if owner == other and mode != "owner_done":
@@ -1229,9 +1249,11 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
     def advance(futures, **kwargs):
         nonlocal stopping
         waits.append(len(futures))
-        assert len(waits) <= 10
+        assert len(waits) <= 12
         if len(waits) == 1:
             return set(), set(futures)
+        if mode == 'urgent' and len(waits) == 2:
+            third_task.available_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         future = list(futures)[0 if mode == "owner_done" and len(waits) == 2 else -1]
         oid = pending.pop(future)
         obj = session.get(main.ObjectRecord, oid)
@@ -1265,6 +1287,11 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
     assert guest.state != main.TaskState.RUNNING
     if mode == 'auth':
         assert started == [large.id] and guest.state == main.TaskState.READY
+    elif competing:
+        assert started.index(third_obj.id) == (3 if mode == 'rotate' else 2)
+        assert len(started) == 9 and max(waits) == 2
+        assert competitor.state == main.TransferQueueState.TRANSFERRED
+        assert not competitor.lease_token and third_task.state == main.TaskState.SUCCEEDED
     elif mode in ('shutdown', 'drain'):
         assert len(started) == 2
         assert sum(i.state == main.TransferQueueState.READY for i in small) == 6

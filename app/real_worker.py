@@ -53,7 +53,7 @@ from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
 from app.transfer_timing import (
-    TransferTiming, emit_replan_timing, emit_multipart_timing, emit_multipart_reservation_timing,
+    TransferTiming, clear_handoff, emit_replan_timing, emit_multipart_timing, emit_multipart_reservation_timing,
 )
 from app import raiju_multipart
 from sqlalchemy import and_, bindparam, case, delete, extract, func, or_, select, text, update
@@ -5411,6 +5411,13 @@ def global_lane_should_yield_after_fill(session, source_id: int,
         **({'risk_bounds_cache': risk_bounds_cache} if risk_bounds_cache is not None else {}))
 
 
+def shared_guest_limit(target, active_guest, free, *, owner_ready, protected):
+    """Split spare capacity only; never displace an admitted copy."""
+    if protected or not owner_ready:
+        return free
+    return min(free, max(0, (target + 1) // 2 - active_guest))
+
+
 def running_guest_needs_spare_slots(session, owner_id, guest_id, now, *,
                                     guest_has_active_copy, risk_bounds_cache=None):
     """Keep priority for protected work without repeating ordinary rotation.
@@ -5976,7 +5983,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     # borrow idle slots only while the original source still has active I/O.
     guest_task = guest_client = guest_timing = guest_cache = None
     guest_items = set()
-    guest_review_at = 0.0
+    guest_started_at = 0.0
+    guest_admissions = 0
     guest_yield = False
     # target item id -> (reserved critical item id, Raiju slot).  The
     # successor is leased durably but is not submitted to the executor
@@ -6487,10 +6495,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         guest_task = guest_client = guest_cache = guest_timing = None
         guest_yield = False
 
-    def refill_other_source(executor, allocation, target):
+    def refill_other_source(executor, allocation, target, *, owner_ready=False):
         """Fill spare slots while either source has an active copy."""
         nonlocal guest_task, guest_client, guest_cache, guest_timing
-        nonlocal guest_review_at, guest_yield, yielding_to_other_source
+        nonlocal guest_started_at, guest_admissions, guest_yield, yielding_to_other_source
         if not futures or worker_pause_requested():
             return
         space = min(target, allocation['effective_worker_cap'], RAIJU_MAX_WORKERS) - len(futures)
@@ -6498,50 +6506,61 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return
         if guest_yield:
             finish_guest()
-            return
-        if guest_task is None or time.monotonic() >= guest_review_at:
-            now = utcnow()
-            eligible = select(Task).join(Wave).where(
-                Task.kind == 'TRANSFER_CONTINUOUS', Task.state == TaskState.READY,
-                Task.available_at <= now, Wave.source_id != source.id,
-                Wave.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']))
-            ids = set(session.scalars(eligible.with_only_columns(Wave.source_id).distinct()))
             if guest_task is not None:
-                ids.add(guest_task.wave.source_id)
-            # A fresh expiring restore may outrank either current source.
-            # Re-evaluate actual candidates, not just a stored yield flag.
-            urgent = express_priority.candidate(session, ids | {source.id}, now) if ids else None
-            if urgent is None and ids:
-                urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
-                    record_decision=False, restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
-            preferred = None
-            if urgent is None and ids:
+                return
+        now = utcnow()
+        eligible = select(Task).join(Wave).where(
+            Task.kind == 'TRANSFER_CONTINUOUS', Task.state == TaskState.READY,
+            Task.available_at <= now, Wave.source_id != source.id,
+            Wave.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']))
+        ids = set(session.scalars(eligible.with_only_columns(Wave.source_id).distinct()))
+        if guest_task is not None:
+            ids.add(guest_task.wave.source_id)
+        if not ids:
+            return
+        # Recheck protected work even while retaining a guest. Never cache a
+        # permission, a queue row, or the result of a P0 admission check.
+        urgent = express_priority.candidate(session, ids | {source.id}, now)
+        if urgent is None:
+            urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
+                record_decision=False, restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
+        stable = (guest_task is not None and guest_admissions < SAFE_RESTORE_TURN[0]
+                  and time.monotonic() - guest_started_at < SAFE_RESTORE_TURN[1])
+        if urgent is not None or not stable:
+            preferred = urgent
+            if preferred is None:
                 preferred = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
                     record_decision=False, resume_only=True, risk_bounds_cache=risk_bounds_cache)
-            if urgent is None and preferred is None and ids:
-                urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
-                    record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
-            if urgent is not None and urgent.source_id == source.id:
+            if preferred is not None and preferred.source_id == source.id:
                 yielding_to_other_source = False
                 return
-            if urgent is not None:
-                ids = {urgent.source_id}
-            elif preferred is not None:
-                if preferred.source_id == source.id:
-                    yielding_to_other_source = False
-                    return
+            if preferred is None and guest_task is None and not guest_admissions:
+                # First access for restored work, excluding the owner that
+                # just yielded. On renewal use normal rotation across guests
+                # so a third, ordinary source can also receive a turn.
+                preferred = select_global_transfer_lane_candidate(session, ids, now,
+                    record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
+            if preferred is not None:
                 ids = {preferred.source_id}
-            if not ids:
-                return
             selected = select_global_transfer_lane_candidate(session, ids, now,
                 record_decision=guest_task is None, risk_bounds_cache=risk_bounds_cache)
-            guest_review_at = time.monotonic() + 1
             if guest_task is not None and (not selected or selected.source_id != guest_task.wave.source_id):
                 guest_yield = True
                 finish_guest()
-                return
+                if guest_task is not None or selected is None:
+                    return
+                # Finishing the old guest commits. Recheck the new winner
+                # and record its turn before the next executor wait.
+                now = utcnow()
+                selected = select_global_transfer_lane_candidate(session, ids, now,
+                    record_decision=True, risk_bounds_cache=risk_bounds_cache)
             if selected is None:
                 return
+            guest_started_at, guest_admissions = time.monotonic(), 0
+        space = shared_guest_limit(min(target, allocation['effective_worker_cap']), len(guest_items), space,
+                                   owner_ready=owner_ready, protected=urgent is not None)
+        if not space:
+            return
         if guest_task is None:
             candidate = session.scalar(eligible.where(Wave.source_id == selected.source_id)
                 .order_by(Task.available_at, Task.id).limit(1).with_for_update(skip_locked=True, of=Task)
@@ -6561,7 +6580,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             renew_lane_leases()
             session.commit()
             try:
-                client, _, _ = aws_clients(settings, owner.aws_region, owner)
+                client, _, _ = timing.call('guest_setup', aws_clients, settings, owner.aws_region, owner)
             except Exception as error:
                 aws_auth_blocker.record_failure(session, owner, error)
                 candidate.state, candidate.worker_id, candidate.lease_expires_at = TaskState.READY, None, None
@@ -6600,8 +6619,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             if not guest_timing.call('submit', _submit, executor, item, slot, rate, target):
                 _return_unstarted_queue_items(session, items[index+1:], 'Cross-source admission changed')
                 break
+            guest_admissions += 1
 
-    def share_spare_slots(executor, allocation, target):
+    def share_spare_slots(executor, allocation, target, owner_ready):
         """Return True only when the owner may claim remaining capacity.
 
         Keep a drained task finite: the outer dispatcher rotates ownership.
@@ -6613,7 +6633,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 or worker_pause_requested() or aws_auth_blocker.is_blocked(session, source)
                 or continuous_transfer_drain_requested(session, source.id)):
             return False
-        refill_other_source(executor, allocation, target)
+        refill_other_source(executor, allocation, target, owner_ready=owner_ready)
         if (not futures or len(futures) >= target or worker_pause_requested()
                 or continuous_transfer_drain_requested(session, source.id)
                 or not persisted_source_region_ready(session, source.id)
@@ -6625,6 +6645,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 guest_has_active_copy=bool(guest_items), risk_bounds_cache=risk_bounds_cache):
             return False
         if global_lane_has_competing_ready_item(session, source.id, restored_only=True,
+                                                urgent_only=bool(guest_items),
                                                 risk_bounds_cache=risk_bounds_cache):
             return False
         if guest_task is None and not global_lane_has_competing_ready_item(
@@ -6811,7 +6832,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 # competing source never blocks the initial cohort, and
                 # ordinary work uses the bounded source quantum above.
                 held = timing.call('yield_check', should_yield_cohort, desired_workers)
-                shared = held and share_spare_slots(executor, allocation, desired_workers)
+                shared = held and share_spare_slots(executor, allocation, desired_workers, ready_count > 0)
                 if shared:
                     held = False
                     occupied = {entry[2] for entry in futures.values()}
@@ -6962,7 +6983,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     _return_unstarted_queue_items(session, unstarted,
                         "Unstarted reservation returned for global source handoff")
                 handoff_starts.clear()
-                shared = share_spare_slots(executor, allocation, desired_workers)
+                shared = share_spare_slots(executor, allocation, desired_workers, ready_count > 0)
                 if not shared:
                     timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
                     session.commit()
@@ -7062,6 +7083,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         yielding_to_other_source or queued or global_lane_has_competing_ready_item(session, source.id)
     )
     session.commit()
+    if handoff:
+        timing.mark_handoff()
     # Re-enter through the maintenance guard and the normal global selector.
     # If the competitor disappeared or a retry is not due, an empty claim
     # restores the idle delay rather than polling continuously.
@@ -7683,10 +7706,12 @@ if __name__ == "__main__":
             # A transient database/network failure must not kill the durable
             # service. Task-level errors are persisted by run_once; this is a
             # last-resort guard for failures before a task can be claimed.
+            clear_handoff()
             print(f"real worker loop error: {safe_worker_error_summary(error)}", flush=True)
             _worker_shutdown_requested.wait(failure_delay)
             failure_delay = min(60, failure_delay * 2)
             continue
         if handoff is not True:
+            clear_handoff()
             _worker_shutdown_requested.wait(worker_loop_sleep_seconds())
     print("real worker stopped gracefully after durable work boundary", flush=True)
