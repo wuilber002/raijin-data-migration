@@ -131,13 +131,14 @@
     }finally{dispatchBusy=false;renderDispatch();}
   });
   const prep=el('express-preparation'), proposal=el('express-proposal');
-  const selection=el('express-selection');
+  const selection=el('express-selection'), inventoryKey=el('express-inventory-key');
   const exactGrant=()=>control?.state==='AUTHORIZED'&&control.selection==='EXACT_KEY';
   const prepText=(key,values={})=>window.t('expressPrep.'+key,values);
   let control=null, review=null, prepError=null, prepBusy=false;
   function resetPreparation(next){
     control=next;review=null;prepError=null;proposal.value='';
-    selection.value='PREFIX';
+    inventoryKey.value='';
+    selection.value='INVENTORY';
     if(!control)prep.open=false;
     renderPreparation();
   }
@@ -155,10 +156,13 @@
     const open=control.state==='OFF';
     selection.closest('label').classList.toggle('hidden',!open);
     selection.disabled=!!busy;
-    proposal.closest('label').classList.toggle('hidden',!open);
+    const inventory=selection.value==='INVENTORY';
+    inventoryKey.closest('label').classList.toggle('hidden',!open||!inventory);
+    inventoryKey.disabled=!!busy;
+    proposal.closest('label').classList.toggle('hidden',!open||inventory);
     proposal.disabled=!!busy;
     button('review').classList.toggle('hidden',!open);
-    button('review').disabled=!!busy||!proposal.files.length;
+    button('review').disabled=!!busy||(inventory?!inventoryKey.value:!proposal.files.length);
     button('authorize').classList.toggle('hidden',!open||!control.enabled);
     button('authorize').disabled=!!busy||!review?.local_checks_passed;
     button('revoke').classList.toggle('hidden',!['AUTHORIZED','BUILD_CHANGED','EXPIRED','MULTIPART_HELD','REVOKE_ONLY'].includes(state));
@@ -168,22 +172,34 @@
     result.textContent=prepError?prepText(prepError):!review?'':review.resume_job
       ?prepText('resume',{job:review.resume_job}):review.local_checks_passed
       ?prepText('passed',{source:review.source_id,project:review.project_id,size:bytes(review.size_bytes)})
-      :review.reason==='DESTINATION_CONFLICT'?prepText('destinationConflict'):prepText('failed',{reason:review.reason});
+      :review.reason==='DESTINATION_CONFLICT'?prepText('destinationConflict')
+      :inventory&&['NOT_IN_INVENTORY','OUTSIDE_FIRST_FILE_SCOPE','REVIEW_REVISION','RESERVED','DELIVERED'].includes(review.reason)
+      ?prepText(review.reason):prepText('failed',{reason:review.reason});
   }
-  selection.onchange=proposal.onchange=()=>{review=null;prepError=null;renderPreparation();};
+  selection.onchange=inventoryKey.oninput=proposal.onchange=()=>{review=null;prepError=null;renderPreparation();};
+  inventoryKey.onpaste=event=>{
+    if(/[\r\n]/.test(event.clipboardData?.getData('text/plain')||'')){
+      event.preventDefault();inventoryKey.value='';review=null;prepError='invalidKey';renderPreparation();
+    }
+  };
   prep.addEventListener('click',async event=>{
     const action=event.target.closest('button')?.dataset.prepCopy;
     const source=context, snapshot=control, token=requestId, file=proposal.files[0];
+    const mode=selection.value, key=inventoryKey.value;
     const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
+      &&mode===selection.value&&key===inventoryKey.value&&file===proposal.files[0]
       &&control===snapshot&&window.raijinConsoleRole==='ADMIN'&&!saving&&!creationRequests;
     if(!action||!snapshot||prepBusy||!valid())return;
     prepBusy=true;prepError=null;renderPreparation();
     try{
       const checking=action==='review',revoke=action==='revoke';
       const payload={};
-      if(!revoke){
+      if(!revoke&&mode==='INVENTORY'){
+        if(!key)return;
+        payload.inventory_key=key;
+      }else if(!revoke){
         if(!file||file.size>16384)throw new Error();
-        payload.selection=selection.value;
+        payload.selection=mode;
         payload.proposal=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
       }
       if(!checking){
@@ -194,7 +210,7 @@
         }
         Object.assign(payload,{revision:snapshot.revision,build:snapshot.build,confirm:true});
         const prompt=()=>({message:prepText(revoke?'confirmRevoke':payload.resume_job?'confirmResume':
-          payload.selection==='EXACT_KEY'?'confirmExact':'confirmAuthorize',
+          mode!=='PREFIX'?'confirmExact':'confirmAuthorize',
           {source,job:payload.resume_job}),
           confirmLabel:prepText(action)});
         if(!valid())return;
@@ -210,7 +226,7 @@
       else await loadWaveConfigurations(false,{postMutation:true});
     }catch{
       if(valid()){
-        review=null;prepError=action==='review'?'invalid':'unknown';
+        review=null;prepError=action!=='review'?'unknown':mode==='INVENTORY'?'invalidKey':'invalid';
         if(action!=='review'){listTrusted=false;sync();}
       }
     }finally{prepBusy=false;renderPreparation();}

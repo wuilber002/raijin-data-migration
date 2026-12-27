@@ -9,7 +9,7 @@ from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Integer, 
 from sqlalchemy.exc import OperationalError
 
 from app import express_priority, pipeline_prefixes
-from app.express_first_file import first_batch, inspect_candidate, parse_candidate
+from app.express_first_file import InventoryFile, InventoryHold, first_batch, inspect_candidate, parse_candidate
 from app.express_sample_contract import unique_fields
 from app.express_pilot_scope import bound_pilot_reads, scoped_read
 from app.express_window_reservation import multipart_reserved
@@ -213,12 +213,25 @@ def selected_proposal(raw, selection):
 
 
 def review(session, source_id, raw, expected=None):
+    bound_pilot_reads(session)
+    if isinstance(raw, InventoryFile):
+        try:
+            raw = raw.proposal(session)
+        except InventoryHold as hold:
+            return hold.report()
+        result = _review_proposal(session, source_id, raw, expected)
+        if result['reason'] == 'NEW':
+            return InventoryHold('NOT_IN_INVENTORY').report()
+        return result
+    return _review_proposal(session, source_id, raw, expected)
+
+
+def _review_proposal(session, source_id, raw, expected):
     if not isinstance(raw, str) or len(raw.encode()) > 16384:
         raise ValueError('Invalid proposal')
     candidate = parse_candidate(raw.encode())
     if candidate.source_id != source_id:
         raise ValueError('Wrong source')
-    bound_pilot_reads(session)
     operational = express_priority.operational_build()
     result = inspect_candidate(session, candidate, expected, operational=operational)
     if operational and result['reason'] in ('DISCOVERY_BUSY', 'EXISTING_INCREMENTAL_SCOPE'):
@@ -277,8 +290,16 @@ def change(session, source_id, actor_id, *, revision, build, revoke, proposal=No
     else:
         if row and row.proposal:
             raise HTTPException(409, 'EXPRESS_REVOKE_FIRST')
-        result = review(session, source_id, proposal, fingerprint)
-        if (not result['local_checks_passed'] or result.get('resume_job') != resume_job
+        # Resolve again under the source lock. Persist the reviewed identity, never a floating key.
+        inventory = isinstance(proposal, InventoryFile)
+        if inventory:
+            try:
+                proposal = proposal.proposal(session)
+            except InventoryHold:
+                raise HTTPException(409, 'EXPRESS_REVIEW_FAILED') from None
+        result = _review_proposal(session, source_id, proposal, fingerprint)
+        if (not result['local_checks_passed'] or (inventory and result['reason'] != 'AVAILABLE')
+                or result.get('resume_job') != resume_job
                 or (resume_job is not None and type(resume_job) is not int)):
             raise HTTPException(409, 'EXPRESS_REVIEW_FAILED')
         values.update(build=build, proposal=proposal, fingerprint=fingerprint, expires_at=main.utcnow() + TTL)

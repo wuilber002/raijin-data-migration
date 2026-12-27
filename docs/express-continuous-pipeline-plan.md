@@ -12,6 +12,13 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 ### 2026-12-27 — One-file pilot selection exception
 
+The inventory-file follow-up accepts the source and one literal S3 key
+in the admin panel or on standard input. It derives the same EXACT_KEY
+proposal from current metadata and rechecks the fingerprint before
+preparation. No extra database work on page load; the explicit check adds
+one indexed lookup limited to two rows to reject ambiguous revisions.
+Keep the frozen RC2 reference and the separate live pilot gates intact.
+
 RC2 addresses shared folders only. Use the [exact-file procedure](express-pilot-readiness.md#rc2-exact-file-selection)
 for one approved, eligible STANDARD object in a shared non-root folder.
 Reconfirm the actual pilot source and route on the VM. RC1 stays frozen;

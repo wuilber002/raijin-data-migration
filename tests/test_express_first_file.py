@@ -424,6 +424,22 @@ def test_observe_rechecks_exact_source_after_sampling(proposed, monkeypatch, cap
         assert not output.out and output.err and 'private' not in output.err
     assert len(polls) == 3  # The last run was already draining at the first check.
 
+    source.continuous_transfer_drain_requested = False
+    db.commit()
+    change = None
+    monkeypatch.setattr(check.sys, 'argv', ['first', '--source-id', str(source.id), '--observe'])
+    monkeypatch.setattr(check.sys, 'stdin', SimpleNamespace(buffer=BytesIO(candidate.key.encode())))
+    assert check.run() == 0
+    output = capsys.readouterr()
+    assert 'private' not in output.out and not output.err
+    assert json.loads(output.out)['diagnostics']['candidate_file']['local_review']['state'] == 'AVAILABLE'
+    obj = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == candidate.key))
+    change = lambda: setattr(obj, 'etag', 'changed')
+    monkeypatch.setattr(check.sys, 'stdin', SimpleNamespace(buffer=BytesIO(candidate.key.encode())))
+    assert check.run() == 1
+    output = capsys.readouterr()
+    assert not output.out and 'changed' in output.err and 'private' not in output.err
+
 
 def test_preflight_cli_is_read_only_and_redacted(proposed, monkeypatch, capsys):
     from app import express_shadow, runtime_context
@@ -484,6 +500,14 @@ def test_preflight_cli_is_read_only_and_redacted(proposed, monkeypatch, capsys):
         code, verified = cli(payload, '--expected-fingerprint', match['inventory_fingerprint'])
         assert code == 0 and verified['reason'] == 'AVAILABLE'
         assert express_shadow.checked_candidate(json.dumps(verified).encode()) == (size, tag)
+        source_args = ('--source-id', str(record['source_id']))
+        code, direct = cli(record['key'].encode() + b'\n', *source_args)
+        assert code == 0 and direct['reason'] == 'AVAILABLE'
+        assert direct['candidate_fingerprint'] != match['inventory_fingerprint']
+        code, exact = cli(json.dumps(record | dict(selection='EXACT_KEY')).encode())
+        assert code == 0 and exact['candidate_fingerprint'] == direct['candidate_fingerprint']
+        code, absent = cli(record['key'].encode() + b'.bak', *source_args)
+        assert code == 1 and absent['reason'] == 'NOT_IN_INVENTORY'
         for invalid in [payload[:-1] + b',"key":"private"}', payload + b' ' * 16385,
                         json.dumps(record | dict(last_modified='2026-12-22T14:00:00+00:60')).encode(),
                         json.dumps(record | dict(etag='"private-etag')).encode(),

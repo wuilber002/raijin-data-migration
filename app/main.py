@@ -19543,7 +19543,12 @@ def manage_express_preparation(source_id: int, action: str, payload: dict, reque
     if principal["role"] != ConsoleRole.ADMIN:
         raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
     try:
-        if action in ("review", "authorize") and "selection" in payload:
+        if action in ("review", "authorize") and "inventory_key" in payload:
+            if "proposal" in payload or "selection" in payload:
+                raise ValueError("Conflicting file selection")
+            payload = payload.copy()
+            payload["proposal"] = express_authorization.InventoryFile(source_id, payload.pop("inventory_key"))
+        elif action in ("review", "authorize") and "selection" in payload:
             payload = payload.copy()
             payload["proposal"] = express_authorization.selected_proposal(
                 payload.get("proposal"), payload.pop("selection"))

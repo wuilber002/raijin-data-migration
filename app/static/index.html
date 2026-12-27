@@ -648,9 +648,11 @@
     <p id="express-prep-state"></p>
     <div class="row">
       <label><span data-prep-copy="selection"></span><select id="express-selection">
+        <option value="INVENTORY" data-prep-copy="inventory"></option>
         <option value="PREFIX" data-prep-copy="prefix"></option>
         <option value="EXACT_KEY" data-prep-copy="exact"></option>
       </select></label>
+      <label><span data-prep-copy="key"></span><input id="express-inventory-key" type="text" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
       <label><span data-prep-copy="file"></span><input id="express-proposal" type="file" accept=".json"></label>
       <button type="button" class="secondary" data-prep-copy="review"></button>
       <button type="button" data-prep-copy="authorize"></button>

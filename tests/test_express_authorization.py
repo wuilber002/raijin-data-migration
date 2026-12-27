@@ -354,7 +354,44 @@ def test_exact_head_mismatch_never_stages_a_file(enabled, monkeypatch, change):
     assert not db.scalar(select(main.Wave.id))
 
 
-@pytest.mark.parametrize('exact', [False, True])
+def test_inventory_file_rechecks_identity_and_never_falls_back_to_new(enabled):
+    db, source, post, body, _ = enabled
+    key = 'shared/path with spaces/%2F+Á.zip'
+    for invalid in (None, '', 'root', '/folder/name', 'folder/', 's3://bucket/file', key+'\nother'):
+        with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
+            post('review', inventory_key=invalid)
+    with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
+        post('review', inventory_key=key, proposal=body['proposal'])
+    obj = main.ObjectRecord(source_id=source.id, object_key=key, destination_object_key=key,
+        size_bytes=16*1024**2, storage_class='STANDARD', etag='private-etag',
+        last_modified=main.utcnow(), state='DISCOVERED')
+    db.add(obj)
+    db.commit()
+    assert post('review', inventory_key=key.lower())['reason'] == 'NOT_IN_INVENTORY'
+    assert post('review', inventory_key=key)['reason'] == 'OUTSIDE_FIRST_FILE_SCOPE'
+    obj.size_bytes += 1
+    obj.storage_class = 'GLACIER'
+    assert not post('review', inventory_key=key)['local_checks_passed']
+    obj.storage_class = 'STANDARD'
+    db.commit()
+    result = post('review', inventory_key=key)
+    assert result['reason'] == 'AVAILABLE' and key not in str(result) and obj.etag not in str(result)
+    del body['proposal']
+    body.update(inventory_key=key, fingerprint=result['candidate_fingerprint'])
+    obj.etag = 'another'
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_REVIEW_FAILED'):
+        post('authorize', **body)
+    db.rollback()
+    db.delete(obj)
+    db.commit()
+    with pytest.raises(HTTPException, match='EXPRESS_REVIEW_FAILED'):
+        post('authorize', **body)
+    db.rollback()
+    assert not db.scalar(select(control.grants.c.id))
+
+
+@pytest.mark.parametrize('exact', [False, True, 'inventory'])
 @pytest.mark.parametrize('revoke', ['during_list', 'at_preview', 'after_choice', None])
 def test_operational_single_listing(enabled, monkeypatch, revoke, exact):
     db, source, post, body, _ = enabled
@@ -378,6 +415,10 @@ def test_operational_single_listing(enabled, monkeypatch, revoke, exact):
         with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
             post('authorize', **body, selection='PREFIX')
         db.rollback()
+        if exact == 'inventory':
+            assert post('review', inventory_key=record['key']) == checked
+            del body['proposal']
+            body['inventory_key'] = record['key']
     grant = post('authorize', **body)
     scope = priority.preparation_scope(db)
     with pytest.raises(HTTPException):
@@ -435,9 +476,13 @@ def test_operational_single_listing(enabled, monkeypatch, revoke, exact):
                     assert real_worker.claim_discovery_job(db, 300) is None
                 db.rollback()
             post('revoke', revision=1, build=body['build'], confirm=True)
-        changed = body['proposal'].replace('private-etag', 'new-etag')
-        assert not post('review', proposal=changed)['local_checks_passed']
-        result = post('review', proposal=body['proposal'])
+        if exact == 'inventory':
+            assert not post('review', inventory_key=record['key']+'.bak')['local_checks_passed']
+            result = post('review', inventory_key=record['key'])
+        else:
+            changed = body['proposal'].replace('private-etag', 'new-etag')
+            assert not post('review', proposal=changed)['local_checks_passed']
+            result = post('review', proposal=body['proposal'])
         assert result['local_checks_passed'] and result['resume_job'] == job_id
         with pytest.raises(HTTPException):
             post('authorize', **(body | dict(revision=2)))

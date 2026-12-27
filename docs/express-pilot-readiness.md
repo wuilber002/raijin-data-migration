@@ -8,6 +8,38 @@ That wiring is not approval to flip the flag.
 
 ## RC2 exact-file selection
 
+### Inventory shortcut (follow-up to frozen RC2)
+
+On a build containing the shortcut, open the selected source's wave
+configurations as ADMIN. In **P0 · Prepare one file → File from inventory**,
+paste one literal, case-sensitive S3 key such as `shared/file.bin`. Do not
+include the bucket or encode the path. Choose **Check locally**. The source
+must be idle. Use a current, unreserved STANDARD file larger than 16 MiB
+inside a folder. Other files in that folder are not selected. No key,
+ETag or route is returned in the check response. Do not share the input.
+
+For the equivalent read-only check on the VM, use Bash. Replace 20 with
+the verified source ID. To collect the ten-minute observation after a
+successful check, repeat the command with `--observe` after the source ID.
+The observer resolves the key again at the end and rejects identity changes.
+
+```bash
+IFS= read -rs -p 'Exact S3 key: ' p0_key
+printf '\n'
+printf '%s\n' "$p0_key" | sudo podman exec -i -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_first_file --source-id 20
+unset p0_key
+```
+
+Only the separately approved preparation build can issue a one-hour grant.
+It resolves the key again under the source lock and checks the original
+fingerprint. Use the incremental configuration with P0, run manual discovery,
+and include the listed file in the preview (it is already in inventory).
+Do not choose new files only. Verify exactly one object before proceeding.
+Transfer still requires a separate approved batch and dispatch authorization.
+
+### Private proposal compatibility
+
 The disabled observer candidate `release/express-one-file-rc2` adds one
 alternative to the isolated prefix. Confirm the installed revision first.
 Use the same read-only handoff below with the RC2 revision and a fresh

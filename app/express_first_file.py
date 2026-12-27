@@ -1,5 +1,6 @@
 """Check a proposed first STANDARD file against local records, without discovery."""
 import argparse
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import re
@@ -14,6 +15,52 @@ from sqlalchemy.orm import defer
 
 from app.express_preparation import FirstBatch, destination_conflict, source_etag, source_hold
 from app.express_sample_contract import unique_fields
+from app.raiju_multipart import DIRECT_SHA_LIMIT
+
+
+class InventoryHold(ValueError):
+    """Only fixed reason codes may leave the private inventory lookup."""
+
+    def report(self):
+        return dict(reason=str(self), local_checks_passed=False,
+                    preparation_authorized=False, pilot_authorized=False)
+
+
+@dataclass(frozen=True, repr=False)
+class InventoryFile:
+    source_id: int
+    key: str
+
+    def __post_init__(self):
+        if (type(self.source_id) is not int or not 0 < self.source_id < 2**63
+                or not isinstance(self.key, str) or not self.key or len(self.key.encode()) > 1024
+                or self.key.startswith('/') or self.key.lower().startswith('s3://')
+                or '/' not in self.key or self.key.endswith('/') or any(ord(c) < 32 for c in self.key)):
+            raise ValueError('Invalid inventory file')
+
+    def proposal(self, session):
+        """Resolve one literal key. Never use a prefix, a live listing or a client-supplied route."""
+        from app import main
+        source = session.get(main.Source, self.source_id)
+        if not source or not source.migration_project_id or not source.destination_bucket:
+            raise InventoryHold('ROUTE_OR_SOURCE_UNAVAILABLE')
+        obj = main.ObjectRecord
+        rows = session.execute(select(obj.size_bytes, obj.etag, obj.storage_class,
+            obj.last_modified, obj.is_current_revision, obj.archive_status).where(
+                obj.source_id == self.source_id, obj.object_key == self.key).limit(2)).all()
+        if not rows:
+            raise InventoryHold('NOT_IN_INVENTORY')
+        row = rows[0]
+        if len(rows) != 1 or not row.is_current_revision or not source_etag(row.etag) or not row.last_modified:
+            raise InventoryHold('REVIEW_REVISION')
+        if (row.storage_class != 'STANDARD' or row.archive_status is not None
+                or not DIRECT_SHA_LIMIT < row.size_bytes <= 10 * 1024**4):
+            raise InventoryHold('OUTSIDE_FIRST_FILE_SCOPE')
+        return json.dumps(dict(selection='EXACT_KEY', project_id=source.migration_project_id,
+            source_id=self.source_id, bucket=source.s3_bucket, key=self.key,
+            destination_bucket=source.destination_bucket, destination_prefix=source.destination_prefix,
+            storage_class=row.storage_class, size_bytes=row.size_bytes, etag=row.etag,
+            last_modified=main.utc_timestamp(row.last_modified).isoformat()), ensure_ascii=False)
 
 
 def parse_candidate(raw, *, inventory_only=False):
@@ -177,7 +224,12 @@ def _snapshot(candidate, expected, *, inventory_only=False, observe=False):
         session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
         bound_pilot_reads(session)
         captured_at = session.scalar(text('SELECT statement_timestamp()'))
-        report = inspect_candidate(session, candidate, expected, inventory_only=inventory_only)
+        try:
+            if isinstance(candidate, InventoryFile):
+                candidate = parse_candidate(candidate.proposal(session).encode())
+            report = inspect_candidate(session, candidate, expected, inventory_only=inventory_only)
+        except InventoryHold as hold:
+            report = hold.report()
         report.update(build_revision=runtime_context.RAIJIN_BUILD_REVISION, boot_id=runtime_context.boot_identity(),
                       captured_at=captured_at.isoformat())
         if observe and report['local_checks_passed']:
@@ -218,11 +270,13 @@ def run():
     mode.add_argument('--expected-fingerprint', help='Compare with a previous local first-file check.')
     mode.add_argument('--inventory-only', action='store_true',
                       help='Look up one exact key locally. The result is not a candidate report.')
+    parser.add_argument('--source-id', type=int,
+                        help='Read a single literal inventory key from standard input instead of JSON.')
     parser.add_argument('--observe', action='store_true',
                         help='Check the proposal before and after a ten-minute read-only observation.')
     args = parser.parse_args()
-    if args.observe and args.inventory_only:
-        parser.error('Observation requires the full proposal, not an inventory locator.')
+    if args.inventory_only and (args.observe or args.source_id is not None):
+        parser.error('Inventory-only mode requires a JSON locator without observation.')
     expected = args.expected_fingerprint
     try:
         if expected is not None and not re.fullmatch('[0-9a-f]{64}', expected):
@@ -230,9 +284,12 @@ def run():
         raw = sys.stdin.buffer.read(16385)
         if len(raw) > 16384:
             raise ValueError('Input too large')
-        candidate = parse_candidate(raw, inventory_only=args.inventory_only)
+        if args.source_id is not None:
+            candidate = InventoryFile(args.source_id, raw.decode('utf-8').removesuffix('\n'))
+        else:
+            candidate = parse_candidate(raw, inventory_only=args.inventory_only)
     except (ValueError, OverflowError, RecursionError):
-        parser.exit(2, 'Invalid first-file JSON or fingerprint. No check was performed.\n')
+        parser.exit(2, 'Invalid first-file input or fingerprint. No check was performed.\n')
     try:
         report = _snapshot(candidate, expected, inventory_only=args.inventory_only, observe=args.observe)
         if args.observe:
