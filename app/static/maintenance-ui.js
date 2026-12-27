@@ -332,7 +332,7 @@
       else {statusDirty=false;timer=setTimeout(refresh,snapshot?.active?5000:15000)}
     }
   }
-  window.raijinMaintenance={refresh,previewMarkup,stopPreview};
+  window.raijinMaintenance={refresh,previewMarkup,stopPreview,blockerText};
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stopPreview();else void refresh()});
   document.addEventListener('raijin:language-changed',()=>render());
   document.addEventListener('raijin:auth-ready',()=>{render();void refresh()});

@@ -16,7 +16,12 @@
   let cancelInFlight=false,lastMessage='';
   const terminalStates=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK','CANCELLED'];
   const interruptedStates=['FAILED','REJECTED','ROLLED_BACK','CANCELLED'];
-  const copy=(key,fallback,values={})=>{const id='updateCancel.'+key,value=window.t?.(id,values);return value&&value!==id?value:fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'')};
+  function translate(id,fallback,values={}){
+    const value=window.t?.(id,values);
+    return value&&value!==id?value:fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+  }
+  const copy=(key,...args)=>translate('updateCancel.'+key,...args);
+  const flow=(key,...args)=>translate('updateFlow.'+key,...args);
   const ui=value=>window.uiText?.(value)??value;
   const locale=()=>window.raijinLocale?.()||'pt-BR';
   // This overlay owns its own layer and can also run on the login screen.
@@ -162,6 +167,9 @@
       overlay.focus();
     }
     for(const node of document.body.children)if(node!==overlay&&node instanceof HTMLElement)node.inert=true;
+    overlay.querySelector('h2').textContent=ui('Atualização da plataforma em andamento');
+    overlay.querySelector('progress').setAttribute('aria-label',ui('Progresso da atualização'));
+    overlay.querySelector('.update-actions a').textContent=ui('Diagnóstico / enviar logs pela PAR');
     const cancellable=['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state);
     const requested=Boolean(last?.cancel_requested||record.cancel_accepted);
     const cancellationStatus=last?.state==='CANCELLED'
@@ -204,7 +212,17 @@
   function backupBytes(value){
     const units=['B','KiB','MiB','GiB','TiB','PiB'];let size=value,index=0;
     while(size>=1024&&index<units.length-1){size/=1024;index++;}
-    return `${index?size.toFixed(1):size} ${units[index]}`;
+    const digits=index?1:0;
+    const number=size.toLocaleString(locale(),{minimumFractionDigits:digits,maximumFractionDigits:digits,useGrouping:false});
+    return `${number} ${units[index]}`;
+  }
+  function dumpData(dump){
+    const size=backupBytes(dump.size_bytes);
+    return dump.complete?size:flow('soFar','{{size}} até agora',{size});
+  }
+  function uploadData(row,dump){
+    row.data=flow('total','{{size}} no total',{size:backupBytes(dump.size_bytes)});
+    row.dataTitle='Tamanho total do arquivo; não é o volume já enviado.';
   }
   const backupPhases=[['PREPARING','Dump e catálogo'],['UPLOADING','Envio ao OCI'],['VERIFYING','Verificar OCI'],['VERIFIED','Finalização local']];
   const backupHostNames={'backup-space':'Verificar espaço','backup-dump':'Gerar dump',
@@ -305,18 +323,19 @@
   const runtimeNames={'database-startup':'Preparar banco','api-startup':'Iniciar API','workers-startup':'Iniciar executores'};
   const readinessNames={'api-revision':'Revisão da API','database':'Conexão ao banco','schema':'Schema do banco',
     'maintenance':'Identidade da manutenção','executor-acknowledgements':'Checkpoints dos executores'};
-  function componentLabel(id){return workerLabels[id]||(id==='console-detailed-export'?'Exportador':null)}
+  function componentLabel(id){return workerLabels[id]||(id==='console-detailed-export'?ui('Exportador'):null)}
+  const confirmComponent=component=>flow('confirm','Confirmar {{component}}',{component});
   function runtimeRows(){
     const evidence=last?.runtime_progress,steps=Array.isArray(evidence?.steps)?evidence.steps:null;
     if(!steps){
       if(!record?.full_update)return [];
       return ['database-startup','api-startup','workers-startup',...Object.keys(workerLabels).map(name=>'heartbeat:'+name)]
-        .map(id=>({label:runtimeNames[id]||`Confirmar ${componentLabel(id.slice(10))}`,status:'Sem confirmação'}));
+        .map(id=>({label:runtimeNames[id]||confirmComponent(componentLabel(id.slice(10))),status:'Sem confirmação'}));
     }
     return steps.flatMap(step=>{
       if(!step||typeof step!=='object')return [];
       const component=typeof step.id==='string'&&step.id.startsWith('heartbeat:')?componentLabel(step.id.slice(10)):null;
-      const label=runtimeNames[step.id]||(component?`Confirmar ${component}`:null);
+      const label=runtimeNames[step.id]||(component?confirmComponent(component):null);
       if(!label)return [];
       const terminal=['SUCCEEDED','FAILED','ROLLED_BACK'].includes(last?.state);
       const status=terminal&&['RUNNING','PENDING'].includes(step.state)?'Não confirmado':({PENDING:'Aguardando',RUNNING:'Em andamento',SUCCEEDED:'Concluído',FAILED:'Falhou'}[step.state]||'Sem dados');
@@ -331,8 +350,8 @@
       ids.push('heartbeat:console-detailed-export');
     return ids.map(id=>{
       const check=checks.find(item=>item.id===id),component=id.startsWith('heartbeat:')?componentLabel(id.slice(10)):null;
-      const label=readinessNames[id]||(component?`Disponibilidade ${component}`:null);
-      const elapsed=Number.isSafeInteger(check?.elapsed_ms)&&check.elapsed_ms>=0?`${check.elapsed_ms} ms`:'';
+      const label=readinessNames[id]||(component?flow('available','Disponibilidade {{component}}',{component}):null);
+      const elapsed=Number.isSafeInteger(check?.elapsed_ms)&&check.elapsed_ms>=0?`${check.elapsed_ms.toLocaleString(locale())} ms`:'';
       return {label,status:check?.state==='CONFIRMED'?'Confirmado':check?.state==='WAITING'?'Aguardando':'Sem confirmação',time:elapsed};
     });
   }
@@ -345,18 +364,21 @@
         if(last?.step_times?.[String(index)]?.started_at){phase=name;break}
     }
     const panel=overlay.querySelector('.checkpoint-panel'),isDrain=phase==='DRAINING';
+    panel.setAttribute('aria-label',ui('Detalhes da etapa atual'));
     if(panel.dataset.phase!==phase){panel.dataset.phase=phase;panel.scrollTop=0}
     const note=panel.querySelector('[data-checkpoint-note]'),list=panel.querySelector('[data-checkpoint-list]'),help=panel.querySelector('[data-checkpoint-help]'),detail=panel.querySelector('[data-step-details]');
     note.hidden=!isDrain;list.hidden=!isDrain;help.hidden=!isDrain;detail.hidden=isDrain;panel.querySelector('.checkpoint-columns').hidden=!isDrain;
     if(isDrain){
-      panel.querySelector('[data-step-title]').textContent=interrupted?'Atualização interrompida':'Repouso dos executores';
+      panel.querySelector('[data-step-title]').textContent=ui(interrupted?'Atualização interrompida':'Repouso dos executores');
+      help.textContent=ui('Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.');
+      panel.querySelectorAll('.checkpoint-columns span').forEach((node,index)=>{node.textContent=ui(['Item','Dados','Tempo'][index])});
       renderCheckpoints(reconnecting||interrupted);return;
     }
     const headings={VALIDATING:'Validação da atualização',BACKING_UP:'Backup PostgreSQL',DEPLOYING:'Instalação da revisão',RESTARTING:'Reinício da plataforma',VERIFYING:'Validação da plataforma',SUCCEEDED:'Validação da plataforma',FAILED:'Atualização interrompida',REJECTED:'Atualização interrompida',ROLLED_BACK:'Atualização revertida'};
     panel.querySelector('[data-step-title]').textContent=ui(headings[last?.state]||'Etapa atual');
     detail.replaceChildren();
     const line=document.createElement('p');
-    if(reconnecting)line.textContent='Reconectando; detalhes atuais indisponíveis.';
+    if(reconnecting)line.textContent=ui('Reconectando; detalhes atuais indisponíveis.');
     else if(phase==='BACKING_UP'){
       const backup=backupSnapshot?.backup;
       line.textContent=backup?(backupStates[backup.state]||'Estado do backup indisponível'):(backupUnavailable?'Detalhes do backup indisponíveis.':'Aguardando início ou dados do backup.');
@@ -365,8 +387,9 @@
       if(backup?.started_at&&!interrupted){const elapsed=Math.max(0,Math.floor((serverTime(backupSnapshot,backupReceivedAt)-Date.parse(backup.started_at))/1000));
         if(Number.isFinite(elapsed))line.textContent+=` · ${Math.floor(elapsed/60)}min ${elapsed%60}s`;}
       if(backup?.state==='PREPARING'&&Number.isSafeInteger(backupSnapshot?.current_copy_bytes)&&backupSnapshot.current_copy_bytes>=0)
-        line.textContent+=` · ${backupBytes(backupSnapshot.current_copy_bytes)} processados na tabela atual (não é o tamanho do dump)`;
-      if(Number.isSafeInteger(backup?.size_bytes)&&backup.size_bytes>=0)line.textContent+=` · ${backupBytes(backup.size_bytes)} verificados`;
+        line.textContent+=' · '+flow('processed','{{size}} processados na tabela atual (não é o tamanho do dump)',{size:backupBytes(backupSnapshot.current_copy_bytes)});
+      if(Number.isSafeInteger(backup?.size_bytes)&&backup.size_bytes>=0)
+        line.textContent+=' · '+flow('verified','{{size}} verificados',{size:backupBytes(backup.size_bytes)});
       if(Array.isArray(backupSnapshot?.stages)){
         const dump=backupSnapshot?.dump_size,terminal=interrupted||['FAILED','SUCCEEDED'].includes(backup?.state);
         const minimumStage=({UPLOADING:3,VERIFYING:3,VERIFIED:3})[backup?.state]||0;
@@ -379,9 +402,9 @@
             :({PENDING:'Aguardando',RUNNING:'Em andamento',SUCCEEDED:'Concluído',FAILED:'Falhou'}[stage.state]||'Sem dados');
           const row={label,status,time:unconfirmed?null:stepDuration(stage,serverTime(backupSnapshot,backupReceivedAt))};
           if(stage.id==='backup-dump'&&Number.isSafeInteger(dump?.size_bytes)&&dump.size_bytes>=0)
-            row.data=`${backupBytes(dump.size_bytes)}${dump.complete?'':' até agora'}`;
+            row.data=dumpData(dump);
           if(stage.id==='backup-upload-verify'&&dump?.complete&&Number.isSafeInteger(dump.size_bytes)&&dump.size_bytes>=0){
-            row.data=`${backupBytes(dump.size_bytes)} total`;row.dataTitle='Tamanho total do arquivo; não é o volume já enviado.';
+            uploadData(row,dump);
           }
           return [row];
         });
@@ -396,9 +419,9 @@
           const row={label,status,data:'',time:'',observed:true};
           const dump=backupSnapshot?.dump_size;
           if(key==='PREPARING'&&Number.isSafeInteger(dump?.size_bytes)&&dump.size_bytes>=0)
-            row.data=`${backupBytes(dump.size_bytes)}${dump.complete?'':' até agora'}`;
+            row.data=dumpData(dump);
           if(key==='UPLOADING'&&phaseIndex>=1&&dump?.complete&&Number.isSafeInteger(dump.size_bytes)&&dump.size_bytes>=0)
-            {row.data=`${backupBytes(dump.size_bytes)} total`;row.dataTitle='Tamanho total do arquivo; não é o volume já enviado.';}
+            uploadData(row,dump);
           if(observation&&(!interrupted||observation.end)&&Number.isFinite(observation.start)&&Number.isFinite(observation.end||Date.now())){
             const elapsed=Math.max(0,Math.floor(((observation.end||Date.now())-observation.start)/1000));
             row.time=`${Math.floor(elapsed/60)}min ${elapsed%60}s`;
@@ -429,6 +452,8 @@
         detail.append(phaseTable([{label:labels[last.state],status:reconnecting?'Sem confirmação':'Em andamento',data:'',time}]));
       }
     }
+    line.textContent=ui(line.textContent);
+    for(const note of detail.querySelectorAll('small'))note.textContent=ui(note.textContent);
     detail.append(line);
   }
   function renderCheckpoints(reconnecting=false){
@@ -570,6 +595,7 @@
   function begin(value){
     if(!valid(value))throw new Error('Invalid update session');
     ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;cancelInFlight=false;last=null;lastReceivedAt=null;checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupReceivedAt=null;backupLastAttempt=0;backupUnavailable=false;record={...value,phase:'WAITING'};persist();
+    lastMessage='';
     sessionStorage.setItem(legacyKey,record.request_id);
     for(const controller of requests)controller.abort();for(const stream of streams)stream.close();streams.clear();
     document.dispatchEvent(new CustomEvent('raijin:update-lock',{detail:{active:true}}));draw();void probe();

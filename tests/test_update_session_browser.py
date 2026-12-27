@@ -76,6 +76,76 @@ def tick(page):
     page.wait_for_function("before=>location.pathname==='/login'||(window.calls||[]).filter(call=>call.path==='/api/update-readiness').length>before",arg=before)
 
 
+def test_update_progress_switches_locale_without_restarting_or_repolling(page):
+    static = Path('app/static')
+    page.add_script_tag(content=(static / 'vendor/i18next-26.0.0.min.js').read_text())
+    page.evaluate("""catalogs=>{
+      window.i18nextHttpBackend={type:'backend',init(){},read(lang,ns,done){done(null,catalogs[lang])}};
+      proof.state='VALIDATING';
+      proof.detail_times={VALIDATE_FETCH:{outcome:'SUCCEEDED'},VALIDATE_REFERENCE:{outcome:'RUNNING'}};
+    }""", {lang: json.loads((static / f'locales/{lang}.json').read_text()) for lang in ('en-US','pt-BR')})
+    page.add_script_tag(content=(static / 'i18n.js').read_text())
+    page.evaluate("setLanguage('en')")
+    begin(page)
+    modal=page.locator('#raijin-update-session')
+    panel=modal.locator('aside')
+    panel.get_by_text('Update validation').wait_for(timeout=4000)
+    assert 'Fetch revision' in panel.inner_text() and 'Completed' in panel.inner_text()
+    assert 'Validate authorization' in panel.inner_text()
+    assert modal.locator('progress').get_attribute('aria-label')=='Update progress'
+    assert panel.get_attribute('aria-label')=='Current step details'
+    assert 'Diagnostics / send logs via PAR' in modal.inner_text()
+    page.evaluate("""()=>{
+      proof.state='DRAINING';proof.detail_times={};
+      window.checkpoints={request_id:proof.request_id,observed_at:new Date().toISOString(),
+        workers:[{component:'raiju',state:'HELD'}]};
+    }""")
+    tick(page)
+    assert 'Worker checkpoints' in panel.inner_text()
+    assert 'Held means' in panel.inner_text()
+    assert panel.locator('.checkpoint-columns span').all_inner_texts()==['Item','Data','Time']
+    page.evaluate("""()=>{
+      proof.state='BACKING_UP';
+      window.backupProgress={request_id:proof.request_id,observed_at:new Date().toISOString(),
+        backup:{state:'PREPARING'},current_copy_bytes:Math.floor(12.1*1024**3),
+        dump_size:{size_bytes:Math.floor(6.6*1024**3),complete:false},
+        stages:['space','dump','catalog','upload-verify','finalize'].map((key,i)=>({
+          id:'backup-'+key,state:['SUCCEEDED','RUNNING'][i]||'PENDING'}))};
+    }""")
+    tick(page)
+    assert panel.locator('.step-status').all_inner_texts()==['Completed','In progress','Waiting','Waiting','Waiting']
+    assert '6.6 GiB so far' in panel.inner_text()
+    assert 'Preparing the dump and checking the file' in panel.inner_text()
+    assert '12.1 GiB processed in the current table (not the dump size)' in panel.inner_text()
+    before=page.evaluate('calls.length')
+    page.evaluate("setLanguage('pt')")
+    assert '6,6 GiB até agora' in panel.inner_text()
+    assert '12,1 GiB processados na tabela atual' in panel.inner_text()
+    assert 'Concluído' in panel.inner_text()
+    assert 'Cancelar atualização' in modal.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert '6.6 GiB so far' in panel.inner_text()
+    assert page.evaluate('calls.length')==before
+    page.evaluate("proof.state='DEPLOYING';proof.detail_code='BUILD_IMAGE'")
+    tick(page)
+    assert 'Building the image for this revision.' in panel.inner_text()
+    assert 'Migrate database' in panel.inner_text()
+    page.evaluate("proof.state='RESTARTING';proof.detail_code='RESTART'")
+    tick(page)
+    assert 'Platform restart' in panel.inner_text()
+    page.evaluate("""()=>{
+      proof.state='VERIFYING';proof.detail_code='VALIDATE';
+      proof.runtime_progress={steps:[{id:'heartbeat:raiju',state:'SUCCEEDED'}]};
+      proof.readiness_checks=[{id:'heartbeat:raiju',state:'CONFIRMED',elapsed_ms:1234}];
+    }""")
+    tick(page)
+    assert 'Confirm Raiju' in panel.inner_text()
+    assert 'Raiju availability' in panel.inner_text() and '1,234 ms' in panel.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert 'Disponibilidade Raiju' in panel.inner_text() and '1.234 ms' in panel.inner_text()
+    assert page.locator('#panel').evaluate('n=>n.inert')
+
+
 def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_requests(page):
     page.evaluate("""() => { proof.state='DRAINING'; proof.progress=15;
       window.checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),workers:[
@@ -121,7 +191,7 @@ def test_checkpoint_switches_to_correlated_backup_progress_and_places_icon_first
     tick(page)
     panel=page.locator('.checkpoint-panel')
     panel.get_by_text('Backup PostgreSQL',exact=True).wait_for()
-    page.wait_for_function("document.querySelector('[data-step-details]').textContent.includes('1.0 MiB processados na tabela atual')")
+    page.wait_for_function("document.querySelector('[data-step-details]').textContent.includes('1,0 MiB processados na tabela atual')")
     assert not row.is_visible()
     assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/backup-progress').length") == 1
 
@@ -168,8 +238,8 @@ def test_backup_progress_updates_and_does_not_retain_old_phase(page):
     assert page.get_by_text('Verificando objeto no OCI',exact=False).count()==0
 
 
-@pytest.mark.parametrize('size,expected', [(0,'0 B'),(1023,'1023 B'),(1024,'1.0 KiB'),
-    (1024**2,'1.0 MiB'),(17191*1024**2,'16.8 GiB'),(1024**4,'1.0 TiB'),(1024**5,'1.0 PiB')])
+@pytest.mark.parametrize('size,expected', [(0,'0 B'),(1023,'1023 B'),(1024,'1,0 KiB'),
+    (1024**2,'1,0 MiB'),(17191*1024**2,'16,8 GiB'),(1024**4,'1,0 TiB'),(1024**5,'1,0 PiB')])
 def test_backup_size_uses_appropriate_binary_unit(page,size,expected):
     page.evaluate('''size=>{proof.state='BACKING_UP';proof.progress=35;
       backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),
@@ -208,15 +278,15 @@ def test_backup_subtasks_follow_real_state_without_claiming_current_copy_is_dump
     assert rows.count()==4
     assert 'Dump e catálogo' in rows.nth(0).inner_text()
     assert 'Aguardando' in rows.nth(1).inner_text()
-    assert '302.0 MiB até agora' in rows.nth(0).inner_text()
+    assert '302,0 MiB até agora' in rows.nth(0).inner_text()
     assert rows.nth(0).locator('td').count()==3
-    assert '16.8 GiB processados na tabela atual (não é o tamanho do dump)' in panel.inner_text()
+    assert '16,8 GiB processados na tabela atual (não é o tamanho do dump)' in panel.inner_text()
     page.evaluate("backupProgress.backup.state='UPLOADING';backupProgress.dump_size.complete=true")
     for _ in range(4):tick(page)
     text=panel.inner_text()
     assert 'Concluído' in rows.nth(0).inner_text()
     assert 'Em andamento' in rows.nth(1).inner_text()
-    assert '302.0 MiB total' in rows.nth(1).inner_text()
+    assert '302,0 MiB no total' in rows.nth(1).inner_text()
     assert 'Aguardando' in rows.nth(2).inner_text()
     assert 'observado nesta sessão' in rows.nth(0).locator('td').nth(2).get_attribute('aria-description')
     assert 'processados na tabela atual' not in text
@@ -238,7 +308,7 @@ def test_backup_checklist_uses_real_host_stage_times_and_dump_size(page):
     assert [rows.nth(i).locator('td').first.inner_text().split('\n')[0] for i in range(5)] == [
         'Verificar espaço','Gerar dump','Conferir catálogo','Enviar e verificar OCI','Finalizar backup']
     assert rows.nth(0).locator('td').nth(2).inner_text()=='3s'
-    assert '1.0 MiB até agora' in rows.nth(1).inner_text()
+    assert '1,0 MiB até agora' in rows.nth(1).inner_text()
     assert 'Aguardando' in rows.nth(2).inner_text()
     assert 'Últimos registros do processo de backup' in page.locator('[data-step-details]').inner_text()
     # If file telemetry falls behind the durable backup state, it cannot claim

@@ -644,8 +644,18 @@
     releaseNotesModal.setAttribute("role", "dialog");
     releaseNotesModal.setAttribute("aria-modal", "true");
     releaseNotesModal.setAttribute("aria-labelledby", "console-release-notes-title");
-    releaseNotesModal.innerHTML = `<div class="modal-panel console-update-commits-panel"><div class="modal-header"><h2 id="console-release-notes-title">Release notes</h2><button type="button" class="secondary" data-close-release-notes>Fechar</button></div><div id="console-release-notes-content" role="status"></div></div>`;
+    releaseNotesModal.innerHTML = `<div class="modal-panel console-update-commits-panel"><div class="modal-header"><h2 id="console-release-notes-title" data-console-i18n="updateFlow.notes">Notas da versão</h2><button type="button" class="secondary" data-close-release-notes>Fechar</button></div><div id="console-release-notes-content" role="status"></div></div>`;
     document.body.append(releaseNotesModal);
+    function localizeNotes(){
+      const title=releaseNotesModal.querySelector('h2');
+      title.textContent=window.t?.('updateFlow.notes') || 'Notas da versão';
+      const summary=releaseNotesModal.querySelector('[data-shown]');
+      if(summary){
+        const number=value=>value==='—'?value:Number(value).toLocaleString(window.raijinLocale?.()||'pt-BR');
+        const shown=number(summary.dataset.shown),total=number(summary.dataset.total);
+        summary.textContent=window.t?.('updateFlow.incomplete',{shown,total}) || `Histórico incompleto: ${shown} de ${total} commits.`;
+      }
+    }
     const cancelNotes = () => releaseNotesModal.querySelector('#console-release-notes-content').notesRequest?.abort();
     releaseNotesModal.addEventListener('raijin:modal-closed', cancelNotes);
     releaseNotesModal.querySelector('[data-close-release-notes]').addEventListener('click', () => {
@@ -800,7 +810,7 @@
       });
       webBindWorkflowContent.querySelector("#console-web-bind-confirmation-phrase")?.focus();
     };
-    const showUpdateCommits = () => {
+    const renderUpdateCommits = () => {
       const impact = latestUpdateState?.impact || {};
       const commits = Array.isArray(impact.commits) ? impact.commits : [];
       const count = Number.isInteger(Number(impact.commit_count)) ? Number(impact.commit_count) : commits.length;
@@ -811,10 +821,15 @@
       const truncated = updateCommitsModal.querySelector("#console-update-commits-truncated");
       truncated.classList.toggle("hidden", !impact.commits_truncated);
       truncated.textContent = impact.commits_truncated
-        ? uiText("Exibindo os primeiros {{shown}} de {{total}} commits.", {shown: commits.length, total: count}) : "";
+        ? uiText("Exibindo os primeiros {{shown}} de {{total}} commits.", {
+          shown: commits.length.toLocaleString(window.raijinLocale()), total: count.toLocaleString(window.raijinLocale())}) : "";
+    };
+    const showUpdateCommits = () => {
+      renderUpdateCommits();
       if (window.openModal) window.openModal("#console-update-commits-modal"); else updateCommitsModal.classList.remove("hidden");
     };
     const showReleaseNotes = async state => {
+      localizeNotes();
       const content = releaseNotesModal.querySelector('#console-release-notes-content');
       cancelNotes();
       const request = new AbortController();
@@ -863,7 +878,12 @@
             : '<p class="hint">Notas descritivas indisponíveis para esta atualização. Exibindo os commits registrados.</p>');
         }
         if (incomplete) {
-          content.insertAdjacentHTML('beforeend', `<p class="hint">Histórico incompleto: ${commits.length} de ${Number(impact.commit_count) || '—'} commits.</p>`);
+          const summary = document.createElement('p');
+          summary.className = 'hint';
+          summary.dataset.shown = commits.length;
+          summary.dataset.total = Number(impact.commit_count) || '—';
+          content.append(summary);
+          localizeNotes();
         }
       } catch (_) {
         if (signal.aborted) return;
@@ -942,6 +962,42 @@
         VERIFIED:'verified',NOT_CONFIRMED:'unconfirmed'}[state.backup_outcome];
       return window.t('updateCancel.confirmed') + (outcome ? ' '+window.t('updateCancel.'+outcome) : '');
     };
+    // Host diagnostics may contain identifiers and raw details. Only translate
+    // known messages and templates, never the dynamic text as an i18next key.
+    function updateDiagnostic(message) {
+      if (typeof message !== 'string') return "";
+      if (!message || !window.i18next?.isInitialized) return message;
+      const catalog = window.i18next.getResourceBundle(window.raijinLocale(), 'translation') || {};
+      const known = text => Object.hasOwn(catalog,text) ? uiText(text) : text;
+      for (const [prefix, key] of [
+        ['A manutenção permanece ativa. Não foi possível comprovar repouso no prazo: ', 'timeout'],
+        ['Atualização rejeitada: a fila não está drenada — ', 'queueBusy'],
+        ['Atualização rejeitada: a fila deixou de estar em repouso — ', 'queueChanged'],
+        ['Atualização rejeitada: surgiu trabalho ativo antes do reinício — ', 'activeWork'],
+      ]) {
+        if (!message.startsWith(prefix)) continue;
+        const reason = message.slice(prefix.length).replace(/\.$/,'').split('; ').map(detail => {
+          for(const [pattern,name] of [
+            [/^fila de transferências: (\d+) unidade\(s\) de trabalho ativa\(s\)(.*)$/, 'transferQueue'],
+            [/^fila de discovery: (\d+) job\(s\) ativo\(s\)(.*)$/, 'discoveryQueue'],
+            [/^tarefas de restore\/controle: (\d+)$/, 'tasks'],
+            [/^waves em restore\/transferência: (\d+)$/, 'waves'],
+          ]){
+            const match=detail.match(pattern);
+            if(match)return uiText('updateFlow.'+name,{amount:Number(match[1]).toLocaleString(window.raijinLocale())})+(match[2]||'');
+          }
+          return window.raijinMaintenance?.blockerText?.(detail) ?? known(detail);
+        }).join('; ');
+        return uiText('updateFlow.'+key, {reason});
+      }
+      const worker = message.match(/^Could not (identify the running|checkout the approved|build the approved) (restore|transfer|discovery|audit) (?:container image|revision)\.$/);
+      if (worker) {
+        const key = {'identify the running':'workerImage','checkout the approved':'workerCheckout','build the approved':'workerBuild'}[worker[1]];
+        const names = {transfer:'transferência',audit:'auditoria'};
+        return uiText('updateFlow.'+key, {worker:window.raijinLocale()==='pt-BR' ? names[worker[2]] || worker[2] : worker[2]});
+      }
+      return known(message);
+    }
     const showUpdateWorkflow = state => {
       latestUpdateState = {...(latestUpdateState || {}), ...state};
       if(window.raijinUpdateSession?.active())return;
@@ -951,16 +1007,17 @@
       const finalFailure = ["FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state);
       if (finalSuccess || finalFailure || cancelled) updateWorkflowLocked = false;
       const reconnecting = state.state === "RECONNECTING";
-      const message = reconnecting ? (state.message || uiText("Reconectando à plataforma…")) : ({
+      const diagnostic = updateDiagnostic(state.message);
+      const message = reconnecting ? (diagnostic || uiText("Reconectando à plataforma…")) : ({
         VALIDATING: uiText("Validando a revisão aprovada e a fila drenada."),
-        DRAINING: state.message || uiText("Novas admissões bloqueadas. Aguardando checkpoints seguros; backlog e restores externos serão preservados."),
+        DRAINING: diagnostic || uiText("Novas admissões bloqueadas. Aguardando checkpoints seguros; backlog e restores externos serão preservados."),
         BACKING_UP: uiText("Criando backup do PostgreSQL antes da atualização."),
         DEPLOYING: uiText("Instalando a revisão aprovada."),
         RESTARTING: uiText("Aguardando a plataforma voltar. Sua sessão será encerrada durante o reinício."),
         VERIFYING: uiText("Reiniciando a plataforma e validando o health check local."),
         SUCCEEDED: uiText("Atualização concluída e validada pelo health check local."),
         CANCELLED: updateCancellationMessage(state),
-      }[state.state] || state.message || uiText("Processando atualização…"));
+      }[state.state] || diagnostic || uiText("Processando atualização…"));
       const action = finalSuccess
         ? updateWorkflowResumed
           ? `<p class="console-update-workflow-final">${escapeHtml(uiText("Atualização concluída. A plataforma está disponível novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
@@ -970,20 +1027,20 @@
         : cancelled
           ? '<button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>'
           : finalFailure
-          ? `<p class="error"><strong>${escapeHtml(uiText("Atualização não foi concluída."))}</strong> ${escapeHtml(state.message || uiText("A revisão anterior foi preservada. Verifique Settings antes de tentar novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
+          ? `<p class="error"><strong>${escapeHtml(uiText("Atualização não foi concluída."))}</strong> ${escapeHtml(diagnostic || uiText("A revisão anterior foi preservada. Verifique Settings antes de tentar novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
           : "";
       updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
       if(['VALIDATING','DRAINING','BACKING_UP'].includes(state.state)&&updateWorkflowRequestId){
         const cancel=document.createElement('button'); cancel.type='button';cancel.className='secondary';
-        cancel.textContent=state.cancel_requested?'Cancelamento solicitado — aguardando o host':'Cancelar atualização e manter manutenção';
+        cancel.textContent=uiText(state.cancel_requested?'Cancelamento solicitado — aguardando o host':'Cancelar atualização e manter manutenção');
         cancel.disabled=Boolean(state.cancel_requested);
         cancel.addEventListener('click',async()=>{
-          if(!await window.ask('Solicitar cancelamento no próximo ponto seguro? Backup em curso não será interrompido. A manutenção continuará ativa.'))return;
+          if(!await window.ask(uiText('Solicitar cancelamento no próximo ponto seguro? Backup em curso não será interrompido. A manutenção continuará ativa.')))return;
           cancel.disabled=true;
           try{
             await apiCall('/api/admin/updates/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:updateWorkflowRequestId})});
-            cancel.textContent='Cancelamento solicitado — aguardando o host';
-          }catch(error){window.say?.(error.message,true);}
+            cancel.textContent=uiText('Cancelamento solicitado — aguardando o host');
+          }catch(error){window.say?.(updateDiagnostic(error.message),true);}
         });
         updateWorkflowContent.append(cancel);
       }
@@ -1088,22 +1145,41 @@
         if (updateWorkflowActive) updateStreamRetryTimer = window.setTimeout(connectUpdateWorkflow, 10000);
       };
     };
+    let localizeConfirmation=null;
     const openUpdateConfirmation = async () => {
       let maintenancePreview;
       try { maintenancePreview=await apiCall('/api/admin/maintenance/preview'); }
-      catch(error) { window.say?.(`Não foi possível inspecionar a manutenção: ${error.message}`,true); return; }
+      catch(error) { window.say?.(uiText('updateFlow.previewError',{reason:updateDiagnostic(error.message)}),true); return; }
       updateWorkflowActive = true; updateWorkflowLocked = false;
       const confirmLabel=maintenancePreview.active
         ?window.t('updateCancel.installDuringMaintenance'):uiText('Entrar em manutenção e atualizar');
       updateWorkflowContent.innerHTML = `<p>A atualização bloqueará novas operações, aguardará checkpoints seguros, criará um backup e reiniciará a plataforma. O backlog será preservado e a retomada será manual em Configurações → Manutenção. Sua sessão será encerrada.</p><p>Estratégia desta confirmação: manutenção global e reinício controlado, mesmo se os arquivos forem elegíveis para rollout seletivo.</p><p><strong>${uiText("Revisão disponível")}:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></p>${updateImpactMarkup(latestUpdateState?.impact, false)}${window.raijinMaintenance?.previewMarkup(maintenancePreview)||''}<div class="modal-actions"><button type="button" class="secondary" id="console-update-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-update-workflow-confirm" ${maintenancePreview.capability_ready?'':'disabled'}>${escapeHtml(confirmLabel)}</button></div>`;
       updateModal.querySelector("h2").dataset.consoleI18n = "Confirme a instalação da atualização";
+      const impact=latestUpdateState?.impact;
+      localizeConfirmation=()=>{
+        const button=updateWorkflowContent.querySelector('#console-update-workflow-confirm');
+        if(!button)return;
+        applyAuthTranslations(updateModal);
+        button.textContent=maintenancePreview.active?uiText('updateCancel.installDuringMaintenance'):uiText('Entrar em manutenção e atualizar');
+        const panel=updateWorkflowContent.querySelector('.console-update-impact');
+        if(panel)panel.outerHTML=updateImpactMarkup(impact);
+        const preview=updateWorkflowContent.querySelector('.maintenance-preview');
+        if(preview && window.raijinMaintenance){
+          const open=new Set([...preview.querySelectorAll('details[open]')].map(node=>node.dataset.maintenanceDetail));
+          preview.outerHTML=window.raijinMaintenance.previewMarkup(maintenancePreview);
+          for(const group of updateWorkflowContent.querySelectorAll('[data-maintenance-detail]'))
+            group.open=open.has(group.dataset.maintenanceDetail);
+        }
+      };
       applyAuthTranslations(updateModal);
       if (window.openModal) window.openModal("#console-update-workflow-modal"); else updateModal.classList.remove("hidden");
       updateModal.querySelector("#console-update-workflow-cancel").addEventListener("click", () => {
+        localizeConfirmation=null;
         updateWorkflowActive = false; window.closeModal?.("#console-update-workflow-modal");
       });
       updateModal.querySelector("#console-update-workflow-confirm").addEventListener("click", async event => {
         // Explicit global maintenance always takes the controlled restart path.
+        localizeConfirmation=null;
         updateWorkflowSelective = false;
         const button = event.currentTarget; button.disabled = true;
         updateWorkflowLocked = true;
@@ -1470,7 +1546,7 @@
         SUCCEEDED: uiText("Atualização concluída e validada pelo health check local."),
         ROLLED_BACK: uiText("A nova revisão falhou; a revisão anterior foi restaurada."),
         CANCELLED: updateCancellationMessage(updateState),
-      }[updateState.state] || updateState.message || "";
+      }[updateState.state] || updateDiagnostic(updateState.message);
       latestUpdateState = updateState;
       const resumedRequestId = sessionStorage.getItem("raijin-update-request-id");
       if (resumedRequestId && updateState.request_id === resumedRequestId &&
@@ -1490,7 +1566,7 @@
       const commitCount = Number.isInteger(Number(updateState.impact?.commit_count)) ? Number(updateState.impact.commit_count) : 0;
       const availableRevision = escapeHtml(updateState.available_revision || "—");
       const availableRevisionMarkup = updateAvailable && commitCount > 0
-        ? `<span class="console-update-revision" id="console-update-commits-button" role="button" tabindex="0" title="${escapeHtml(uiText("Ver commits desta atualização"))}" aria-label="${escapeHtml(uiText("Ver commits desta atualização"))}"><code>${availableRevision}</code><span>(${commitCount})</span></span>`
+        ? `<span class="console-update-revision" id="console-update-commits-button" role="button" tabindex="0" data-popup-text="${escapeHtml(uiText("Ver commits desta atualização"))}" aria-label="${escapeHtml(uiText("Ver commits desta atualização"))}"><code>${availableRevision}</code><span>(${commitCount})</span></span>`
         : `<code>${availableRevision}</code>`;
       query("#console-update-status").innerHTML = `<p class="console-update-revision-line"><strong>${uiText("Revisão instalada")}:</strong><code>${escapeHtml(updateState.current_revision || "—")}</code></p><p class="console-update-revision-line"><strong>${uiText("Revisão disponível")}:</strong>${availableRevisionMarkup}</p><p><strong>${uiText("Schema do banco")}:</strong> <code>${escapeHtml(schemaRevision)}</code></p><p class="${failedUpdate ? "console-update-status-error" : "hint"}"><strong>${uiText("Estado")}:</strong> ${escapeHtml(updateState.state || "UNKNOWN")} — ${escapeHtml(updateMessage)}</p>`;
       const commitTrigger = query("#console-update-commits-button");
@@ -2079,7 +2155,7 @@
       } catch (error) {
         updateCheckInProgress = false;
         renderUpdateCheckButton(false, Boolean(latestUpdateState?.pending));
-        if (epoch === updateDialogEpoch) query("#console-update-status").textContent = error.message;
+        if (epoch === updateDialogEpoch) query("#console-update-status").textContent = updateDiagnostic(error.message);
       }
     });
     query("#console-update-apply").addEventListener("click", async () => {
@@ -2090,6 +2166,12 @@
     document.addEventListener("raijin:language-changed", () => {
       applyAuthTranslations(card);
       if (installedNotes) applyAuthTranslations(installedNotes);
+      const updates=query('#console-update-section');
+      if(updates)applyAuthTranslations(updates);
+      applyAuthTranslations(updateCommitsModal);
+      if(!updateCommitsModal.classList.contains('hidden'))renderUpdateCommits();
+      localizeNotes();
+      localizeConfirmation?.();
       const applicationLogs = query("#console-application-logs-section");
       if (applicationLogs) applyAuthTranslations(applicationLogs);
       localizeUploadedBundle?.();
@@ -2099,6 +2181,7 @@
       if (telemetryDialog) applyAuthTranslations(telemetryDialog);
       localizeDiagnosticMessages();
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
+      if(window.raijinUpdateSession?.active())return;
       render().catch(() => {});
     });
     document.addEventListener("raijin:open-auth-audit", event => {

@@ -1,4 +1,5 @@
 """Real session UI/coordinator: bounded pages, no administrative fanout."""
+import json
 import os
 from pathlib import Path
 
@@ -383,6 +384,45 @@ def test_update_action_switches_and_requires_confirmation(page):
     apply.click(timeout=3000)
     page.locator('#console-update-workflow-confirm').wait_for(timeout=4000)
     assert page.evaluate('posts')==['/api/admin/updates/check']*2
+
+    static=Path('app/static')
+    script(page,'vendor/i18next-26.0.0.min.js')
+    page.evaluate("""async resources=>{
+      await i18next.init({lng:'en-US',resources,keySeparator:false,nsSeparator:false,interpolation:{escapeValue:false}});
+      window.t=(key,values)=>i18next.t(key,values);
+      window.raijinLocale=()=>i18next.language;
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""",{locale:{'translation':json.loads((static/f'locales/{locale}.json').read_text())}
+          for locale in ('en-US','pt-BR')})
+    confirm=page.locator('#console-update-workflow-confirm')
+    assert confirm.inner_text()=='Enter maintenance and update'
+    assert page.locator('#console-update-workflow-title').inner_text()=='Confirm update installation'
+    assert 'Update impact' in page.locator('#console-update-workflow-content').inner_text()
+    assert confirm.is_enabled()
+    page.evaluate("""async ()=>{
+      await i18next.changeLanguage('pt-BR');
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    assert confirm.inner_text()=='Entrar em manutenção e atualizar'
+    assert page.evaluate('posts')==['/api/admin/updates/check']*2
+
+
+def test_update_failure_details_follow_language_and_keep_identifiers(page):
+    static=Path('app/static')
+    script(page,'vendor/i18next-26.0.0.min.js')
+    page.evaluate("""async resources=>{
+      await i18next.init({lng:'en-US',resources,keySeparator:false,nsSeparator:false,interpolation:{escapeValue:false}});
+      window.raijinLocale=()=>i18next.language;
+    }""",{locale:{'translation':json.loads((static/f'locales/{locale}.json').read_text())}
+          for locale in ('en-US','pt-BR')})
+    diagnostic=SOURCE[SOURCE.index('    function updateDiagnostic('):SOURCE.index('    const showUpdateWorkflow =')]
+    page.add_script_tag(content='const uiText=(key,values)=>i18next.t(key,values);'+diagnostic)
+    reason='Atualização rejeitada: a fila não está drenada — fila de transferências: 1234 unidade(s) de trabalho ativa(s) [source-1].'
+    assert '1,234 active work item(s) [source-1]' in page.evaluate('s=>updateDiagnostic(s)',reason)
+    assert page.evaluate("updateDiagnostic('Unrecognized details #17')")=='Unrecognized details #17'
+    page.evaluate("i18next.changeLanguage('pt-BR')")
+    assert '1.234 unidade(s)' in page.evaluate('s=>updateDiagnostic(s)',reason)
+    assert 'O backup do PostgreSQL falhou' in page.evaluate("updateDiagnostic('PostgreSQL backup failed; no update was applied.')")
 
 
 def test_full_admin_script_shows_update_while_other_settings_remain_pending(page):
