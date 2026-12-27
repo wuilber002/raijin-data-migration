@@ -95,7 +95,7 @@ class ApprovedBatch:
         return self.matches(session, required_wave_id=item.wave_id)
 
 
-def _unstarted_hold(session, source, wave, object_id, prefix):
+def _unstarted_hold(session, source, wave, object_id, prefix, selection):
     """A new-upload simulation cannot describe a resume or an ongoing copy."""
     from urllib.parse import quote
     from fastapi import HTTPException
@@ -116,7 +116,8 @@ def _unstarted_hold(session, source, wave, object_id, prefix):
         request = inc.Configuration(incremental=True, prefix_uri=f's3://{source.s3_bucket}/{quote(prefix)}',
             storage_class='STANDARD', pipeline_priority=0, max_bytes=obj.size_bytes, size_unit='TB',
             destination_bucket=source.destination_bucket, destination_prefix=source.destination_prefix)
-        inc.validate_route(session, source, request)
+        inc.validate_route(session, source, request,
+                           exact_key=obj.object_key if selection == 'EXACT_KEY' else None)
     except HTTPException:
         return 'ROUTE_OR_SOURCE_UNAVAILABLE'
     if reason := source_hold(session, source, prepared_wave=wave):
@@ -150,7 +151,9 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     expected = dict(job_id=job_id, project_id=project_id, source_id=source_id,
                     max_objects=max_objects, max_bytes=max_bytes)
     if (any(type(value) is not int or not 1 <= value < 2**63 for value in expected.values())
-            or max_objects > MAX_OBJECTS or not prefix.strip('/') or not prefix.endswith('/')
+            or max_objects > MAX_OBJECTS or not prefix.strip('/')
+            or (not prefix.endswith('/') and (
+                '/' in prefix or expected_candidate is None or max_objects != 1 or not prefix.strip()))
             or prefix.startswith('/') or not destination):
         raise ValueError('Invalid inspection scope or limits')
     if expected_fingerprint is not None and not re.fullmatch(r'[0-9a-f]{64}', expected_fingerprint):
@@ -204,7 +207,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
             or not _matches_parameters(params, scope)):
         return result('CONFIGURATION_SCOPE_MISMATCH')
     selection = params.get('selection', 'PREFIX')
-    if selection not in ('PREFIX', 'EXACT_KEY') or (selection == 'EXACT_KEY' and expected_candidate is None):
+    if (selection not in ('PREFIX', 'EXACT_KEY') or (selection == 'EXACT_KEY' and expected_candidate is None)
+            or (selection == 'PREFIX' and not prefix.endswith('/'))):
         return result('FIRST_FILE_REQUEST_MISMATCH')
     if destination_route_conflict(session, source):
         return result('DESTINATION_CONFLICT')
@@ -364,6 +368,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     if expected_candidate is not None:
         from app.express_preparation import FirstBatch
         item = staged[0]
+        if not prefix.endswith('/') and prefix != item.object_key:
+            return result('FIRST_FILE_IDENTITY_MISMATCH')
         candidate = FirstBatch(project_id=project_id, source_id=source_id, bucket=source.s3_bucket,
             region=source.aws_region, connection_id=source.aws_connection_id,
             region_id=source.aws_connection_region_id, endpoint=source.aws_endpoint_snapshot_json,
@@ -379,7 +385,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         return result('SCOPE_FINGERPRINT_MISMATCH')
     if require_unstarted:
         _, wave_id, member = rows[0]
-        if reason := _unstarted_hold(session, source, waves[wave_id], member.id, prefix):
+        if reason := _unstarted_hold(session, source, waves[wave_id], member.id, prefix, selection):
             return result(reason)
     small = [obj.size_bytes for _, _, obj in rows if obj.size_bytes <= DIRECT_SHA_LIMIT]
     if small and require_all_multipart:

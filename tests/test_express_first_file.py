@@ -33,7 +33,7 @@ def proposed(inventory, monkeypatch):
 
 
 def test_exact_file_uses_literal_key_and_retains_prefix_contract(proposed):
-    db, _, record = proposed
+    db, source, record = proposed
 
     def candidate(data):
         return check.parse_candidate(json.dumps(data).encode())
@@ -49,12 +49,21 @@ def test_exact_file_uses_literal_key_and_retains_prefix_contract(proposed):
     encoded = candidate(exact | dict(key='private%2F folder/a+b#file'))
     assert encoded.prefix_uri == 's3://config-bucket/private%252F%20folder/'
     assert check.inspect_candidate(db, encoded)['reason'] == 'NEW'
-    for change in (dict(key='folder/'), dict(key='root'), dict(key='private folder/file\n'),
+    root = exact | dict(key='error%2F +Á.parquet')
+    assert candidate(root).prefix_uri == 's3://config-bucket/error%252F%20%2B%C3%81.parquet'
+    assert check.inspect_candidate(db, candidate(root))['reason'] == 'NEW'
+    for invalid in (root | dict(selection='PREFIX', prefix_uri=candidate(root).prefix_uri),
+                    root | dict(prefix_uri='s3://config-bucket/error'),
+                    root | dict(prefix_uri='s3://config-bucket/')):
+        assert not check.inspect_candidate(db, candidate(invalid))['local_checks_passed']
+    for change in (dict(key='folder/'), dict(key='/root'), dict(key='private folder/file\n'),
                    dict(prefix_uri='s3://config-bucket/other/')):
         assert not check.inspect_candidate(db, candidate(exact | change))['local_checks_passed']
     for selection in [None, 'file', ['EXACT_KEY']]:
         with pytest.raises(ValueError):
             candidate(exact | dict(selection=selection))
+    source.s3_prefix = 'private folder/'
+    assert check.inspect_candidate(db, candidate(root))['reason'] == 'ROUTE_OR_SOURCE_UNAVAILABLE'
 
 
 def test_first_file_scope_and_source_checks(proposed, monkeypatch):

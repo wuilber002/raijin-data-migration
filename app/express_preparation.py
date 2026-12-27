@@ -89,6 +89,18 @@ def source_hold(session, source, *, own_job_id=None, prepared_wave=None):
     return None
 
 
+def valid_inventory_key(key):
+    return (isinstance(key, str) and bool(key.strip()) and len(key.encode()) <= 1024
+            and not key.lower().startswith(('/', 's3://')) and not key.endswith('/')
+            and not any(ord(char) < 32 for char in key))
+
+
+def exact_key_boundary(key):
+    """Keep existing folder grants stable; never use an empty bucket-wide boundary."""
+    parent, separator, _ = key.rpartition('/')
+    return parent + separator if separator else key
+
+
 @dataclass(frozen=True, repr=False)
 class FirstBatch:
     project_id: int
@@ -111,13 +123,13 @@ class FirstBatch:
         if (any(type(i) is not int or i <= 0 for i in (
                 self.project_id, self.source_id, self.connection_id, self.region_id, self.size))
                 or not all((self.bucket, self.region, self.destination, self.endpoint, self.etag.strip()))
-                or not isinstance(self.modified, datetime) or not self.prefix.endswith('/')
-                or self.prefix.startswith('/') or not self.key.startswith(self.prefix)
-                or self.key == self.prefix or not DIRECT_SHA_LIMIT < self.size <= 10 * 1024**4
+                or not isinstance(self.modified, datetime) or self.prefix.startswith('/')
+                or not DIRECT_SHA_LIMIT < self.size <= 10 * 1024**4
                 or self.selection not in ('PREFIX', 'EXACT_KEY')
+                or (self.selection == 'PREFIX' and (
+                    not self.prefix.endswith('/') or not self.key.startswith(self.prefix) or self.key == self.prefix))
                 or (self.selection == 'EXACT_KEY' and (
-                    self.key.endswith('/') or self.key.rpartition('/')[0] + '/' != self.prefix
-                    or any(ord(char) < 32 for char in self.key)))):
+                    not valid_inventory_key(self.key) or exact_key_boundary(self.key) != self.prefix))):
             raise ValueError('Invalid first-batch scope')
 
     @property

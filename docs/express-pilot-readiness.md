@@ -17,7 +17,9 @@ Never change source code or flags to start this flow.
 
 1. As ADMIN, open the idle source's wave configurations. Under **P0 · Prepare
    one file**, paste the exact, case-sensitive S3 key (no bucket or URI).
-   Choose a current unreserved STANDARD file larger than 16 MiB in a folder.
+   Choose a current unreserved STANDARD file larger than 16 MiB at the
+   bucket root (e.g. `file.bin`) or in a folder (e.g. `shared/file.bin`).
+   Do not add a leading slash.
    **Check locally** reads only the inventory. Confirm the source and size.
 2. **Authorize and check in S3** grants preparation for one hour and queues
    a conditional HEAD on that file. No LIST, restore or transfer. Refresh
@@ -53,7 +55,7 @@ configurations as ADMIN. In **P0 · Prepare one file → File from inventory**,
 paste one literal, case-sensitive S3 key such as `shared/file.bin`. Do not
 include the bucket or encode the path. Choose **Check locally**. The source
 must be idle. Use a current, unreserved STANDARD file larger than 16 MiB
-inside a folder. Other files in that folder are not selected. No key,
+at the bucket root or in a folder. Other files are not selected. No key,
 ETag or route is returned in the check response. Do not share the input.
 
 For the equivalent read-only check on the VM, use Bash. Replace 20 with
@@ -96,11 +98,12 @@ Example for the local inventory check:
 ```
 
 The full proposal also requires `size_bytes`, `storage_class`, `etag` and
-`last_modified`. The file must be STANDARD, larger than 16 MiB, inside a
-non-root source folder and otherwise eligible. If supplied, `prefix_uri`
-must identify the immediate parent. The parent is still the route boundary
-for configuration conflict checks and subsequent batch inspection. It
-need not be exclusive. Do not reuse evidence from a prefix selection.
+`last_modified`. The file must be STANDARD, larger than 16 MiB and otherwise
+eligible. Omit `prefix_uri` to derive the routing boundary: the immediate
+parent for nested keys, or the literal key itself for root objects on
+builds with root-object support. A supplied URI must match that boundary.
+Only the exact key is checked with HEAD. Prefix mode still requires a
+non-root folder. Do not reuse evidence from a prefix selection.
 
 Only on a separately authorized preparation build, save the configuration
 using the active grant, then run manual discovery. Exact mode uses

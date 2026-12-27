@@ -907,5 +907,7 @@ def eligible(policy, source, obj):
         and policy.route == source.destination_prefix and obj.is_current_revision
         and obj.storage_class == 'STANDARD' and not obj.archive_status
         and obj.restore_requested_at is None and obj.restore_expires_at is None
-        and obj.object_key.startswith(policy.prefix) and main.source_key_in_scope(source, obj.object_key)
+        and (obj.object_key.startswith(policy.prefix) if policy.prefix.endswith('/')
+             else bool(policy.prefix) and obj.object_key == policy.prefix)
+        and main.source_key_in_scope(source, obj.object_key)
         and obj.destination_object_key == main.resolve_destination_object_key(source, obj.object_key))

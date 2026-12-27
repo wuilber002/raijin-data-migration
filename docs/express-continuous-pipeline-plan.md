@@ -25,8 +25,9 @@ preparation. No extra database work on page load; the explicit check adds
 one indexed lookup limited to two rows to reject ambiguous revisions.
 Keep the frozen RC2 reference and the separate live pilot gates intact.
 
-RC2 addresses shared folders only. Use the [exact-file procedure](express-pilot-readiness.md#rc2-exact-file-selection)
-for one approved, eligible STANDARD object in a shared non-root folder.
+The frozen RC2 addresses shared folders only. The root-object follow-up
+extends the [exact-file procedure](express-pilot-readiness.md#rc2-exact-file-selection)
+to one eligible STANDARD object at the bucket root without enabling root listings.
 Reconfirm the actual pilot source and route on the VM. RC1 stays frozen;
 no dispatch, scheduling or operational acceptance gates change.
 

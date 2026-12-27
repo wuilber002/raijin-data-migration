@@ -13,7 +13,9 @@ from sqlalchemy import literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import defer
 
-from app.express_preparation import FirstBatch, destination_conflict, source_etag, source_hold
+from app.express_preparation import (
+    FirstBatch, destination_conflict, exact_key_boundary, source_etag, source_hold, valid_inventory_key,
+)
 from app.express_sample_contract import unique_fields
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
@@ -33,9 +35,7 @@ class InventoryFile:
 
     def __post_init__(self):
         if (type(self.source_id) is not int or not 0 < self.source_id < 2**63
-                or not isinstance(self.key, str) or not self.key or len(self.key.encode()) > 1024
-                or self.key.startswith('/') or self.key.lower().startswith('s3://')
-                or '/' not in self.key or self.key.endswith('/') or any(ord(c) < 32 for c in self.key)):
+                or not valid_inventory_key(self.key)):
             raise ValueError('Invalid inventory file')
 
     def proposal(self, session):
@@ -72,9 +72,8 @@ def parse_candidate(raw, *, inventory_only=False):
     if selection not in ('PREFIX', 'EXACT_KEY'):
         raise ValueError('Invalid selection')
     if selection == 'EXACT_KEY' and 'prefix_uri' not in data and isinstance(data.get('key'), str):
-        # The parent is a routing boundary only. The key itself is never URL-decoded.
-        parent = data['key'].rpartition('/')[0] + '/'
-        data['prefix_uri'] = f"s3://{data.get('bucket')}/{quote(parent)}"
+        boundary = exact_key_boundary(data['key'])
+        data['prefix_uri'] = f"s3://{data.get('bucket')}/{quote(boundary)}"
     numbers = {'project_id', 'source_id'}
     strings = {'bucket', 'prefix_uri', 'key', 'destination_bucket', 'destination_prefix'}
     if not inventory_only:
@@ -140,10 +139,11 @@ def inspect_candidate(session, candidate, expected=None, *, inventory_only=False
             max_bytes=10 * 1024**4 if inventory_only else candidate.size_bytes,
             size_unit='TB', destination_bucket=candidate.destination_bucket,
             destination_prefix=candidate.destination_prefix)
-        prefix = inc.validate_route(session, source, config_request)
+        exact_key = candidate.key if candidate.selection == 'EXACT_KEY' else None
+        prefix = inc.validate_route(session, source, config_request, exact_key=exact_key)
     except HTTPException:
         return report('ROUTE_OR_SOURCE_UNAVAILABLE')
-    if not candidate.key.startswith(prefix) or candidate.key == prefix:
+    if not candidate.key.startswith(prefix) or (exact_key is None and candidate.key == prefix):
         return report('OUTSIDE_FIRST_FILE_SCOPE')
 
     try:

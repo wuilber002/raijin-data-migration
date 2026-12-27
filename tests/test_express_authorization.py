@@ -52,7 +52,8 @@ def test_normal_release_read_only_and_admin_boundary(operator):
     assert not priority.incremental_discovery_enabled(source, db)
 
 
-def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch):
+@pytest.mark.parametrize('key', ['shared/only.bin', 'error.parquet'])
+def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key):
     from app import express_dispatch_control as dispatch, restore_submission
     from app.express_window_reservation import WindowUnavailable, commit_intent
     from sqlalchemy.orm import sessionmaker
@@ -63,7 +64,6 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch):
     # This table is installed separately by production migrations, not Base.metadata.
     commit_intent.create(db.connection(), checkfirst=True)
     monkeypatch.setattr(dispatch.runtime_context, 'boot_identity', lambda: 'a'*36)
-    key = 'shared/only.bin'
     for path in (key, key + '.bak'):
         db.add(main.ObjectRecord(source_id=source.id, object_key=path, destination_object_key=path,
             size_bytes=23_000_000, storage_class='STANDARD', last_modified=main.utcnow(),
@@ -71,6 +71,7 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch):
     db.commit()
     checked = post('review', inventory_key=key)
     assert checked['reason'] == 'AVAILABLE' and not dispatch.artifact(db)
+    assert key not in str(checked)
     del body['proposal']
     body.update(inventory_key=key, fingerprint=checked['candidate_fingerprint'])
     grant = post('authorize', **body)
@@ -98,6 +99,18 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch):
         job_id=job_id, revision=config.revision, choice='INCLUDE_LISTED'), db)
     assert step() == 'SUCCEEDED'
     assert calls == [dict(Bucket=scope.bucket, Key=key, IfMatch='"private-etag"')]
+    if '/' not in key:
+        job = db.get(main.DiscoveryJob, job_id)
+        assert main.discovery_queue_rows([(job, source)], db)[0]['current_prefix'] is None
+        page = main.list_wave_configurations(source.id, None, 50, db, persisted_only=True,
+                                             defer_editability=True, request=SimpleNamespace(
+                                                 state=SimpleNamespace(console_principal=principal)))
+        assert page['items'] and key not in str(page)
+        policy = db.execute(select(priority.policies)).one()
+        obj = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == key))
+        assert priority.eligible(policy, source, obj)
+        sibling = SimpleNamespace(**(vars(obj) | dict(object_key=key+'.bak', destination_object_key=key+'.bak')))
+        assert not priority.eligible(policy, source, sibling)
     assert dispatch.artifact(db).matches(db, first_dispatch=True)
     assert not priority.dispatch_permitted(db)
     state = dispatch.configuration_snapshot(db, source.id)
@@ -461,7 +474,7 @@ def test_exact_head_mismatch_never_stages_a_file(enabled, monkeypatch, change):
 def test_inventory_file_rechecks_identity_and_never_falls_back_to_new(enabled):
     db, source, post, body, _ = enabled
     key = 'shared/path with spaces/%2F+Á.zip'
-    for invalid in (None, '', 'root', '/folder/name', 'folder/', 's3://bucket/file', key+'\nother'):
+    for invalid in (None, '', '  ', '/folder/name', 'folder/', 's3://bucket/file', key+'\nother'):
         with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
             post('review', inventory_key=invalid)
     with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
@@ -495,13 +508,15 @@ def test_inventory_file_rechecks_identity_and_never_falls_back_to_new(enabled):
     assert not db.scalar(select(control.grants.c.id))
 
 
-@pytest.mark.parametrize('exact', [False, True, 'inventory'])
+@pytest.mark.parametrize('exact', [False, True, 'inventory', 'root'])
 @pytest.mark.parametrize('revoke', ['during_list', 'at_preview', 'after_choice', None])
 def test_operational_single_listing(enabled, monkeypatch, revoke, exact):
     db, source, post, body, _ = enabled
     if exact:
         record = json.loads(body['proposal'])
         del record['prefix_uri']
+        if exact == 'root':
+            record['key'] = 'error.parquet'
         for key in [record['key'], record['key']+'.bak', 'private folder/other']:
             db.add(main.ObjectRecord(source_id=source.id, object_key=key, destination_object_key=key,
                 size_bytes=record['size_bytes'], storage_class='STANDARD', etag=record['etag'],
@@ -519,7 +534,7 @@ def test_operational_single_listing(enabled, monkeypatch, revoke, exact):
         with pytest.raises(HTTPException, match='EXPRESS_INVALID_PROPOSAL'):
             post('authorize', **body, selection='PREFIX')
         db.rollback()
-        if exact == 'inventory':
+        if exact in ('inventory', 'root'):
             assert post('review', inventory_key=record['key']) == checked
             del body['proposal']
             body['inventory_key'] = record['key']
@@ -580,7 +595,7 @@ def test_operational_single_listing(enabled, monkeypatch, revoke, exact):
                     assert real_worker.claim_discovery_job(db, 300) is None
                 db.rollback()
             post('revoke', revision=1, build=body['build'], confirm=True)
-        if exact == 'inventory':
+        if exact in ('inventory', 'root'):
             assert not post('review', inventory_key=record['key']+'.bak')['local_checks_passed']
             result = post('review', inventory_key=record['key'])
         else:
