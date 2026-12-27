@@ -1,4 +1,8 @@
 {
+  "transferHistory.rateHelp": "Current rate uses the latest point in the chart: the combined file progress of all Raijus over a window of at least 20 seconds.",
+  "transferHistory.rateScope": "This is payload throughput in Mbps, not total network traffic. It does not include protocol overhead.",
+  "transferHistory.noSample": "After one minute without a sample, the card shows — instead of zero.",
+  "transferHistory.sampledAt": "Last sample: {{time}}.",
   "queuedRestore.tier": "S3 tier",
   "queuedRestore.tierProgress": "Files transferred within tier",
   "queuedRestore.emptyTiers": "No files in this wave.",

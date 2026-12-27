@@ -13,6 +13,21 @@ from test_console_panel_reads_browser import page, script
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
 
 
+@pytest.mark.parametrize('locale,help_text', [('en-US','Last sample:'),('pt-BR','Última amostra:')])
+def test_shared_lane_rate_expires_without_refresh(health,locale,help_text):
+    health.evaluate("""async locale=>{
+      window.raijinLocale=()=>locale;
+      Object.assign(ops.activity,{transfer_live_window_seconds:null,transfer_live_mbps:2021.53,
+        transfer_sample_at:new Date().toISOString(),transfer_sample_valid_until:new Date(Date.now()+1500).toISOString()});
+      await RaijinHealthPanels.refreshCore();
+    }""",locale)
+    card=health.locator('[data-activity-metric="transfer-live"]')
+    assert '15s' not in card.inner_text()
+    assert help_text in card.locator('.help').get_attribute('data-help')
+    assert card.locator('.activity-primary-value').inner_text()=='2021.53'
+    health.wait_for_function("document.querySelector('[data-activity-metric=transfer-live] .activity-primary-value').innerText==='—'")
+
+
 def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
     health.evaluate('''() => {
       ops.activity.transfer_limit_mbps=0;

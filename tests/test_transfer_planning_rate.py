@@ -33,7 +33,7 @@ def test_window_clips_earliest_interval_and_requires_observed_coverage():
     assert result["seconds_per_tb"] == 8000
 
 
-def test_refresh_persists_and_request_reads_only_global_singleton(monkeypatch):
+def test_request_reads_global_planning_singleton_and_latest_lane_sample(monkeypatch):
     engine = create_engine("sqlite://")
     samples = main.RuntimeLaneMeasurement.__table__
     samples.create(engine)
@@ -54,18 +54,20 @@ def test_refresh_persists_and_request_reads_only_global_singleton(monkeypatch):
     event.listen(engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
     with Session(engine) as session:
         response = main.operations_route(None, session)
-        assert response["activity"]["transfer_live_mbps"] == 700
+        assert response["activity"]["transfer_live_mbps"] == 800
+        assert response["activity"]["transfer_live_window_seconds"] is None
         rate = response["activity"]["transfer_planning_rate"]
         assert rate["status"] == "AVAILABLE" and rate["seconds_per_tb"] == 10_000
         assert rate["valid_until"] == NOW + timedelta(seconds=280)
-        assert len(queries) == 1 and "runtime_transfer_planning_rate" in queries[0]
+        assert len(queries) == 2 and "runtime_transfer_planning_rate" in queries[0]
+        assert "runtime_lane_measurements" in queries[1] and "LIMIT" in queries[1]
         assert main.operations_route(None, session, project_id=3) == payload
-        assert len(queries) == 1
+        assert len(queries) == 2
         assert planning.read(session, rate["valid_until"])["status"] == "STALE"
         waiting = Response(status_code=202)
         monkeypatch.setattr(main, "operations_overview", lambda *args: waiting)
         assert main.operations_route(None, session) is waiting
-        assert len(queries) == 2
+        assert len(queries) == 3
 
 
 def test_additive_migration_upgrades_existing_schema():

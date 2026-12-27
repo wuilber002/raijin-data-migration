@@ -9339,8 +9339,10 @@ def operations_route(request: FastAPIRequest, session: Session = Depends(get_ses
                      project_id: int | None = None, managed_read: bool = False):
     result = operations_overview(session, project_id, managed_read, request)
     if project_id is None and isinstance(result, dict):
+        now = utcnow()
         result["activity"] = {**result.get("activity", {}),
-                              "transfer_planning_rate": transfer_planning_rate.read(session, utcnow())}
+                              "transfer_planning_rate": transfer_planning_rate.read(session, now),
+                              **current_lane_rate(session, now)}
     return result
 
 
@@ -12298,6 +12300,30 @@ def get_settings(session: Session = Depends(get_session)) -> dict:
 TRANSFER_HISTORY_MAX_SAMPLES = 10_000
 
 
+def _lane_samples(start, end, limit):
+    # Both widgets use the same physical lane and ordering, not per-file snapshots.
+    lane = RuntimeLaneMeasurement
+    return select(lane.observed_at, lane.aggregate_mbps).where(
+        lane.observed_at >= start, lane.observed_at <= end,
+    ).order_by(lane.observed_at.desc(), lane.id.desc()).limit(limit)
+
+
+def _valid_lane_rate(rate):
+    return rate is not None and math.isfinite(rate) and rate >= 0
+
+
+def current_lane_rate(session, now):
+    """Read a bounded tail of the worker series, never sum rolling file rates."""
+    gap = timedelta(seconds=transfer_planning_rate.MAX_GAP_SECONDS)
+    for at, rate in session.execute(_lane_samples(now - gap, now, 8)):
+        at = utc_timestamp(at)
+        if _valid_lane_rate(rate) and at + gap > now:
+            return dict(transfer_live_mbps=rate, transfer_live_window_seconds=None,
+                        transfer_sample_at=at, transfer_sample_valid_until=at + gap)
+    return dict(transfer_live_mbps=None, transfer_live_window_seconds=None,
+                transfer_sample_at=None, transfer_sample_valid_until=None)
+
+
 @app.get("/api/transfer-throughput-history")
 def transfer_throughput_history(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Read only the indexed, persisted shared-lane samples; never the inventory.
@@ -12310,25 +12336,18 @@ def transfer_throughput_history(session: Session = Depends(get_session), managed
         return console_read_admission.pending()
     end = utcnow()
     start = end - timedelta(hours=6)
-    rows = list(session.execute(select(
-        RuntimeLaneMeasurement.observed_at,
-        RuntimeLaneMeasurement.aggregate_mbps,
-    ).where(
-        RuntimeLaneMeasurement.observed_at >= start,
-        RuntimeLaneMeasurement.observed_at <= end,
-    ).order_by(RuntimeLaneMeasurement.observed_at.desc())
-        .limit(TRANSFER_HISTORY_MAX_SAMPLES + 1)))
+    rows = list(session.execute(_lane_samples(start, end, TRANSFER_HISTORY_MAX_SAMPLES + 1)))
     truncated = len(rows) > TRANSFER_HISTORY_MAX_SAMPLES
     points = []
     invalid_samples = 0
     for at, rate in reversed(rows[:TRANSFER_HISTORY_MAX_SAMPLES]):
-        if rate is None or not math.isfinite(rate) or rate < 0:
+        if not _valid_lane_rate(rate):
             invalid_samples += 1
             continue
         points.append({"at": utc_timestamp(at).isoformat(), "mbps": rate})
     return {
         "window_start": start.isoformat(), "window_end": end.isoformat(),
-        "window_seconds": 6 * 3600, "gap_seconds": 60,
+        "window_seconds": 6 * 3600, "gap_seconds": transfer_planning_rate.MAX_GAP_SECONDS,
         "measurement": "PERSISTED_SHARED_LANE", "unit": "Mbps",
         "points": points, "truncated": truncated,
         "invalid_samples": invalid_samples,

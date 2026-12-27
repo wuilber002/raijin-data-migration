@@ -15,6 +15,24 @@ def sample(at, rate):
     return main.RuntimeLaneMeasurement(observed_at=at, aggregate_mbps=rate, active_workers=5)
 
 
+def test_card_uses_latest_real_history_point_and_expires_without_inventing_zero(session, monkeypatch):
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    assert main.current_lane_rate(session,NOW)['transfer_live_mbps'] is None
+    at = NOW - timedelta(seconds=20)
+    session.add_all([sample(at,0),sample(at,2021.53),sample(NOW,-10),
+                     sample(NOW+timedelta(seconds=1),9999)])
+    session.commit()
+    current = main.current_lane_rate(session,NOW)
+    assert current['transfer_live_mbps'] == 2021.53
+    assert main.transfer_throughput_history(session)['points'][-1] == {
+        'at': current['transfer_sample_at'].isoformat(), 'mbps': current['transfer_live_mbps']}
+    assert current['transfer_sample_valid_until'] == at + timedelta(seconds=60)
+    session.add(sample(NOW,0))
+    session.commit()
+    assert main.current_lane_rate(session,NOW)['transfer_live_mbps'] == 0
+    assert main.current_lane_rate(session,NOW+timedelta(seconds=61))['transfer_live_mbps'] is None
+
+
 def test_fixed_six_hour_window_and_read_only_indexed_query(session, monkeypatch):
     monkeypatch.setattr(main, 'utcnow', lambda: NOW)
     session.add_all([

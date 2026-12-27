@@ -7,7 +7,8 @@
   const refresh = document.querySelector('#transfer-history-refresh');
   if (!modal || !content || !refresh) return;
   let metric = 'rate';
-  const originalDescription = modal.querySelector('.modal-panel > p')?.textContent || '';
+  const rateDescription = () => ['rateHelp','rateScope','noSample'].map(key =>
+    window.t?.('transferHistory.'+key, {defaultValue:''})).filter(Boolean).join(' ');
   const unit = () => metric === 'files' ? 'arquivos' : 'Mbps';
   const locale = () => window.raijinLocale?.() || 'pt-BR';
   const number = value => value.toLocaleString(locale(), {maximumFractionDigits: 2});
@@ -210,7 +211,7 @@
       const description=modal.querySelector('.modal-panel > p');
       if(description)description.textContent=kind==='files'
         ?'Contagem global por minuto, pelo horário de transferência registrado no inventário. Inclui arquivos vazios e revisões anteriores ainda registradas. O primeiro e o último minuto podem ser parciais. O card mostra a média recente.'
-        :originalDescription;
+        :rateDescription();
       openModal(modalId); load();
     });
     card.append(button);
@@ -223,6 +224,8 @@
   window.renderActivity = function(...args) {const result = baseRender.apply(this, args); enhance(); return result;};
   window.raijinEnhanceTransferHistory = enhance;
   const localizeHistoryButtons = () => {
+    const description=modal.querySelector('.modal-panel > p');
+    if(metric==='rate' && description)description.textContent=rateDescription();
     document.querySelectorAll('#activity .transfer-history-trigger').forEach(button => {
       localizeHistoryButton(button, button.closest('[data-history]').dataset.history);
     });

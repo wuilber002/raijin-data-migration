@@ -11,7 +11,7 @@
     value >= 70 ? 'high' : value >= 50 ? 'elevated' : 'normal';
   const painted = new Map();
   let globalOperations = null, platform = null, observation = null, backupPage = 1;
-  let planningExpiryTimer;
+  let planningExpiryTimer, rateExpiryTimer;
   const errors = {operations: false, host: false, observability: false};
   const missingBackupConfirmed = RaijinHostSignals.backupTracker();
   const paint = (selector, key, render) => {
@@ -62,7 +62,12 @@
     const cpu = number(resources.cpu_percent), count = number(resources.cpu_count), memory = number(resources.memory_percent);
     const total = number(resources.memory_total_bytes), used = number(resources.memory_used_bytes);
     const limit = number(data.transfer_limit_mbps), windowSeconds = number(data.transfer_live_window_seconds);
-    const rate = number(data.transfer_live_mbps);
+    const measuredAt = Date.parse(data.transfer_sample_at);
+    const rate = Date.parse(data.transfer_sample_valid_until) <= Date.now() ? null : number(data.transfer_live_mbps);
+    const rateHelp = [window.t?.('transferHistory.rateHelp'), window.t?.('transferHistory.rateScope'),
+      Number.isFinite(measuredAt) && window.t?.('transferHistory.sampledAt', {
+        time: new Date(measuredAt).toLocaleString(locale()),
+      }), rate == null && window.t?.('transferHistory.noSample')].filter(Boolean).join('\n');
     const files = number(data.transferred_per_minute), hourly = number(data.transferred_per_hour);
     const restored = number(data.restore_available_total), requested = number(data.restore_requested_total);
     const estimate = data.transfer_planning_rate || {};
@@ -88,7 +93,7 @@
       [text('CPU da VM', 'VM CPU'), percent(cpu), cpu == null ? '' : '%', cpu != null && count > 0 ? `${percentFormat.format(cpu*count/100)} ${text('de', 'of')} ${fmt(count)} vCPU` : '', text('Utilização média de CPU de toda a VM entre as coletas do timer de estado.', 'VM-wide CPU use between host timer samples.'), usageBand(cpu)],
       [text('Memória da VM', 'VM memory'), percent(memory), memory == null ? '' : '%', total == null ? '' : `${used == null ? '—' : bytes(used)} ${text('de', 'of')} ${bytes(total)}`, text('Memória efetivamente ocupada na VM.', 'Memory effectively used on the VM.'), usageBand(memory)],
       [translate('title'), estimateReady ? planningValue : '—', estimateReady ? '/TB' : '', planningRate || translate(estimateStale ? 'stale' : 'insufficient'), planningHelp],
-      [text('Taxa atual', 'Current rate')+(windowSeconds == null ? '' : ` (${duration(windowSeconds)})`), display(rate), rate == null ? '' : 'Mbps', limit == null ? '' : `${text('Limite configurado', 'Configured limit')}: ${limit === 0 ? text('sem limite', 'unlimited') : `${fmt(limit)} Mbps`}`, text('Taxa observada nos arquivos em cópia e nas conclusões recentes.', 'Rate observed in active copies and recent completions.')],
+      [text('Taxa atual', 'Current rate')+(windowSeconds == null ? '' : ` (${duration(windowSeconds)})`), display(rate), rate == null ? '' : 'Mbps', limit == null ? '' : `${text('Limite configurado', 'Configured limit')}: ${limit === 0 ? text('sem limite', 'unlimited') : `${fmt(limit)} Mbps`}`, rateHelp],
       [text('Arquivos transferidos', 'Transferred files'), display(files), files == null ? '' : '/min', hourly == null ? '' : `${fmt(hourly)} /h`, text('Ritmo de arquivos concluídos na janela recente.', 'File completion rate over the recent window.')],
       [text('Restores', 'Restores'), display(restored), '', requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.')],
     ];
@@ -205,6 +210,10 @@
   const acceptOperations = data => {
     globalOperations = data;
     errors.operations = false;
+    clearTimeout(rateExpiryTimer);
+    const rateRemaining = Date.parse(data.activity?.transfer_sample_valid_until) - Date.now();
+    if (rateRemaining > 0 && rateRemaining <= 2_147_483_647)
+      rateExpiryTimer = setTimeout(activity, rateRemaining);
     clearTimeout(planningExpiryTimer);
     const remaining = Date.parse(data.activity?.transfer_planning_rate?.valid_until) - Date.now();
     if (remaining > 0 && remaining <= 2_147_483_647)

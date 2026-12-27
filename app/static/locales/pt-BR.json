@@ -1,4 +1,8 @@
 {
+  "transferHistory.rateHelp": "A taxa atual usa o último ponto do gráfico: o progresso conjunto dos arquivos de todos os Raijus em uma janela de pelo menos 20 segundos.",
+  "transferHistory.rateScope": "Mede os dados úteis transferidos em Mbps, não o tráfego total de rede. Não inclui os dados de controle dos protocolos.",
+  "transferHistory.noSample": "Após um minuto sem amostra, o card exibe — em vez de zero.",
+  "transferHistory.sampledAt": "Última amostra: {{time}}.",
   "queuedRestore.tier": "Tier S3",
   "queuedRestore.tierProgress": "Arquivos transferidos no tier",
   "queuedRestore.emptyTiers": "Wave sem arquivos.",
