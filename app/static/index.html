@@ -5066,7 +5066,7 @@ async function saveAwsConnectionRegion(event){
         : `<p class="hint queue-next"><b>${escape(diagnosis.state||'LANE IDLE')}:</b> ${escape(diagnosis.message||'Nenhum objeto elegível para transferência no momento.')}</p>`;
       const workerRows=workers.map(worker=>worker.state==='TRANSFERRING'?`<tr class="${worker.stalled?'queue-worker-stalled':''}"><td><b>Raiju ${fmt(worker.slot)}</b><br><small>${worker.stalled?'Sem progresso':'Transferindo'}</small></td><td><b>${escape(worker.source_name)}</b><br>#${fmt(worker.wave_id)}: ${escape(worker.wave_name)}</td><td title="${escape(worker.object_key)}">${escape(worker.object_key)}</td><td>${bytes(worker.progress_bytes||0)} / ${bytes(worker.total_bytes||0)}<br><small>${fmt(worker.rate_mbps||0)} Mbps · ${duration(worker.elapsed_seconds||0)}</small></td><td>${escape(worker.priority_band||'NORMAL')}${worker.restore_expires_at?`<br><small>expira ${when(worker.restore_expires_at)}</small>`:''}</td></tr>`:`<tr class="queue-worker-idle"><td><b>Raiju ${fmt(worker.slot)}</b><br><small>Ocioso</small></td><td colspan="4">${ready?'Aguardando o próximo despacho do Raikou.':'Aguardando arquivo restaurado e elegível na lane.'}</td></tr>`).join('');
       const stalledNotice=stalled?`<p class="queue-stalled"><b>TRANSFERÊNCIA SEM PROGRESSO:</b> ${fmt(stalled)} arquivo(s) há mais de 10 minutos.${stalledEntry?` Primeiro: <code title="${escape(stalledEntry.object_key)}">${escape(stalledEntry.object_key)}</code> · ${bytes(stalledEntry.progress_bytes)} / ${bytes(stalledEntry.total_bytes)} · parado há ${duration(stalledEntry.stalled_seconds)}.`:''} O Raikou recuperará o lease expirado e reenfileirará a cópia.</p>`:'';
-      const restoreMarkup=`<div class="queue-operations-grid"><section class="queue-operation-panel restore-operation"><div class="queue-panel-heading"><div><h3>Acompanhamento de waves <span class="help" tabindex="0" data-help="As waves são ordenadas por quantidade de arquivos já disponibilizados pelo restore. Em caso de empate, a cópia com expiração mais próxima aparece primeiro.">i</span></h3><p class="hint">${fmt(restoring.length)} em andamento/pronta(s) · ${fmt(planned.length)} planejada(s)</p></div><span class="raikou-role-tag raikou-sei" title="Responsável: Raikō::Sei (Restore)">Raikō::Sei <small>Restore</small></span></div>${restoreTable(restoring,'Nenhuma wave está restaurando ou liberando arquivos.')}${restoreTable(planned,'Não há waves planejadas no horizonte atual.')}</section>`;
+      const restoreMarkup=`<div class="queue-operations-grid"><section class="queue-operation-panel restore-operation"><div class="queue-panel-heading"><div><h3><button type="button" id="monitor-overview-open" aria-haspopup="dialog" aria-controls="monitor-overview">Acompanhamento de waves</button> <span class="help" tabindex="0" data-help="As waves são ordenadas por quantidade de arquivos já disponibilizados pelo restore. Em caso de empate, a cópia com expiração mais próxima aparece primeiro.">i</span></h3><p class="hint">${fmt(restoring.length)} em andamento/pronta(s) · ${fmt(planned.length)} planejada(s)</p></div><span class="raikou-role-tag raikou-sei" title="Responsável: Raikō::Sei (Restore)">Raikō::Sei <small>Restore</small></span></div>${restoreTable(restoring,'Nenhuma wave está restaurando ou liberando arquivos.')}${restoreTable(planned,'Não há waves planejadas no horizonte atual.')}</section>`;
       target.dispatchEvent(new Event('raijin:before-restore-render',{bubbles:true}));
       if(queue.monitor_only){
         target.innerHTML=restoreMarkup+'<section class="queue-operation-panel lane-operation"><h3>Transferência contínua</h3><p class="hint" role="status"></p></section></div>';
@@ -7391,7 +7391,22 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/executive-report-configurations.js"></script>
 <script src="/static/import-discovery.js"></script>
 <script src="/static/import-missing-reports.js"></script>
-<script src="/static/restore-monitor.js?v=20261225-expiry"></script>
+<link rel="stylesheet" href="/static/wave-overview.css">
+<section id="monitor-overview" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="monitor-overview-title">
+  <div class="modal-panel">
+    <header>
+      <h2 id="monitor-overview-title"></h2>
+      <button type="button" class="secondary" data-refresh></button>
+      <button type="button" class="secondary" data-close></button>
+    </header>
+    <p class="hint" role="status"></p>
+    <div class="raijin-list-viewport">
+      <table aria-labelledby="monitor-overview-title"><thead><tr></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+</section>
+<script src="/static/wave-overview.js"></script>
+<script src="/static/restore-monitor.js?v=20261227-overview"></script>
 <script src="/static/queued-restore.js?v=20261226-window"></script>
 <link rel="stylesheet" href="/static/button-tooltips.css">
 <script src="/static/button-tooltips.js"></script>

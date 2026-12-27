@@ -743,6 +743,61 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     assert not errors
 
 
+def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
+    p,_,errors,_,_=console
+    p.set_default_timeout(7000)
+    reads=[]
+    waves=[dict(wave_id=i,wave_name=f'Batch <{i}>',project_name=f'Project {7-i}',
+                status='PAUSED' if i<6 else 'TRANSFER_DRAINING',total_bytes=i*1024,total_files=7-i,
+                tier_totals={'GLACIER':dict(objects=6-i,bytes=1024*(i-1)), 'STANDARD':dict(objects=1,bytes=1024)},
+                expiry_clock=dict(has_restore=i>1,expires_at=f'2026-12-0{7-i}T00:00:00Z'))
+           for i in range(1,7)]
+    def monitor(route):
+        url=route.request.url
+        number=2 if 'page=2' in url else 1
+        items=waves[(number-1)*5:number*5]
+        if 'overview=true' in url:
+            reads.append(number)
+            assert 'project_id=' not in url
+            if len(reads)==4:
+                items=waves[:1]
+        route.fulfill(json=dict(project_id=None,page=number,page_size=5,total_pages=2,total_items=6,items=items))
+    p.route(re.compile(r'/api/restore-monitor(?:\?.*)?$'),monitor)
+    p.evaluate("""()=>{
+      document.querySelectorAll('.modal').forEach(node=>node.classList.add('hidden'));
+      const original=window.api;
+      window.api=(path,options)=>path==='/api/transfer-queue'?new Promise(()=>{}):original(path,options);
+      showView('queue');
+    }""")
+    trigger=p.locator('#monitor-overview-open')
+    trigger.click()
+    modal=p.locator('#monitor-overview')
+    first=modal.locator('tbody tr').first
+    first.wait_for()
+    assert '#6 Batch <6>' in first.inner_text() and 'GLACIER' in first.inner_text()
+    assert 'Tamanho por tier' in modal.inner_text()
+    p.evaluate("setLanguage('en')")
+    assert 'Size by tier' in modal.inner_text()
+    headers=modal.locator('th')
+    for index,identity in enumerate([6,1,6,1,6,1]):
+        header=headers.nth(index)
+        for order,expected in [('ascending',identity),('descending',7-identity if index!=2 else 2)]:
+            header.locator('button').click()
+            assert header.get_attribute('aria-sort')==order
+            assert f'#{expected} Batch' in first.inner_text()
+    assert reads==[1,2]
+    # The fixture's unrelated bucket discovery notification overlays the toolbar.
+    p.locator('#notification-stack').evaluate("node => node.replaceChildren()")
+    modal.locator('[data-refresh]').click()
+    modal.get_by_text('Refresh failed.',exact=False).wait_for()
+    assert '#6 Batch' in first.inner_text()
+    p.evaluate("setLanguage('pt')")
+    assert 'Falha na atualização' in modal.inner_text()
+    modal.locator('[data-close]').click()
+    assert not modal.is_visible()
+    assert not errors
+
+
 @pytest.mark.parametrize('failed',[False,True],ids=['pending','failed'])
 def test_first_queue_monitor_is_independent_of_pending_lane(console,failed):
     p,_requests,errors,_old,_controls=console

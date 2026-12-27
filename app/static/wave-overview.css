@@ -1,0 +1,24 @@
+#monitor-overview-open, #monitor-overview th button {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#monitor-overview-open:hover, #monitor-overview th button:hover { text-decoration: underline; }
+#monitor-overview .modal-panel { width: min(1380px, 100%); }
+#monitor-overview header { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+#monitor-overview h2 { margin: 0 auto 0 0; }
+#monitor-overview .raijin-list-viewport { --raijin-page-height: clamp(13rem, 62dvh, 42rem); }
+#monitor-overview table { min-width: 64rem; }
+#monitor-overview th:nth-child(2) { width: 22%; }
+#monitor-overview th:nth-child(4), #monitor-overview th:nth-child(5) { width: 18%; }
+#monitor-overview th[aria-sort] { color: #7dd3fc; }
+#monitor-overview td, #monitor-overview th { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+#monitor-overview .tier { display: flex; gap: .45rem; justify-content: space-between; font-size: .84rem; }
+#monitor-overview .tier strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#monitor-overview .tier + .tier { margin-top: .3rem; }
+#monitor-overview .warning { color: #fbbf24; }
+#monitor-overview .status-tooltip-tag { white-space: normal; text-align: center; }

@@ -220,6 +220,7 @@
       if(replacement){if(restoreFocus)replacement.focus({preventScroll:true});showTooltip(replacement);}
     }
     const panel=document.querySelector('#transfer-queue .restore-operation');if(!panel)return;
+    window.RaijinWaveOverview?.bind(panel.querySelector('#monitor-overview-open'));
     panel.dataset.projectId=String(context);
     const heading=panel.querySelector('.queue-panel-heading .hint');
     drawCounters(heading?.closest('.queue-panel-heading'));

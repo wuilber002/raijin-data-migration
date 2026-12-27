@@ -417,11 +417,17 @@ def test_global_wave_counts_are_independent_of_page_and_match_projection(fixture
             settle(engine,max_turns=300)
             promote(engine,0)
         with factory() as session:
+            overview=main.restore_monitor(session=session,overview=True)
+            assert overview['page_size']==(128 if projected else 5)
+            assert overview['total_pages']==(1 if projected else 2)
+            rows=[]
             for page in (1,2):
                 result=main.restore_monitor(session=session,page=page)
+                rows.extend(result['items'])
                 assert result['page']==page
                 assert (result['restoring_waves'],result['available_waves'])==(3,3)
                 assert result['restore_max_slots']==4
+            assert overview['items']==rows[:overview['page_size']]
 
 
 def test_tier_reference_rejects_swapped_bytes_even_when_wave_total_matches(fixture):

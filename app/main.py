@@ -9901,14 +9901,18 @@ class RestoreMonitorDismiss(BaseModel):
 
 @app.get("/api/restore-monitor")
 def restore_monitor(session: Session = Depends(get_session), project_id: int | None = None,
-                    page: int = 1, limit: int = 5, managed_read: bool = False) -> dict:
+                    page: int = 1, limit: int = 5, managed_read: bool = False,
+                    overview: bool = False) -> dict:
     """One authoritative lifecycle order, paged BEFORE object aggregates."""
     if type(page) is not int or not 1 <= page < 2**31 or type(limit) is not int or limit != 5:
         raise HTTPException(status_code=422, detail="Página de acompanhamento inválida")
     bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     from app import console_restore_monitor
-    persisted = console_restore_monitor.read(session, project_id=project_id, page=page, limit=limit)
+    # Only the snapshot reader can safely batch more than five waves. The
+    # legacy path below keeps its indexed aggregate and admission bounds.
+    persisted = console_restore_monitor.read(session, project_id=project_id, page=page,
+                                             limit=128 if overview else limit)
     # Read only the persisted ceiling; never run adaptive admission on a dashboard read.
     ceiling = session.scalar(select(RuntimeSettings.dynamic_restore_max_slots).where(RuntimeSettings.id == 1))
     if persisted is not None:
