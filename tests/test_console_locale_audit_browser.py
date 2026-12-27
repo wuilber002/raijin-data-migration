@@ -170,6 +170,59 @@ def accounts(shell):
     return page
 
 
+def test_audit_live_filter_and_event_codes(accounts):
+    page = accounts
+    page.evaluate("""()=>{
+      const previous = window.api;
+      window.auditCalls = [];
+      window.api = (path,options) => {
+        if (!path.startsWith('/api/admin/auth-audit')) return previous(path,options);
+        auditCalls.push(path);
+        return new Promise(resolve=>window.finishAudit=resolve);
+      };
+      document.querySelector('#settings-topic-modal-content').replaceChildren(document.querySelector('#console-audit-section'));
+      return raijinRefreshAdminSettings();
+    }""")
+    page.wait_for_function("auditCalls.length===1")
+    form = page.locator('#console-audit-filter')
+    table = page.locator('#console-auth-audit')
+    actor = form.locator('[name=actor]')
+    actor.fill('demo+ops@a-b.example')
+    form.locator('select').select_option('DENIED')
+    page.evaluate("setLanguage('en')")
+    page.evaluate("""finishAudit([
+      {actor:'Salvar',event_type:'USER_CREATED',target:'<b>Fechar</b>',result:'SUCCEEDED',created_at:'2026-12-24T16:00:00Z'},
+      {actor:null,event_type:'EXPRESS_DISPATCH_REVOKED',result:'DENIED',created_at:'2026-12-24T17:00:00Z'},
+      {actor:null,event_type:'FUTURE_CODE',result:'FAILED',created_at:'2026-12-24T18:00:00Z'}
+    ])""")
+    table.locator('table').wait_for()
+    for lang, title, created, revoked, denied, date in [
+        ('en','Recent authentication audit','User created','P0 transfer authorization revoked','Denied','12/24/2026'),
+        ('pt','Auditoria recente de autenticação','Usuário criado','Autorização de transferência P0 revogada','Negado','24/12/2026'),
+    ]:
+        page.evaluate("lang=>setLanguage(lang)",lang)
+        assert page.inner_text('#settings-topic-modal-title') == title
+        assert form.locator('select').input_value() == 'DENIED'
+        assert form.locator('option:checked').inner_text() == denied
+        assert actor.input_value() == 'demo+ops@a-b.example'
+        for text in (created, revoked, date, denied, 'Salvar', '<b>Fechar</b>', 'USER_CREATED', 'FUTURE_CODE'):
+            assert text in table.inner_text()
+        assert not table.locator('b').count()
+        assert page.evaluate('auditCalls.length') == 1
+    form.locator('button').click()
+    page.wait_for_function('auditCalls.length===2')
+    assert 'actor=demo%2Bops%40a-b.example&result=DENIED' in page.evaluate('auditCalls[1]')
+    assert 'USER_CREATED' not in table.inner_text()
+    page.evaluate('finishAudit([])')
+    table.get_by_text('Nenhum evento corresponde aos filtros.').wait_for()
+    actor.fill('not valid')
+    form.locator('button').click()
+    page.evaluate("setLanguage('en')")
+    assert 'valid username' in form.inner_text()
+    assert 'No events match' in table.inner_text()
+    assert page.evaluate('auditCalls.length') == 2
+
+
 def test_session_history_localizes_causes_and_expired_sessions_have_no_actions(accounts):
     page = accounts
     page.click('[data-session-tab=history]')

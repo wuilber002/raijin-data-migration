@@ -690,10 +690,11 @@
       </section>
       <section class="card" id="console-audit-section"><h2 data-console-i18n="Auditoria recente de autenticação"></h2>
       <form id="console-audit-filter" class="row">
-        <label class="field"><span data-console-i18n="Responsável"></span><input name="actor" pattern="[a-z][a-z0-9_.-]{2,63}"></label>
-        <label class="field"><span data-console-i18n="Evento"></span><input name="event_type" placeholder="LOGIN_SUCCEEDED"></label>
-        <label class="field"><span data-console-i18n="Resultado"></span><select name="result"><option value="" data-console-i18n="Todos"></option><option>SUCCEEDED</option><option>DENIED</option></select></label>
+        <label class="field"><span data-console-i18n="Responsável"></span><input name="actor" maxlength="320"></label>
+        <label class="field"><span data-console-i18n="Evento"></span><input name="event_type" maxlength="64" data-console-i18n-placeholder="authAudit.code"></label>
+        <label class="field"><span data-console-i18n="Resultado"></span><select name="result"><option value="" data-console-i18n="Todos"></option><option value="SUCCEEDED" data-console-i18n="authAudit.result.SUCCEEDED"></option><option value="DENIED" data-console-i18n="authAudit.result.DENIED"></option><option value="FAILED" data-console-i18n="authAudit.result.FAILED"></option></select></label>
         <button class="secondary" data-console-i18n="Filtrar"></button>
+        <span class="error" role="alert"></span>
       </form>
       <div id="console-auth-audit" class="report-content" data-console-i18n="Carregando auditoria…"></div></section>`;
     settings.append(card);
@@ -859,13 +860,25 @@
       }, true);
     }
 
-    const auditQuery = () => {
+    let appliedAuditQuery = "";
+    const auditQuery = () => appliedAuditQuery;
+    const applyAuditFilters = () => {
       const form = query("#console-audit-filter");
+      const error = form.querySelector("[role=alert]");
+      const actor = form.elements.actor.value.trim().toLowerCase();
+      if (actor && !/^[a-z][a-z0-9_.-]{2,63}$/.test(actor) &&
+          !/^[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(actor)) {
+        accountNotice(error, "authAudit.actor");
+        form.elements.actor.focus();
+        return false;
+      }
+      accountNotice(error);
       const params = new URLSearchParams();
       ["actor", "event_type", "result"].forEach(name => {
         const value = form.elements[name].value.trim(); if (value) params.set(name, value);
       });
-      return params.toString() ? `?${params}` : "";
+      appliedAuditQuery = params.toString() ? `?${params}` : "";
+      return true;
     };
     let latestUpdateState = null;
     let updateRefreshTimer = null;
@@ -1494,13 +1507,33 @@
     }
     const auditReader=window.RaijinPanelReads.create({
       path:()=>`/api/admin/auth-audit${auditQuery()}`,
-      target:'#console-auth-audit',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',auditQuery()]),
+      target:'#console-auth-audit',contextKey:()=>JSON.stringify([auditQuery()]),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:rows=>{if(!Array.isArray(rows))throw Error(uiText('Resposta de auditoria incompatível.'));return rows},
       render:audit=>{
-        const auditEventLabel = row => row.event_type === "USER_CREATED" && row.target
-          ? `${row.event_type} (${row.target})` : row.event_type;
-        query('#console-auth-audit').innerHTML = `<table><thead><tr><th>${uiText('Data e hora')}</th><th>${uiText('Responsável')}</th><th>${uiText('Evento')}</th><th>${uiText('Resultado')}</th></tr></thead><tbody>${audit.map(row => `<tr><td>${localTime(row.created_at)}</td><td>${escapeHtml(row.actor||uiText('sistema'))}</td><td>${escapeHtml(auditEventLabel(row))}</td><td>${escapeHtml(row.result)}</td></tr>`).join('')}</tbody></table>`;
+        const panel = query('#console-auth-audit');
+        delete panel.dataset.consoleI18n;
+        const codeLabel = (kind,code) => {
+          const key = 'authAudit.' + kind + '.' + code;
+          if (!/^[A-Z0-9_]+$/.test(code) || uiText(key) === key)
+            return `<span data-audit-raw>${escapeHtml(code)}</span>`;
+          const label = `<span data-console-i18n="${key}">${escapeHtml(uiText(key))}</span>`;
+          return kind === 'event' ? `${label} <small><code data-audit-raw>${code}</code></small>` : label;
+        };
+        const headings = ['Data e hora','Responsável','Evento','Resultado'];
+        const rows = audit.map(row => {
+          const actor = row.actor ? `<span data-audit-raw>${escapeHtml(row.actor)}</span>`
+            : `<span data-console-i18n="sistema">${uiText('sistema')}</span>`;
+          const target = row.event_type === "USER_CREATED" && row.target
+            ? ` (<span data-audit-raw>${escapeHtml(row.target)}</span>)` : '';
+          return `<tr><td data-audit-time="${escapeHtml(row.created_at)}">${localTime(row.created_at)}</td>
+            <td>${actor}</td><td>${codeLabel('event',row.event_type)}${target}</td>
+            <td>${codeLabel('result',row.result)}</td></tr>`;
+        }).join('');
+        panel.innerHTML = `<table><thead><tr>${headings.map(key =>
+          `<th data-console-i18n="${key}">${uiText(key)}</th>`).join('')}</tr></thead>
+          <tbody>${rows || `<tr><td colspan="4" data-console-i18n="authAudit.empty">${uiText('authAudit.empty')}</td></tr>`}</tbody></table>`;
+        panel.querySelectorAll('[data-audit-raw]').forEach(node => window.raijinExplicitLocale?.(node));
       },
     });
     const authPolicyReader=window.RaijinPanelReads.create({
@@ -2368,9 +2401,21 @@
       if (!latestUpdateState?.available_revision) return;
       openUpdateConfirmation();
     });
-    query("#console-audit-filter").addEventListener("submit", async event => { event.preventDefault(); await render(); });
+    query("#console-audit-filter").addEventListener("submit", event => {
+      event.preventDefault();
+      if (applyAuditFilters()) void auditReader.load();
+    });
     document.addEventListener("raijin:language-changed", () => {
       applyAuthTranslations(card);
+      const auditSection = query("#console-audit-section");
+      auditSection.querySelectorAll('[data-audit-time]').forEach(node => {
+        node.textContent = localTime(node.dataset.auditTime);
+      });
+      if (settingsTopicModal?.contains(auditSection)) {
+        applyAuthTranslations(auditSection);
+        const title = query('#settings-topic-modal-title');
+        if (title) title.textContent = auditSection.querySelector('h2').textContent;
+      }
       for (const modal of [createUserModal,editUserModal,resetPasswordModal]) applyAuthTranslations(modal);
       localizeRole(createUserModal.querySelector('[name="role"]'));
       for (const [node,args] of notices) accountNotice(node,...args);
@@ -2397,7 +2442,7 @@
       if (telemetryDialog) applyAuthTranslations(telemetryDialog);
       localizeDiagnosticMessages();
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
-      if(window.raijinUpdateSession?.active())return;
+      if(window.raijinUpdateSession?.active() || settingsTopicModal?.contains(auditSection))return;
       if (usersSection && settingsTopicModal?.contains(usersSection)) {
         localizeSessionControls(query("#console-active-sessions"));
         localizeSessionControls(query("#console-session-history"));
@@ -2414,6 +2459,7 @@
       form.elements.result.value = "DENIED";
       form.elements.event_type.value = key === "auth-lockout" ? "LOGIN_RATE_LIMITED"
         : key === "auth-bootstrap" ? "BOOTSTRAP_ADMIN_CREATED" : "";
+      applyAuditFilters();
       render().then(() => card.scrollIntoView({block:"start", behavior:"smooth"})).catch(() => {});
     });
     // Settings now live in independent modals. Expose a refresh hook so a

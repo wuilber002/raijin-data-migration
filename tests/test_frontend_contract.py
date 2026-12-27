@@ -412,11 +412,12 @@ def test_console_dynamic_texts_have_catalog_entries():
     phrases = set()
     for pattern in (r'uiText\("([^"]+)"\s*[,)]', r'data-console-i18n="([^"]+)"'):
         phrases.update(re.findall(pattern, script))
-    # Resolve only the known finite session templates. Unknown expressions
+    # Resolve only the known finite templates. Unknown expressions
     # remain in phrases and must still fail the catalog check.
     reasons = re.search(r'const sessionReasons = new Set\((\[.*?\])\)', script, re.S)
     variants = {
-        '${key}': ['Usuário', 'Papel', 'Última atividade', 'Expira em', 'Ação', 'Estado'],
+        '${key}': ['Usuário', 'Papel', 'Última atividade', 'Expira em', 'Ação', 'Estado',
+                   'Data e hora', 'Responsável', 'Evento', 'Resultado'],
         '${label}': ['Revogar', 'Desativar'],
         "${history?'Nenhuma sessão no histórico.':'Nenhuma sessão ativa.'}": [
             'Nenhuma sessão no histórico.', 'Nenhuma sessão ativa.'],
@@ -467,7 +468,24 @@ def test_settings_menu_texts_have_catalog_entries():
 def test_console_audit_labels_the_target_user_for_user_created_events():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
     assert 'row.event_type === "USER_CREATED" && row.target' in script
-    assert '`${row.event_type} (${row.target})`' in script
+    assert 'data-audit-raw>${escapeHtml(row.target)}' in script
+
+
+def test_console_audit_covers_backend_event_codes_in_both_locales():
+    import json
+    import re
+
+    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    events = set(re.findall(r"""auth_audit\(session, ["']([A-Z_0-9]+)["']""", source))
+    for module in ('express_authorization', 'express_dispatch_control'):
+        code = (ROOT / f"app/{module}.py").read_text(encoding="utf-8")
+        for line in code.splitlines():
+            if line.strip().startswith("event = "):
+                events.update(re.findall(r"""["'](EXPRESS_[A-Z_]+)["']""", line))
+    assert {'LOGIN_SUCCEEDED', 'EXPRESS_PREPARATION_RESUMED', 'EXPRESS_DISPATCH_REVOKED'} <= events
+    for lang in ('pt-BR','en-US'):
+        catalog = json.loads((ROOT / f"app/static/locales/{lang}.json").read_text(encoding="utf-8"))
+        assert not {event for event in events if not catalog.get('authAudit.event.' + event)}
 
 
 def test_update_check_keeps_a_stable_busy_indicator_until_the_host_finishes():
@@ -843,7 +861,7 @@ def test_admin_settings_menu_opens_each_existing_settings_section_in_a_modal():
 
 def test_admin_modal_refresh_does_not_shadow_its_control_query_helper():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
-    audit_query = script.split("const auditQuery = () => {", 1)[1].split("let latestUpdateState", 1)[0]
+    audit_query = script.split("const applyAuditFilters = () => {", 1)[1].split("let latestUpdateState", 1)[0]
     assert 'const form = query("#console-audit-filter");' in audit_query
     assert "const params = new URLSearchParams();" in audit_query
     assert "const query = new URLSearchParams();" not in audit_query
