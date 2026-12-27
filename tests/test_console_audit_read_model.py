@@ -70,7 +70,7 @@ def test_audit_panel_preserves_full_contract_and_never_scans_objects_when_promot
 
 
 def test_v24_upgrade_registers_bounded_replay_without_a_startup_inventory_scan(fixture):
-    from app import production_migrations as migrations
+    from app import console_flight_live_inputs, production_migrations as migrations
     engine, factory, project, source = fixture
     at = rm.now()-timedelta(hours=1)
     with factory() as session:
@@ -86,6 +86,8 @@ def test_v24_upgrade_registers_bounded_replay_without_a_startup_inventory_scan(f
     with engine.begin() as connection:
         # Restore a synthetic v24 contribution ledger: it knew verified_at,
         # but had no audit counters, typed facts or captured Event inventory.
+        # A legacy database cannot contain the modern fixture's v148 live evidence.
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 27):
             description = migrations.MIGRATION_DESCRIPTIONS[version]

@@ -90,9 +90,11 @@ def test_revision_move_and_deletion_compensate_both_ownership_axes(fixture, monk
 
 
 def test_schema28_upgrade_replays_old_objects_with_shared_budget_not_startup_scan(fixture):
-    from app import production_migrations as migrations
+    from app import console_flight_live_inputs, production_migrations as migrations
     engine, _factory, _project, source = fixture
     with engine.begin() as connection:
+        # A legacy database cannot contain the modern fixture's v148 live evidence.
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 31):
             description = migrations.MIGRATION_DESCRIPTIONS[version]

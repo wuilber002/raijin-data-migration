@@ -163,12 +163,14 @@ def test_source_only_pilot_cannot_expose_an_incomplete_global_event_zero(pilot):
 
 
 def test_schema30_upgrade_enrols_event_codec_without_reading_history_on_startup(fixture):
-    from app import production_migrations as migrations
+    from app import console_flight_live_inputs, production_migrations as migrations
     engine, factory, _project, _source = fixture
     with factory() as session:
         session.add(main.Event(kind="TASK_FAILED", created_at=rm.now(), message="upgrade-private")); session.commit()
     settle(engine)
     with engine.begin() as connection:
+        # A legacy database cannot contain the modern fixture's v148 live evidence.
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 33):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
