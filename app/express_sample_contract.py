@@ -32,7 +32,8 @@ def grant_snapshot(value):
     if value is None:
         return None
     controls = {'preparation', 'dispatch'}
-    if not isinstance(value, dict) or set(value) not in (controls, controls | {'multipart_reserved'}):
+    current = controls | {'multipart_reserved'}
+    if not isinstance(value, dict) or set(value) not in (controls, current, current | {'previous_dispatch_held'}):
         raise ValueError('Invalid grant snapshot')
     if 'multipart_reserved' in value and type(value['multipart_reserved']) is not bool:
         raise ValueError('Invalid multipart reservation flag')
@@ -45,7 +46,19 @@ def grant_snapshot(value):
                 or type(change) is not int or not 0 <= change < 2**63
                 or (state == 'ABSENT') != (change == 0)):
             raise ValueError('Invalid grant state')
+    if 'previous_dispatch_held' in value and (
+            value['dispatch']['state'] != 'REVOKED' or type(value['previous_dispatch_held']) is not bool):
+        raise ValueError('Invalid previous dispatch flag')
     return value
+
+
+def previous_dispatch_hold(point):
+    """Older revoked observations cannot prove a clear handoff."""
+    if not point or point['dispatch']['state'] == 'UNCONFIRMED':
+        return None
+    if point['dispatch']['state'] == 'REVOKED':
+        return point.get('previous_dispatch_held')
+    return False
 
 
 def unique_fields(pairs):

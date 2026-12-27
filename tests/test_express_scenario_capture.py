@@ -98,6 +98,29 @@ def test_baseline_cannot_hide_a_grant_issued_and_revoked_between_polls(clock):
     assert not result['restore_event_changes'] and 'pressure' in result['scenarios']
 
 
+@pytest.mark.parametrize('held,reason', [
+    (True, 'PREVIOUS_DISPATCH_HELD'), (None, 'PREVIOUS_DISPATCH_UNCONFIRMED'), (False, None),
+])
+def test_revoked_baseline_requires_clear_previous_dispatch(clock, held, reason):
+    data = capture.capture(main.engine)
+    observer = data['shadow']
+    points = list(observer['express_grants'].values())
+    points.extend(observer['scenario_controls'][key]['grants'] for key in ('before', 'after'))
+    for point in points:
+        point['dispatch'] = dict(state='REVOKED', revision=2)
+        if held is not None:
+            point['previous_dispatch_held'] = held
+    clock.elapsed += 10
+    pressure = capture.capture(main.engine)
+    result = comparison.compare(comparison.capture_reports(data),
+                                pressure=comparison.capture_reports(pressure))
+    if reason:
+        assert result['status'] == 'INCOMPLETE' and f'baseline:{reason}' in result['gaps']
+        assert not result['changes_from_baseline']
+    else:
+        assert not any(gap.startswith('baseline:') for gap in result['gaps'])
+
+
 def activate(data, *, effective=True):
     observer = data['shadow']
     observer['express_pilot_switch'] = dict(start=True, end=True)
@@ -300,6 +323,7 @@ def test_capture_compares_with_optional_diagnostics(clock, tmp_path, capsys):
     ('shadow.express_grants.start.dispatch.revision', False),
     ('shadow.express_pilot_switch.start', 0),
     ('shadow.scenario_controls.after.grants.multipart_reserved', 'private'),
+    ('shadow.scenario_controls.after.grants.previous_dispatch_held', False),
 ])
 def test_invalid_input_never_triggers_historical_reads(clock, key, value, monkeypatch, tmp_path, capsys):
     data = capture.capture(main.engine)

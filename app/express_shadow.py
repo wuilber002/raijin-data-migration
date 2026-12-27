@@ -567,7 +567,7 @@ def main():
         report = collect(engine, args.count, args.interval, explain=args.explain,
                          candidate_bytes=args.candidate_bytes, bound=tag is not None)
     except express_grant_observation.GrantConflict:
-        parser.error('Express grants or the multipart reservation are unresolved or changed. Check express_grants with an unbound observation.')
+        parser.error('Express grants, previous dispatch or multipart reservation unresolved or changed. Check express_grants with an unbound observation.')
     if tag is not None:
         from app import express_priority
         if not express_priority.observer_build():

@@ -9,7 +9,7 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as CompressionError
 
 from app.express_calibration import stamp
-from app.express_sample_contract import MAX_RESTORE_EVENTS, grant_snapshot, unique_fields
+from app.express_sample_contract import MAX_RESTORE_EVENTS, grant_snapshot, previous_dispatch_hold, unique_fields
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
@@ -195,6 +195,11 @@ def control_coverage(observer, start, end):
             or before['active_dispatch_revision'] != after['active_dispatch_revision']
             or any(sample[k] != samples[0][k] for k in ('dispatch', 'preparation') for sample in samples[1:])):
         gaps.append('CONTROL_CHANGED')
+    holds = [previous_dispatch_hold(p) for p in samples if p['dispatch']['state'] == 'REVOKED']
+    if True in holds:
+        gaps.append('PREVIOUS_DISPATCH_HELD')
+    if None in holds:
+        gaps.append('PREVIOUS_DISPATCH_UNCONFIRMED')
     inactive = ('ABSENT', 'REVOKED')
     if any(preparation.values()) or any(p['preparation']['state'] not in inactive for p in samples):
         gaps.append('PREPARATION_NOT_INACTIVE')

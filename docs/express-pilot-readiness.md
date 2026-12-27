@@ -1494,12 +1494,20 @@ expired and zero-byte commit reservations, `CHANGED` means the readings
 disagree, and `UNCONFIRMED` includes older captures without the flag.
 Stop and inspect the lane read-only with `scripts/inspect-express-window.sql`.
 Never release a hold based on a timeout or on the absence of grants.
-This flag does not cover orphaned creation markers or prove continuous
-inactivity between readings.
+The reservation flag alone does not cover orphaned creation markers.
+
+For a revoked dispatch also require `previous_dispatch_held: false` at
+all three readings. `operational_checklist.previous_dispatch` reports
+`HELD` for an unresolved last dispatch (including ambiguous membership,
+an upload marker or an unreleased lease), `CHANGED` for conflicting
+values and `UNCONFIRMED` for missing evidence. Inspect the original
+batch before considering a different scope. This is not an inventory
+of all uploads. A held or unknown handoff also prevents comparing a
+scenario as an inactive baseline.
 
 Bound observations (`--observe`, `--candidate-report` or `--prepared-scope`) stop
-before polling when either decision is unknown or unrevoked or the lane
-reservation is present or unknown, and discard
+before polling when either decision is unknown or unrevoked, the previous
+handoff is unresolved, or the lane reservation is present or unknown, and discard
 the result if the final read differs or fails. Unbound diagnostics remain
 available. These observations neither prove uninterrupted inactivity nor
 replace the worker, rollback, UI-ASYNC or explicit authorization gates.

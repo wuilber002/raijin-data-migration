@@ -205,11 +205,17 @@ def test_observer_and_runtime_grants(tmp_path, kind, start, end, runtime, expect
     (False, False, 'private-token', ['INVALID']),
     (0, False, False, ['INVALID']),
 ])
-def test_multipart_hold_requires_three_known_clear_readings(tmp_path, first, last, runtime, expected):
+@pytest.mark.parametrize('field,key', [
+    ('multipart_reserved', 'multipart_reservation'),
+    ('previous_dispatch_held', 'previous_dispatch'),
+])
+def test_multipart_hold_requires_three_known_clear_readings(tmp_path, first, last, runtime, expected, field, key):
     def snapshot(flag):
-        point = {key: dict(state='REVOKED', revision=2) for key in ('preparation', 'dispatch')}
+        point = {kind: dict(state='REVOKED', revision=2) for kind in ('preparation', 'dispatch')}
+        if field == 'previous_dispatch_held':
+            point['multipart_reserved'] = False
         if flag is not None:
-            point['multipart_reserved'] = flag
+            point[field] = flag
         return point
 
     bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
@@ -227,7 +233,11 @@ def test_multipart_hold_requires_three_known_clear_readings(tmp_path, first, las
     assert process.returncode == 0, process.stderr
     report = json.loads(process.stdout)
     assert report['pilot_authorized'] is False
-    assert report['operational_checklist'].get('multipart_reservation') == expected
+    if field == 'previous_dispatch_held' and expected:
+        expected = ['HELD' if gap == 'RESERVED' else gap for gap in expected]
+    if field == 'multipart_reserved':
+        assert report['operational_checklist']['previous_dispatch'] == ['UNCONFIRMED']
+    assert report['operational_checklist'].get(key) == expected
 
 
 @pytest.mark.parametrize('start,end,expected', [

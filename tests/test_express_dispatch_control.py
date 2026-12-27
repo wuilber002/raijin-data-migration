@@ -81,8 +81,15 @@ def previous_dispatch(db):
 
 
 def test_new_batch_cannot_replace_unsettled_dispatch(pilot):
+    from app.express_grant_observation import GrantConflict, bundle_snapshot, observe, require_inactive
+
     db, batch, _, post = pilot
     obj, item = previous_dispatch(db)
+    point = observe(db.bind)
+    assert point['previous_dispatch_held'] is True and point['multipart_reserved'] is False
+    assert bundle_snapshot(db) == point and 'private' not in str(point)
+    with pytest.raises(GrantConflict):
+        require_inactive(point)
     with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_HELD'):
         post('authorize', 2)
     db.rollback()
@@ -115,6 +122,9 @@ def test_new_batch_cannot_replace_unsettled_dispatch(pilot):
     obj.delivery_integrity_verified_at = obj.transferred_at
     obj.delivery_integrity_checksum = 'private-checksum'
     db.commit()
+    clear = observe(db.bind)
+    assert clear == dict(point, previous_dispatch_held=False)
+    require_inactive(clear)
     assert control.status(db, batch.source_id)['state'] == 'REVOKED'
     assert post('authorize', 2)['state'] == 'AUTHORIZED'
 

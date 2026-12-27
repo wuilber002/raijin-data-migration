@@ -10,6 +10,19 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Observe the handoff after revocation
+
+- EXPRESS-04.14ac (isolated): report the previous dispatch hold in
+  shadow and bundle snapshots without projecting object or job IDs.
+  Refuse a bound first-file observation if that handoff is unresolved.
+  Legacy revoked decisions without this check require fresh evidence.
+- SQLite and disposable PostgreSQL verified a held marker without a
+  reservation, missing membership, and a completed handoff. Offline
+  reviews distinguish held, changed and unknown observations and suppress
+  scenario deltas without comparable controls. No worker or cloud action.
+- The exact first file and prefix, UI-ASYNC acceptance, capacity,
+  rollback and explicit pilot approvals remain outstanding.
+
 ### 2026-12-26 — Preserve prior dispatch evidence across source changes
 
 - EXPRESS-04.14ab (isolated): reproduced both preparation and a new
@@ -3238,6 +3251,8 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       continuity at the edges of the proposed first-file observation.
 - [x] EXPRESS-04.14ab (isolated) — a new scope cannot replace the
       previous dispatch while its worker or upload is unresolved.
+- [x] EXPRESS-04.14ac (isolated) — include the previous dispatch hold
+      in first-file, bundle and scenario evidence after revocation.
 - [ ] EXPRESS-04.14a — obtain the exact first-file observation and route,
       review source availability, and record separate authorization before
       any real preparation. The UI-ASYNC, capacity, rollback and transfer
