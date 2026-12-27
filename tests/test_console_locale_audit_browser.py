@@ -93,3 +93,23 @@ def test_operational_fields_hints_and_aws_dialogs(shell):
         if lang == 'en':
             assert page.locator('#settings-form [data-help]').evaluate_all(
                 "nodes=>nodes.every(n=>!/[áéíóúçãõ]/i.test(n.dataset.help))")
+
+
+def test_migrations_shell_filters_and_reports(shell):
+    page = shell
+    prefix = page.locator('#inventory-prefix')
+    prefix.evaluate("el => el.value = 'Arquivos/2026/'")
+    for lang, example, summary, history, queue, drain, hours in [
+        ('en', 'E.g. data/2026/', 'Project executive summary', 'Loading dynamic pipeline history',
+         'Refresh queue', 'Stop new transfers and drain', 'Transfer history · last 6 hours'),
+        ('pt', 'Ex.: dados/2026/', 'Resumo executivo do projeto', 'Carregando histórico do pipeline',
+         'Atualizar fila', 'Parar e drenar transfers', 'Histórico de transferência · últimas 6 horas'),
+    ]:
+        page.evaluate('lang=>setLanguage(lang)', lang)
+        assert prefix.get_attribute('placeholder') == example
+        assert prefix.input_value() == 'Arquivos/2026/'
+        assert page.locator('#project-executive-summary-title').text_content() == summary
+        assert history in page.locator('#pipeline-history').text_content()
+        assert page.locator('button[onclick="loadTasks()"]').first.text_content() == queue
+        assert page.locator('.source-transfer-drain-action').first.text_content() == drain
+        assert page.locator('#transfer-history-title').text_content() == hours
