@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from console_freshness_browser import install_freshness
 from test_aws_auth_blocker_browser import setup_console
 
 
@@ -14,6 +15,7 @@ def test_permission_retry_requests_only_the_selected_check():
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
+        install_freshness(page)
         page.set_content('<table><tr><td>Evidência</td><td><button data-permission-retry data-retry-scope="SOURCE" data-retry-id="2" data-permission="s3:ListBucket" data-capability="Discovery remoto (prefixo data/)">Revalidar</button></td><td></td></tr></table>')
         page.evaluate('''() => {
           window.requests=[];
@@ -24,12 +26,13 @@ def test_permission_retry_requests_only_the_selected_check():
         }''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/permission-watch.js').read_text())
+        page.add_script_tag(content=source[source.index('    function permissionProbeReason(reason)'):source.index('    function openAwsPermissionReport(report)')])
         page.add_script_tag(content=handler)
         page.locator('button').click()
         page.wait_for_function('requests.length === 2')
         assert page.evaluate('requests[0].path') == '/api/migration-projects/7/aws-permission-probes'
         assert page.evaluate('requests[0].body') == {'scope': 'SOURCE', 'source_id': 2, 'permission': 's3:ListBucket', 'prefix': 'data/', 'confirmed': False}
-        assert page.locator('td').first.inner_text() == 'PASSED'
+        assert page.locator('td').first.inner_text() == 'Teste individual · PASSED'
         browser.close()
 
 

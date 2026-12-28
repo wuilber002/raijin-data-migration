@@ -9205,16 +9205,105 @@ async function saveAwsConnectionRegion(event){
     new MutationObserver(fitProjectStatusValue).observe(summary,{childList:true,subtree:true});window.addEventListener('resize',fitProjectStatusValue);
     function awsPermissionHelp(permission){const descriptions={'sts:AssumeRole':'Permite ao Raijin assumir a role de migration e obter credenciais temporárias com os privilégios concedidos para executar discovery, restore e transferência.','s3:GetBucketLocation':'Consulta a região real do bucket. O Raijin confirma a topologia antes de usar a source ou o bucket de controle; S3 Batch Operations precisa operar na região correta.','s3:ListBucket':'Lista chaves e prefixos do bucket. É usada no discovery remoto para construir o inventário e, no bucket de controle, para localizar manifestos e relatórios do S3 Batch Operations.','s3:GetObject':'Lê o conteúdo de um objeto. O Raijin faz a leitura segura de até 1 byte na validação e depois usa esta permissão para ler objetos da source, manifestos e relatórios Batch.','s3:GetObjectVersion':'Lê a versão exata de um objeto quando a migração usa objetos versionados, preservando a versão descoberta para a transferência.','s3:PutObject':'Grava dados no bucket de controle: o manifesto que orienta o S3 Batch Operations e os relatórios/resultados produzidos durante a certificação e a migração.','s3:RestoreObject':'Solicita à AWS a restauração temporária de um objeto arquivado, tornando-o disponível para a cópia ao OCI.','iam:PassRole':'Autoriza o Raijin a delegar a role Batch Operations ao serviço S3 Batch. Sem essa delegação, a AWS não pode executar o job de restore.','s3:CreateJob':'Cria o job S3 Batch Operations que processa o manifesto e solicita o restore dos objetos selecionados.'},items=String(permission||'').split(' · ').map(value=>value.trim()).filter(Boolean).map(value=>`${value}: ${descriptions[value]||'Permissão AWS usada pelo Raijin nesta etapa da migração.'}`);return items.length?` <span class="help permission-help" tabindex="0" data-help="${escape(items.join('\n\n'))}">i</span>`:''}
     function awsPermissionCheckMarkup(check){const evidence=check.evidence||{},status=String(check.status||'UNVERIFIABLE'),tone=status==='PASSED'?'ok':['NOT_APPLICABLE','UNVERIFIABLE','UNKNOWN'].includes(status)?'warning':'error',details=[evidence.aws_code&&`AWS: ${evidence.aws_code}`,evidence.http_status&&`HTTP ${evidence.http_status}`,evidence.decision&&`IAM: ${evidence.decision}`,evidence.message].filter(Boolean).join(' · '),metadata=check.probe_metadata,icons=metadata?`${metadata.method==='REAL'?` <span class="help" tabindex="0" aria-label="Teste real" data-help="Quando executado, consulta a AWS ou assume a role; não é uma simulação de IAM.">🔎</span>`:metadata.method==='SIMULATED'?` <span class="help" tabindex="0" aria-label="Simulação IAM" data-help="Simulação IAM: não executa a operação e não confirma políticas do bucket ou endpoint nem acesso real.">🧪</span>`:''}${metadata.may_cost?` <span class="help" tabindex="0" aria-label="Pode gerar custo" data-help="Requisições reais à AWS podem gerar cobranças conforme o serviço e contrato.">💰</span>`:''}${metadata.effect==='READ'?` <span class="help" tabindex="0" aria-label="Sem alteração de recursos" data-help="Este teste consulta ou autentica sem alterar recursos. A autenticação pode emitir credenciais temporárias.">📖</span>`:''}`:'',retry=check.scope&&check.scope_id&&(['FAILED','UNVERIFIABLE'].includes(status)||metadata)?` <button type="button" class="secondary" data-permission-retry data-retry-scope="${escape(check.scope)}" data-retry-id="${check.scope_id}" data-probe-source-id="${escape(check.probe_source_id||'')}" data-permission="${escape(check.permission||'')}" data-capability="${escape(check.capability||'')}">Revalidar</button>`:'';return `<tr><td>${escape(check.capability||'—')}${icons}</td><td><span class="permission-name-help"><code>${escape(check.permission||'—')}</code>${awsPermissionHelp(check.permission)}</span></td><td><code>${escape(check.resource||'—')}</code></td><td>${escape(check.method||'—')}</td><td class="${tone}"><b>${escape(status)}</b></td><td>${escape(details||(status==='PASSED'?'Autorizado':'Sem confirmação'))}${retry}</td></tr>`}
-    function permissionProbeReason(reason){return ({REGION_ALIGNMENT_REQUIRED:'Alinhe a região e o perfil regional da source.',CONFIGURATION_CHANGED:'A configuração mudou; execute novamente.',PROBE_EXECUTION_ERROR:'Não foi possível executar o teste; consulte o diagnóstico.'})[reason]||'Sem evidência disponível.'}
+    function permissionProbeReason(reason){
+      const keys={REGION_ALIGNMENT_REQUIRED:'reasonRegion',CONFIGURATION_CHANGED:'reasonChanged',PROBE_EXECUTION_ERROR:'reasonExecution'};
+      return Object.hasOwn(keys,reason)?permissionProbeText(keys[reason]):reason?String(reason):permissionProbeText('noEvidence');
+    }
+    const permissionProbeDefaults={
+      "unavailableLabel": "Unavailable",
+      "overlayUnavailable": "Individual results unavailable; the report was preserved.",
+      "more": "There are more than {{count}} individual results; not all are visible on this screen.",
+      "test": "Test",
+      "queued": "Queued…",
+      "running": "Testing…",
+      "queuedEvidence": "Individual test queued; waiting for a worker.",
+      "runningEvidence": "Test running in AWS; the request may incur charges.",
+      "pendingEvidence": "Individual test in progress; waiting for a result.",
+      "contextChanged": "Configuration changed: this evidence is not valid for the current context.",
+      "individual": "Individual test",
+      "prerequisite": "Prerequisite: {{permission}}",
+      "noResult": "Individual test has no result: {{reason}}",
+      "noEvidence": "No evidence available.",
+      "reasonRegion": "Align the source region and regional profile.",
+      "reasonChanged": "Configuration changed; run the test again.",
+      "reasonExecution": "Could not run the test; check the diagnostics.",
+      "unavailable": "Monitoring unavailable; reopen the report.",
+      "complete": "Individual test completed. The historical report was not replaced.",
+      "unsupported": "Individual testing is not available for this capability yet; no full report was started.",
+      "prefixMissing": "Could not identify the prefix for this check; no test was started.",
+      "certificationMissing": "Real certification requires a source with an eligible archived object in this region.",
+      "confirmPut": "Run only the live PutObject check?\n\nA small test object will be created and kept in the control bucket, in this source’s manifest directory. No Batch job will be created. AWS requests and storage may incur charges.",
+      "confirmPutButton": "Write test object",
+      "help": "Runs this permission check only. The AWS request may incur charges; write operations require confirmation.",
+      "pendingHelp": "Wait for the current individual test result.",
+      "startError": "Could not start the test: {{details}}",
+      "error": "Individual test: {{details}}"
+    };
+    function permissionProbeText(key,values={}){
+      const aliases={startError:'migrationPermission.startCheckError',error:'migrationPermission.checkError',
+        confirmPut:"Executar somente o teste real de PutObject?\n\nUm pequeno objeto de teste será criado e mantido no bucket de controle, no diretório de manifestos desta source. Nenhum job Batch será criado. A requisição e o armazenamento podem gerar custo AWS.",confirmPutButton:"Gravar objeto de teste"};
+      const full=Object.hasOwn(aliases,key)?aliases[key]:'permissionProbeUI.'+key,translated=window.t?.(full,values);
+      return translated&&(translated!==full||['confirmPut','confirmPutButton'].includes(key)&&window.raijinLocale?.()==='pt-BR')?translated:
+        (Object.hasOwn(permissionProbeDefaults,key)?permissionProbeDefaults[key]:String(key))
+          .replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    }
+    function renderPermissionProbe(button,view,{owned=false}={}){
+      if(button.permissionProbePending&&!owned)return;
+      button.permissionProbeView=view;
+      const row=button.closest('tr'),evidence=button.closest('td')?.previousElementSibling,item=view.item;
+      const set=(node,text)=>{if(!node)return;window.raijinExplicitLocale?.(node);if(node.textContent!==text)node.textContent=text;};
+      const complete=item?.state==='COMPLETED',pending=!view.error&&view.phase!=='unavailable'&&!complete;
+      set(button,permissionProbeText(view.phase==='unavailable'?'unavailableLabel':pending?
+        (view.phase==='running'||item?.state==='RUNNING'?'running':'queued'):'test'));
+      button.disabled=Boolean(button.permissionProbePending)||pending||view.phase==='unavailable';
+      let text='';
+      if(view.error)text=permissionProbeText('startError',{details:view.error.message});
+      else if(view.phase==='unavailable')text=permissionProbeText('unavailable');
+      else if(!complete)text=permissionProbeText(view.phase==='queued'?'queuedEvidence':
+        view.phase==='running'?'runningEvidence':'pendingEvidence');
+      else{
+        const check=item.result?.checks?.[0],detail=check?.evidence||{};
+        const state=item.context_current!==false&&check?.permission===button.dataset.permission?(check.status||'UNKNOWN'):'UNKNOWN';
+        text=item.context_current===false?permissionProbeText('contextChanged'):check?[
+          permissionProbeText('individual'),state,
+          check.permission!==button.dataset.permission&&permissionProbeText('prerequisite',{permission:check.permission}),
+          detail.aws_code&&'AWS: '+detail.aws_code,detail.http_status&&'HTTP '+detail.http_status,
+          detail.decision&&'IAM: '+detail.decision,detail.message,
+          detail.request_id&&'Request ID: '+detail.request_id].filter(Boolean).join(' · '):
+          permissionProbeText('noResult',{reason:permissionProbeReason(item.result?.reason)});
+        const led=row?.querySelector('.permission-led');
+        if(led&&window.RaijinStatusLed&&led.dataset.probeState!==state){
+          const tone=state==='PASSED'?'success':state==='FAILED'?'error':'muted';
+          const replacement=window.RaijinStatusLed.create({state:tone,label:state});
+          replacement.classList.add('permission-led','permission-led-'+(state==='PASSED'?'passed':state==='FAILED'?'failed':'unknown'));
+          replacement.dataset.probeState=state;led.replaceWith(replacement);
+        }
+        const observed=new Date(item.updated_at);
+        set(row?.lastElementChild,Number.isFinite(observed.getTime())?observed.toLocaleString(raijinLocale()):'—');
+        if(check?.resource&&row?.cells?.[2])set(row.cells[2],String(check.resource));
+      }
+      set(evidence,text);
+      window.RaijinButtonTooltips?.set(button,{title:button.textContent,
+        description:permissionProbeText(button.disabled?'pendingHelp':'help')});
+    }
+    const localizePermissionProbes=()=>{
+      for(const button of document.querySelectorAll('#project-aws-permissions-content [data-permission-retry]'))
+        if(button.permissionProbeView)renderPermissionProbe(button,button.permissionProbeView,{owned:true});
+      for(const note of document.querySelectorAll('[data-permission-probe-notice]'))
+        note.textContent=permissionProbeText(note.dataset.permissionProbeNotice);
+    };
+    document.addEventListener('raijin:language-changed',localizePermissionProbes);
+    window.raijinI18nReady?.then(localizePermissionProbes,()=>{});
     function reflectPermissionProbe(item){
       const content=$('#project-aws-permissions-content');if(!content)return;
-      const button=[...content.querySelectorAll('[data-permission-retry]')].find(b=>{const match=String(b.dataset.capability||'').match(/\(prefixo (.*)\)$/),prefix=item.scope==='SOURCE'&&['s3:ListBucket','s3:GetObject'].includes(item.permission)?(match?(match[1]==='/'?'':match[1]):null):null,sourceId=Number(item.scope==='CONNECTION'?b.dataset.probeSourceId:b.dataset.retryId);return b.dataset.retryScope===item.scope&&sourceId===item.source_id&&b.dataset.permission===item.permission&&prefix===item.prefix});
-      if(!button)return;const evidence=button.closest('td')?.previousElementSibling,row=button.closest('tr');
-      if(item.state!=='COMPLETED'){button.disabled=true;button.textContent=item.state==='RUNNING'?'Testando…':'Na fila…';if(evidence)evidence.textContent='Teste individual em andamento; aguardando resultado.';return}
-      button.disabled=false;button.textContent='Testar';const check=item.result?.checks?.[0],detail=check?.evidence||{},state=item.context_current!==false&&check?.permission===item.permission?check.status:'UNKNOWN';
-      if(evidence)evidence.textContent=item.context_current===false?'Configuração alterada: evidência desatualizada.':check?['Teste individual',state,detail.aws_code&&`AWS: ${detail.aws_code}`,detail.http_status&&`HTTP ${detail.http_status}`,detail.decision&&`IAM: ${detail.decision}`,detail.message,detail.request_id&&`Request ID: ${detail.request_id}`].filter(Boolean).join(' · '):`Teste individual sem resultado: ${permissionProbeReason(item.result?.reason)}`;
-      const led=row?.querySelector('.permission-led');if(led&&window.RaijinStatusLed){const replacement=window.RaijinStatusLed.create({state:state==='PASSED'?'success':state==='FAILED'?'error':'muted',label:state});replacement.classList.add('permission-led');led.replaceWith(replacement)}if(row?.lastElementChild)row.lastElementChild.textContent=new Date(item.updated_at).toLocaleString(raijinLocale());
-      if(check?.resource&&row?.cells?.[2])row.cells[2].textContent=check.resource;
+      const button=[...content.querySelectorAll('[data-permission-retry]')].find(b=>{
+        const match=String(b.dataset.capability||'').match(/\(prefixo (.*)\)$/);
+        const prefix=item.scope==='SOURCE'&&['s3:ListBucket','s3:GetObject'].includes(item.permission)?
+          (match?(match[1]==='/'?'':match[1]):null):null;
+        const sourceId=Number(item.scope==='CONNECTION'?b.dataset.probeSourceId:b.dataset.retryId);
+        return b.dataset.retryScope===item.scope&&sourceId===item.source_id&&b.dataset.permission===item.permission&&prefix===item.prefix;
+      });
+      if(button)renderPermissionProbe(button,{item});
     }
     function openAwsPermissionReport(report){let modal=$('#project-aws-permissions-modal');if(!modal){document.body.insertAdjacentHTML('beforeend','<div id="project-aws-permissions-modal" class="modal hidden" role="dialog" aria-modal="true"><div class="modal-panel wide"><div class="modal-header"><h2>Relatório de permissões AWS</h2><div class="modal-header-actions"><button id="project-aws-permissions-download" type="button" class="secondary">Baixar JSON</button><button type="button" class="secondary modal-close">Fechar</button></div></div><div id="project-aws-permissions-content" class="report-content"></div></div></div>');modal=$('#project-aws-permissions-modal');modal.querySelector('.modal-close').onclick=()=>closeModal('#project-aws-permissions-modal');modal.onclick=event=>{if(event.target===modal)closeModal('#project-aws-permissions-modal')}}const counts=report.counts||{},table=checks=>`<table><thead><tr><th>Capacidade</th><th>Permissão</th><th>Recurso</th><th>Método</th><th>Resultado</th><th>Evidência AWS</th></tr></thead><tbody>${(checks||[]).map(awsPermissionCheckMarkup).join('')}</tbody></table>`,connectionRows=(report.connections||[]).map((connection,connectionIndex)=>`<h3 data-permission-connection-index="${connectionIndex}">Conexão AWS: ${escape(connection.connection_label||'—')} <small>região: ${escape(connection.region||'não identificada')} · bucket de controle: ${escape(connection.control_bucket||'—')}</small></h3>${table(connection.checks)}`).join(''),sourceRows=(report.sources||[]).map(source=>`<h3>${escape(source.source_name)} <small>${escape(source.region)}</small></h3>${table(source.checks)}`).join('')||'<p class="warning">O projeto não possui sources ativas.</p>';$('#project-aws-permissions-content').innerHTML=`<p class="${report.ready?'ok':'warning'}"><b>${report.ready?'Pré-validação concluída sem falhas.':'Há permissões com falha ou sem evidência suficiente.'}</b> ${fmt(counts.PASSED||0)} aprovadas · ${fmt(counts.FAILED||0)} falhas · ${fmt(counts.UNVERIFIABLE||0)} não verificáveis · ${fmt(counts.NOT_APPLICABLE||0)} não aplicáveis.</p><p class="hint">${escape(report.note||'')}</p>${connectionRows?`<h3>Verificações compartilhadas por conexão</h3>${connectionRows}`:''}<h3>Verificações específicas por source</h3>${sourceRows}`;$('#project-aws-permissions-download').onclick=()=>{const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-aws-permissions.json`;link.click();URL.revokeObjectURL(url)};openModal('#project-aws-permissions-modal')}
     const openAwsPermissionReportBase=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportBase(report);const headings=[...$('#project-aws-permissions-content').querySelectorAll('h3')],connections=report.connections||[];connections.forEach((connection,connectionIndex)=>{const heading=headings.find(item=>item.dataset.permissionConnectionIndex===String(connectionIndex));if(!heading)return;const candidate=connection.restore_test;if(!candidate)return;const enabled=Boolean(candidate.existing_wave_id||candidate.eligible&&candidate.source_id),disabled=enabled?'':`disabled title="${escape(candidate.reason||'Nenhuma source elegível para restore foi encontrada.')}"`,controls=document.createElement('span');controls.className='modal-header-actions';controls.innerHTML=` <button type="button" class="secondary" data-connection-restore-test data-source-id="${escape(candidate.source_id||'')}" ${disabled}>Teste real de restore (1× região)</button>`;heading.append(controls)})};
@@ -9240,29 +9329,47 @@ async function saveAwsConnectionRegion(event){
     });
     document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-permission-template]');if(!button)return;button.disabled=true;const role=button.dataset.permissionRole;try{const template=await api(`/api/migration-projects/${selected()}/aws-permissions-template?role=${encodeURIComponent(role)}`),blob=new Blob([JSON.stringify(template,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(template.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-${role.toLowerCase()}-policy-templates.json`;link.click();URL.revokeObjectURL(url);say(`Template da role ${role==='MIGRATION'?'migration':'Batch Operations'} baixado.`,false)}catch(error){say(`Template de permissões AWS: ${error.message}`,true);button.disabled=false}});
     document.addEventListener('click',async event=>{
-      const button=event.target.closest?.('[data-permission-retry]');if(!button)return;
-      const permission=button.dataset.permission,scope=button.dataset.retryScope,allowed=scope==='CONNECTION'?['sts:AssumeRole','s3:GetBucketLocation','s3:ListBucket','s3:PutObject','s3:CreateJob','iam:PassRole']:['s3:GetBucketLocation','s3:ListBucket','s3:GetObject','s3:GetObjectVersion'],sourceId=Number(scope==='CONNECTION'?button.dataset.probeSourceId:button.dataset.retryId);
+      const button=event.target.closest?.('[data-permission-retry]');if(!button||button.permissionProbePending)return;
+      const projectId=selected(),modal=button.closest('#project-aws-permissions-modal');
+      const current=()=>String(selected())===String(projectId)&&button.isConnected&&!modal?.classList.contains('hidden');
+      const permission=button.dataset.permission,scope=button.dataset.retryScope;
+      const allowed=scope==='CONNECTION'?['sts:AssumeRole','s3:GetBucketLocation','s3:ListBucket','s3:PutObject','s3:CreateJob','iam:PassRole']:['s3:GetBucketLocation','s3:ListBucket','s3:GetObject','s3:GetObjectVersion'];
+      const sourceId=Number(scope==='CONNECTION'?button.dataset.probeSourceId:button.dataset.retryId);
       if(scope==='CONNECTION'&&['s3:CreateJob','iam:PassRole'].includes(permission)){
         const content=$('#project-aws-permissions-content'),table=button.closest('table'),index=[...content.querySelectorAll('table')].indexOf(table),certification=content.querySelectorAll('[data-connection-restore-test]')[index];
-        if(!certification||certification.disabled){say('A certificação real exige uma source com objeto arquivado elegível nesta região.',true);return}
+        if(!certification||certification.disabled){say(()=>permissionProbeText('certificationMissing'),true);return}
         certification.dataset.requestedPermission=permission;certification.click();return;
       }
-      if(!sourceId||!allowed.includes(permission)){say('O teste individual desta capacidade ainda não está disponível; nenhum relatório completo foi iniciado.',true);return}
+      if(!sourceId||!allowed.includes(permission)){say(()=>permissionProbeText('unsupported'),true);return}
       const realPut=scope==='CONNECTION'&&permission==='s3:PutObject';
-      if(realPut&&!await ask('Executar somente o teste real de PutObject?\n\nUm pequeno objeto de teste será criado e mantido no bucket de controle, no diretório de manifestos desta source. Nenhum job Batch será criado. A requisição e o armazenamento podem gerar custo AWS.',{confirmLabel:'Gravar objeto de teste',danger:true}))return;
-      const match=String(button.dataset.capability||'').match(/\(prefixo (.*)\)$/),needsPrefix=scope==='SOURCE'&&['s3:ListBucket','s3:GetObject'].includes(permission),prefix=needsPrefix?(match?(match[1]==='/'?'':match[1]):null):null;
-      if(needsPrefix&&prefix===null){say('Não foi possível identificar o prefixo desta verificação; nenhum teste foi iniciado.',true);return}
-      const projectId=selected(),evidence=button.closest('td')?.previousElementSibling;button.disabled=true;button.textContent='Na fila…';
-      if(evidence)evidence.textContent='Teste individual enfileirado; aguardando executor.';
+      if(realPut&&!await confirmLocalizedAction(()=>({message:permissionProbeText('confirmPut'),
+        confirmLabel:permissionProbeText('confirmPutButton')}),true))return;
+      if(!current())return;
+      const match=String(button.dataset.capability||'').match(/\(prefixo (.*)\)$/),needsPrefix=scope==='SOURCE'&&['s3:ListBucket','s3:GetObject'].includes(permission);
+      const prefix=needsPrefix?(match?(match[1]==='/'?'':match[1]):null):null;
+      if(needsPrefix&&prefix===null){say(()=>permissionProbeText('prefixMissing'),true);return}
+      const own={};button.permissionProbePending=own;
+      renderPermissionProbe(button,{phase:'queued'},{owned:true});
       try{
-        const job=await api(`/api/migration-projects/${projectId}/aws-permission-probes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source_id:sourceId,scope,permission,prefix,confirmed:realPut})});
+        const job=await api(`/api/migration-projects/${projectId}/aws-permission-probes`,{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({source_id:sourceId,scope,permission,prefix,confirmed:realPut})});
+        if(!current()||button.permissionProbePending!==own)return;
         let done=false;
-        const apply=current=>{if(done)return;if(current.state==='RUNNING'){button.textContent='Testando…';if(evidence)evidence.textContent='Teste em execução na AWS; a consulta pode gerar cobranças.';return}if(current.state!=='COMPLETED')return;done=true;button.disabled=false;button.textContent='Testar';const check=current.result?.checks?.[0],detail=check?.evidence||{},state=current.context_current!==false&&check?.permission===permission?check.status:'UNKNOWN';if(evidence)evidence.textContent=current.context_current===false?'Configuração alterada: esta evidência não é válida para o contexto atual.':check?[state,check.permission!==permission&&`Pré-requisito: ${check.permission}`,detail.aws_code&&`AWS: ${detail.aws_code}`,detail.http_status&&`HTTP ${detail.http_status}`,detail.decision&&`IAM: ${detail.decision}`,detail.message,detail.request_id&&`Request ID: ${detail.request_id}`].filter(Boolean).join(' · '):`Sem resultado: ${current.result?.reason||'erro de execução'}`;const row=button.closest('tr'),time=row?.lastElementChild,oldLed=row?.querySelector?.('.permission-led');if(check?.resource&&row?.cells?.[2])row.cells[2].textContent=check.resource;if(oldLed&&window.RaijinStatusLed){const tone=state==='PASSED'?'success':state==='FAILED'?'error':'muted',led=window.RaijinStatusLed.create({state:tone,label:state});led.classList.add('permission-led',`permission-led-${state==='PASSED'?'passed':state==='FAILED'?'failed':'unknown'}`);oldLed.replaceWith(led)}if(time)time.textContent=new Date(current.updated_at).toLocaleString(raijinLocale());say('Teste individual concluído. O relatório histórico não foi substituído.',false)};
-        watchPermissionRead({owner:button, current:()=>String(selected())===String(projectId),
+        const apply=item=>{
+          if(done||!current()||button.permissionProbePending!==own)return;
+          if(item.state==='COMPLETED'){done=true;button.permissionProbePending=null;}
+          renderPermissionProbe(button,{phase:item.state==='RUNNING'?'running':null,item},{owned:true});
+          if(done)say(()=>permissionProbeText('complete'),false);
+        };
+        watchPermissionRead({owner:button,current,
           path:`/api/migration-projects/${projectId}/aws-permission-probes/${job.id}`,
           receive:data=>{apply(data);return done},
-          unavailable:()=>{if(evidence)evidence.textContent='Acompanhamento indisponível; consulte o relatório novamente.'}});
-      }catch(error){if(evidence)evidence.textContent=(window.t?.('migrationPermission.startCheckError',{details:error.message})??`Não foi possível iniciar o teste: ${error.message}`);button.disabled=false;button.textContent='Testar';say((window.t?.('migrationPermission.checkError',{details:error.message})??`Teste individual: ${error.message}`),true)}
+          unavailable:()=>{if(current())renderPermissionProbe(button,{phase:'unavailable'},{owned:true})}});
+      }catch(error){
+        if(!current()||button.permissionProbePending!==own)return;
+        button.permissionProbePending=null;
+        renderPermissionProbe(button,{error},{owned:true});say(()=>permissionProbeText('error',{details:error.message}),true);
+      }
     });
     let permissionReportFlight=null;
     const cancelPermissionReportRead=()=>{permissionReportFlight?.controller.abort();permissionReportFlight=null};
@@ -9452,21 +9559,17 @@ async function saveAwsConnectionRegion(event){
       stopPermissionOverlay=watchPermissionRead({owner,stream:false,
         current:()=>projectId===String(selected())&&activePermissionModalReport===report,
         path:`/api/migration-projects/${projectId}/aws-permission-probes`,
-        unavailable:()=>{warning.textContent='Resultados individuais indisponíveis; relatório preservado.';owner.prepend(warning)},
+        unavailable:()=>{warning.dataset.permissionProbeNotice='overlayUnavailable';window.raijinExplicitLocale?.(warning);warning.textContent=permissionProbeText('overlayUnavailable');owner.prepend(warning)},
         receive:data=>{
           warning.remove();
-          if(data.more)say('Há mais de 1.000 resultados individuais; nem todos estão visíveis nesta tela.',true);
+          if(data.more)say(()=>permissionProbeText('more',{count:fmt(1000)}),true);
           const buttons=[...$('#project-aws-permissions-content').querySelectorAll('[data-permission-retry]')],seen=new Set();let active=false;
           for(const item of data.items||[]){
             const key=JSON.stringify([item.scope,item.source_id,item.permission,item.prefix]);if(seen.has(key))continue;seen.add(key);
             const button=buttons.find(b=>{const match=String(b.dataset.capability||'').match(/\(prefixo (.*)\)$/),prefix=item.scope==='SOURCE'&&['s3:ListBucket','s3:GetObject'].includes(item.permission)?(match?(match[1]==='/'?'':match[1]):null):null,sourceId=Number(item.scope==='CONNECTION'?b.dataset.probeSourceId:b.dataset.retryId);return b.dataset.retryScope===item.scope&&sourceId===item.source_id&&b.dataset.permission===item.permission&&prefix===item.prefix});
-            if(!button)continue;const evidence=button.closest('td')?.previousElementSibling,row=button.closest('tr');
-            if(item.state!=='COMPLETED'){active=true;button.disabled=true;button.textContent=item.state==='RUNNING'?'Testando…':'Na fila…';if(evidence)evidence.textContent='Teste individual em andamento; aguardando resultado.';continue}
-            button.disabled=false;button.textContent='Testar';const check=item.result?.checks?.[0],detail=check?.evidence||{},state=check?.permission===item.permission?check.status:'UNKNOWN';
-            if(evidence)evidence.textContent=check?['Teste individual',state,detail.aws_code&&`AWS: ${detail.aws_code}`,detail.http_status&&`HTTP ${detail.http_status}`,detail.decision&&`IAM: ${detail.decision}`,detail.message,detail.request_id&&`Request ID: ${detail.request_id}`].filter(Boolean).join(' · '):`Teste individual sem resultado: ${permissionProbeReason(item.result?.reason)}`;
-            const led=row?.querySelector('.permission-led');if(led&&window.RaijinStatusLed){const replacement=window.RaijinStatusLed.create({state:state==='PASSED'?'success':state==='FAILED'?'error':'muted',label:state});replacement.classList.add('permission-led');led.replaceWith(replacement)}
-            if(row?.lastElementChild)row.lastElementChild.textContent=new Date(item.updated_at).toLocaleString(raijinLocale());
-            if(check?.resource&&row?.cells?.[2])row.cells[2].textContent=check.resource;
+            if(!button)continue;
+            if(item.state!=='COMPLETED')active=true;
+            renderPermissionProbe(button,{item});
           }
           return !active;
         }});

@@ -77,6 +77,54 @@ def test_complete_project_summary_relocalizes_cached_numbers_and_cost_state(cons
     assert len(calls)==before and not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+def test_complete_permission_probe_relocalizes_pending_and_completed_row(console,initial,target):
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    calls=[];held=[]
+    def report(route):
+        if '/runs' in route.request.url:return route.fulfill(json={'items':[]})
+        route.fulfill(json={'project_id':2,'project_name':'Salvar','no_history':False,
+            'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z',
+            'connections':[],'sources':[{'source_id':34,'source_name':'Fechar','region':'us-east-1',
+                'checks':[{'scope':'SOURCE','scope_id':34,'permission':'s3:ListBucket',
+                    'capability':'Discovery remoto (prefixo Salvar/)','status':'FAILED',
+                    'resource':'s3://bucket/Salvar/','method':'REAL',
+                    'probe_metadata':{'method':'REAL','effect':'READ','may_cost':True}}]}]})
+    def probe(route):
+        calls.append((route.request.method,route.request.url))
+        if route.request.method=='POST':held.append(route);return
+        if '/job1' in route.request.url:
+            return route.fulfill(json={'id':'job1','state':'COMPLETED','updated_at':'2026-12-25T12:34:56Z',
+                'result':{'checks':[{'permission':'s3:ListBucket','status':'PASSED',
+                    'resource':'s3://bucket/Salvar/','evidence':{'message':'Falhou','request_id':'9007199254740993'}}]}})
+        route.fulfill(json={'items':[]})
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',probe)
+    page.select_option('#migration-project-select','2')
+    page.locator('#migration-project-aws-permissions').click()
+    button=page.locator('[data-permission-retry][data-permission="s3:ListBucket"]')
+    button.wait_for()
+    button.click()
+    page.wait_for_function("Boolean(document.querySelector('[data-permission-retry]')?.permissionProbePending)")
+    assert len(held)==1
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert button.is_disabled()
+    assert button.inner_text()==('Queued…' if target=='en' else 'Na fila…')
+    assert sum(method=='POST' for method,_ in calls)==1
+    held[0].fulfill(json={'id':'job1'})
+    page.wait_for_function("document.querySelector('[data-permission-retry]')?.permissionProbeView?.item?.state==='COMPLETED'")
+    evidence=button.locator('xpath=../preceding-sibling::td[1]')
+    assert 'Falhou' in evidence.inner_text() and '9007199254740993' in evidence.inner_text()
+    before=len(calls)
+    button.focus()
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    assert button.evaluate('node=>node===document.activeElement')
+    assert evidence.inner_text().startswith('Individual test' if initial=='en' else 'Teste individual')
+    assert len(calls)==before and sum(method=='POST' for method,_ in calls)==1 and not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")

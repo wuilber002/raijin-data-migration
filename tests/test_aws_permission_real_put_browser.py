@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
+from console_freshness_browser import install_freshness
 
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium test')
 
@@ -15,6 +16,7 @@ def test_real_put_requests_consent_and_no_batch():
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(headless=True)
         page = browser.new_page()
+        install_freshness(page)
         page.set_content('''<table><tr><td>Permissão</td><td>Evidência</td><td>
             <button data-permission-retry data-retry-scope="CONNECTION" data-probe-source-id="2"
                     data-permission="s3:PutObject">Testar</button></td><td>—</td></tr></table>''')
@@ -26,6 +28,10 @@ def test_real_put_requests_consent_and_no_batch():
               result:{checks:[{permission:'s3:PutObject',status:'PASSED',evidence:{message:'Objeto criado'}}]}}};''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/permission-watch.js').read_text())
+        helpers=shell[shell.index('    function permissionProbeReason(reason)'):shell.index('    function openAwsPermissionReport(report)')]
+        start=shell.index('async function confirmLocalizedAction(')
+        page.add_script_tag(content=shell[start:shell.index('function openAwsSecretTemplateModal(',start)])
+        page.add_script_tag(content=helpers)
         page.add_script_tag(content=handler)
         page.get_by_role('button', name='Testar').click()
         assert page.evaluate('calls.length') == 0

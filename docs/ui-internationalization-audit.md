@@ -585,11 +585,33 @@ covered. Recheck generated states and error paths before closing each area.
     checks and three complete-console cases). JavaScript syntax and
     whitespace checks pass. The state-description contract now checks the
     catalogs while retaining its palette and lifecycle assertions.
-45. Next: remaining AWS permission report/probe/certification feedback.
-    Remaining configuration validation, source actions and Status/Queue
-    generated states, then maintenance/update substeps, still need closure
-    against the scope matrix. Retained summary cards do not close the separate
-    first-read/progress-message audit. Keep existing checked areas in regression.
+45. Individual AWS permission rows now share one live-localized presenter for
+    explicit probe execution, batch-result reflection and the read-only
+    overlay. Queue/running/unavailable/failure/completed text, observed dates,
+    help and authored reason codes follow the locale without recreating the
+    row or repeating its request/stream. Provider messages, resource paths,
+    HTTP/AWS codes and request IDs stay literal. Unknown reasons remain
+    visible; invalidated context cannot display a passed LED. The existing
+    PutObject consent uses its original catalog keys and cost warning. Scope,
+    endpoint and payload remain unchanged. A changed project, removed row or
+    closed report cannot submit an old confirmation; an older overlay result
+    cannot reenable the row while its new request awaits a response.
+    Overlay read failures and the 1,000-result qualifier also relocalize.
+    No AWS calls or resources are created by the tests. Existing extracted
+    probe fixtures now load the shared presenter/confirmation/catalog
+    dependencies, and the row-result expectation includes its explicit
+    individual-test qualifier rather than an unqualified historical status.
+    Validation: 292 cases pass (39 probe-locale browser cases, 27 existing
+    permission/watch/region browser cases, all 218 frontend contracts, five
+    catalog checks and three complete-console cases). JavaScript syntax and
+    whitespace checks pass. These are isolated UI tests, not AWS permission
+    certification or operational acceptance.
+46. Next: AWS project/group permission-test controls, report rendering and
+    certification/restore consent and feedback. Remaining configuration
+    validation, source actions and Status/Queue generated states, then
+    maintenance/update substeps, still need closure against the scope matrix.
+    Retained summary cards do not close the separate first-read/progress-message
+    audit. Keep existing checked areas in regression.
 
 Operational acceptance on the VDI remains separate from synthetic browser
 verification. No reader promotion, production writes or backend behavior
@@ -619,6 +641,7 @@ change is included in this localization release.
 | Global/source transfer drain and source-entry project resume | Checked | test_transfer_drain_locale_browser.py checks both locales, live confirmations and notices, source/project ownership, current-state labels, count formatting, unknown vs zero, provider literals, known scope errors, confirmed-write/failed-refresh distinction and reported admission holds. Keyboard popups retain focus at 390 px. Locale-only work does not reload the queue, reannounce completion or expose a control before its first lane snapshot. Existing source-action, tooltip and complete-console monitor cases remain in regression. Project-wave-header controls remain separate. |
 | Project-wave list, pager and project-header admission controls | Checked | test_project_wave_locale_browser.py checks both locales, 390/1440 px, retained table/row/control identity and focus, literal names/IDs, live keyboard popups, formatted metrics, pending page cursors, retained values and original observation times, known/unknown errors, first/slow reads, late/rejected catalogs, live confirmations, one mutation per approval, project-context changes, admission holds and confirmed-write/failed-refresh distinction. Existing read-model, sticky-table, tooltip and complete-console cases retain paging/filter/cancellation and independent lane behavior. No production or cloud operation is exercised. |
 | Project-summary displayed values and state legend | Checked | test_project_summary_locale_browser.py checks both languages, 390/1440 px, state codes/descriptions and unchanged archive gates, six cost states, retained data/times after a failed refresh, pending reads, literal attention evidence, numeric formatting, live card help, focused popup owner, viewport bounds, accessible description, Escape and popup scroll retention. Existing async-summary cases preserve cancellation/retry/zero/mixed-value behavior; complete-console cases verify language-only formatting without another summary read. First-read/progress feedback retains a separate audit scope rather than being certified by this row. |
+| Individual AWS permission probe feedback and overlay rows | Checked | test_permission_probe_locale_browser.py uses the real catalogs, shared consent, watcher and status LEDs for both locales, all row phases, explicit PutObject approval, known/unknown reasons, literal evidence/paths/large IDs, dates, invalid context, pending-submission ownership, viewport-bound keyboard help and overlay read notices. Existing permission/watch/catalog checks retain individual request and consent contracts; complete-console cases verify one POST, live pending/completed rows and no locale-triggered read. Project/group batch controls, historical report rendering, exports and restore certification are separate review areas. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |
 | Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |
