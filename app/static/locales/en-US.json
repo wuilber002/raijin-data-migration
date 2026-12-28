@@ -1,4 +1,12 @@
 {
+  "certificationNavigation.linkHelp": "Open the source to monitor certification wave #{{id}}. This does not request a new restore.",
+  "certificationNavigation.linkLabel": "Open the source for {{name}} (certification wave #{{id}})",
+  "certificationNavigation.sourceUnavailable": "The certification source is not available in this project. Refresh the source list and report before trying again.",
+  "certificationNavigation.contextChanged": "This report belongs to another project. Open the current project report before following its certification.",
+  "certificationNavigation.waveUnavailable": "The certification wave could not be identified. Reopen the report to check the evidence.",
+  "certificationNavigation.opening": "Opening the source for certification wave #{{id}}…",
+  "certificationNavigation.opened": "Source opened for certification wave #{{id}}. Monitor its progress in the wave list.",
+  "certificationNavigation.failed": "Could not load the source for certification wave #{{id}}: {{details}}",
   "restoreCertificationUI.unconfirmedRefreshError": "Could not refresh migration; certification is still unconfirmed: {{details}}",
   "restoreCertificationUI.confirmedLabel": "Wave confirmed",
   "restoreCertificationUI.unconfirmedLabel": "Confirmation pending",

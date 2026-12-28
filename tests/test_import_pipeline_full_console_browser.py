@@ -218,6 +218,15 @@ def test_complete_restore_certification_consent_is_live_and_submission_is_unique
     page.evaluate('(language)=>setLanguage(language)',target)
     assert '#765432' in button.inner_text()
     assert len(requests)==1 and not errors
+    link=page.locator('[data-permission-certification-wave]')
+    assert link.inner_text()=='Current'
+    assert link.get_attribute('data-certification-navigation-project')=='2'
+    link.click()
+    page.wait_for_function("document.querySelector('#project-aws-permissions-modal').classList.contains('hidden')")
+    page.locator('.notification-message').filter(has_text=page.evaluate(
+        "t('certificationNavigation.opened',{id:'765432'})")).wait_for()
+    assert page.locator('#source-select').input_value()=='34'
+    assert len(requests)==1 and not errors
 
 
 def test_permission_report_language_switch_keeps_history_without_refetch(console):

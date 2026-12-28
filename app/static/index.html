@@ -9722,7 +9722,82 @@ async function saveAwsConnectionRegion(event){
     const openAwsPermissionReportWithLeds=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithLeds(report);if(report.no_history)return;const content=$('#project-aws-permissions-content'),groups=[...(report.connections||[]).map(item=>item.checks||[]),...(report.sources||[]).map(item=>item.checks||[])],led=state=>{const kind=state==='PASSED'?'passed':state==='FAILED'?'failed':'unknown',node=window.RaijinStatusLed.create({state:kind==='passed'?'success':kind==='failed'?'error':'muted',label:state});node.classList.add('permission-led',`permission-led-${kind}`);return node.outerHTML};[...content.querySelectorAll('table')].forEach((table,index)=>{const header=table.tHead?.rows[0],checks=groups[index]||[];if(!header||header.dataset.permissionLedsApplied)return;header.dataset.permissionLedsApplied='true';header.cells[3]?.remove();[...table.tBodies].forEach(body=>[...body.rows].forEach((row,rowIndex)=>{row.cells[3]?.remove();const capability=row.cells[0];if(!capability)return;capability.innerHTML=`<span class="permission-capability-with-led">${led(String(checks[rowIndex]?.status||'UNKNOWN'))}<span>${capability.innerHTML}</span></span>`}))});content.querySelectorAll('.permission-operational-chain .permission-step-state').forEach(tag=>{const state=tag.textContent.trim();tag.outerHTML=led(state)})};
     const openAwsPermissionReportWithProbeQueueLink=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithProbeQueueLink(report);if(report.no_history)return;const content=$('#project-aws-permissions-content');(report.connections||[]).forEach((connection,connectionIndex)=>{const probe=connection.intelligent_tiering_archive_probe;if(!probe?.job_id)return;const heading=content.querySelectorAll('h3[data-permission-connection-index]')[connectionIndex],chain=heading?.nextElementSibling,probeArea=chain?.querySelector('.permission-tiering-probe');if(!probeArea||probeArea.querySelector('[data-discovery-queue-link]'))return;const state=escape(probe.state||'UNKNOWN');probeArea.querySelector('button')?.insertAdjacentHTML('afterend',` <a href="?view=queue#discovery-job-${escape(probe.job_id)}" data-discovery-queue-link data-discovery-job-id="${escape(probe.job_id)}">Acompanhar pesquisa #${escape(probe.job_id)} <b>${state}</b></a>`)});};
     document.addEventListener('click',async event=>{const link=event.target.closest?.('[data-discovery-queue-link]');if(!link)return;event.preventDefault();const jobId=Number(link.dataset.discoveryJobId);if(!jobId)return;focusedDiscoveryJobId=jobId;closeModal('#project-aws-permissions-modal');showView('queue');await loadDiscoveryQueue(jobId)});
-    document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-permission-certification-wave]');if(!button)return;event.preventDefault();const sourceId=button.dataset.sourceId;if(!sourceId)return say('A source da wave de certificação não está disponível.',true);const sourceSelect=$('#source-select');selectedSource=String(sourceId);sourceSelect.value=selectedSource;closeModal('#project-aws-permissions-modal');await selectSource();say(`Acompanhando a wave de certificação #${button.dataset.waveId} na source selecionada.`,false)});
+    const certificationNavigationDefaults={
+      linkHelp:'Open the source to monitor certification wave #{{id}}. This does not request a new restore.',
+      linkLabel:'Open the source for {{name}} (certification wave #{{id}})',
+      sourceUnavailable:'The certification source is not available in this project. Refresh the source list and report before trying again.',
+      contextChanged:'This report belongs to another project. Open the current project report before following its certification.',
+      waveUnavailable:'The certification wave could not be identified. Reopen the report to check the evidence.',
+      opening:'Opening the source for certification wave #{{id}}…',
+      opened:'Source opened for certification wave #{{id}}. Monitor its progress in the wave list.',
+      failed:'Could not load the source for certification wave #{{id}}: {{details}}'
+    };
+    function certificationNavigationText(key,values={}){
+      const full='certificationNavigation.'+key,translated=window.t?.(full,values);
+      return translated&&translated!==full?translated:
+        (Object.hasOwn(certificationNavigationDefaults,key)?certificationNavigationDefaults[key]:String(key))
+          .replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    }
+    function localizeCertificationNavigation(){
+      for(const link of document.querySelectorAll('[data-certification-navigation-project]')){
+        const id=link.dataset.waveId,name=link.certificationWaveName;
+        window.raijinExplicitLocale?.(link);
+        if(link.textContent!==name)link.textContent=name;
+        link.setAttribute('aria-label',certificationNavigationText('linkLabel',{id,name}));
+        link.dataset.popupText=certificationNavigationText('linkHelp',{id});
+      }
+      for(const note of document.querySelectorAll('[data-certification-source-loading]')){
+        window.raijinExplicitLocale?.(note);
+        note.textContent=certificationNavigationText('opening',{id:note.dataset.waveId});
+      }
+    }
+    document.addEventListener('raijin:language-changed',localizeCertificationNavigation);
+    const openAwsPermissionReportWithCertificationNavigation=openAwsPermissionReport;
+    openAwsPermissionReport=report=>{
+      openAwsPermissionReportWithCertificationNavigation(report);
+      for(const link of document.querySelectorAll('#project-aws-permissions-content [data-permission-certification-wave]')){
+        link.dataset.certificationNavigationProject=String(report.project_id||selected()||'');
+        link.certificationWaveName=link.textContent;
+        link.setAttribute('data-live-popup','');
+      }
+      localizeCertificationNavigation();
+    };
+    document.addEventListener('click',async event=>{
+      const link=event.target.closest?.('[data-permission-certification-wave]');if(!link)return;
+      event.preventDefault();if(link.certificationNavigationPending)return;
+      const projectId=String(selected()||''),sourceId=String(link.dataset.sourceId||''),id=String(link.dataset.waveId||'');
+      if(!projectId||link.dataset.certificationNavigationProject!==projectId){
+        say(()=>certificationNavigationText('contextChanged'),'warning');return;
+      }
+      if(!/^[1-9]\d*$/.test(id)){say(()=>certificationNavigationText('waveUnavailable'),'warning');return;}
+      const sourceSelect=$('#source-select'),source=sources.find(item=>String(item.id)===sourceId
+        &&String(item.migration_project_id)===projectId);
+      if(!source||!sourceSelect||![...sourceSelect.options].some(option=>option.value===sourceId)){
+        say(()=>certificationNavigationText('sourceUnavailable'),'warning');return;
+      }
+      link.certificationNavigationPending=true;link.setAttribute('aria-busy','true');
+      selectedSource=sourceId;sourceSelect.value=sourceId;
+      closeModal('#project-aws-permissions-modal');
+      let stale=false;
+      const matchesContext=()=>String(selected()||'')===projectId&&String(selectedSource||'')===sourceId;
+      const current=()=>!stale&&matchesContext();
+      const summary=$('#source-summary'),note=document.createElement('p');
+      note.className='hint';note.dataset.certificationSourceLoading='';note.dataset.waveId=id;
+      note.setAttribute('role','status');summary?.prepend(note);localizeCertificationNavigation();
+      const discardStaleNavigation=()=>{if(!matchesContext()){stale=true;note.remove();}};
+      document.addEventListener('raijin:project-changed',discardStaleNavigation);
+      document.addEventListener('raijin:source-changed',discardStaleNavigation);
+      try{
+        await selectSource();
+        if(current())say(()=>certificationNavigationText('opened',{id}),false);
+      }catch(error){
+        if(current())say(()=>certificationNavigationText('failed',{id,details:String(error?.message??error)}),true);
+      }finally{
+        document.removeEventListener('raijin:project-changed',discardStaleNavigation);
+        document.removeEventListener('raijin:source-changed',discardStaleNavigation);
+        note.remove();delete link.certificationNavigationPending;link.removeAttribute('aria-busy');
+      }
+    });
     awsPermissionReportCsv=report=>{const quote=value=>`"${String(value??'').replace(/"/g,'""')}"`,rows=[['Escopo','Origem','Role','Capacidade','Permissão','Recurso','Método','Resultado','Última validação','Código AWS','HTTP','Evidência AWS']],evidenceText=evidence=>[evidence?.aws_code&&`AWS: ${evidence.aws_code}`,evidence?.http_status&&`HTTP ${evidence.http_status}`,evidence?.message].filter(Boolean).join(' · '),append=(scope,origin,checks)=>(checks||[]).forEach(check=>{const evidence=check.evidence||{};rows.push([scope,origin,check.role||'',check.capability||'',check.permission||'',check.resource||'',check.method||'',check.status||'',check.validated_at?new Date(check.validated_at).toLocaleString(raijinLocale()):'',evidence.aws_code||'',evidence.http_status||'',evidenceText(evidence)])});(report.connections||[]).forEach(connection=>append('CONEXÃO AWS',connection.connection_label||'',connection.checks));(report.sources||[]).forEach(source=>append('SOURCE',`${source.source_name||''} · ${source.region||''}`,source.checks));return '\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n')};
     let permissionReportHistoryRender=0;
     let permissionHistoryController=null;

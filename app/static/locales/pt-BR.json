@@ -1,4 +1,12 @@
 {
+  "certificationNavigation.linkHelp": "Abra a source para acompanhar a wave de certificação #{{id}}. Isso não solicita um novo restore.",
+  "certificationNavigation.linkLabel": "Abrir a source de {{name}} (wave de certificação #{{id}})",
+  "certificationNavigation.sourceUnavailable": "A source da certificação não está disponível neste projeto. Atualize a lista de sources e o relatório antes de tentar novamente.",
+  "certificationNavigation.contextChanged": "Este relatório pertence a outro projeto. Abra o relatório do projeto atual antes de acompanhar a certificação.",
+  "certificationNavigation.waveUnavailable": "Não foi possível identificar a wave de certificação. Reabra o relatório para conferir a evidência.",
+  "certificationNavigation.opening": "Abrindo a source da wave de certificação #{{id}}…",
+  "certificationNavigation.opened": "Source da wave de certificação #{{id}} aberta. Acompanhe o progresso na lista de waves.",
+  "certificationNavigation.failed": "Não foi possível carregar a source da wave de certificação #{{id}}: {{details}}",
   "restoreCertificationUI.unconfirmedRefreshError": "Não foi possível atualizar a migração; a certificação ainda não foi confirmada: {{details}}",
   "restoreCertificationUI.confirmedLabel": "Wave confirmada",
   "restoreCertificationUI.unconfirmedLabel": "Confirmação pendente",

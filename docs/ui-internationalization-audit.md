@@ -645,9 +645,21 @@ covered. Recheck generated states and error paths before closing each area.
     passed (298 certification/catalog/contracts and existing report probes,
     plus five complete-console browser cases); JavaScript syntax checks passed.
     Provider routes were mocked; this is not real AWS operational acceptance.
-48. Next: AWS permission-report rendering, literal identities, help, dates and
-    exports, including the certification-wave navigation feedback. Remaining
-    configuration validation, source actions and Status/Queue generated
+48. Certification-wave navigation now localizes the opening, success,
+    unavailable-context and failed-loading feedback, accessible link labels
+    and keyboard/mouse popup. Wave names remain literal and IDs ungrouped.
+    It reuses the loaded source catalog and the existing source selection
+    path, without any extra read or paid operation on language changes.
+    A report from another project, missing source/option or invalid wave
+    identity cannot change the current selection. Duplicate clicks do not
+    repeat source loading. Leaving the context invalidates the old pending
+    feedback even if the operator returns before the request completes.
+    This scope opens the source's wave list, not a new wave-report modal.
+    Validation: 314 scoped local tests and four complete-console browser
+    cases passed; JavaScript syntax checks passed. Provider routes were
+    mocked. This does not certify a real production restore.
+49. Next: AWS permission-report rendering, literal identities, help, dates and
+    exports. Remaining configuration validation, source actions and Status/Queue generated
     states, then maintenance/update substeps, still need closure against the
     scope matrix. Retained summary cards do not close the separate first-read/
     progress-message audit. Keep existing checked areas in regression.
@@ -658,6 +670,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| AWS certification-wave source navigation | Checked | test_certification_navigation_locale_browser.py exercises both languages, exact large IDs, literal wave names, accessible live popups at 390 px, one source handoff, missing/foreign context, failed reads and leave/return invalidation without cloud writes or replay. Complete-console certification cases also follow the resulting wave link through the real source selector. Report tables, dates, exports and other identities remain separate. |
 | Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. test_restore_reason_pagination_locale_browser.py covers live page-navigation controls, first-page export qualifiers, loading/error states and known server messages without extra reads or changed cursors. test_console_report_reason_pages_browser.py retains bounded navigation, cancellation and exact download contracts. |
 | Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
 | Queued-restore source navigation and notices | Checked | test_restore_source_navigation_locale_browser.py covers both languages, own/unknown errors, pending lookups, single dispatch, source/project ownership changes, modal close, handoff loading copy, newer-summary ownership and keyboard popup at 390 px. Two new complete-console cases verify a pending lookup and live error copy; existing real navigation/expiry cases remain in regression. Shared notice function/literal and legacy-string behavior is tested without changing destination routing. |
