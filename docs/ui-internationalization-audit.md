@@ -84,7 +84,15 @@ covered. Recheck generated states and error paths before closing each area.
    One presentation is retained; another source/project or hidden editor cannot
    repaint it. Browser tests cover reasons, malformed responses, network errors,
    selection, archived projects, and both languages. Deactivation is separate.
-10. Next: remaining configuration creation/validation errors, source actions
+10. Source deletion/deactivation: confirmations retain the literal source name,
+    and result/guard notices now re-render in either locale. Known lifecycle
+    refusals are translated, unknown diagnostics remain literal. A confirmed
+    operation with refresh failure is not presented as an unconfirmed operation.
+    Fifteen browser scenarios cover both methods, success, refusal, uncertain
+    result, failed refresh, guards and pre-confirmation context cancellation.
+    Language switches do not submit or repeat requests. Backend lifecycle
+    policy and data deletion behavior are unchanged.
+11. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -101,6 +109,7 @@ change is included in this localization release.
 | Migrations | In review | Static project and source controls, pipeline history, inventory filters, report headings and task controls. Check dynamic creation, reports, exports, audit and recovery. |
 | Source save results | Checked | test_console_locale_audit_browser.py exercises the actual submit handler and mutation overlay with both catalogs, language switches during saving and after rejection or success, draft/literal-name retention and one write per requested operation. Project eligibility and deactivation remain separate. |
 | Source project eligibility selector | Checked | test_console_locale_audit_browser.py covers loading, timers, catalog states, all eight reasons, unknown literal details, current-project labels, literal project names, selected target retention, failures and no extra reads. test_async_source_project_browser.py checks stale responses and cancellation. Project moves still require backend validation when saved. |
+| Source deletion and deactivation | Checked | test_console_locale_audit_browser.py exercises live confirmations, success/guard/error notices, exact backend refusal details, refresh failure and source/project changes. Literal names and pending state are retained; locale changes never repeat DELETE/POST. No production operation is exercised. |
 | Sign-in | Checked | test_console_export_login_browser.py loads the served document with no console session. Covers live language switching, password visibility and keyboard hint, required fields, password change and reuse, challenge, enrollment, recovery codes, protected returns and update overlay. The two catalogs are filtered once per process; no extra API calls or access to protected asset routes. |
 | User menu, profile and MFA | Checked | test_console_locale_audit_browser.py covers live language switching on the served shell with the account controller, field errors, last-use dates, the authenticator limit popup, setup and recovery. The existing two-item list is reformatted in place; no profile refetch or repeat enrollment. test_console_sessions_browser.py covers closing while reads are pending. |
 | User administration | Checked | test_console_locale_audit_browser.py and test_action_menu_browser.py cover role codes, unsaved changes, action menus, protected users, create/edit/reset and deletion prompts. Language switches preserve credentials and names without replaying requests. |

@@ -2652,22 +2652,35 @@ document.addEventListener('raijin:project-changed',event=>{const target=String(e
 const sourceControlCopy=(key,values)=>t('migrationSourceControl.'+key,values);
 async function removeOrDeactivateSource(){
   const s=sources.find(x=>String(x.id)===String(selectedSource));
-  if(!s)return say(waveControlCopy('sourceRequired'),true);
-  if(s.deactivated)return say(sourceControlCopy('alreadyDisabled'),true);
+  if(!s)return say(()=>waveControlCopy('sourceRequired'),true);
+  if(s.deactivated)return say(()=>sourceControlCopy('alreadyDisabled'),true);
   const deleting=s.can_delete,project=window.raijinSelectedProjectId;
   const approved=await confirmLocalizedAction(()=>({
     message:sourceControlCopy(deleting?'delete':'deactivate',{name:s.name}),
     confirmLabel:sourceControlCopy(deleting?'deleteAction':'deactivateAction')
   }),true);
   if(!approved||String(s.id)!==String(selectedSource)||project!==window.raijinSelectedProjectId)return;
+  let confirmed=false;
   try{
     await api(`/api/sources/${s.id}${deleting?'':'/deactivate'}`,{method:deleting?'DELETE':'POST'});
-    say(sourceControlCopy(deleting?'deleted':'deactivated'));editingSource='';$('#source-form').reset();
+    confirmed=true;say(()=>sourceControlCopy(deleting?'deleted':'deactivated'));editingSource='';$('#source-form').reset();
     $('#source-submit').textContent=window.uiText?.('Cadastrar origem')||'Cadastrar origem';
     await refreshAll();
     const sourceSelect=$('#source-select');
     if(!deleting&&sourceSelect){selectedSource=String(s.id);sourceSelect.value=selectedSource;await selectSource()}
-  }catch(error){say(error.message,true)}
+  }catch(error){
+    say(()=>{
+      if(confirmed)return sourceControlCopy(deleting?'deletedRefreshFailed':'deactivatedRefreshFailed',{details:error.message});
+      const reasons={
+        'This source has an executed wave and must be deactivated, not deleted':'requiresDeactivation',
+        'A source without an executed wave must be deleted, not deactivated':'requiresDeletion',
+        'The source could not be deleted because it still has protected operational records. Refresh the source and deactivate it if a wave was executed.':'protected',
+        'Source not found':'notFound'
+      };
+      const details=Object.hasOwn(reasons,error.message)?sourceControlCopy(reasons[error.message]):error.message;
+      return sourceControlCopy('unconfirmed',{details});
+    },true)
+  }
 }
 let sourceMessageRotationTimer=null,sourceMessageIndex=0,sourceMessages=[];
 function renderSourceMessage(){

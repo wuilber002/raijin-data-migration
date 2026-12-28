@@ -2250,6 +2250,127 @@ def test_migrations_shell_filters_and_reports(shell):
 
 
 @pytest.fixture
+def source_lifecycle(shell):
+    page=shell
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.selectedSource='17';window.editingSource='17';window.raijinSelectedProjectId='10';
+      window.sources=[{id:17,name:'Salvar <literal>',can_delete:true,deactivated:false}];
+      window.calls=[];window.notices=[];window.reads=[];
+      window.say=(message,level)=>notices.push({message,level});
+      window.ask=(message,options)=>{
+        $('#confirm-modal-message').textContent=message;$('#confirm-modal-submit').textContent=options.confirmLabel;
+        $('#confirm-modal').classList.remove('hidden');
+        return new Promise(resolve=>window.answerLifecycle=resolve);
+      };
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.refreshAll=async()=>{reads.push('all')};
+      window.selectSource=async()=>{reads.push('selection')};
+      $('#name').value='Editor draft';
+      $('#source-select').innerHTML='<option value="17">Salvar &lt;literal&gt;</option>';
+    }""")
+    html=(STATIC/'index.html').read_text()
+    for prefix in ('const sourceControlCopy=', 'const waveControlCopy='):
+        page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
+    start=html.index('async function confirmLocalizedAction(')
+    page.add_script_tag(content=html[start:html.index('function openAwsSecretTemplateModal()',start)])
+    start=html.index('async function removeOrDeactivateSource()')
+    page.add_script_tag(content=html[start:html.index('let sourceMessageRotationTimer=',start)])
+    return page
+
+
+@pytest.mark.parametrize('state', ['missing','deactivated'])
+def test_source_lifecycle_guards_relocalize_without_opening_confirmation(source_lifecycle, state):
+    page=source_lifecycle
+    page.evaluate("""state=>{
+      if(state==='missing')sources=[];else sources[0].deactivated=true;
+      return removeOrDeactivateSource();
+    }""",state)
+    for locale in ('en','pt'):
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        expected=page.evaluate("state=>state==='missing'?waveControlCopy('sourceRequired'):sourceControlCopy('alreadyDisabled')",state)
+        assert page.evaluate('notices[0].message()')==expected
+    assert page.evaluate('calls.length')==0
+    assert page.evaluate('typeof window.answerLifecycle')=='undefined'
+
+
+@pytest.mark.parametrize('detail,key', [
+    ('The source could not be deleted because it still has protected operational records. Refresh the source and deactivate it if a wave was executed.','protected'),
+    ('Source not found','notFound'),
+])
+def test_source_delete_refusal_details_keep_current_locale(source_lifecycle, detail, key):
+    page=source_lifecycle
+    page.evaluate('window.operation=removeOrDeactivateSource();void 0')
+    page.wait_for_function('!!window.answerLifecycle')
+    page.evaluate('answerLifecycle(true)')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('detail=>calls[0].reject(Error(detail))',detail)
+    page.evaluate('operation')
+    for locale in ('en','pt'):
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        expected=page.evaluate("key=>sourceControlCopy('unconfirmed',{details:sourceControlCopy(key)})",key)
+        assert page.evaluate('notices[0].message()')==expected
+    assert page.evaluate('calls.length')==1
+
+
+@pytest.mark.parametrize('deleting', [False,True])
+@pytest.mark.parametrize('outcome', ['success','refused','unknown','refresh-failed'])
+def test_source_lifecycle_confirmation_and_result_relocalize_without_replay(source_lifecycle, deleting, outcome):
+    page=source_lifecycle
+    page.evaluate("deleting=>{sources[0].can_delete=deleting;window.operation=removeOrDeactivateSource()}",deleting)
+    page.wait_for_function('!!window.answerLifecycle')
+    page.evaluate("setLanguage('en')")
+    action='delete' if deleting else 'deactivate'
+    assert page.locator('#confirm-modal-message').inner_text()==page.evaluate("action=>t('migrationSourceControl.'+action,{name:'Salvar <literal>'})",action)
+    assert page.locator('#confirm-modal-submit').inner_text()==page.evaluate("action=>t('migrationSourceControl.'+action+'Action')",action)
+    assert page.evaluate('calls.length')==0
+    page.evaluate('answerLifecycle(true)')
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls[0].path')==('/api/sources/17' if deleting else '/api/sources/17/deactivate')
+    assert page.evaluate('calls[0].options.method')==('DELETE' if deleting else 'POST')
+    page.evaluate("setLanguage('pt')")
+    if outcome in ('success','refresh-failed'):
+        if outcome=='refresh-failed':
+            page.evaluate("()=>{refreshAll=async()=>{reads.push('all');throw Error('Private refresh detail')}}")
+        page.evaluate('calls[0].resolve({id:17})')
+    else:
+        detail=('This source has an executed wave and must be deactivated, not deleted' if deleting else
+                'A source without an executed wave must be deleted, not deactivated') if outcome=='refused' else 'Private network detail'
+        page.evaluate("detail=>calls[0].reject(Error(detail))",detail)
+    page.evaluate('operation')
+    count=page.evaluate('calls.length')
+    reads=page.evaluate('reads')
+    for locale in ('en','pt'):
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        expected=page.evaluate("""({deleting,outcome})=>{
+          const copy=(key,values)=>t('migrationSourceControl.'+key,values);
+          if(outcome==='success')return copy(deleting?'deleted':'deactivated');
+          if(outcome==='refresh-failed')return copy(deleting?'deletedRefreshFailed':'deactivatedRefreshFailed',{details:'Private refresh detail'});
+          return copy('unconfirmed',{details:outcome==='refused'?copy(deleting?'requiresDeactivation':'requiresDeletion'):'Private network detail'});
+        }""",{'deleting':deleting,'outcome':outcome})
+        assert page.evaluate('notices.at(-1).message()')==expected
+    assert page.evaluate('calls.length')==count==1
+    assert page.evaluate('reads')==reads
+    if outcome not in ('success','refresh-failed'):
+        assert page.locator('#name').input_value()=='Editor draft'
+
+
+@pytest.mark.parametrize('change', ['decline','source','project'])
+def test_source_lifecycle_does_not_submit_after_context_change(source_lifecycle, change):
+    page=source_lifecycle
+    page.evaluate('window.operation=removeOrDeactivateSource();void 0')
+    page.wait_for_function('!!window.answerLifecycle')
+    if change=='source':
+        page.evaluate("selectedSource='18'")
+    elif change=='project':
+        page.evaluate("raijinSelectedProjectId='20'")
+    page.evaluate("approved=>answerLifecycle(approved)",change!='decline')
+    page.evaluate('operation')
+    assert page.evaluate('calls.length')==0
+    assert page.evaluate('notices.length')==0
+
+
+@pytest.fixture
 def source_project_selector(shell):
     page=shell
     page.evaluate("""()=>{
