@@ -28,6 +28,41 @@ cobertura, geração, prontidão e avanço do controle sem exigir alteração
 do conteúdo de cada painel. Consulta conferida no PostgreSQL 16 local,
 10 testes sintéticos de cobertura. Ainda falta a série sob carga real.
 
+### Comparação dos leitores — 28/12, somente local
+
+Teste `test_dashboard_reader_switch_same_workload_and_rollback`
+(eff73993, 3d3f0b37 e e013a854). PostgreSQL 16 isolado, carga sintética
+igual, um aquecimento e 20 leituras por modo e painel em transações
+separadas. Medição na aplicação, sem rede, navegador ou carga da VDI.
+Comparamos o conteúdo funcional, excluindo disco e uptime. A troca e a
+reversão ocorreram somente no banco descartável.
+
+| Painel | p95 legado → persistido (ms) | Máximo SQL legado → persistido |
+| --- | ---: | ---: |
+| Operations | 45,25 → 26,69 | 15 → 13 |
+| Transfer Queue | 57,50 → 23,76 | 33 → 12 |
+| Active operations | 11,87 → 17,20 | 8 → 10 |
+| Discovery queue | 5,97 → 9,24 | 4 → 9 |
+| Deep audits | 20,52 → 13,86 | 11 → 12 |
+| Observability | 44,84 → 19,51 | 18 → 13 |
+
+Tempos variaram entre execuções, inclusive a direção do ganho em Deep
+audits. O orçamento do núcleo de Operations abaixo não inclui as duas
+consultas adicionais da rota completa. Investigar Transfer Queue primeiro,
+depois Observability. Não promover pela simulação. O resultado funcional
+coincidiu nos seis painéis, inclusive após reversão.
+
+- 3d3f0b37: a verificação de pendências de mudança de projeto não emite
+  consultas por source. Testada com 1.000 pendências de outro escopo.
+- e013a854 e 01c5ad10: testes com publicação concorrente, reversão e
+  troca de geração nos seis painéis. Uma mudança comprovada gera espera
+  (202) para leituras gerenciadas. Versão incompatível sem confirmação
+  permanece erro (503). A validação de histórico também passou.
+- 0c9e6437: na expansão do piloto, ler no máximo o tamanho do grupo
+  inicial mais um ID para verificar a cobertura de sources. Passaram 22
+  testes SQLite e o teste PostgreSQL com 10.000 novas sources fora do
+  grupo inicial. O projeto incompleto não teve totais liberados.
+
 ### Evidência local — 28/12
 
 - f5bba315: comparação dos quatro leitores adicionais em PostgreSQL sem
