@@ -48,6 +48,40 @@ def reads_only(session):
     assert not session.new and not session.dirty and not session.deleted
 
 
+def test_report_reuses_source_inputs_only_within_one_request(db, monkeypatch):
+    db.add(main.MigrationProject(id=1, name='Costs'))
+    for source_id in (1, 2):
+        db.add(main.Source(id=source_id, name=f's{source_id}', migration_project_id=1,
+            s3_bucket=f'b{source_id}', destination_bucket=f'd{source_id}',
+            aws_region='sa-east-1', aws_connection_id=1))
+    for identity, source in enumerate((1, 2, 1), start=1):
+        db.add(main.Wave(id=identity, source_id=source, name=f'w{identity}',
+            max_bytes=1024**3, restore_tier='BULK', restore_days=3))
+    db.add(main.ObjectRecord(id=1, source_id=1, wave_id=1, object_key='archive',
+        size_bytes=1024, storage_class='DEEP_ARCHIVE', state=main.ObjectState.DISCOVERED))
+    db.commit()
+    inputs = []
+    original = main.cost_estimator.estimate_wave
+    def observe(**kwargs):
+        inputs.append((kwargs['wave_id'], kwargs['source_objects']))
+        return original(**kwargs)
+    monkeypatch.setattr(main.cost_estimator, 'estimate_wave', observe)
+    with reads_only(db) as statements:
+        main.migration_project_metrics(db, db.get(main.MigrationProject, 1), include_costs=True)
+    assert inputs == [(1, 1), (2, 0), (3, 1)]
+    assert sum('FROM ' + main.GlobalAwsPricing.__tablename__ in sql for sql in statements) == 2
+    assert sum('SELECT count(objects.id)' in sql and 'WHERE objects.source_id =' in sql
+               for sql in statements) == 2
+    db.add(main.ObjectRecord(id=2, source_id=1, wave_id=3, object_key='second',
+        size_bytes=1024, storage_class='STANDARD', state=main.ObjectState.DISCOVERED))
+    db.commit()
+    inputs.clear()
+    with reads_only(db) as statements:
+        main.get_source_cost_estimate(1, db)
+    assert inputs == [(1, 2), (3, 2)]
+    assert sum('FROM ' + main.GlobalAwsPricing.__tablename__ in sql for sql in statements) == 1
+
+
 def test_first_pricing_get_returns_defaults_without_insert_flush_or_commit(db):
     with reads_only(db) as queries:
         first = main.get_cost_pricing(1, session=db)
