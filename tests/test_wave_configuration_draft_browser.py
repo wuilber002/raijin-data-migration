@@ -340,6 +340,75 @@ def test_coordinated_preview_releases_on_abort_and_signals_transport(page):
     page.evaluate('finishPreview()')
 
 
+@pytest.mark.parametrize('reason', ['size','prefix','empty','limit'])
+def test_wave_creation_validation_notices_translate_without_submitting(page, reason):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate("""reason=>{
+      document.querySelector('#wave-creation-method').value=reason==='prefix'?'prefix':'automatic';
+      document.querySelector('#automatic-wave-size').value=reason==='size'?'0':'10';
+      document.querySelector('#prefix-wave-prefix').value='';
+      window.submitAutomaticWaveForm=()=>{};
+      window.fmt=value=>new Intl.NumberFormat(fixtureLocale).format(value);
+      window.previewResult={objects:reason==='empty'?0:12,bytes:10,estimated_waves:2000,max_automatic_waves:1000};
+      window.ask=()=>{throw Error('Invalid configuration must never open confirmation')};
+    }""",reason)
+    start=shell.index('let automaticWaveContextRevision=')
+    page.add_script_tag(content=shell[start:shell.index("$('#wave-form').addEventListener",start)])
+    page.evaluate("reason=>submitAutomaticWaveForm(reason==='prefix')",reason)
+    before=page.evaluate('calls.length')
+    for locale in ('en-US','pt-BR'):
+        page.evaluate("locale=>{fixtureLocale=locale;document.dispatchEvent(new Event('raijin:language-changed'))}",locale)
+        expected=page.evaluate("reason=>t('incrementalConfig.creation.'+reason,{count:fmt(1000)})",reason)
+        assert page.evaluate('notes.at(-1)()')==expected
+    assert page.evaluate('calls.length')==before
+    assert not page.evaluate("calls.some(c=>c.options.method==='POST')")
+
+
+@pytest.mark.parametrize('is_prefix', [False,True])
+def test_wave_creation_confirmation_and_receipt_switch_without_extra_submission(page, is_prefix):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate("""isPrefix=>{
+      document.querySelector('#wave-creation-method').value=isPrefix?'prefix':'automatic';
+      document.querySelector('#prefix-wave-prefix').value='Customer/private/';
+      window.fmt=value=>new Intl.NumberFormat(fixtureLocale).format(value);
+      window.previewResult={objects:12345,bytes:600,estimated_waves:12,max_automatic_waves:1000};
+      window.submitAutomaticWaveForm=()=>{};
+      for(const name of ['loadInventory','loadWaves','loadTasks','loadHealth','loadEvents','previewAutomaticWaves','previewPrefixWaves'])window[name]=async()=>{};
+      document.body.insertAdjacentHTML('beforeend','<div id="confirm-modal-message"></div><button id="confirm-modal-submit"></button>');
+      window.ask=(message,options)=>{
+        document.querySelector('#confirm-modal-message').textContent=message;
+        document.querySelector('#confirm-modal-submit').textContent=options.confirmLabel;
+        return new Promise(resolve=>window.confirmWave=resolve);
+      };
+      const original=window.api;
+      window.api=async(path,options={})=>{
+        if(options.method==='POST'&&path.endsWith('/waves/automatic')){
+          calls.push({path,options});return {objects:12345,bytes:600,waves:12};
+        }
+        return original(path,options);
+      };
+    }""", is_prefix)
+    start=shell.index('async function confirmLocalizedAction(')
+    page.add_script_tag(content=shell[start:shell.index('function openAwsSecretTemplateModal()',start)])
+    start=shell.index('let automaticWaveContextRevision=')
+    page.add_script_tag(content=shell[start:shell.index("$('#wave-form').addEventListener",start)])
+    page.evaluate("isPrefix=>{window.action=submitAutomaticWaveForm(isPrefix)}",is_prefix)
+    page.wait_for_function('typeof confirmWave==="function"')
+    reads=page.evaluate('calls.length')
+    assert '12.345 objeto(s)' in page.locator('#confirm-modal-message').inner_text()
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert '12,345 object(s)' in page.locator('#confirm-modal-message').inner_text()
+    assert page.locator('#confirm-modal-submit').inner_text()=='Create waves'
+    assert page.evaluate('calls.length')==reads
+    page.evaluate('confirmWave(true);action')
+    assert page.evaluate("calls.filter(c=>c.options.method==='POST').length")==1
+    assert '12,345 object(s)' in page.evaluate('notes.at(-1)()')
+    page.evaluate("fixtureLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert '12.345 objeto(s)' in page.evaluate('notes.at(-1)()')
+    assert page.locator('#prefix-wave-prefix').input_value()=='Customer/private/'
+    assert page.evaluate("calls.filter(c=>c.options.method==='POST').length")==1
+
+
 @pytest.mark.parametrize('change', ['source', 'method'])
 def test_automatic_wave_confirmation_respects_real_draft_context(page, change):
     shell=Path('app/static/index.html').read_text()

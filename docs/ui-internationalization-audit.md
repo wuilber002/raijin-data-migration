@@ -43,7 +43,15 @@ covered. Recheck generated states and error paths before closing each area.
    dynamic previews. Four Chromium cases cover both selectors, with and
    without warnings, locale switches during a pending refresh and after its
    failure, formatted counts and a literal HTML-like prefix. No extra reads.
-5. Next: remaining configuration creation/validation errors, source actions
+5. Automatic/prefix creation: validation notices, estimated creation
+   confirmation, confirmation button, changed-draft refusal and success
+   receipts now use catalog interpolation. The shared localized confirmation
+   renderer updates an open question without accepting it. Chromium tests
+   keep the literal prefix and cover both selectors, one POST only, and
+   no submission for invalid sizes, missing prefixes, empty selections or
+   safety-limit violations. Backend details outside known catalog messages
+   still remain literal and require separate review.
+6. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
