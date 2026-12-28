@@ -7,7 +7,7 @@ from pathlib import Path
 
 def test_operational_catalogs_have_matching_keys_and_interpolation():
     root = Path(__file__).resolve().parents[1] / 'app/static/locales'
-    prefixes = ('permissionBatchUI.', 'permissionProbeUI.', 'migrationPermission.', 'projectSummaryUI.', 'projectWaveUI.', 'transferDrain.', 'freshness.', 'restoreMonitor.', 'restoreEvidenceResume.', 'restoreObservation.', 'waveReportStatusUI.', 'waveTimelineUI.', 'migrationWaveTimeline.', 'restoreReasonPages.', 'restoreDiagnosisUI.', 'waveOperationalSummary.', 'waveReportMetadata.', 'waveFailureEvidence.', 'waveFailurePages.', 's3TierChart.', 'waveActionMenu.', 'migrationWaveControl.', 'waveReprocess.', 'operationalCard.', 'deepAuditProgress.', 'deepAuditQueue.', 'migrationImportFile.', 'migrationImportPreview.', 'migrationImportSubmission.', 'migrationSourcePrefixes.', 'migrationSourceControl.', 'migrationSourceProject.', 'activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
+    prefixes = ('restoreCertificationUI.', 'permissionBatchUI.', 'permissionProbeUI.', 'migrationPermission.', 'projectSummaryUI.', 'projectWaveUI.', 'transferDrain.', 'freshness.', 'restoreMonitor.', 'restoreEvidenceResume.', 'restoreObservation.', 'waveReportStatusUI.', 'waveTimelineUI.', 'migrationWaveTimeline.', 'restoreReasonPages.', 'restoreDiagnosisUI.', 'waveOperationalSummary.', 'waveReportMetadata.', 'waveFailureEvidence.', 'waveFailurePages.', 's3TierChart.', 'waveActionMenu.', 'migrationWaveControl.', 'waveReprocess.', 'operationalCard.', 'deepAuditProgress.', 'deepAuditQueue.', 'migrationImportFile.', 'migrationImportPreview.', 'migrationImportSubmission.', 'migrationSourcePrefixes.', 'migrationSourceControl.', 'migrationSourceProject.', 'activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
                 'expressPrep.', 'expressDispatch.', 'awsAuth.', 'regionalMaintenance.', 'pipelinePrefix.', 'expressImport.',
                 'notificationCenter.', 'notice.', 'ticker.', 'topAlerts.', 'updateCancel.', 'updateFlow.', 'queuedRestore.', 'transferLane.',
                 'diagnosticsPage.', 'awsRegionCatalog.', 'migrationCost.', 'awsPricing.', 'awsConnectionAction.',
@@ -30,6 +30,30 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
     portuguese = read('pt-BR')
     assert all(any(key.startswith(prefix) for key in english) for prefix in prefixes)
     assert english == portuguese
+
+
+def test_restore_certification_translates_current_backend_refusals():
+    import ast
+    root=Path(__file__).resolve().parents[1]/'app'
+    tree=ast.parse((root/'main.py').read_text())
+    messages=set()
+    for function in tree.body:
+        if not isinstance(function,(ast.FunctionDef,ast.AsyncFunctionDef)) or function.name not in {
+            'start_restore_permission_test','migration_project_or_404','require_source_region_alignment'}:
+            continue
+        for node in ast.walk(function):
+            if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='HTTPException':
+                for keyword in node.keywords:
+                    if keyword.arg=='detail' and isinstance(keyword.value,ast.Constant) and isinstance(keyword.value.value,str):
+                        messages.add(keyword.value.value)
+    source=(root/'static/index.html').read_text()
+    start=source.index('    function restoreCertificationFailure(')
+    mapping=source[start:source.index('    function restoreCertificationPrompt(',start)]
+    keys=dict(re.findall(r"\['([^']+)','([^']+)'\]",mapping))
+    assert len(messages)>=9 and messages<=keys.keys()
+    for locale in ('en-US','pt-BR'):
+        catalog=json.loads((root/f'static/locales/{locale}.json').read_text())
+        assert {'restoreCertificationUI.'+key for key in keys.values()}<=catalog.keys()
 
 
 def test_signed_failure_pages_translate_current_backend_refusals():

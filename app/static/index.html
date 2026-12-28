@@ -9307,11 +9307,148 @@ async function saveAwsConnectionRegion(event){
       if(button)renderPermissionProbe(button,{item});
     }
     function openAwsPermissionReport(report){let modal=$('#project-aws-permissions-modal');if(!modal){document.body.insertAdjacentHTML('beforeend','<div id="project-aws-permissions-modal" class="modal hidden" role="dialog" aria-modal="true"><div class="modal-panel wide"><div class="modal-header"><h2>Relatório de permissões AWS</h2><div class="modal-header-actions"><button id="project-aws-permissions-download" type="button" class="secondary">Baixar JSON</button><button type="button" class="secondary modal-close">Fechar</button></div></div><div id="project-aws-permissions-content" class="report-content"></div></div></div>');modal=$('#project-aws-permissions-modal');modal.querySelector('.modal-close').onclick=()=>closeModal('#project-aws-permissions-modal');modal.onclick=event=>{if(event.target===modal)closeModal('#project-aws-permissions-modal')}}const counts=report.counts||{},table=checks=>`<table><thead><tr><th>Capacidade</th><th>Permissão</th><th>Recurso</th><th>Método</th><th>Resultado</th><th>Evidência AWS</th></tr></thead><tbody>${(checks||[]).map(awsPermissionCheckMarkup).join('')}</tbody></table>`,connectionRows=(report.connections||[]).map((connection,connectionIndex)=>`<h3 data-permission-connection-index="${connectionIndex}">Conexão AWS: ${escape(connection.connection_label||'—')} <small>região: ${escape(connection.region||'não identificada')} · bucket de controle: ${escape(connection.control_bucket||'—')}</small></h3>${table(connection.checks)}`).join(''),sourceRows=(report.sources||[]).map(source=>`<h3>${escape(source.source_name)} <small>${escape(source.region)}</small></h3>${table(source.checks)}`).join('')||'<p class="warning">O projeto não possui sources ativas.</p>';$('#project-aws-permissions-content').innerHTML=`<p class="${report.ready?'ok':'warning'}"><b>${report.ready?'Pré-validação concluída sem falhas.':'Há permissões com falha ou sem evidência suficiente.'}</b> ${fmt(counts.PASSED||0)} aprovadas · ${fmt(counts.FAILED||0)} falhas · ${fmt(counts.UNVERIFIABLE||0)} não verificáveis · ${fmt(counts.NOT_APPLICABLE||0)} não aplicáveis.</p><p class="hint">${escape(report.note||'')}</p>${connectionRows?`<h3>Verificações compartilhadas por conexão</h3>${connectionRows}`:''}<h3>Verificações específicas por source</h3>${sourceRows}`;$('#project-aws-permissions-download').onclick=()=>{const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-aws-permissions.json`;link.click();URL.revokeObjectURL(url)};openModal('#project-aws-permissions-modal')}
-    const openAwsPermissionReportBase=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportBase(report);const headings=[...$('#project-aws-permissions-content').querySelectorAll('h3')],connections=report.connections||[];connections.forEach((connection,connectionIndex)=>{const heading=headings.find(item=>item.dataset.permissionConnectionIndex===String(connectionIndex));if(!heading)return;const candidate=connection.restore_test;if(!candidate)return;const enabled=Boolean(candidate.existing_wave_id||candidate.eligible&&candidate.source_id),disabled=enabled?'':`disabled title="${escape(candidate.reason||'Nenhuma source elegível para restore foi encontrada.')}"`,controls=document.createElement('span');controls.className='modal-header-actions';controls.innerHTML=` <button type="button" class="secondary" data-connection-restore-test data-source-id="${escape(candidate.source_id||'')}" ${disabled}>Teste real de restore (1× região)</button>`;heading.append(controls)})};
+    const restoreCertificationDefaults={
+      "unconfirmedRefreshError": "Could not refresh migration; certification is still unconfirmed: {{details}}",
+      "confirmedLabel": "Wave confirmed",
+      "unconfirmedLabel": "Confirmation pending",
+      "acceptedHelp": "The wave was confirmed. Reopen the report to monitor the restore; no new request is needed.",
+      "create": "Certify with production restore (1× region)",
+      "newAttempt": "New production certification",
+      "existingLabel": "Batch certification #{{id}} — {{status}}",
+      "noEligible": "No eligible object for restore",
+      "requesting": "Requesting certification…",
+      "createHelp": "Creates an operational certification after explicit approval. The restore, wave and production transfer may incur AWS charges.",
+      "newHelp": "A new wave and restore may incur charges; the previous execution will be checked.",
+      "existingHelp": "This connection already has an operational certification. Review the wave and its Batch report before requesting another one.",
+      "noEligibleHelp": "No eligible archived object is available for this regional profile. Review the detailed reason in the report before trying again.",
+      "pendingHelp": "Wait for this request to be confirmed. Changing the language does not request another restore.",
+      "historicalHelp": "Historical run: open the current report to run checks.",
+      "confirmFirst": "Create the operational certification for this connection?",
+      "confirmNew": "Create a new operational certification? The previous wave will be preserved.",
+      "confirmBody": "Raijin will restore the smallest eligible object in a production wave. The manifest, Batch job, restore and restored object will be reused: once available, the object will continue to normal transfer. AWS charges may apply.",
+      "nonIsolated": "The {{permission}} check will not be isolated. Certification will run PutObject, CreateJob and PassRole together.",
+      "confirmLabel": "Create certification wave",
+      "requestError": "Could not confirm operational certification: {{details}}",
+      "reportError": "Wave #{{id}} was created or reused, but the report could not be refreshed: {{details}}",
+      "refreshError": "Certification was confirmed, but the migration view could not be refreshed: {{details}}",
+      "queued": "Operational certification wave #{{id}} queued. Use its link in the report to open the source and monitor the restore.",
+      "reused": "Operational certification wave #{{id}} already exists and was reused.",
+      "receiptUnavailable": "The request was received, but the certification wave could not be confirmed. Review the report before requesting again.",
+      "certified": "CERTIFICATION VERIFIED",
+      "contextUnconfirmed": "CONTEXT EVIDENCE NOT CONFIRMED",
+      "unavailable": "MONITORING UNAVAILABLE",
+      "reconnecting": "RECONNECTING…",
+      "unknown": "UNKNOWN",
+      "backendApproval": "Explicit operator approval is required before requesting a real AWS restore.",
+      "backendProject": "Migration project not found.",
+      "backendSource": "Active source not found in this project.",
+      "backendChanged": "The source changed during certification; review it before trying again.",
+      "backendRegion": "The discovered bucket region must match an active regional connection profile to use this source.",
+      "backendPending": "The previous certification has not finished; monitor the existing wave.",
+      "backendActive": "The previous certification still has an active task; wait for it to finish.",
+      "backendMissingJob": "A previous attempt has no Batch job confirmation; reconcile it before another certification.",
+      "backendUncertainJob": "The previous Batch job has no confirmed terminal state; reconcile it before another certification.",
+      "backendNoCandidate": "Source '{{name}}' has no discovered, unassigned object confirmed as archived for real restore certification. Run discovery again and, for Intelligent-Tiering, use the subtier HeadObject search before trying again."
+    };
+    function restoreCertificationText(key,values={}){
+      const full='restoreCertificationUI.'+key,translated=window.t?.(full,values);
+      return translated&&translated!==full?translated:
+        (Object.hasOwn(restoreCertificationDefaults,key)?restoreCertificationDefaults[key]:String(key))
+          .replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    }
+    function restoreCertificationFailure(error){
+      const message=String(error?.message??error),known=new Map([
+        ['Explicit operator approval is required before requesting a real AWS restore','backendApproval'],
+        ['Migration project not found','backendProject'],['Active source not found in this project','backendSource'],
+        ['Source changed during certification; retry after reviewing it.','backendChanged'],
+        ['A região descoberta do bucket e um perfil regional ativo da conexão devem estar alinhados para usar esta source.','backendRegion'],
+        ['A certificação anterior ainda não terminou; acompanhe a wave existente.','backendPending'],
+        ['A certificação anterior ainda possui tarefa ativa; aguarde a conclusão.','backendActive'],
+        ['Uma tentativa anterior não possui confirmação do job Batch; reconcilie-a antes de outra certificação.','backendMissingJob'],
+        ['O job Batch anterior não tem estado terminal confirmado; reconcilie-o antes de outra certificação.','backendUncertainJob'],
+      ]);
+      if(known.has(message))return restoreCertificationText(known.get(message));
+      const candidate=message.match(/^A source '([\s\S]*)' não possui objeto descoberto, desatribuído e comprovadamente arquivado para criar a certificação real de restore\. Execute novo discovery e, para Intelligent-Tiering, use a pesquisa HeadObject de subtier antes de tentar novamente\.$/);
+      return candidate?restoreCertificationText('backendNoCandidate',{name:candidate[1]}):message;
+    }
+    function restoreCertificationPrompt(newAttempt,permission){
+      const prefix=permission?restoreCertificationText('nonIsolated',{permission})+'\n\n':'';
+      return prefix+restoreCertificationText(newAttempt?'confirmNew':'confirmFirst')+'\n\n'+restoreCertificationText('confirmBody');
+    }
+    function renderRestoreCertificationControl(button){
+      const view=button.restoreCertificationView;if(!view)return;
+      const candidate=view.candidate||{},pending=Boolean(button.restoreCertificationPending);
+      const key=pending?(button.restoreCertificationPending.phase==='confirmed'?'confirmedLabel':
+        button.restoreCertificationPending.phase==='unconfirmed'?'unconfirmedLabel':'requesting'):
+        view.mode==='new'?'newAttempt':view.mode==='existing'?'existingLabel':
+        view.mode==='unavailable'?'noEligible':'create';
+      const label=restoreCertificationText(key,{id:String(candidate.existing_wave_id??''),status:String(candidate.status||'UNKNOWN')});
+      window.raijinExplicitLocale?.(button);
+      if(button.textContent!==label)button.textContent=label;
+      button.setAttribute('aria-label',label);
+      const help=pending?(button.restoreCertificationPending.phase==='confirmed'?'acceptedHelp':
+        button.restoreCertificationPending.phase==='unconfirmed'?'receiptUnavailable':'pendingHelp'):
+        view.historical?'historicalHelp':view.mode==='new'?'newHelp':
+        view.mode==='existing'?'existingHelp':view.mode==='unavailable'?'noEligibleHelp':'createHelp';
+      window.RaijinButtonTooltips?.set(button,{title:label,description:restoreCertificationText(help),tone:'danger'});
+    }
+    function renderRestoreCertificationStatus(node,view=node.restoreCertificationStatus){
+      if(!view)return;node.restoreCertificationStatus=view;window.raijinExplicitLocale?.(node);
+      const text=view.phase?restoreCertificationText(view.phase):view.certified?restoreCertificationText('certified'):
+        view.evidence_recorded?restoreCertificationText('contextUnconfirmed'):String(view.status||'UNKNOWN').replaceAll('_',' ');
+      if(node.textContent!==text)node.textContent=text;
+    }
+    function localizeRestoreCertificationControls(){
+      for(const button of document.querySelectorAll('#project-aws-permissions-content [data-connection-restore-test]'))renderRestoreCertificationControl(button);
+      for(const node of document.querySelectorAll('#project-aws-permissions-content .permission-wave-status'))renderRestoreCertificationStatus(node);
+    }
+    document.addEventListener('raijin:language-changed',localizeRestoreCertificationControls);
+    window.raijinI18nReady?.then(localizeRestoreCertificationControls,()=>{});
+    const openAwsPermissionReportBase=openAwsPermissionReport;
+    openAwsPermissionReport=report=>{
+      openAwsPermissionReportBase(report);
+      const headings=[...$('#project-aws-permissions-content').querySelectorAll('h3')];
+      (report.connections||[]).forEach((connection,connectionIndex)=>{
+        const heading=headings.find(item=>item.dataset.permissionConnectionIndex===String(connectionIndex));
+        const candidate=connection.restore_test;if(!heading||!candidate)return;
+        const controls=document.createElement('span');controls.className='modal-header-actions';
+        const button=document.createElement('button');button.type='button';button.className='secondary';
+        button.dataset.connectionRestoreTest='';button.dataset.sourceId=String(candidate.source_id||'');
+        button.dataset.restoreCertificationConnection=String(connectionIndex);
+        button.disabled=!Boolean(candidate.existing_wave_id||candidate.eligible&&candidate.source_id);
+        button.restoreCertificationView={candidate,historical:Boolean(report.historical),mode:candidate.eligible?'create':'unavailable'};
+        renderRestoreCertificationControl(button);controls.append(button);heading.append(controls);
+      });
+    };
     const openAwsPermissionReportWithConnectionControls=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithConnectionControls(report);const content=$('#project-aws-permissions-content');content.querySelector('#project-aws-permissions-actions')?.remove();const actions=document.createElement('section'),hasHistory=!report.no_history;actions.id='project-aws-permissions-actions';actions.innerHTML=`<strong>Certificação de permissões</strong><p class="hint">As leituras da role migration são executadas na AWS. Para cada perfil regional, a certificação Batch cria, após aprovação explícita, uma wave produtiva de um objeto: manifesto, job, restore, polling e transferência são reaproveitados pela migração normal. Use “Testar” ao lado de uma falha para atualizar o relatório de permissões.</p><div class="permission-role-test"><button type="button" data-permission-run data-permission-history="${hasHistory}" data-permission-role="MIGRATION">Testar Role<br>Migration</button><p><b>Role migration</b><br>Executa operações reais de assumir role, discovery e leitura de 1 byte nos buckets e prefixos cadastrados. A wave produtiva de certificação confirma também o manifesto, CreateJob e PassRole.</p></div><div class="permission-role-test"><button type="button" data-permission-run data-permission-history="${hasHistory}" data-permission-role="BATCH_OPERATION">Testar Role<br>Batch Operations</button><p><b>Role Batch Operations</b><br>Exibe a certificação operacional por região. Mediante aprovação, o Raijin restaura o menor objeto elegível em uma wave produtiva; o job, relatório e objeto restaurado seguem para a transferência normal.</p></div>`;content.prepend(actions)};
     function awsPermissionReportCsv(report){const quote=value=>`"${String(value??'').replace(/"/g,'""')}"`,rows=[['Escopo','Origem','Role','Capacidade','Permissão','Recurso','Método','Resultado','Código AWS','HTTP','Evidência AWS']],evidenceText=evidence=>{if(!evidence)return '';return[evidence.aws_code&&`AWS: ${evidence.aws_code}`,evidence.http_status&&`HTTP ${evidence.http_status}`,evidence.decision&&`IAM: ${evidence.decision}`,evidence.message].filter(Boolean).join(' · ')},append=(scope,origin,checks)=>(checks||[]).forEach(check=>{const evidence=check.evidence||{};rows.push([scope,origin,check.role||'',check.capability||'',check.permission||'',check.resource||'',check.method||'',check.status||'',evidence.aws_code||'',evidence.http_status||'',evidenceText(evidence)])});(report.connections||[]).forEach(connection=>append('CONEXÃO AWS',connection.connection_label||'',connection.checks));(report.sources||[]).forEach(source=>append('SOURCE',`${source.source_name||''} · ${source.region||''}`,source.checks));return '\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n')}
     const openAwsPermissionReportWithCsv=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithCsv(report);const download=$('#project-aws-permissions-download');download.textContent='Baixar CSV';download.onclick=()=>{const blob=new Blob([awsPermissionReportCsv(report)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-aws-permissions.csv`;link.click();URL.revokeObjectURL(url)}};
-    const openAwsPermissionReportWithTableActions=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithTableActions(report);const content=$('#project-aws-permissions-content');content.querySelectorAll('[data-restore-permission-test]').forEach(button=>button.closest('.hint')?.remove());const certificationButtons=[...content.querySelectorAll('[data-connection-restore-test]')];certificationButtons.forEach((button,index)=>{const certification=(report.connections||[])[index]?.restore_test;if(certification?.existing_wave_id){if(['COMPLETED','VERIFIED','FAILED','RESTORE_REQUEST_FAILED'].includes(certification.status)&&certification.source_id){button.dataset.sourceId=String(certification.source_id);button.dataset.newAttempt='true';button.textContent='Nova certificação produtiva';button.title='Uma nova wave e um novo restore podem gerar custo; a execução anterior será verificada.'}else{button.dataset.sourceId='';button.textContent=`Certificação Batch #${certification.existing_wave_id} — ${certification.status}`}return}if(!certification?.eligible){button.textContent='Sem objeto elegível para restore';return}button.textContent='Certificar com restore produtivo (1× região)'});content.querySelectorAll('table').forEach(table=>{const header=table.tHead?.rows[0];if(!header||header.querySelector('[data-permission-action-column]'))return;header.insertAdjacentHTML('beforeend','<th data-permission-action-column>Ação</th>');[...table.tBodies].forEach(body=>[...body.rows].forEach(row=>{const action=document.createElement('td'),retry=row.querySelector('[data-permission-retry]');if(retry){retry.textContent='Testar';action.append(retry)}row.append(action)}))})};
+    const openAwsPermissionReportWithTableActions=openAwsPermissionReport;
+    openAwsPermissionReport=report=>{
+      openAwsPermissionReportWithTableActions(report);
+      const content=$('#project-aws-permissions-content');
+      content.querySelectorAll('[data-restore-permission-test]').forEach(button=>button.closest('.hint')?.remove());
+      content.querySelectorAll('[data-connection-restore-test]').forEach((button,index)=>{
+        const position=button.hasAttribute('data-restore-certification-connection')?Number(button.dataset.restoreCertificationConnection):index;
+        const candidate=report.connections?.[position]?.restore_test;if(!candidate)return;
+        let mode=candidate.eligible?'create':'unavailable';
+        if(candidate.existing_wave_id){
+          if(['COMPLETED','VERIFIED','FAILED','RESTORE_REQUEST_FAILED'].includes(candidate.status)&&candidate.source_id){
+            button.dataset.sourceId=String(candidate.source_id);button.dataset.newAttempt='true';mode='new';
+          }else{button.dataset.sourceId='';mode='existing';}
+        }
+        button.restoreCertificationView={candidate,mode,historical:Boolean(report.historical)};
+        renderRestoreCertificationControl(button);
+      });
+      content.querySelectorAll('table').forEach(table=>{
+        const header=table.tHead?.rows[0];if(!header||header.querySelector('[data-permission-action-column]'))return;
+        header.insertAdjacentHTML('beforeend','<th data-permission-action-column>Ação</th>');
+        [...table.tBodies].forEach(body=>[...body.rows].forEach(row=>{
+          const action=document.createElement('td'),retry=row.querySelector('[data-permission-retry]');
+          if(retry){retry.textContent='Testar';action.append(retry);}row.append(action);
+        }));
+      });
+    };
     const permissionBatchDefaults={
       "roleLabel": "Test role",
       "sourceLabel": "Test source",
@@ -9485,7 +9622,49 @@ async function saveAwsConnectionRegion(event){
         if(flight.controller.signal.aborted||project!==String(selected()))throw new DOMException('Read cancelled','AbortError');return report;
       }finally{if(permissionReportFlight===flight)permissionReportFlight=null}})();return flight.promise;
     }
-    document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-connection-restore-test]');if(!button)return;const sourceId=button.dataset.sourceId,newAttempt=button.dataset.newAttempt==='true',requested=button.dataset.requestedPermission;delete button.dataset.requestedPermission;if(!sourceId){say('Esta conexão já possui uma certificação operacional. Consulte a wave e seu relatório Batch antes de solicitar outra.',false);return}if(!await ask(`${requested?`O teste de ${requested} não será isolado. A certificação executará PutObject, CreateJob e PassRole em conjunto.\n\n`:''}${newAttempt?'Criar uma nova certificação operacional? A wave anterior será preservada.':'Criar a certificação operacional desta conexão?'}\n\nO Raijin restaurará o menor objeto elegível em uma wave produtiva. O manifesto, job Batch, restore e o objeto restaurado serão reaproveitados: após ficar disponível, o objeto seguirá para a transferência normal. Pode haver custo AWS.`,{confirmLabel:'Criar wave de certificação',danger:true}))return;button.disabled=true;let result;try{result=await api(`/api/migration-projects/${selected()}/sources/${sourceId}/restore-permission-test`,{method:'POST',body:JSON.stringify({confirmed:true,new_attempt:newAttempt,restore_tier:'BULK',restore_days:3})})}catch(error){say(`Certificação operacional: ${error.message}`,true);button.disabled=false;return}try{openAwsPermissionReport(await loadCurrentAwsPermissionReport(selected(),{refresh:true}))}catch(error){say(`Wave #${fmt(result.wave_id)} criada ou reutilizada, mas o relatório não pôde ser atualizado: ${error.message}`,true)}say(result.reused?`Wave de certificação operacional #${fmt(result.wave_id)} já existe e foi reutilizada.`:`Wave de certificação operacional #${fmt(result.wave_id)} enfileirada. Use o link da wave no relatório para abrir a source e acompanhar o restore.`,false);await refreshMigration()});
+    document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-connection-restore-test]');
+      if(!button||button.restoreCertificationPending)return;
+      const projectId=selected(),sourceId=button.dataset.sourceId,newAttempt=button.dataset.newAttempt==='true';
+      const requested=button.dataset.requestedPermission,modal=button.closest('#project-aws-permissions-modal');
+      delete button.dataset.requestedPermission;
+      const inContext=()=>String(selected())===String(projectId)&&!modal?.classList.contains('hidden');
+      const current=()=>inContext()&&button.isConnected&&button.dataset.sourceId===sourceId&&
+        (button.dataset.newAttempt==='true')===newAttempt;
+      if(!sourceId){say(()=>restoreCertificationText('existingHelp'),false);return}
+      if(!await confirmLocalizedAction(()=>({message:restoreCertificationPrompt(newAttempt,requested),
+        confirmLabel:restoreCertificationText('confirmLabel')}),true)||!current())return;
+      if(button.restoreCertificationPending)return;
+      const own={phase:'requesting'};button.restoreCertificationPending=own;button.disabled=true;
+      renderRestoreCertificationControl(button);
+      let result;
+      try{
+        result=await api(`/api/migration-projects/${projectId}/sources/${sourceId}/restore-permission-test`,
+          {method:'POST',body:JSON.stringify({confirmed:true,new_attempt:newAttempt,restore_tier:'BULK',restore_days:3})});
+      }catch(error){
+        if(!current()||button.restoreCertificationPending!==own)return;
+        button.restoreCertificationPending=null;button.disabled=false;renderRestoreCertificationControl(button);
+        say(()=>restoreCertificationText('requestError',{details:restoreCertificationFailure(error)}),true);return;
+      }
+      if(!current()||button.restoreCertificationPending!==own)return;
+      const id=result?.wave_id;
+      const validId=(typeof id==='number'&&Number.isSafeInteger(id)&&id>0)||(typeof id==='string'&&/^[1-9]\d*$/.test(id));
+      const validReceipt=validId&&(result.project_id==null||String(result.project_id)===String(projectId));
+      own.phase=validReceipt?'confirmed':'unconfirmed';renderRestoreCertificationControl(button);
+      if(!validReceipt)say(()=>restoreCertificationText('receiptUnavailable'),'warning');
+      try{
+        const report=await loadCurrentAwsPermissionReport(projectId,{refresh:true});
+        if(!inContext())return;
+        openAwsPermissionReport(report);
+      }catch(error){
+        if(!inContext())return;
+        if(validReceipt)say(()=>restoreCertificationText('reportError',{id:String(id),details:restoreCertificationFailure(error)}),'warning');
+      }
+      if(!inContext())return;
+      if(validReceipt)say(()=>restoreCertificationText(result.reused?'reused':'queued',{id:String(id)}),false);
+      try{await refreshMigration();}
+      catch(error){if(inContext())say(()=>restoreCertificationText(validReceipt?'refreshError':'unconfirmedRefreshError',
+        {details:restoreCertificationFailure(error)}),'warning');}
+    });
     awsPermissionsButton.onclick=async()=>{if(!selected())return;const button=awsPermissionsButton;button.disabled=true;button.textContent='Abrindo relatório…';try{openAwsPermissionReport(await loadCurrentAwsPermissionReport(selected()))}catch(error){if(error.name!=='AbortError')say(`Validação de permissões AWS: ${error.message}`,true)}finally{button.disabled=!selected();button.textContent='Validar permissões AWS'}};
     const openAwsPermissionReportWithValidationTimes=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithValidationTimes(report);const content=$('#project-aws-permissions-content'),groups=[...(report.connections||[]).map(item=>item.checks||[]),...(report.sources||[]).map(item=>item.checks||[])],tables=[...content.querySelectorAll('table')];tables.forEach((table,index)=>{const checks=groups[index]||[],header=table.tHead?.rows[0];if(!header||header.querySelector('[data-permission-validated-at]'))return;header.cells[3]?.remove();[...table.tBodies].forEach(body=>[...body.rows].forEach(row=>row.cells[3]?.remove()));header.insertAdjacentHTML('beforeend','<th data-permission-validated-at>Última validação</th>');[...table.tBodies].forEach(body=>[...body.rows].forEach((row,rowIndex)=>{const value=checks[rowIndex]?.validated_at,rowTime=value?new Date(value).toLocaleString(raijinLocale()):'—';row.insertAdjacentHTML('beforeend',`<td>${escape(rowTime)}</td>`)}))});const summary=[...content.children].find(element=>element.tagName==='P'),unknown=Number(report.counts?.UNKNOWN||0);if(summary)summary.innerHTML=`<b>${report.ready?'Validação concluída sem falhas.':'Há testes com falha ou pendentes de evidência operacional.'}</b> ${fmt(report.counts?.PASSED||0)} aprovadas · ${fmt(report.counts?.FAILED||0)} falhas${unknown?` · ${fmt(unknown)} sem confirmação`:''}.`};
     const openAwsPermissionReportWithEmptyHistory=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithEmptyHistory(report);if(!report.no_history)return;const content=$('#project-aws-permissions-content'),actions=content.querySelector('#project-aws-permissions-actions');content.replaceChildren(actions);content.insertAdjacentHTML('beforeend','<p class="hint">Ainda não há validação registrada para este projeto. As sources ativas não foram testadas ainda; escolha um dos testes acima para iniciar a validação real na AWS.</p>')};
@@ -9699,6 +9878,7 @@ async function saveAwsConnectionRegion(event){
     };
     const operationalCertificationStreams=new Set();let operationalCertificationObserver=null;
     function closeOperationalCertificationStreams(){for(const stream of operationalCertificationStreams)stream.close();operationalCertificationStreams.clear()}
+    document.addEventListener('raijin:project-changed',closeOperationalCertificationStreams);
     const openAwsPermissionReportWithLiveCertifications=openAwsPermissionReport;
     openAwsPermissionReport=report=>{
       closeOperationalCertificationStreams();openAwsPermissionReportWithLiveCertifications(report);
@@ -9712,9 +9892,9 @@ async function saveAwsConnectionRegion(event){
         const status=heading.nextElementSibling?.querySelector('.permission-wave-status');if(!status)return;
         const stream=new EventSource(`/api/migration-projects/${encodeURIComponent(projectId)}/aws-operational-certifications/${encodeURIComponent(wave.existing_wave_id)}/stream`);
         operationalCertificationStreams.add(stream);
-        stream.addEventListener('certification',event=>{try{const state=JSON.parse(event.data);if(String(selected())!==projectId||!status.isConnected)return;status.textContent=state.certified?'CERTIFICAÇÃO COMPROVADA':state.evidence_recorded?'EVIDÊNCIA DE CONTEXTO NÃO CONFIRMADO':String(state.status||'UNKNOWN').replaceAll('_',' ');if(state.terminal){stream.close();operationalCertificationStreams.delete(stream)}}catch(_error){/* Aguarda o próximo evento válido. */}});
-        stream.addEventListener('unavailable',()=>{stream.close();operationalCertificationStreams.delete(stream);if(status.isConnected)status.textContent='ACOMPANHAMENTO INDISPONÍVEL'});
-        stream.onerror=()=>{if(status.isConnected)status.textContent='RECONECTANDO…'};
+        stream.addEventListener('certification',event=>{try{const state=JSON.parse(event.data);if(String(selected())!==projectId||!status.isConnected)return;renderRestoreCertificationStatus(status,{certified:state.certified,evidence_recorded:state.evidence_recorded,status:state.status});if(state.terminal){stream.close();operationalCertificationStreams.delete(stream)}}catch(_error){/* Aguarda o próximo evento válido. */}});
+        stream.addEventListener('unavailable',()=>{stream.close();operationalCertificationStreams.delete(stream);if(String(selected())===projectId&&status.isConnected)renderRestoreCertificationStatus(status,{phase:'unavailable'})});
+        stream.onerror=()=>{if(String(selected())===projectId&&status.isConnected)renderRestoreCertificationStatus(status,{phase:'reconnecting'})};
       });
     };
     document.addEventListener('click',async event=>{
@@ -9722,7 +9902,7 @@ async function saveAwsConnectionRegion(event){
       await runPermissionBatch(button,'group');
     });
     const openAwsPermissionReportWithBatchLocale=openAwsPermissionReport;
-    openAwsPermissionReport=report=>{openAwsPermissionReportWithBatchLocale(report);localizePermissionBatchControls()};
+    openAwsPermissionReport=report=>{openAwsPermissionReportWithBatchLocale(report);localizePermissionBatchControls();localizeRestoreCertificationControls()};
     document.addEventListener('raijin:operation-change',event=>{
       const report=activePermissionModalReport,modal=$('#project-aws-permissions-modal'),change=event.detail||{};
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED')return;

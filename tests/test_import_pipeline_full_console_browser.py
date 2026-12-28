@@ -176,6 +176,50 @@ def test_complete_permission_batch_preserves_consent_and_single_submission(conso
     assert len(calls)==before and sum(method=='POST' for method,_ in calls)==1 and not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('new_attempt',[False,True])
+def test_complete_restore_certification_consent_is_live_and_submission_is_unique(console,initial,target,new_attempt):
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    requests=[];held=[];state={'accepted':False}
+    def report(route):
+        if '/runs' in route.request.url:return route.fulfill(json={'items':[]})
+        candidate={'source_id':34,'source_name':'Salvar','eligible':True,
+            'storage_class':'DEEP_ARCHIVE','object_key':'private/test-object','size_bytes':2048}
+        if new_attempt: candidate.update(existing_wave_id=64,status='COMPLETED',wave_name='Previous')
+        if state['accepted']:candidate.update(existing_wave_id=765432,status='READY_FOR_RESTORE',wave_name='Current')
+        route.fulfill(json={'project_id':2,'project_name':'Salvar','no_history':False,
+            'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z','sources':[],
+            'connections':[{'connection_label':'Connection','region':'us-east-1','source_ids':[34],
+                'control_bucket':'control','checks':[],'restore_test':candidate}]})
+    def submit(route):
+        requests.append(route.request.post_data_json);held.append(route)
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',lambda route:route.fulfill(json={'items':[]}))
+    page.route('**/api/migration-projects/2/sources/34/restore-permission-test',submit)
+    page.select_option('#migration-project-select','2')
+    page.locator('#migration-project-aws-permissions').click()
+    button=page.locator('[data-connection-restore-test]');button.wait_for()
+    button.click()
+    page.locator('#confirm-modal').wait_for(state='visible')
+    page.evaluate('(language)=>setLanguage(language)',target)
+    message=page.locator('#confirm-modal-message').inner_text()
+    assert ('custo AWS' if target=='pt' else 'AWS charges') in message
+    assert len(requests)==0
+    page.locator('#confirm-modal-submit').click()
+    page.wait_for_function("Boolean(document.querySelector('[data-connection-restore-test]')?.restoreCertificationPending)")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    assert button.is_disabled()
+    assert requests==[{'confirmed':True,'new_attempt':new_attempt,'restore_tier':'BULK','restore_days':3}]
+    state['accepted']=True
+    held[0].fulfill(status=201,json={'project_id':2,'source_id':34,'wave_id':765432,'reused':False})
+    page.wait_for_function("document.querySelector('[data-connection-restore-test]')?.restoreCertificationView?.candidate?.existing_wave_id===765432")
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert '#765432' in button.inner_text()
+    assert len(requests)==1 and not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")

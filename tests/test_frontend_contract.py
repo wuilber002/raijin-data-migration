@@ -33,10 +33,10 @@ def test_permission_retry_targets_an_individual_probe_and_certification_requires
     handler = handler.split("function loadCurrentAwsPermissionReport", 1)[0]
     assert '/aws-permission-probes' in handler
     assert '/aws-permission-batches' not in handler
-    certification = next(line for line in page.splitlines()
-        if "const button=event.target.closest?.('[data-connection-restore-test]')" in line)
-    assert 'Pode haver custo AWS' in certification
-    assert certification.index('await ask(') < certification.index('await api(')
+    start=page.index("    document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-connection-restore-test]')")
+    certification=page[start:page.index('    awsPermissionsButton.onclick=',start)]
+    check_copy('restoreCertificationUI.confirmBody', 'Pode haver custo AWS')
+    assert certification.index('await confirmLocalizedAction(') < certification.index('await api(')
     assert 'new_attempt:newAttempt' in certification
 
 
