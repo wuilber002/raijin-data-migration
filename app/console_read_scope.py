@@ -35,16 +35,24 @@ def configuration(connection):
     transaction = connection.get_transaction()
     slot = generation_context.slot()
     previous = connection.info.get("console_activation_scope")
-    if previous is not None and previous[0] is transaction and (previous[2] if len(previous) > 2 else 1) == slot:
+    if transaction is not None and previous is not None and previous[0] is transaction and previous[2] == slot:
         return previous[1]
-    row = connection.execute(select(activation).where(activation.c.tenant_id ==
-        text(f"(SELECT tenant_id FROM console_read_control WHERE id={slot})"))).mappings().first()
-    result = dict(row) if row else {"kind": "ALL", "identity": None}
-    known_sources = (set(connection.execute(select(members.c.source_id).where(
-        members.c.tenant_id == row["tenant_id"])).scalars()) if row else set())
-    result["source_ids"] = known_sources if row and row["kind"] != "ALL" else None
-    result["retained_source_ids"] = known_sources if row and row["kind"] == "ALL" else set()
-    connection.info["console_activation_scope"] = (transaction, result, slot)
+    # A single snapshot covers both the activation and its frozen sources.
+    # ALL can still have retained members while a pilot is expanding.
+    rows = connection.execute(select(activation, members.c.source_id).select_from(
+        activation.outerjoin(members, members.c.tenant_id == activation.c.tenant_id)
+    ).where(activation.c.tenant_id == text(f"(SELECT tenant_id FROM console_read_control WHERE id={slot})")))
+    result = {"kind": "ALL", "identity": None}
+    known_sources = set()
+    for tenant, kind, identity, source_id in rows:
+        if "tenant_id" not in result:
+            result.update(tenant_id=tenant, kind=kind, identity=identity)
+        if source_id is not None:
+            known_sources.add(source_id)
+    result["source_ids"] = known_sources if result["kind"] != "ALL" else None
+    result["retained_source_ids"] = known_sources if result["kind"] == "ALL" else set()
+    # The first statement may have autobegun a transaction. Never cache None.
+    connection.info["console_activation_scope"] = (connection.get_transaction(), result, slot)
     return result
 
 

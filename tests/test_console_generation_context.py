@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import uuid
 
 import pytest
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import event, insert, select, text, update
 
 from app import console_generation_context as context, console_read_models as rm
 from app import console_read_scope as scopes, console_read_facts as facts
@@ -113,6 +113,36 @@ def test_candidate_failure_records_only_candidate_diagnostic_and_releases_contex
         candidate = connection.execute(select(rm.control).where(rm.control.c.id == 2)).mappings().one()
         assert candidate['last_error_code'] == 'RuntimeError' and candidate['consecutive_failures'] == 1
         assert 'sensitive' not in str(candidate)
+
+
+@pytest.mark.parametrize('backend', ['engine', 'postgres'])
+def test_cohort_and_members_share_one_read_per_transaction_and_slot(request, backend):
+    db = request.getfixturevalue(backend)
+    active, _ = initial(db)
+    tenant = prepare_candidate(db)
+    with db.begin() as connection:
+        connection.execute(update(scopes.activation).where(scopes.activation.c.tenant_id == tenant)
+                           .values(kind='PROJECT', identity=24))
+        connection.execute(insert(scopes.members), [
+            dict(tenant_id=tenant, source_id=source) for source in (1, 7, 24)])
+    with db.connect() as connection:
+        reads = []
+        event.listen(connection, 'before_cursor_execute',
+                     lambda _conn, _cursor, sql, *_args: reads.append(sql))
+        current = scopes.configuration(connection)
+        assert current['tenant_id'] == active['tenant_id'] and current['source_ids'] is None
+        assert not current['retained_source_ids']
+        assert scopes.configuration(connection) == current
+        assert len(reads) == 1
+        with context.candidate():
+            cohort = scopes.configuration(connection)
+            assert cohort['identity'] == 24 and cohort['source_ids'] == {1, 7, 24}
+            assert not cohort['retained_source_ids']
+        assert scopes.configuration(connection) == current
+        assert len(reads) == 3
+        connection.rollback()
+        assert scopes.configuration(connection) == current
+        assert len(reads) == 4
 
 
 def test_cohort_cache_is_bound_to_generation_as_well_as_transaction(engine):
