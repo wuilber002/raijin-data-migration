@@ -332,6 +332,66 @@ def test_operations_fixed_windows_and_task_roles(pricing_postgres, monkeypatch):
             assert result['tasks']['RUNNING'] == 3*factor and result['tasks']['READY'] == factor
 
 
+def test_discovery_builder_bounds_head_and_history_across_sources(pricing_postgres, monkeypatch):
+    from fastapi.encoders import jsonable_encoder
+
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    stamp = rm.now()
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    with engine.begin() as connection:
+        rm.facts.facts.create(connection, checkfirst=True)
+        connection.execute(insert(main.MigrationProject), [dict(id=n, name=f'p-{n}') for n in (1, 2)])
+        connection.execute(insert(main.Source), [
+            dict(id=n, name=f's-{n}', s3_bucket=f'b-{n}', aws_region='us-east-1',
+                 destination_bucket='dest', migration_project_id=1 if n <= 100 else 2)
+            for n in range(1, 103)])
+        connection.execute(insert(main.DiscoveryJob), [
+            dict(id=n*1000+i, source_id=n, available_at=stamp, created_at=stamp,
+                 state=('FAILED' if i != 200 else 'RUNNING' if n in (99, 101) else
+                        'READY' if n in (8, 17) else 'SUCCEEDED'))
+            for n in range(1, 102) for i in range(1, 201)])
+        connection.execute(text("""INSERT INTO console_read_facts
+            (tenant_id, entity_type, entity_id, source_id, attempted, pending, scheduled, expiry_accounted)
+            SELECT 'test','discovery_jobs',id,source_id,false,false,false,false FROM discovery_jobs"""))
+        connection.execute(text('ANALYZE console_read_facts'))
+        connection.execute(text('ANALYZE discovery_jobs'))
+    for scope in (None, 1, 2):
+        with factory() as session:
+            expected = main.discovery_queue(session=session, project_id=scope)
+        with engine.connect() as connection:
+            statements = []
+            def record(_conn, _cur, sql, params, *_args):
+                statements.append((sql, params))
+            with panels.building(connection, 'test') as view:
+                event.listen(connection, 'before_cursor_execute', record)
+                actual = main.discovery_queue(session=view.session, project_id=scope)
+                event.remove(connection, 'before_cursor_execute', record)
+            assert jsonable_encoder(actual) == jsonable_encoder(expected)
+            assert all(len(row['history']) == 20 for row in actual)
+            print(f'discovery scope={scope} sql={len(statements)}')
+            assert len(statements) <= 2 + int(scope is not None)
+            for sql, params in statements:
+                if 'console_read_facts' not in sql:
+                    continue
+                plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, FORMAT JSON) '+sql, params).scalar_one()
+                scans = [node for node in _nodes(plan[0]['Plan'])
+                         if node.get('Relation Name') in ('console_read_facts', 'discovery_jobs')]
+                assert scans and all(node['Node Type'] in ('Index Scan', 'Index Only Scan')
+                                     and node['Actual Rows'] <= 20 for node in scans), scans
+    # Ownership can change while the captured fact still points to the old
+    # source. Neither a top-level row nor a history detail may leak across it.
+    with engine.begin() as connection:
+        connection.execute(update(main.DiscoveryJob).where(main.DiscoveryJob.id.in_([99200, 8199]))
+                           .values(source_id=101, error='foreign detail'))
+        with panels.building(connection, 'test') as view:
+            actual = main.discovery_queue(session=view.session, project_id=1)
+            assert 99 not in {item['source_id'] for item in actual}
+            assert 8 in {item['source_id'] for item in actual}
+            assert 'foreign detail' not in json.dumps(jsonable_encoder(actual))
+
+
 def test_dashboard_reader_switch_same_workload_and_rollback(pipeline_postgres, monkeypatch, record_property):
     """Measure endpoint work, not HTTP latency. No production routes participate."""
     from time import perf_counter
@@ -375,6 +435,10 @@ def test_dashboard_reader_switch_same_workload_and_rollback(pipeline_postgres, m
             assert request.state.raijin_reader_mode == mode, family
             assert request.state.raijin_reader_scope == 'GLOBAL'
             if mode == 'PERSISTED':
+                assert len(statements) <= {
+                    'operations': 11, 'transfer-queue': 10, 'active-operations': 8,
+                    'discovery-queue': 7, 'deep-audits': 10, 'observability': 11,
+                }[family], (family, statements)
                 if family != 'discovery-queue':  # This endpoint returns the list, not the envelope.
                     assert result.pop('read_model')['availability'] == 'AVAILABLE'
                 assert not any(token in sql for sql in statements for token in (

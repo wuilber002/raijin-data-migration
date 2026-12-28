@@ -17964,14 +17964,8 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
         return console_read_admission.pending()
     _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND' if projection is not None else 'LEGACY', project_id)
     if projection is not None:
-        latest = []
-        for source in session.scalars(select(Source).where(source_scope)):
-            job = projection.latest(DiscoveryJob, "discovery_jobs", source.id)
-            if job is not None:
-                latest.append((job, source))
-        rank = {TaskState.RUNNING: 0, TaskState.READY: 1}
-        rows = sorted(latest, key=lambda pair: (rank.get(pair[0].state, 2),
-            utc_timestamp(pair[0].available_at), pair[0].id))[:limit]
+        from app import console_operation_read_model
+        rows = console_operation_read_model.discovery_heads(projection, project_id, limit)
     else:
         latest_ids = (
             select(DiscoveryJob.source_id.label("source_id"), func.max(DiscoveryJob.id).label("job_id"))
@@ -18005,20 +17999,17 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
 def discovery_queue_rows(rows, session: Session, *, persisted_history=False) -> list[dict]:
     """Serialize explicit job identities with at most twenty history rows each."""
     now = utcnow()
-    source_ids = [source.id for _, source in rows]
+    source_ids = {source.id for _, source in rows}
     history_by_source: dict[int, list[DiscoveryJob]] = {}
     projection = console_read_panels.current(session)
-    for source_id in set(source_ids):
-        if projection is not None or persisted_history:
-            from app import console_read_facts
-            connection = projection.connection if projection is not None else session.connection()
-            tenant = projection.tenant if projection is not None else console_read_models.state(connection)["tenant_id"]
-            identities = console_read_facts.recent(connection, tenant,
-                "discovery_jobs", "source", source_id, limit=20)
-            query = select(DiscoveryJob).where(DiscoveryJob.id.in_(identities))
-        else:
+    if projection is not None or persisted_history:
+        from app import console_operation_read_model
+        tenant = projection.tenant if projection is not None else console_read_models.state(session.connection())["tenant_id"]
+        history_by_source = console_operation_read_model.discovery_histories(session, tenant, source_ids)
+    else:
+        for source_id in source_ids:
             query = select(DiscoveryJob).where(DiscoveryJob.source_id == source_id)
-        history_by_source[source_id] = list(session.scalars(query.order_by(DiscoveryJob.id.desc()).limit(20)))
+            history_by_source[source_id] = list(session.scalars(query.order_by(DiscoveryJob.id.desc()).limit(20)))
 
     def elapsed(job: DiscoveryJob, start: datetime | None = None) -> int:
         end = (now if job.state == TaskState.RUNNING or
