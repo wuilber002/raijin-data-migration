@@ -2,7 +2,54 @@
 (() => {
   'use strict';
   const HISTORY_LIMIT = 20;
-  const text = (pt, en) => window.raijinLocale?.() === 'en-US' ? en : pt;
+  const defaults = {
+    first: ["Início","First"],
+    previous: ["Anterior","Previous"],
+    next: ["Próxima página de motivos","Next reason page"],
+    download: ["Baixar página JSON","Download page JSON"],
+    reopen: ["Reabrir relatório","Reopen report"],
+    invalid: ["Página inválida.","Invalid page."],
+    firstPageDownload: ["Baixar relatório JSON (página inicial)","Download report JSON (first page)"],
+    firstPageHelp: ["Inclui a página inicial e os cursores de continuação.","Includes the first page and continuation cursors."],
+    previousUnavailable: ["Use Início para voltar às primeiras páginas.","Use First to return to earlier pages."],
+    page: ["Página {{page}} · {{count}} motivo(s). A navegação não altera os totais do diagnóstico.","Page {{page}} · {{count}} reason(s). Paging does not change diagnostic totals."],
+    last: ["Última página.","Last page."],
+    loading: ["Carregando página de motivos…","Loading reason page…"],
+    error: ["Página {{page}} · {{message}}","Page {{page}} · {{message}}"],
+    changed: ["Reabra o relatório para consultar a nova evidência.","Reopen the report to read the new evidence."],
+    firstHelp: ["Voltar à página inicial já carregada, sem nova consulta.","Return to the loaded first page without another read."],
+    previousHelp: ["Consultar a página anterior usando seu cursor salvo.","Read the previous page using its saved cursor."],
+    nextHelp: ["Consultar apenas a próxima página de motivos.","Read only the next page of reasons."],
+    downloadHelp: ["Baixar apenas a página carregada e seu cursor, sem consultar outras páginas.","Download only the loaded page and its cursor without reading other pages."],
+    reopenHelp: ["Consultar novamente o relatório, sem solicitar restore.","Read the report again without requesting a restore."],
+    errorwaveMissing: ["Onda não encontrada.","Wave not found."],
+    errorattemptMissing: ["Tentativa de restore não encontrada nesta onda.","Restore attempt not found in this wave."],
+    errorcursor: ["Cursor ou evidência de paginação inválida; reabra o relatório.","Invalid pagination cursor or evidence; reopen the report."],
+    errorchangedAttempt: ["A evidência desta tentativa mudou; recarregue seus motivos antes de continuar.","The evidence for this attempt changed; reload its reasons before continuing."],
+    errorchangedRead: ["A evidência mudou durante a leitura; recarregue seus motivos.","The evidence changed during the read; reload its reasons."],
+    errorunavailable: ["Motivos persistidos indisponíveis; nenhum recálculo foi iniciado.","Persisted reasons are unavailable; no recalculation was started."],
+    errortracking: ["Paginação Batch aguardando rastreamento íntegro das revisões.","Batch pagination is waiting for complete revision tracking."],
+    errorrevision: ["Revisão da paginação Batch incompatível.","The Batch pagination revision is incompatible."],
+    errorsignature: ["Assinatura da paginação indisponível.","The pagination signature is unavailable."],
+  };
+  function copy(key, values = {}) {
+    const translated = window.t?.('restoreReasonPages.' + key, values);
+    if (translated && translated !== 'restoreReasonPages.' + key) return translated;
+    const template = defaults[key][window.raijinLocale?.() === 'en-US' ? 1 : 0];
+    return template.replace(/{{(\w+)}}/g, (_, name) => String(values[name] ?? ''));
+  }
+  const errorKeys = new Map([
+    ["Wave not found", "errorwaveMissing"],
+    ["Restore attempt not found in this wave", "errorattemptMissing"],
+    ["Cursor ou evidência de paginação inválida; reabra o relatório.", "errorcursor"],
+    ["A evidência desta tentativa mudou; recarregue seus motivos antes de continuar.", "errorchangedAttempt"],
+    ["A evidência mudou durante a leitura; recarregue seus motivos.", "errorchangedRead"],
+    ["Motivos persistidos indisponíveis; nenhum recálculo foi iniciado.", "errorunavailable"],
+    ["Paginação Batch aguardando rastreamento íntegro das revisões.", "errortracking"],
+    ["Revisão da paginação Batch incompatível.", "errorrevision"],
+    ["Assinatura da paginação indisponível.", "errorsignature"],
+  ]);
+  function invalidPage() { const error = Error(copy('invalid')); error.reasonPageKey = 'invalid'; return error; }
   const visible = (root, modal) => root.isConnected && !modal?.classList.contains('hidden');
   function reasonRows(items) {
     const fragment = document.createDocumentFragment();
@@ -10,7 +57,7 @@
       if (!reason || typeof reason.code !== 'string' || typeof reason.message !== 'string' ||
         !Number.isFinite(reason.count) || !Array.isArray(reason.sample_keys) ||
         reason.sample_keys.length > 3 || reason.sample_keys.some(key => typeof key !== 'string')) {
-        throw Error(text('Página inválida.', 'Invalid page.'));
+        throw invalidPage();
       }
       const row = document.createElement('tr');
       for (const [index, value] of [reason.code, reason.http_status || '—',
@@ -47,21 +94,22 @@
     if (!body || root.dataset.reasonPages) return;
     root.dataset.reasonPages = 'true';
     const first = {items: initial, after: null, next: pagination.next, number: 1};
-    const state = {current: first, history: [], busy: false, changed: false, controller: null, ticket: 0};
+    const state = {notice: null, current: first, history: [], busy: false, changed: false, controller: null, ticket: 0};
     function cancel() { state.ticket++; state.controller?.abort(); state.controller = null; state.busy = false; }
     const toolbar = document.createElement('div'); toolbar.className = 'row wave-report-reason-pages';
     const hint = document.createElement('p'); hint.className = 'hint wave-report-reason-page-status';
     hint.setAttribute('role', 'status');
-    function button(label, action) {
+    const labels = new Map();
+    function button(key, action) {
       const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary';
-      node.textContent = label; node.addEventListener('click', action); toolbar.append(node); return node;
+      labels.set(node, key); window.raijinExplicitLocale?.(node); node.textContent = copy(key); node.addEventListener('click', action); toolbar.append(node); return node;
     }
-    const start = button(text('Início', 'First'), () => {
+    const start = button('first', () => {
       if (state.busy) return; state.current = first; state.history = []; render();
     });
-    const previous = button(text('Anterior', 'Previous'), () => navigate('previous'));
-    const next = button(text('Próxima página de motivos', 'Next reason page'), () => navigate('next'));
-    button(text('Baixar página JSON', 'Download page JSON'), () => {
+    const previous = button('previous', () => navigate('previous'));
+    const next = button('next', () => navigate('next'));
+    button('download', () => {
       const current = state.current;
       const blob = new Blob([JSON.stringify({wave_id: wave, attempt_id: attempt, page: current.number,
         items: current.items, next: current.next}, null, 2)], {type: 'application/json'});
@@ -69,7 +117,7 @@
       link.href = url; link.download = `wave-${wave}-attempt-${attempt}-reasons-page-${current.number}.json`;
       link.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
     });
-    const reload = button(text('Reabrir relatório', 'Reopen report'), async () => {
+    const reload = button('reopen', async () => {
       if (state.busy || typeof report !== 'function') return;
       state.busy = true; controls();
       try {
@@ -80,30 +128,53 @@
           typeof projectScopedPath === 'function' ? projectScopedPath(path) : path);
         await report(wave);
       } catch (error) {
-        if (root.isConnected) hint.textContent = error.message;
+        if (root.isConnected) { state.notice = {error, reopen: true}; paintNotice(); }
       } finally {
         state.busy = false; if (root.isConnected) controls();
       }
     });
     root.append(hint, toolbar);
     const download = content.querySelector(`a[download="wave-${wave}-report.json"]`);
-    if (download) {
-      download.textContent = text('Baixar relatório JSON (página inicial)', 'Download report JSON (first page)');
-      download.title = text('Inclui a página inicial e os cursores de continuação.', 'Includes the first page and continuation cursors.');
+    if (download) download.dataset.waveReportExport = 'reason-first-page';
+    function paintNotice() {
+      const number = value => new Intl.NumberFormat(window.raijinLocale?.() || 'pt-BR').format(value);
+      const notice = state.notice;
+      const errorKey = notice?.error?.reasonPageKey || errorKeys.get(notice?.error?.message);
+      const message = errorKey ? copy(errorKey) : String(notice?.error?.message ?? '');
+      const value = notice?.loading ? copy('loading') : notice?.error ?
+        (notice.reopen ? message : copy('error', {page:number(state.current.number), message})) +
+          (state.changed ? ' ' + copy('changed') : '') :
+        copy('page', {page:number(state.current.number), count:number(state.current.items.length)}) +
+          (state.current.next ? '' : ' ' + copy('last'));
+      if (hint.textContent !== value) hint.textContent = value;
+    }
+    function localize() {
+      for (const [node,key] of labels) {
+        if (node.textContent !== copy(key)) node.textContent = copy(key);
+        const help = key === 'previous' && !state.history.length && state.current.number > 1 ?
+          'previousUnavailable' : key + 'Help';
+        window.RaijinButtonTooltips?.set(node, {title:copy(key),description:copy(help)});
+      }
+      if (download) {
+        if (download.textContent !== copy('firstPageDownload')) download.textContent = copy('firstPageDownload');
+        download.removeAttribute('title');
+        download.dataset.popupText = copy('firstPageHelp');
+        download.dataset.livePopup = '';
+        download.setAttribute('aria-description', copy('firstPageHelp'));
+        window.raijinExplicitLocale?.(download);
+      }
+      paintNotice();
     }
     function controls() {
       start.disabled = state.busy || state.changed || state.current.number === 1;
       previous.disabled = state.busy || state.changed || !state.history.length;
-      previous.title = !state.history.length && state.current.number > 1 ?
-        text('Use Início para voltar às primeiras páginas.', 'Use First to return to earlier pages.') : '';
       next.disabled = state.busy || state.changed || !state.current.next;
       reload.disabled = state.busy;
+      localize();
     }
     function render(rows = reasonRows(state.current.items)) {
       body.replaceChildren(rows);
-      hint.textContent = `${text('Página', 'Page')} ${state.current.number} · ${state.current.items.length} ` +
-        text('motivo(s). A navegação não altera os totais do diagnóstico.', 'reason(s). Paging does not change diagnostic totals.') +
-        (state.current.next ? '' : ` ${text('Última página.', 'Last page.')}`);
+      state.notice = null;
       controls();
     }
     async function navigate(direction) {
@@ -116,9 +187,9 @@
       }
       state.busy = true; state.controller = new AbortController(); controls();
       const own = ++state.ticket;
-      const prior = hint.textContent;
-      state.controller.signal.addEventListener('abort', () => { hint.textContent = prior; }, {once: true});
-      hint.textContent = text('Carregando página de motivos…', 'Loading reason page…');
+      const prior = state.notice;
+      state.controller.signal.addEventListener('abort', () => { state.notice = prior; paintNotice(); }, {once: true});
+      state.notice = {loading:true}; paintNotice();
       const done = window.RaijinPanelReads?.progress?.(hint, state.controller.signal) || (() => {});
       try {
         const query = new URLSearchParams({cursor: target.after, limit: String(limit)});
@@ -128,7 +199,7 @@
           : await api(path, {signal: state.controller.signal, readTimeoutMs: 0});
         if (own !== state.ticket || !isVisible()) return;
         if (!Array.isArray(result.items) || result.items.length > limit ||
-          (result.next !== null && typeof result.next !== 'string')) throw Error(text('Página inválida.', 'Invalid page.'));
+          (result.next !== null && typeof result.next !== 'string')) throw invalidPage();
         const rows = reasonRows(result.items); // Validate before changing the current page or its history.
         if (direction === 'previous') state.history.pop();
         else {
@@ -139,8 +210,7 @@
       } catch (error) {
         if (own !== state.ticket || !isVisible() || error.name === 'AbortError') return;
         state.changed = error.status === 409;
-        hint.textContent = `${text('Página', 'Page')} ${state.current.number} · ` + error.message + (state.changed ?
-          ` ${text('Reabra o relatório para consultar a nova evidência.', 'Reopen the report to read the new evidence.')}` : '');
+        state.notice = {error}; paintNotice();
       } finally {
         done();
         if (own === state.ticket) {
@@ -150,9 +220,13 @@
         }
       }
     }
+    const localeController = new AbortController();
+    document.addEventListener('raijin:language-changed', localize, {signal:localeController.signal});
+    window.raijinI18nReady?.then(() => { if(root.isConnected) localize(); }, () => {});
+    window.raijinExplicitLocale?.(hint);
     const observer = new MutationObserver(() => {
       if (!isVisible()) { cancel(); if (root.isConnected) controls(); }
-      if (!root.isConnected) observer.disconnect();
+      if (!root.isConnected) { observer.disconnect(); localeController.abort(); }
     });
     observer.observe(content, {childList: true, subtree: true});
     if (modal) observer.observe(modal, {attributes: true, attributeFilter: ['class']});

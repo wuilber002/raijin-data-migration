@@ -3597,7 +3597,8 @@ function renderWaveReportMetadata(target,data,errors){
   dynamic(integrity,'span',()=>waveReportLocalized('migrationWaveReport.integrityTotals','{{verified}} verified · {{failed}} failed · {{pending}} pending',{
     verified:fmt(data.integrity.verified),failed:fmt(data.integrity.failed),pending:fmt(data.integrity.pending),
   }));
-  const exportRow=waveReportNode(content,'p'),download=label(exportRow,'a','download');
+  const exportRow=waveReportNode(content,'p'),download=dynamic(exportRow,'a',()=>download.dataset.waveReportExport==='reason-first-page'?
+    waveReportLocalized('restoreReasonPages.firstPageDownload','Download report JSON (first page)'):waveReportMetadataCopy('download'));
   download.download='wave-'+data.wave_id+'-report.json';
   download.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data,null,2));
   label(content,'h3','attempts');

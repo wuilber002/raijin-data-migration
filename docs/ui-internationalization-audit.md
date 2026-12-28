@@ -335,7 +335,22 @@ covered. Recheck generated states and error paths before closing each area.
     contracts, seven frontend contracts and two complete-console cases pass
     (92 total). One optional PostgreSQL integration case was skipped because
     an isolated local test URL is not configured. JavaScript syntax is clean.
-30. Next: reason-page navigation/export labels and remaining report sections,
+30. Restore reason-page navigation now localizes controls, standard button
+    hints, page/count notices, waiting, invalid-page and known read errors
+    in place. Unknown provider errors remain literal. Changing locale does
+    not replace rows or buttons, move focus, enable a blocked cursor, retry
+    a request or change diagnostic totals. The report JSON link retains its
+    first-page qualifier and live popup after metadata relocalization;
+    its payload and the explicit current-page download remain unchanged.
+    Bounded cursor history, cached first-page navigation, managed reads,
+    duplicate-reopen protection and cancellation are unchanged.
+    New real-catalog Chromium cases cover both directions while waiting,
+    after successful/invalid/conflicting/failed reads, and nine recognized
+    server errors. Validation: 106 unique browser/catalog cases pass, including
+    11 existing bounded-pagination cases and two complete-console cases.
+    JavaScript syntax and whitespace checks pass. Scope is synthetic browser
+    validation, not VDI acceptance.
+31. Next: remaining report sections,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -346,7 +361,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
-| Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. Page-navigation controls and export qualifiers remain pending. |
+| Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. test_restore_reason_pagination_locale_browser.py covers live page-navigation controls, first-page export qualifiers, loading/error states and known server messages without extra reads or changed cursors. test_console_report_reason_pages_browser.py retains bounded navigation, cancellation and exact download contracts. |
 | Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
 | Base wave-report metadata and object samples | Checked | test_wave_report_metadata_locale_browser.py covers both directions, retained nodes/focus/export, dates and zero durations, Batch/task counts, cached/pending/failed/incompatible refreshes, embedded and legacy samples, empty/interrupted states, context replacement, late/unavailable catalogs and long literal keys. Complete-console legacy/signed cases verify the task-decorator integration. Operational summary tables remain separate. |
 | Wave-report legacy inline failure evidence | Checked | test_wave_legacy_failure_locale_browser.py checks both locales, narrow/wide dialogs, literal provider messages, escaped content, exact IDs/hashes, count formatting, missing details, retained nodes/focus and report replacement. Complete-console legacy/signed cases verify compatibility and one report read. |
