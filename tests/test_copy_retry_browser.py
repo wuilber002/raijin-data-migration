@@ -252,7 +252,7 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
     playwright = pytest.importorskip("playwright.sync_api")
     shell = Path("app/static/index.html").read_text()
     controls = shell[shell.index("function waveActionButtons("):shell.index("function renderWaveHeads(")]
-    normalizer = shell[shell.index("  function normalizeWaveActions(){"):shell.index("  const loadWavesWithNormalizedActions")]
+    normalizer = shell[shell.index("  const waveMenuDefaults="):shell.index("  const loadWavesWithNormalizedActions")]
     modal = shell[shell.index('<div id="copy-retry-modal"'):shell.index('<script src="/static/copy-retry.js"')]
     styles = production_styles(shell)
     source = Path("app/static/copy-retry.js").read_text()

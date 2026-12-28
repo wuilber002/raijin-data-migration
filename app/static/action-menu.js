@@ -19,6 +19,34 @@
     panel.style.left = Math.max(8, Math.min(anchor.right, innerWidth-8) - panel.offsetWidth) + 'px';
     panel.style.top = (up ? anchor.top - panel.offsetHeight - 6 : anchor.bottom + 6) + 'px';
   }
+  function update(menu, items, label = menu.firstElementChild.getAttribute('aria-label') || 'Ações') {
+    const trigger = menu.firstElementChild, panel = menu.lastElementChild;
+    if (trigger.getAttribute('aria-label') !== label) trigger.setAttribute('aria-label',label);
+    if (trigger.dataset.popupText !== label) trigger.dataset.popupText = label;
+    if (!trigger.hasAttribute('data-live-popup')) trigger.dataset.livePopup = '';
+    if (panel.getAttribute('aria-label') !== label) panel.setAttribute('aria-label',label);
+    const ordered = items.map((item,index) => ({
+      item, group: priority(item.name),
+      order: Number.isFinite(item.position) ? item.position : index+1
+    })).sort((a,b) => a.group-b.group || a.order-b.order);
+    const controls = ordered.map(({item,group}) => {
+      const button = item.control || document.createElement('button');
+      if (!item.control) {
+        button.type = 'button';
+        button.textContent = item.name;
+        button.disabled = Boolean(item.disabled);
+        button.addEventListener('click',item.action);
+      }
+      button.classList.toggle('raijin-destructive',group === 1);
+      return button;
+    });
+    for (const child of [...panel.children]) if (!controls.includes(child)) child.remove();
+    controls.forEach((button,index) => {
+      if (panel.children[index] !== button) panel.insertBefore(button,panel.children[index] || null);
+    });
+    if (menu.open && menu.isConnected) place(menu);
+    return menu;
+  }
   function create(items, label = 'Ações') {
     const menu = document.createElement('details');
     menu.className = 'raijin-actions';
@@ -31,21 +59,7 @@
     panel.setAttribute('role','group');
     panel.setAttribute('aria-label',label);
     menu.append(trigger,panel);
-    const ordered = items.map((item,index) => ({
-      item, group: priority(item.name),
-      order: Number.isFinite(item.position) ? item.position : index+1
-    })).sort((a,b) => a.group-b.group || a.order-b.order);
-    for (const {item,group} of ordered) {
-      const button = item.control || document.createElement('button');
-      if (!item.control) {
-        button.type = 'button';
-        button.textContent = item.name;
-        button.disabled = Boolean(item.disabled);
-        button.addEventListener('click',item.action);
-      }
-      button.classList.toggle('raijin-destructive',group === 1);
-      panel.append(button);
-    }
+    update(menu,items,label);
     menu.addEventListener('toggle', () => {
       if (!menu.open || !menu.isConnected) return;
       document.querySelectorAll(selector).forEach(other => {if (other !== menu) other.open = false;});
@@ -87,5 +101,5 @@
   document.addEventListener('scroll', event => {
     if (!event.target.closest?.('.raijin-actions-panel')) reposition();
   }, true);
-  window.RaijinActionMenu = Object.freeze({create});
+  window.RaijinActionMenu = Object.freeze({create,update});
 })();

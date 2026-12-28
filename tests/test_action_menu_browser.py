@@ -7,6 +7,41 @@ from test_console_panel_reads_browser import page
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
+def test_menu_update_retains_controls_focus_and_disabled_state(page):
+    page.add_style_tag(path='app/static/action-menu.css')
+    page.add_script_tag(path='app/static/action-menu.js')
+    page.evaluate("""()=>{
+      const control=(name,disabled=false)=>{
+        const button=document.createElement('button');button.textContent=name;button.disabled=disabled;
+        button.onclick=()=>calls.push(name);return button;
+      };
+      window.retainedControls={queue:control('Adicionar à fila',true),report:control('Relatório'),remove:control('Excluir')};
+      window.retainedMenu=RaijinActionMenu.create([
+        {name:'Excluir',control:retainedControls.remove},{name:'Relatório',control:retainedControls.report},
+        {name:'Adicionar à fila',control:retainedControls.queue}
+      ],'Mais ações');
+      document.body.append(retainedMenu);
+    }""")
+    page.locator("summary").click()
+    page.evaluate("retainedControls.report.focus()")
+    page.evaluate("""()=>{
+      retainedControls.queue.textContent='Add to queue';retainedControls.report.textContent='Report';retainedControls.remove.textContent='Delete';
+      RaijinActionMenu.update(retainedMenu,[
+        {name:'Delete',control:retainedControls.remove},{name:'Report',control:retainedControls.report},
+        {name:'Add to queue',control:retainedControls.queue}
+      ],'More actions');
+    }""")
+    assert page.evaluate("document.activeElement===retainedControls.report&&retainedMenu.open") is True
+    assert page.locator("summary").get_attribute("aria-label") == "More actions"
+    assert page.locator('[role="group"]').get_attribute("aria-label") == "More actions"
+    assert page.locator(".raijin-actions-panel button").all_text_contents() == ["Add to queue", "Report", "Delete"]
+    assert page.locator(".raijin-actions-panel button").first.is_disabled()
+    assert page.evaluate("calls") == []
+    page.get_by_role("button", name="Report", exact=True).click()
+    assert page.evaluate("calls") == ["Relatório"]
+    assert page.evaluate("retainedMenu.open") is False
+
+
 def test_action_menu_order_mouse_keyboard_and_viewport(page):
     page.set_viewport_size(dict(width=340, height=460))
     page.add_style_tag(path='app/static/action-menu.css')

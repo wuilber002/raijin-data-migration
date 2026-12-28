@@ -2532,7 +2532,7 @@ function readSourceCatalog(){
 }
 function scheduleSourceListRetry(){if(sourceListRetryTimer)return;sourceListRetryTimer=setTimeout(()=>{sourceListRetryTimer=null;if(document.hidden){scheduleSourceListRetry();return}loadSources().catch(()=>{})},30_000)}
 async function loadSources({waitForSource=true,loadSelected=false}={}){let loaded,packet;try{do{packet=await readSourceCatalog()}while(packet.revision!==sourceCatalogRevision);loaded=packet.items}catch(error){if(error.code==='API_READ_TIMEOUT'||error.status>=500||error.name==='TypeError'){sourceListState='error';renderSourceCombobox();if((error.retryable===false||error.code==='PROJECTION_PREPARATION_UNAVAILABLE')){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}else scheduleSourceListRetry()}throw error}sources=loaded;sourceListState='ready';if(sourceListRetryTimer){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}renderS3BucketOptions();const selection=applyProjectSourceContext({loadSelected});if(waitForSource)await selection;else void selection.catch(error=>say(`Source: ${error.message}`,true))}
-function syncSourceDependentControls(){const source=sources.find(x=>String(x.id)===String(selectedSource)),hasSource=Boolean(source),operational=hasSource&&!source.deactivated;$('#source-validate-destination').disabled=!operational;$('#source-edit-action').disabled=!operational;$('#source-discovery-action').disabled=!operational;$('#wave-creation-empty').classList.toggle('hidden',hasSource);$('#wave-creation-controls').classList.toggle('hidden',!operational);const create=$('#wave-create-submit');if(!window.raijinWaveCreationState){create.disabled=!operational;create.setAttribute('aria-disabled',String(!operational));create.title=operational?'Salvar configuração para a origem selecionada.':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.';}const action=$('#source-lifecycle-action');if(action){action.disabled=!operational;action.textContent=source?(source.deactivated?'Desativada':source.can_delete?'Excluir':'Desativar'):'Excluir';action.className='secondary raijin-destructive'}const queueAll=$('#waves-queue-all');queueAll.classList.toggle('hidden',!operational);if(operational&&queueAll.dataset.readyScope===JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource)]))return;delete queueAll.dataset.readyScope;queueAll.disabled=true;queueAll.title=operational?'Carregando waves planejadas…':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.'}
+function syncSourceDependentControls(){const source=sources.find(x=>String(x.id)===String(selectedSource)),hasSource=Boolean(source),operational=hasSource&&!source.deactivated;$('#source-validate-destination').disabled=!operational;$('#source-edit-action').disabled=!operational;$('#source-discovery-action').disabled=!operational;$('#wave-creation-empty').classList.toggle('hidden',hasSource);$('#wave-creation-controls').classList.toggle('hidden',!operational);const create=$('#wave-create-submit');if(!window.raijinWaveCreationState){create.disabled=!operational;create.setAttribute('aria-disabled',String(!operational));create.title=operational?'Salvar configuração para a origem selecionada.':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.';}const action=$('#source-lifecycle-action');if(action){action.disabled=!operational;action.textContent=source?(source.deactivated?'Desativada':source.can_delete?'Excluir':'Desativar'):'Excluir';action.className='secondary raijin-destructive'}const queueAll=$('#waves-queue-all');queueAll.classList.toggle('hidden',!operational);if(operational&&queueAll.dataset.readyScope===JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource)])){window.raijinLocalizeWaveQueueAll?.();return;}delete queueAll.dataset.readyScope;queueAll.disabled=true;queueAll.title=operational?'Carregando waves planejadas…':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.';window.raijinLocalizeWaveQueueAll?.()}
 async function selectSource(){selectedSource=$('#source-select').value;const url=new URL(window.location.href);if(selectedSource)url.searchParams.set('source',selectedSource);else url.searchParams.delete('source');window.history.replaceState({source:selectedSource||null},'',url);document.dispatchEvent(new CustomEvent('raijin:source-changed',{detail:{sourceId:selectedSource||null}}));syncSourceDependentControls();renderSourceCombobox();selectedWave='';resetInventoryCursor();if(!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();closeObjectDetailModal();closeWaveReportModal();if(!selectedSource){$('#source-context-tags').innerHTML='';$('#source-summary').textContent='Cadastre ou selecione uma origem.';$('#source-exports').innerHTML='';$('#inventory').innerHTML='';$('#waves').textContent='Selecione uma origem.';$('#pipeline-history-card').classList.add('hidden');await loadEvents();return}$('#inventory').innerHTML='Abra a janela para carregar os objetos.';await Promise.all([loadSummary(),loadWaves(),loadEvents(),loadPipelineHistory()])}
 function sourcePrefixList(source){return Array.isArray(source?.s3_prefixes)&&source.s3_prefixes.length?source.s3_prefixes:[source?.s3_prefix||'']}
 function sourcePrefixScope(source){return sourcePrefixList(source).map(prefix=>`s3://${source.s3_bucket}/${prefix}`).join(' · ')}
@@ -4550,6 +4550,7 @@ loadWaves=async function(){
   all.disabled=!planned.length&&!paged;
   all.title=paged?'Adicionar todas as ondas planejadas desta origem, inclusive em outras páginas.':
     planned.length?`Adicionar ${planned.length} onda(s) planejada(s) à fila.`:'Não há ondas planejadas.';
+  window.raijinLocalizeWaveQueueAll?.();
   const byId=new Map([...$('#waves').querySelectorAll('tbody tr')].map(row=>[row.cells[0]?.textContent.match(/^#(\d+):/)?.[1],row]));
   for(const wave of planned){
     const actions=byId.get(String(wave.id))?.querySelector('td:last-child');
@@ -4634,6 +4635,11 @@ function refreshCostTooltip(button){
   button.dataset.costHelp=costTooltipFlights.has(button)?t('migrationCost.tooltipWaiting')
     :button.dataset.costLoaded==='true'&&result?.data?(result.data.summary_available===false?t('migrationCost.tooltipUnpublished'):costTooltip(result.data))
     :result?.error?t('migrationCost.tooltipError',{details:window.RaijinCostModal?.errorText(result.error)??t('migrationCost.read.unknown')}):t('migrationCost.tooltipIdle');
+  if(button.dataset.waveMenuAction==='cost'&&!button.disabled){
+    const title=t('waveActionMenu.cost'),description=button.dataset.costHelp;
+    button.dataset.tooltipTitle=title;button.dataset.tooltipDescription=description;
+    window.RaijinButtonTooltips?.set(button,{title,description});
+  }
 }
 const costTooltipFlights=new Map();
 function cancelCostTooltip(button){const flight=costTooltipFlights.get(button);if(!flight)return;costTooltipFlights.delete(button);flight.abort();if(button.dataset.costLoaded!=='true')refreshCostTooltip(button)}
@@ -7117,7 +7123,9 @@ async function saveAwsConnectionRegion(event){
     const {scrollLeft,scrollTop}=panel;
     const active=panel.contains(document.activeElement)?document.activeElement:null;
     const menu=panel.querySelector('details.wave-more[open]');
-    const id=node=>node?.closest('tr')?.cells[0]?.textContent.match(/^#(\d+):/)?.[1];
+    const id=node=>{const row=node?.closest('tr');return row?.dataset.waveId||
+      row?.querySelector('.wave-report-action')?.getAttribute('onclick')?.match(/report\((\d+)\)/)?.[1]||
+      row?.cells[0]?.textContent.match(/#(\d+):/)?.[1]};
     const opened=id(menu),focused=id(active);
     const action=['wave-more-trigger','wave-pause-action','wave-resume-action','wave-reprocess-action',
       'wave-report-action','wave-cost-action','wave-copy-retry-action','manifest-action',
@@ -7138,6 +7146,28 @@ async function saveAwsConnectionRegion(event){
       try{target.focus({preventScroll:true})}finally{delete target.dataset.restoringFocus}
     };
   };
+  const waveMenuDefaults={"cost":"Cost","report":"Report","pause":"Pause","resume":"Resume","reprocess":"Reprocess","remove":"Delete","manifest":"Manifest","queue":"Add to queue","audit":"Deep audit","copyRetry":"Retry failed copy","more":"More wave actions","help.cost":"View the detailed cost estimate for this wave.","help.report":"Open the report and timeline for this wave.","help.pause":"Pause processing for this wave.","help.resume":"Resume processing for this wave.","help.reprocess":"Reprocess after reviewing the cause of failure.","help.remove":"Delete only before any processing has started.","help.manifest":"Download the CSV manifest for this wave.","help.queue":"Send this planned wave to the queue.","help.copyRetry":"Select and unblock failed copies only, without a new restore.","help.audit":"Exceptional audit: reread OCI objects and compare linear SHA-256 with the S3 evidence. Requires additional confirmation, may take many hours and incurs OCI reads. Normal integrity is already validated during transfer.","disabled.historical":"Reassimilated historical wave; use the new pipeline execution.","disabled.audit":"Available only after transfer finishes. Audits never start automatically.","disabled.remove":"Unavailable once restore, polling, transfer, or verification has started. The wave is retained for audit.","disabled.cost":"Cost estimates are disabled in settings.","disabled.generic":"This action is unavailable for this wave.","disabled.detail":"Unavailable: {{details}}","queueAll":"Queue all","plannedPaged":"Queue all planned waves for this source, including other pages.","plannedCount":"Queue {{count}} planned wave(s).","plannedEmpty":"There are no planned waves.","plannedLoading":"Checking planned waves…","sourceRequired":"Select a source.","sourceReadOnly":"The source is deactivated and is available for viewing only."};
+  function waveMenuCopy(key,values={}){
+    const id='waveActionMenu.'+key,text=window.t?.(id,values);
+    return text&&text!==id?text:(waveMenuDefaults[key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+  }
+  window.raijinLocalizeWaveQueueAll=()=>{
+    const button=document.querySelector('#waves-queue-all');if(!button)return;
+    const source=typeof selectedSource==='undefined'?'':String(selectedSource||'');
+    const item=typeof sources==='undefined'||!Array.isArray(sources)?null:sources.find(row=>String(row.id)===source);
+    const scope=JSON.stringify([String(window.raijinSelectedProjectId||''),source]);
+    const paged=document.querySelector('#waves')?.dataset.paged==='true';
+    const knownRows=typeof waveRenderedRows!=='undefined'&&Array.isArray(waveRenderedRows);
+    const planned=knownRows?waveRenderedRows.filter(row=>row.status==='PLANNED'):[];
+    const key=!source?'sourceRequired':item?.deactivated?'sourceReadOnly':
+      button.dataset.readyScope!==scope?'plannedLoading':paged?'plannedPaged':!knownRows?'plannedLoading':planned.length?'plannedCount':'plannedEmpty';
+    const count=typeof fmt==='function'?fmt(planned.length):new Intl.NumberFormat(window.raijinLocale?.()||'en-US').format(planned.length);
+    const title=waveMenuCopy('queueAll'),description=waveMenuCopy(key,{count});
+    if(button.textContent!==title)button.textContent=title;
+    button.setAttribute('aria-label',title);button.removeAttribute('title');
+    button.dataset.tooltipTitle=title;button.dataset.tooltipDescription=description;
+    window.RaijinButtonTooltips?.set(button,{title,description});
+  };
   function normalizeWaveActions(){
     const restore=window.raijinWavePosition?.(document.querySelector('#waves'));
     const icons={
@@ -7147,25 +7177,42 @@ async function saveAwsConnectionRegion(event){
       reprocess:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 4v7h-7"/><path d="M10 9v6l4 2"/></svg>',
       remove:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-1 15H6L5 6m5 4v7m4-7v7"/></svg>'
     };
+    const reasons={
+      historical:'Wave histórica reassimilada; use a nova execução do pipeline.',
+      audit:'Disponível somente após a transferência terminar; a auditoria nunca é iniciada automaticamente.',
+      remove:'Indisponível após o início de restore, polling, transferência ou verificação; a onda é mantida para auditoria.',
+      cost:'Estimativa de custos desativada nas configurações.',
+      generic:'Ação indisponível para esta wave.'
+    };
+    const disabledDescription=(item,kind)=>{
+      let raw=item.dataset.waveDisabledReason||item.getAttribute('title')||'';
+      const english=window.i18next?.getResourceBundle('en-US','translation')||{};
+      const found=Object.entries(reasons).find(([key,value])=>raw===value||raw===english[value]||
+        raw===waveMenuDefaults['disabled.'+key]||raw===waveMenuCopy('disabled.'+key));
+      const key=found?.[0]||(!raw?(['audit','remove','cost'].includes(kind)?kind:'generic'):null);
+      if(!item.dataset.waveDisabledReason)item.dataset.waveDisabledReason=raw||reasons[key];
+      item.dataset.waveDisabledKey=key||'detail';
+      return key?waveMenuCopy('disabled.'+key):waveMenuCopy('disabled.detail',{details:raw});
+    };
     for(const actions of document.querySelectorAll('#waves tbody td:last-child')){
       const previousMenu=actions.querySelector('details.wave-more');
-      if(previousMenu){for(const item of [...previousMenu.querySelectorAll('button')])actions.append(item);previousMenu.remove()}
       const label=element=>(element?.textContent||'').replace(/\s+/g,' ').trim();
       const children=()=>[...actions.children];
-      const find=test=>children().find(test);
+      const candidates=()=>children().filter(item=>item!==previousMenu).concat(
+        previousMenu?[...previousMenu.querySelectorAll('button')]:[]);
+      const find=test=>candidates().find(test);
       let manifest=find(element=>element.matches('a[href*="/manifest.csv"],button.manifest-action'));
       if(manifest?.tagName==='A'){
         const href=manifest.href;
         const button=document.createElement('button');
         button.type='button';button.className='secondary wave-action manifest-action';
-        button.title='Download the CSV manifest for this wave.';
         button.onclick=()=>window.location.assign(href);
         manifest.replaceWith(button);manifest=button;
       }
       const cost=find(element=>element.classList.contains('wave-cost-action'));
       const report=find(element=>element.classList.contains('wave-report-action')||/^(Relatório|Report)$/.test(label(element)));
-      const queue=find(element=>/^(Adicionar à fila|Add to queue)$/.test(label(element)));
-      const audit=find(element=>/SHA-256|Auditoria profunda|Deep audit|Verificar integridade/i.test(label(element)));
+      const queue=find(element=>element.classList.contains('queue-action')||/^(Adicionar à fila|Add to queue)$/.test(label(element)));
+      const audit=find(element=>element.classList.contains('audit-action')||/SHA-256|Auditoria profunda|Deep audit|Verificar integridade/i.test(label(element)));
       const pause=find(element=>element.classList.contains('wave-pause-action')||/^(Pausar|Pause)$/.test(label(element)));
       const resume=find(element=>element.classList.contains('wave-resume-action')||/^(Retomar|Resume)$/.test(label(element)));
       const reprocess=find(element=>element.classList.contains('wave-reprocess-action')||/^(Reprocessar|Reprocess)$/.test(label(element)));
@@ -7184,9 +7231,8 @@ async function saveAwsConnectionRegion(event){
       const setIcon=(item,name,icon)=>{if(!item)return;item.classList.add(name,'wave-icon-action');if(item.dataset.waveIcon!==icon){item.innerHTML=icons[icon]||'💰';item.dataset.waveIcon=icon}};
       if(cost){cost.classList.add('cost-action','wave-icon-action');setIcon(cost,'wave-cost-action','cost');}
       setIcon(report,'wave-report-action','report');
-      if(manifest){manifest.classList.add('manifest-action');setText(manifest,'Manifest');}
+      if(manifest)manifest.classList.add('manifest-action');
       if(queue)queue.classList.add('queue-action');
-      // The existing audit formatter owns its translated label and help icon.
       if(audit)audit.classList.add('audit-action');
       setIcon(pause,'wave-pause-action','pause');
       setIcon(resume,'wave-resume-action','resume');
@@ -7195,35 +7241,43 @@ async function saveAwsConnectionRegion(event){
       const row=actions.closest('tr'),status=row?.dataset.waveStatus||row?.querySelector('.wave-status-cell')?.textContent||row?.children[2]?.textContent;
       if(status?.includes('SUPERSEDED')){
         for(const control of [queue,audit,pause,resume,reprocess,copyRetry,remove].filter(Boolean)){
-          control.disabled=true;
-          control.dataset.waveDisabledReason='Wave histórica reassimilada; use a nova execução do pipeline.';
+          control.disabled=true;control.dataset.waveDisabledReason=reasons.historical;
         }
       }
-      const names=new Map([[cost,'Custo'],[report,'Relatório'],[pause,'Pausar'],[resume,'Retomar'],[reprocess,'Reprocessar'],[remove,'Excluir'],[manifest,'Manifest'],[queue,'Adicionar à fila'],[audit,'Auditoria profunda']]);
-      names.set(copyRetry,'Retentar cópia com falha');
-      const descriptions=new Map([[cost,'Consultar estimativa detalhada da wave.'],[report,'Abrir relatório e linha do tempo da wave.'],[pause,'Pausar o processamento desta wave.'],[resume,'Retomar o processamento desta wave.'],[reprocess,'Reprocessar após revisar a causa da falha.'],[remove,'Excluir somente se ainda não houve processamento.'],[manifest,'Baixar manifesto CSV dos objetos da wave.'],[queue,'Enviar a wave planejada para a fila.'],[audit,'Reler objetos no OCI e comparar SHA-256; pode gerar custo.']]);
+      const kinds=new Map([[cost,'cost'],[report,'report'],[pause,'pause'],[resume,'resume'],
+        [reprocess,'reprocess'],[remove,'remove'],[manifest,'manifest'],[queue,'queue'],[audit,'audit'],[copyRetry,'copyRetry']]);
+      const names=new Map(actionItems.map(item=>[item,waveMenuCopy(kinds.get(item))]));
       for(const item of actionItems){
-        const name=names.get(item);
-        if(item.disabled&&!item.dataset.waveDisabledReason)item.dataset.waveDisabledReason=item.title||'Ação indisponível para esta wave.';
-        item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?'Selecionar e desbloquear somente cópias com falha, sem novo restore.':descriptions.get(item)}`;
-        item.setAttribute('aria-label',name);
+        const name=names.get(item),kind=kinds.get(item);
+        item.dataset.waveMenuAction=kind;
+        if(kind==='cost'&&!item.disabled&&typeof refreshCostTooltip==='function')refreshCostTooltip(item);
+        const description=item.disabled?disabledDescription(item,kind):
+          kind==='cost'&&item.dataset.costHelp?item.dataset.costHelp:waveMenuCopy('help.'+kind);
+        if(!item.disabled)delete item.dataset.waveDisabledKey;
+        item.removeAttribute('title');item.setAttribute('aria-label',name);
+        item.dataset.tooltipTitle=name;item.dataset.tooltipDescription=description;
+        window.RaijinButtonTooltips?.set(item,{title:name,description,tone:item.classList.contains('danger')?'danger':'default'});
       }
-      const current=children().filter(item=>actionItems.includes(item));
-      if(current.length!==actionItems.length||current.some((item,index)=>item!==actionItems[index])){
-        for(const item of actionItems)actions.append(item);
-      }
+      visible.forEach((item,index)=>{if(actions.children[index]!==item)actions.insertBefore(item,actions.children[index]||null)});
       for(const item of menuItems){
-        item.classList.add('wave-menu-item');
-        item.classList.remove('wave-icon-action');
-        delete item.dataset.waveIcon;
-        if(item!==audit)item.textContent=names.get(item);
+        item.classList.add('wave-menu-item');item.classList.remove('wave-icon-action');delete item.dataset.waveIcon;
+        if(item!==audit){setText(item,names.get(item));continue}
+        // One button popup owns audit help; its familiar icon is decorative.
+        let help=item.querySelector('.integrity-help');
+        if(!help){help=document.createElement('span');help.className='help integrity-help';help.textContent='i';help.addEventListener('click',event=>event.stopPropagation());item.append(help)}
+        for(const attribute of ['data-help','data-rich-help','data-popup-text','tabindex','role','title'])help.removeAttribute(attribute);
+        help.setAttribute('aria-hidden','true');
+        const text=[...item.childNodes].find(node=>node.nodeType===Node.TEXT_NODE);
+        if(text){if(text.nodeValue!==names.get(item)+' ')text.nodeValue=names.get(item)+' '}
+        else item.prepend(document.createTextNode(names.get(item)+' '));
       }
-      const details=RaijinActionMenu.create(menuItems.map(control=>({name:names.get(control),control})), 'Mais ações da wave');
-      details.classList.add('wave-more');
-      details.firstElementChild.classList.add('wave-more-trigger');
-      details.lastElementChild.classList.add('wave-more-panel');
-      actions.append(details);
+      const entries=menuItems.map(control=>({name:names.get(control),control}));
+      const details=previousMenu?RaijinActionMenu.update(previousMenu,entries,waveMenuCopy('more')):
+        RaijinActionMenu.create(entries,waveMenuCopy('more'));
+      details.classList.add('wave-more');details.firstElementChild.classList.add('wave-more-trigger');
+      details.lastElementChild.classList.add('wave-more-panel');if(details.parentElement!==actions)actions.append(details);
     }
+    window.raijinLocalizeWaveQueueAll?.();
     restore?.();
   }
   const loadWavesWithNormalizedActions=loadWaves;
@@ -7237,6 +7291,7 @@ async function saveAwsConnectionRegion(event){
     return changed;
   };
   document.addEventListener('raijin:language-changed',normalizeWaveActions);
+  window.raijinI18nReady?.then(normalizeWaveActions,()=>{});
   /*
    * A wave refresh replaces the table in one operation.  Previously six
    * subtree MutationObservers each walked and changed that same table.  The

@@ -201,8 +201,20 @@ covered. Recheck generated states and error paths before closing each area.
     Validation: 126 control/catalog/async-preview cases plus two additional
     real-notification cases pass. The 123 locale and memory-safety regressions
     also pass; JavaScript syntax and catalog interpolation checks are clean.
-21. Next: explicit wave-action menu/icon labels, help and disabled states,
-   then remaining configuration creation/validation errors, source actions
+21. Wave-action menus and icon help now resolve explicit catalog keys.
+    The same disclosure and buttons are updated in place; sorting, click
+    handlers, disabled state, keyboard focus and wave identities are retained.
+    Known disabled reasons are localized; unknown details remain literal.
+    The Queue-all header formats only its cached scope/page state and keeps
+    loading/unknown totals distinct from an empty list without unlocking it.
+    Cached, pending and failed cost hints keep their dedicated presentation;
+    language changes do not abort or repeat the cost read, while closing the
+    menu still cancels it. Crowned-wave row replacement uses structured IDs
+    before display text. Browser coverage includes both initial languages,
+    keyboard/mouse help, catalog readiness and narrow/wide viewports.
+    Validation: 77 focused menu/cost/retry/template/catalog tests, 217
+    locale/control regressions and the two related static contracts pass.
+22. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -261,7 +273,7 @@ change is included in this localization release.
 | Source inventory summary | Checked | test_import_pipeline_full_console_browser.py switches languages with a selected tier metric, keyboard focus, localized counts, an old inventory and HeadBucket evidence. No additional source summary read. test_console_panel_reads_browser.py checks both slow-read messages and the original request count. Provider error details and bucket paths stay literal. |
 | Durable queue and recovery | Checked | test_console_locale_audit_browser.py switches languages during the request, on stale data and during both recovery flows. The global scope is explicit. Counts, date, keyboard tooltip, filter, evidence and one POST per confirmation are checked. test_async_operational_modals_browser.py covers filter changes and cancellation. test_operational_locale_catalogs.py checks all backend wait reasons. |
 | Wave control confirmations and result feedback | Checked | test_wave_control_locale_browser.py exercises seven actions in both locale directions, pending confirmations, late replies, counts, missing vs zero values, known/unknown errors, paid-restore warnings, isolated-validation blockers and stale source/report contexts without duplicate writes. test_async_panel_preparation_browser.py retains the existing selective-restore/P0 guard checks. Menu presentation is a separate review. |
-| Wave action menus and icon help | In review | test_console_memory_safety_browser.py checks retained menu/focus and no cost reads during restore. Explicit labels, translated hints and disabled-state popups remain the next pass. |
+| Wave action menus and icon help | Checked | test_wave_action_menu_locale_browser.py covers all action labels, disabled/history reasons, literal names, stable menu/button identity and focus, keyboard navigation, header states, open summary help, cached/pending/failed cost hints, cancellation and 390/1440 px layouts. test_action_menu_browser.py checks in-place shared-menu updates; existing memory/cost/retry/template tests remain in regression. |
 | CSV exports (settings, source, project, wave, tasks, events) | Checked | test_console_locale_audit_browser.py covers switches during settings lookup, generation, uncertain results, cancel and removal confirmations. Exact large IDs, grouped byte counts, version labels, reference dates, download focus and one mutation per action. test_console_exports_browser.py covers paging, polling, scoped links, retries and mobile layout. Executive CSV uses a separate dialog. |
 | Executive CSV and reuse policy | Checked | test_console_locale_audit_browser.py switches languages during lookup, with unsaved form values and during save. Dates, byte and source counts, exact versions, reuse, pause reasons, focus and one POST are covered. test_executive_exports_browser.py covers reuse of the same request after an uncertain response. |
 | Executive CSV automation menu and previous schedule | Checked | test_console_locale_audit_browser.py switches during loading, preview and PAR confirmation. It checks focus, edited cron, secret handling, literal project names, batch counts and a single write. test_executive_automation_http.py distinguishes deleted projects and test rows. test_executive_automation_browser.py covers retries, late reads and unsaved settings. The multi-project editor is separate. |

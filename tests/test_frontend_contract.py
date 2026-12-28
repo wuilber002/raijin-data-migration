@@ -1364,11 +1364,12 @@ def test_wave_actions_use_a_fixed_order_and_manifest_is_a_button():
     assert "setIcon(reprocess,'wave-reprocess-action','reprocess')" in handler
     assert "setIcon(remove,'wave-remove-action','remove')" in handler
     assert "item.setAttribute('aria-label',name)" in handler
-    assert 'item.title=`${name} — ${item.disabled?' in handler
-    assert "[reprocess,'Reprocessar']" in handler
-    assert "[audit,'Auditoria profunda']" in handler
+    assert "item.removeAttribute('title')" in handler
+    assert "window.RaijinButtonTooltips?.set(item,{title:name,description" in handler
+    assert "[reprocess,'reprocess']" in handler
+    assert "[audit,'audit']" in handler
     assert "element.classList.contains('wave-reprocess-action')" in handler
-    assert "setText(manifest,'Manifest')" in handler
+    assert "[manifest,'manifest']" in handler
     assert "#waves .wave-actions .wave-action" in page
     assert "button.firstChild.textContent='Auditoria profunda '" in page
 
