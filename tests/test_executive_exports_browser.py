@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium')
 
 
@@ -18,6 +20,7 @@ def page():
           <style>.hidden{display:none!important}</style>
           <button id="project-executive-summary-export" data-project-id="7" onclick="exportProjectExecutiveSummaryCsv()">Exportar CSV</button>'''))
         page.goto('https://raijin.test/')
+        install_freshness(page)
         page.evaluate('''()=>{
           window.calls=[];window.items=[];window.lost=false;window.failStatus=false;
           window.policy={minimum_age_minutes:120,automatic_summaries:true};
@@ -91,14 +94,15 @@ def test_only_click_creates_job_then_ready_link_and_refresh_are_readonly(page):
     modal(page).get_by_role('button',name='Atualizar estado').click()
     page.wait_for_selector('#executive-exports-modal a')
     assert modal(page).get_by_role('link',name='Baixar CSV').get_attribute('href')=='/api/executive-exports/'+'a'*32+'/download'
-    assert '2026-12-07T03:40:11Z · versão 42' in modal(page).inner_text()
+    date = page.evaluate("new Date('2026-12-07T03:40:11Z').toLocaleString('pt-BR')")
+    assert date + ' · versão 42' in modal(page).inner_text()
     assert len(posts(page))==1
 
 
 def test_uncertain_post_can_retry_only_same_request_until_confirmed(page):
     page.evaluate('lost=true')
     page.locator('#project-executive-summary-export').click()
-    page.wait_for_function("document.querySelector('#executive-exports-modal [role=status]').textContent.includes('Resposta perdida')")
+    page.wait_for_function("document.querySelector('#executive-exports-modal [role=status]').textContent.includes('Não foi possível confirmar o pedido')")
     first=posts(page)[0]['body']
     modal(page).get_by_role('button',name='Tentar mesmo pedido').click()
     page.wait_for_function("calls.filter(c=>c.method==='POST').length===2")
@@ -122,7 +126,7 @@ def test_refresh_failure_keeps_ready_file_and_does_not_create_another_job(page):
     page.wait_for_selector('#executive-exports-modal a')
     page.evaluate('failStatus=true')
     modal(page).get_by_role('button',name='Atualizar estado').click()
-    page.wait_for_function("document.querySelector('#executive-exports-modal [role=status]').textContent.includes('temporário')")
+    page.wait_for_function("document.querySelector('#executive-exports-modal [role=status]').textContent.includes('Não foi possível atualizar')")
     assert modal(page).get_by_role('link',name='Baixar CSV').count()==1 and not posts(page)
 
 
@@ -184,7 +188,7 @@ def test_project_change_closes_old_pending_view_without_creating_another_job(pag
 def test_editor_configures_lifetime_without_creating_a_csv_job(page, role):
     page.evaluate("window.raijinConsoleRole='VIEWER';RaijinExecutiveExports.open(7,false)")
     assert not page.locator('#executive-export-policy').is_visible()
-    page.wait_for_function("document.querySelector('#executive-exports-modal').textContent.includes('120 minuto(s)')")
+    page.wait_for_function("document.querySelector('#executive-exports-modal').textContent.includes('120 minutos')")
     page.evaluate("role=>{window.raijinConsoleRole=role;document.dispatchEvent(new Event('raijin:auth-ready'))}", role)
     form = page.locator('#executive-export-policy')
     assert form.is_visible()
@@ -201,7 +205,7 @@ def test_ten_minute_default_and_preserved_custom_policy_come_from_api(page,minut
       window.policy.minimum_age_minutes=minutes;
       window.raijinConsoleRole='ADMIN';RaijinExecutiveExports.open(7,false);
     }''',minutes)
-    page.wait_for_function('minutes=>document.querySelector("#executive-exports-modal").textContent.includes(`${minutes} minuto(s)`)',arg=minutes)
+    page.wait_for_function('minutes=>document.querySelector("#executive-exports-modal").textContent.includes(`${minutes} minutos`)',arg=minutes)
     assert page.get_by_label('Validade mínima do CSV (minutos)').input_value()==str(minutes)
     assert posts(page)==[]
 

@@ -5038,7 +5038,7 @@ window.visualViewport?.addEventListener('scroll',scheduleSourceComboboxPosition)
 if(window.ResizeObserver){const sourceComboboxResizeObserver=new ResizeObserver(scheduleSourceComboboxPosition);for(const element of [$('#source-select-trigger'),$('.app-banner'),$('#operational-statusbar')])if(element)sourceComboboxResizeObserver.observe(element)}
 startBannerClock();
 function refreshLocalizedView(){
-  if(document.querySelector('#console-exports-modal:not(.hidden)'))return;
+  if(document.querySelector('#console-exports-modal:not(.hidden),#executive-exports-modal:not(.hidden)'))return;
   if(document.querySelector('#discovered-objects-modal:not(.hidden),#object-detail-modal:not(.hidden)'))return;
   if(window.pipelineHistoryActionPending?.())return;
   if(document.querySelector('#flight-board-modal:not(.hidden)'))return;

@@ -2,17 +2,37 @@
   'use strict';
   const root='/api/executive-exports', ids=/^[0-9a-f]{32}$/;
   const active=new Set(['QUEUED','WAITING']);
-  const labels={QUEUED:'Pedido registrado',WAITING:'Preparando ou atualizando resumo',READY:'Pronto para baixar',FAILED:'Falha',CANCELLED:'Cancelado',EXPIRED:'Substituído ou expirado'};
-  const reasons={EXECUTIVE_MODEL_NOT_PROMOTED:'A preparação automática está pausada pelo administrador.',
-    EXECUTIVE_SNAPSHOT_NOT_AVAILABLE:'Aguardando a preparação automática do resumo, em lotes e com retomada por checkpoint.',
-    EXECUTIVE_CSV_REPLACED:'Uma versão mais recente substituiu este arquivo. Solicite o CSV atual.',
-    EXECUTIVE_SNAPSHOT_NOT_CURRENT:'Aguardando uma versão atualizada do resumo.',
-    EXECUTIVE_INVENTORY_NOT_CURRENT:'Aguardando a conclusão/publicação do discovery.',
-    EXECUTIVE_INVENTORY_NOT_COMPLETE:'O inventário ainda está incompleto ou indisponível.',
-    EXECUTIVE_EXPORT_STORAGE_FULL:'O limite de armazenamento foi atingido. Um arquivo anterior válido foi preservado.',
-    EXECUTIVE_EXPORT_SIZE_LIMIT:'O CSV excede o limite de tamanho.',
-    EXECUTIVE_EXPORT_SOURCE_LIMIT:'O projeto excede o limite de sources por relatório.',
-    EXECUTIVE_SNAPSHOT_INVALID:'O contrato dos dados precisa de revisão administrativa.'};
+  const copy=(key,values)=>window.t('executiveCsv.'+key,values);
+  const labels={QUEUED:'executiveCsv.queued',WAITING:'executiveCsv.waiting',READY:'csvExport.READY',
+    FAILED:'csvExport.FAILED',CANCELLED:'csvExport.CANCELLED',EXPIRED:'executiveCsv.expired'};
+  const reasons=code=>{
+    const known=/^EXECUTIVE_[A-Z_]+$/.test(code);
+    const label=known?copy(code):'';
+    return known&&label!=='executiveCsv.'+code?label:copy('fallback')+(known?' '+code:'');
+  };
+  const date=value=>{
+    const stamp=new Date(value);
+    return Number.isFinite(stamp.getTime())?stamp.toLocaleString(raijinLocale()):'—';
+  };
+  const number=value=>Number.isSafeInteger(value)?value.toLocaleString(raijinLocale()):'—';
+  const failure=(error,key)=>()=>{
+    const details=error.status===403?copy('permission'):error.code?reasons(error.code):copy(error.exportKey||'lost');
+    return copy(key,{details});
+  };
+  // Only text leaves are bound: policy inputs may have unsaved edits.
+  function bind(element,render){
+    window.raijinExplicitLocale?.(element);
+    element.localizeExecutiveText=()=>{element.textContent=typeof render==='function'?render():copy(render)};
+    element.dataset.executiveText='';
+    element.localizeExecutiveText();
+    return element;
+  }
+  const text=(tag,render,cls)=>bind(node(tag,undefined,cls),render);
+  function localize(){
+    modal?.querySelectorAll('[data-executive-text]').forEach(element=>element.localizeExecutiveText());
+  }
+  document.addEventListener('raijin:language-changed',localize);
+  window.raijinI18nReady?.then(localize);
   const intents=new Map();
   let modal,content,message,createButton,refreshButton,policyHint,policyForm,ageInput,autoInput,policyButton,
     project=0,epoch=0,timer=null,pending=false,returnFocus=null,reads=null;
@@ -29,25 +49,25 @@
     if(modal)return;
     modal=node('div',undefined,'modal hidden');modal.id='executive-exports-modal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','executive-exports-title');
     const panel=node('div',undefined,'modal-panel wide'),header=node('div',undefined,'modal-header');
-    const title=node('h2','CSV executivo');title.id='executive-exports-title';header.append(title);
-    const done=node('button','Fechar','secondary modal-close');done.type='button';done.onclick=close;header.append(done);
-    const hint=node('p',window.t?.('migrationExecutive.csvHint')??'CSV v3 includes estimated copy times in seconds.','hint');
-    policyHint=node('p','Consultando validade mínima do CSV…','hint');
+    const title=text('h2','title');title.id='executive-exports-title';header.append(title);
+    const done=text('button',()=>window.t('csvExport.close'),'secondary modal-close');done.type='button';done.onclick=close;header.append(done);
+    const hint=text('p',()=>window.t('migrationExecutive.csvHint'),'hint');
+    policyHint=text('p','loading','hint');
     policyForm=node('form',undefined,'row hidden');policyForm.id='executive-export-policy';
-    const ageLabel=node('label','Validade mínima do CSV (minutos) ');ageInput=node('input');ageInput.type='number';ageInput.min='1';ageInput.max='43200';ageInput.step='1';ageInput.value='10';ageInput.required=true;ageInput.style.width='100px';ageLabel.append(ageInput);
-    const autoLabel=node('label',' Preparar resumos automaticamente ');autoInput=node('input');autoInput.type='checkbox';autoInput.checked=true;autoLabel.prepend(autoInput);
-    policyButton=node('button','Salvar política','secondary');policyButton.type='submit';policyForm.append(ageLabel,autoLabel,policyButton);policyForm.onsubmit=savePolicy;
-    const controls=node('div',undefined,'row');createButton=node('button','Obter CSV atual');createButton.type='button';createButton.id='executive-export-create';createButton.onclick=()=>void create(intents.get(project)?.registered===true);
-    refreshButton=node('button','Atualizar estado','secondary');refreshButton.type='button';refreshButton.onclick=()=>void refresh();controls.append(createButton,refreshButton);
+    const ageLabel=node('label');ageLabel.append(text('span','age'),' ');ageInput=node('input');ageInput.type='number';ageInput.min='1';ageInput.max='43200';ageInput.step='1';ageInput.value='10';ageInput.required=true;ageInput.style.width='100px';ageLabel.append(ageInput);
+    const autoLabel=node('label');autoLabel.append(' ',text('span','automatic'));autoInput=node('input');autoInput.type='checkbox';autoInput.checked=true;autoLabel.prepend(autoInput);
+    policyButton=text('button','save','secondary');policyButton.type='submit';policyForm.append(ageLabel,autoLabel,policyButton);policyForm.onsubmit=savePolicy;
+    const controls=node('div',undefined,'row');createButton=node('button');createButton.type='button';createButton.id='executive-export-create';createButton.onclick=()=>void create(intents.get(project)?.registered===true);
+    refreshButton=text('button',()=>window.t('csvExport.refresh'),'secondary');refreshButton.type='button';refreshButton.onclick=()=>void refresh();controls.append(createButton,refreshButton);
     message=node('p');message.setAttribute('role','status');content=node('div',undefined,'report-content');content.style.overflowX='auto';
     panel.append(header,hint,policyHint,policyForm,controls,message,content);modal.append(panel);document.body.append(modal);
     modal.onclick=e=>{if(e.target===modal)close()};modal.onkeydown=e=>{if(e.key==='Escape'){e.stopPropagation();close()}};
   }
-  function controls(){createButton.disabled=pending;refreshButton.disabled=pending;createButton.textContent=intents.has(project)&&!intents.get(project).registered?'Tentar mesmo pedido':'Obter CSV atual';content?.querySelectorAll('button').forEach(button=>{button.disabled=pending})}
+  function controls(){createButton.disabled=pending;refreshButton.disabled=pending;bind(createButton,()=>copy(intents.has(project)&&!intents.get(project).registered?'retry':'get'));content?.querySelectorAll('button').forEach(button=>{button.disabled=pending})}
   async function call(url,options={}){
     const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),15000);
     try{return await window.api(url,{...options,signal:controller.signal,cache:'no-store'})}
-    catch(error){if(controller.signal.aborted)throw Error('A resposta demorou. O pedido pode ter sido registrado; use o mesmo pedido para tentar novamente.');throw error}
+    catch(error){if(controller.signal.aborted)throw Object.assign(new Error('Request timeout'),{exportKey:'timeout'});throw error}
     finally{clearTimeout(deadline)}
   }
   async function read(url,target){
@@ -61,23 +81,33 @@
     }finally{done?.()}
   }
   function render(data){
-    if(!data||!Array.isArray(data.items)||data.items.length>20)throw Error('Resposta do CSV executivo incompatível.');
-    const table=node('table'),head=node('tr');for(const label of ['Estado','Referência dos dados','Arquivo','Ações'])head.append(node('th',label));
+    if(!Array.isArray(data?.items)||data.items.length>20||data.items.some(item=>
+      !ids.test(item?.id)||Number(item.project_id)!==project))
+      throw Object.assign(new Error('Invalid executive CSV response'),{exportKey:'invalid'});
+    const table=node('table'),head=node('tr');
+    for(const key of ['csvExport.state','executiveCsv.data','executiveCsv.file','csvExport.actions'])
+      head.append(text('th',()=>window.t(key)));
     const thead=node('thead');thead.append(head);const body=node('tbody');
     for(const item of data.items){
-      if(!ids.test(item.id)||Number(item.project_id)!==project)throw Error('Identidade do CSV executivo incompatível.');
-      const row=node('tr'),state=node('td',labels[item.state]||'Estado indisponível');
-      if(item.error_code)state.append(node('p',reasons[item.error_code]||'Consulte o estado do resumo persistido.','hint'));
-      const reference=node('td',item.data_as_of?`${item.data_as_of} · versão ${item.data_version}`:'Ainda sem uma versão completa disponível');
-      if(item.generated_at)reference.append(node('p',`Gerado em: ${new Date(item.generated_at).toLocaleString()}${item.reused?' · cópia atual reutilizada':''}`,'hint'));
-      if(item.reuse_until)reference.append(node('p',`Reutilizável até: ${new Date(item.reuse_until).toLocaleString()}`,'hint'));
-      const file=node('td',item.size_bytes==null?'—':`${item.rows} source(s) · ${item.size_bytes} bytes${item.csv_version?' · CSV v'+item.csv_version:''}`),actions=node('td');
-      if(item.state==='READY'&&item.download_url){const link=node('a','Baixar CSV');link.href=`${root}/${item.id}/download`;link.setAttribute('download','');actions.append(link)}
-      if(active.has(item.state)){const button=node('button','Cancelar pedido','secondary');button.type='button';button.onclick=()=>void cancel(item.id);actions.append(button)}
+      const row=node('tr'),state=node('td'),reference=node('td');
+      state.append(text('span',()=>Object.hasOwn(labels,item.state)?window.t(labels[item.state]):copy('unknown')));
+      if(item.error_code)state.append(text('p',()=>reasons(item.error_code),'hint'));
+      reference.append(text('span',()=>item.data_as_of
+        ?copy('reference',{date:date(item.data_as_of),version:item.data_version??'—'}):copy('notReady')));
+      if(item.generated_at)reference.append(text('p',()=>copy(item.reused?'reused':'generated',{date:date(item.generated_at)}),'hint'));
+      if(item.reuse_until)reference.append(text('p',()=>copy('until',{date:date(item.reuse_until)}),'hint'));
+      const file=text('td',()=>{
+        if(item.size_bytes==null)return '—';
+        const count=item.rows==null?'—':copy(item.rows===1?'source':'sources',{total:number(item.rows)});
+        const size=window.t(item.size_bytes===1?'csvExport.byte':'csvExport.bytes',{amount:number(item.size_bytes)});
+        return count+' · '+size+(item.csv_version?' · CSV v'+item.csv_version:'');
+      }),actions=node('td');
+      if(item.state==='READY'&&item.download_url){const link=text('a',()=>window.t('csvExport.download'));link.href=`${root}/${item.id}/download`;link.setAttribute('download','');actions.append(link)}
+      if(active.has(item.state)){const button=text('button','cancel','secondary');button.type='button';button.onclick=()=>void cancel(item.id);actions.append(button)}
       row.dataset.job=item.id;
       row.append(state,reference,file,actions);body.append(row);
     }
-    table.append(thead,body);content.replaceChildren(data.items.length?table:node('p','Nenhum CSV solicitado para este projeto.'));
+    table.append(thead,body);content.replaceChildren(data.items.length?table:text('p','empty'));
     return data.items.some(item=>active.has(item.state));
   }
   async function refresh(){
@@ -91,7 +121,7 @@
       const waiting=render(data);
       content.scrollTop=scrollTop;content.scrollLeft=scrollLeft;
       if(waiting&&!document.hidden)timer=setTimeout(()=>void refresh(),3000);
-    }catch(error){if(current===epoch&&shown())message.textContent=`Não foi possível atualizar: ${error.message}`}
+    }catch(error){if(current===epoch&&shown())bind(message,failure(error,'refreshFailed'))}
     finally{if(current===epoch){
       pending=false;controls();
       if(job&&shown()&&document.activeElement===document.body)
@@ -106,24 +136,24 @@
     if(intent.registered){pending=false;controls();return refresh()}
     try{
       const result=await call(path(),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_key:intent.key})});
-      if(!result||!ids.test(result.id)||Number(result.project_id)!==selected)throw Error('Pedido retornado incompatível.');
+      if(!result||!ids.test(result.id)||Number(result.project_id)!==selected)throw Object.assign(new Error('Invalid executive request'),{exportKey:'invalid'});
       intent.registered=true;
       if(current!==epoch||!shown())return;
-      message.textContent=result.state==='READY'?'CSV atual reutilizado dentro da validade mínima.':'Pedido registrado. Aguardando a preparação automática; o download só será liberado com o arquivo completo.';
-    }catch(error){if(current===epoch&&shown())message.textContent=`Não foi possível confirmar o pedido: ${error.message}. Clique em tentar o mesmo pedido; nenhum pedido novo será criado.`}
+      bind(message,result.state==='READY'?'cached':'created');
+    }catch(error){if(current===epoch&&shown())bind(message,failure(error,'notConfirmed'))}
     finally{if(current===epoch){pending=false;controls();void refresh()}}
   }
   async function cancel(id){
     if(!shown()||pending||!ids.test(id))return;stop();const current=epoch;pending=true;controls();
-    try{await call(`${root}/${id}/cancel`,{method:'POST'});if(current===epoch)message.textContent='Estado do cancelamento atualizado. Um CSV já concluído permanece disponível.'}
-    catch(error){if(current===epoch)message.textContent=`Cancelamento não confirmado: ${error.message}`}
+    try{await call(`${root}/${id}/cancel`,{method:'POST'});if(current===epoch)bind(message,'cancelled')}
+    catch(error){if(current===epoch)bind(message,failure(error,'cancelFailed'))}
     finally{if(current===epoch){pending=false;controls();void refresh()}}
   }
   function open(identity,start=true){
     if(!Number.isSafeInteger(identity)||identity<=0)return;
     ensure();stop();epoch++;reads?.abort();reads=new AbortController();
-    project=identity;pending=false;returnFocus=document.activeElement;content.replaceChildren();message.textContent='';
-    policyHint.textContent='Consultando validade mínima do CSV…';
+    project=identity;pending=false;returnFocus=document.activeElement;content.replaceChildren();bind(message,()=>'');
+    bind(policyHint,'loading');
     if(window.openModal)window.openModal('#executive-exports-modal');else modal.classList.remove('hidden');controls();
     void loadPolicy();
     if(start)void create();else void refresh();
@@ -131,24 +161,29 @@
   function mayEditPolicy(){return ['OPERATOR','ADMIN'].includes(window.raijinConsoleRole)}
   function policyVisibility(){policyForm?.classList.toggle('hidden',!mayEditPolicy())}
   function applyPolicy(value){
-    if(!Number.isInteger(value?.minimum_age_minutes)||typeof value.automatic_summaries!=='boolean')return;
+    if(!Number.isInteger(value?.minimum_age_minutes)||value.minimum_age_minutes<1||value.minimum_age_minutes>43200
+      ||typeof value.automatic_summaries!=='boolean')throw Object.assign(new Error('Invalid export policy'),{exportKey:'invalid'});
     ageInput.value=String(value.minimum_age_minutes);autoInput.checked=value.automatic_summaries;
     policyButton.disabled=false;ageInput.disabled=false;autoInput.disabled=false;
-    policyHint.textContent=`Validade mínima: ${value.minimum_age_minutes} minuto(s). Dentro da validade, o CSV atual é reutilizado; depois, o próximo pedido aguarda um resumo atualizado. Preparação automática: ${value.automatic_summaries?'ativa':'pausada'}.`;
+    const minutes=value.minimum_age_minutes,automatic=value.automatic_summaries;
+    bind(policyHint,()=>copy('policy',{
+      duration:copy(minutes===1?'minute':'minutes',{total:number(minutes)}),
+      mode:copy(automatic?'enabled':'paused')
+    }));
   }
   async function loadPolicy(){
     const current=epoch;policyVisibility();
     policyButton.disabled=true;ageInput.disabled=true;autoInput.disabled=true;
     try{const value=await read('/api/executive-export-settings',policyHint);if(current===epoch&&shown())applyPolicy(value)}
-    catch(_error){if(current===epoch&&shown())policyHint.textContent='Não foi possível consultar a validade. O servidor continuará aplicando a política configurada.'}
+    catch(_error){if(current===epoch&&shown())bind(policyHint,'policyUnavailable')}
   }
   async function savePolicy(event){
     event.preventDefault();if(!mayEditPolicy()||policyButton.disabled||!policyForm.reportValidity())return;
     const current=epoch;policyButton.disabled=true;ageInput.disabled=true;autoInput.disabled=true;
     try{
       const value=await call('/api/executive-export-settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({minimum_age_minutes:Number(ageInput.value),automatic_summaries:autoInput.checked})});
-      if(current===epoch&&shown()){applyPolicy(value);message.textContent='Política salva. A nova validade será aplicada aos próximos pedidos.'}
-    }catch(error){if(current===epoch&&shown())message.textContent=`Não foi possível salvar a política: ${error.message}`}
+      if(current===epoch&&shown()){applyPolicy(value);bind(message,'saved')}
+    }catch(error){if(current===epoch&&shown())bind(message,failure(error,'saveFailed'))}
     finally{if(current===epoch){policyButton.disabled=false;ageInput.disabled=false;autoInput.disabled=false}}
   }
   document.addEventListener('raijin:auth-ready',policyVisibility);

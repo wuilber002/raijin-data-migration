@@ -1810,6 +1810,55 @@ def test_csv_confirmation_stays_above_list_and_targets_one_job(csv_exports,actio
     assert not p.evaluate("document.body.classList.contains('modal-open')")
 
 
+def test_executive_csv_policy_preserves_edits_and_one_submission(shell):
+    p=shell
+    p.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.raijinConsoleRole='ADMIN';
+      window.calls=[];
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+    }""")
+    install_locale_refresh(p,(STATIC/'index.html').read_text())
+    p.add_script_tag(path=str(STATIC/'executive-exports.js'))
+    p.evaluate('RaijinExecutiveExports.open(7,false)')
+    modal=p.locator('#executive-exports-modal')
+    p.evaluate("setLanguage('en')")
+    assert 'Checking the minimum CSV lifetime' in modal.inner_text()
+    p.evaluate("""()=>{
+      calls[0].resolve({minimum_age_minutes:1234,automatic_summaries:true});
+      calls[1].resolve({items:[{id:'a'.repeat(32),project_id:7,state:'READY',rows:1234,
+        size_bytes:2000,data_version:'9007199254740993',data_as_of:'2026-12-25T12:00:00Z',
+        generated_at:'2026-12-25T12:01:00Z',reused:true,csv_version:3,download_url:'/ready'},
+        {id:'b'.repeat(32),project_id:7,state:'FAILED',error_code:'EXECUTIVE_MODEL_NOT_PROMOTED'}]});
+    }""")
+    modal.locator('tbody').wait_for()
+    assert '1,234 sources · 2,000 bytes' in modal.inner_text()
+    assert 'current copy reused' in modal.inner_text()
+    assert 'The administrator paused automatic preparation.' in modal.inner_text()
+    form=modal.locator('#executive-export-policy')
+    age=form.get_by_role('spinbutton')
+    auto=form.get_by_role('checkbox')
+    auto.uncheck()
+    age.fill('60')
+    p.evaluate("setLanguage('pt')")
+    assert age.evaluate('el=>el===document.activeElement')
+    assert age.input_value()=='60' and not auto.is_checked()
+    assert '1.234 minutos' in modal.inner_text()
+    assert 'versão 9007199254740993' in modal.inner_text()
+    assert '25/12/2026' in modal.inner_text()
+    assert 'cópia atual reutilizada' in modal.inner_text()
+    form.get_by_role('button',name='Salvar política').click()
+    p.evaluate("setLanguage('en')")
+    assert age.is_disabled() and auto.is_disabled()
+    assert p.evaluate("JSON.parse(calls[2].options.body)")=={'minimum_age_minutes':60,'automatic_summaries':False}
+    p.evaluate("calls[2].resolve(JSON.parse(calls[2].options.body))")
+    assert 'Policy saved.' in modal.inner_text()
+    assert 'Automatic preparation: paused.' in modal.inner_text()
+    p.evaluate("setLanguage('pt')")
+    assert 'Política salva.' in modal.inner_text()
+    assert p.evaluate("calls.map(c=>c.options.method||'GET')")==['GET','GET','POST']
+
+
 def test_migrations_shell_filters_and_reports(shell):
     page = shell
     prefix = page.locator('#inventory-prefix')
