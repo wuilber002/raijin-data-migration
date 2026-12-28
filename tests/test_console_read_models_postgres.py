@@ -384,6 +384,13 @@ def test_scoped_capture_handles_an_old_repeatable_read_writer_without_foreign_in
         plan = " ".join(connection.execute(text("EXPLAIN (COSTS OFF) SELECT id,object_key FROM objects "
             "WHERE source_id=1 AND (object_key,id)>('',0) ORDER BY object_key,id LIMIT 10")).scalars())
         assert "scoped_object_cursor" in plan and "Sort" not in plan
+        assert rm.scopes.covers_project(connection, 11)
+        assert not rm.scopes.covers_reader(connection, "discovery-queue", 0)
+        # A frozen one-source pilot cannot cover this growing project.
+        # Roll back the synthetic sources when this connection closes.
+        connection.execute(text("INSERT INTO sources (id,migration_project_id) "
+                                "SELECT n,11 FROM generate_series(3,10002) AS n"))
+        assert not rm.scopes.covers_project(connection, 11)
     settle(postgres)
     with postgres.connect() as connection:
         assert rm.published_payload(connection, "source", 1)["totals"]["objects"] == 2

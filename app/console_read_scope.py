@@ -86,12 +86,23 @@ def source_allowed(connection, identity):
     return cohort is None or identity in cohort
 
 
+def _covers_sources(connection, cohort, project_id=None):
+    # Source PKs are distinct. One more row than the frozen cohort proves
+    # incomplete coverage, even when every preceding source belongs to it.
+    query = "SELECT id FROM sources"
+    params = {"bound": len(cohort) + 1}
+    if project_id is not None:
+        query += " WHERE migration_project_id=:project_id"
+        params["project_id"] = project_id
+    current = set(connection.execute(text(query + " LIMIT :bound"), params).scalars())
+    return (project_id is None or bool(current)) and current <= cohort
+
+
 def covers_project(connection, project_id):
     cohort = configuration(connection)["source_ids"]
     if cohort is None:
         return True
-    current = set(connection.execute(text("SELECT id FROM sources WHERE migration_project_id=:id"), {"id": project_id}).scalars())
-    return bool(current) and current <= cohort
+    return project_id is not None and _covers_sources(connection, cohort, project_id)
 
 
 def covers_reader(connection, family, identity):
@@ -114,7 +125,7 @@ def covers_reader(connection, family, identity):
     if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:
         return covers_project(connection, identity)
     # Global catalogs and queues must not manufacture zeros for other sources.
-    return set(connection.execute(text("SELECT id FROM sources")).scalars()) <= cohort
+    return _covers_sources(connection, cohort)
 
 
 def retain_during_expansion(connection, scope, identity):
@@ -130,9 +141,8 @@ def retain_during_expansion(connection, scope, identity):
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
         return source in cohort
     if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:
-        current = set(connection.execute(text("SELECT id FROM sources WHERE migration_project_id=:id"), {"id": identity}).scalars())
-        return bool(current) and current <= cohort
-    return set(connection.execute(text("SELECT id FROM sources")).scalars()) <= cohort
+        return _covers_sources(connection, cohort, identity)
+    return _covers_sources(connection, cohort)
 
 
 def capture_predicate(connection, source_column, row, *, allow_unknown=False):

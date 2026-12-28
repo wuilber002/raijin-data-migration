@@ -5,7 +5,7 @@ import json
 import runpy
 
 import pytest
-from sqlalchemy import create_engine, delete, select, text
+from sqlalchemy import create_engine, delete, event, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app import main, maintenance, console_read_models as rm, console_read_scope as scopes
@@ -114,6 +114,29 @@ def test_capture_excludes_foreign_objects_but_compensates_cross_source_moves(pil
     settle(engine)
     with engine.connect() as connection:
         assert rm.published_payload(connection, "source", sources[0])["all_totals"]["objects"] == 12
+
+
+def test_pilot_and_expansion_check_at_most_one_more_source_than_the_cohort(pilot):
+    engine, _, projects, sources, _ = pilot
+    rm.start_bootstrap(engine, project_id=projects[0])
+    settle(engine)
+    with engine.connect() as connection:
+        assert scopes.covers_project(connection, projects[0])
+        assert not scopes.covers_project(connection, projects[1])
+        assert not scopes.covers_project(connection, 12345)
+        assert not scopes.covers_reader(connection, 'discovery-queue', 0)
+    rm.expand_bootstrap(engine)
+    with engine.begin() as connection:
+        assert scopes.retain_during_expansion(connection, 'ui/deep-audits', projects[0])
+        connection.execute(text('UPDATE sources SET migration_project_id=:project WHERE id=:source'),
+                           dict(project=projects[0], source=sources[1]))
+        statements = []
+        event.listen(connection, 'before_cursor_execute',
+                     lambda _, cursor, sql, params, *args: statements.append((sql, params)))
+        assert not scopes.retain_during_expansion(connection, 'ui/deep-audits', projects[0])
+        assert not scopes.retain_during_expansion(connection, 'ui/active-operations', 0)
+        assert len(statements) == 2
+        assert all('LIMIT' in sql and params[-1] == 2 for sql, params in statements)
 
 
 def test_a_new_source_is_not_silently_added_to_pilot_or_reported_as_zero(pilot):
