@@ -1810,6 +1810,68 @@ def test_csv_confirmation_stays_above_list_and_targets_one_job(csv_exports,actio
     assert not p.evaluate("document.body.classList.contains('modal-open')")
 
 
+def test_automation_switch_keeps_schedule_secrets_and_pending_consent(shell):
+    p=shell
+    html=(STATIC/'index.html').read_text()
+    p.clock.install()
+    p.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.raijinConsoleRole='ADMIN';window.calls=[];
+      window.ask=(message,options)=>new Promise(resolve=>{
+        $('#confirm-modal-message').textContent=message;
+        $('#confirm-modal-submit').textContent=options.confirmLabel;
+        window.answer=resolve;
+      });
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.snapshot={config:{revision:1,par_configured:true,enabled:true,effective_enabled:true,
+        cron:'0 * * * *',timezone:'UTC',prefix:'raijin',next_occurrences:['2026-12-25T12:00:00Z']},
+        cycle:{state:'COALESCED',enumerated:1234},next_cursor:4,items:[
+        {project_id:0,generation_state:'VERIFY_OVERWRITE',state:'PENDING',attempts:1,duration_seconds:1234},
+        {project_id:1,project_name:'Projeto removido',state:'WAITING',filename:'Salvar.csv'},
+        {project_id:2,project_removed:true,state:'FAILED',error_code:'PAR_INVALID'}]};
+    }""")
+    start=html.index('async function confirmLocalizedAction(')
+    p.add_script_tag(content=html[start:html.index('\n}',start)+2])
+    install_locale_refresh(p,html)
+    for script in ('console-panel-reads.js','executive-automation.js'):
+        p.add_script_tag(path=str(STATIC/script))
+    p.evaluate("()=>{window.opening=RaijinExecutiveAutomation.open()}")
+    modal=p.locator('#executive-automation-modal')
+    p.evaluate("setLanguage('en')")
+    assert 'Loading settings and status' in modal.inner_text()
+    assert modal.get_by_role('button',name='Close').is_enabled()
+    p.evaluate("calls[0].resolve(snapshot);opening")
+    assert '1,234 projects processed' in modal.inner_text()
+    assert 'Verifying overwrite' in modal.inner_text()
+    assert 'Access test' in modal.inner_text() and 'Deleted project' in modal.inner_text()
+    assert 'Projeto removido · Salvar.csv' in modal.inner_text()
+    assert '12/25/2026' in modal.inner_text()
+    cron=modal.locator('[name=cron]')
+    cron.fill('0 4 * * *')
+    p.clock.run_for(360)
+    p.wait_for_function('calls.length===2')
+    p.evaluate("calls[1].resolve(snapshot.config)")
+    secret=modal.locator('[name=par_url]')
+    secret.fill('TEST_ONLY')
+    p.evaluate("setLanguage('pt')")
+    assert 'ainda não salvo' in modal.inner_text() and '25/12/2026' in modal.inner_text()
+    assert '1.234 projetos processados' in modal.inner_text()
+    assert cron.input_value()=='0 4 * * *' and secret.input_value()=='TEST_ONLY'
+    assert secret.evaluate('node=>node===document.activeElement')
+    modal.get_by_role('button',name='Salvar/substituir PAR').click()
+    p.evaluate("setLanguage('en')")
+    assert 'Replace the local PAR?' in p.text_content('#confirm-modal-message')
+    assert p.evaluate('calls.length')==2
+    p.evaluate('answer(true)')
+    p.wait_for_function('calls.length===3')
+    assert not secret.input_value()
+    p.evaluate("calls[2].reject(Object.assign(Error('TEST_ONLY'),{code:'PAR_URL_INVALID'}))")
+    assert 'Request not confirmed' in modal.inner_text()
+    p.evaluate("setLanguage('pt')")
+    assert 'Não confirmado' in modal.inner_text() and 'TEST_ONLY' not in modal.inner_text()
+    assert p.evaluate("calls.map(c=>c.options.method||'GET')")==['GET','GET','POST']
+
+
 def test_executive_csv_policy_preserves_edits_and_one_submission(shell):
     p=shell
     p.evaluate("""()=>{

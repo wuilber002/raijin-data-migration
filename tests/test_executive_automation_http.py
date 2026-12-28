@@ -51,6 +51,18 @@ def test_admin_csrf_no_secret_roundtrip_no_get_side_effect_and_explicit_test_wri
         assert events and URL not in str(events) and encrypted not in str(events)
 
 
+def test_deleted_project_and_access_test_are_identified_without_matching_names(automated_http):
+    engine,admin,_=automated_http
+    with engine.begin() as c:
+        projects=main.MigrationProject.__table__
+        c.execute(projects.update().where(projects.c.id==7).values(name='Projeto removido'))
+        for project in (0,7,8):
+            store.queue_project(c,project,f'Project {project}')
+    rows=admin.get(BASE).json()['items']
+    assert [row['project_removed'] for row in rows]==[False,False,True]
+    assert rows[1]['project_name']==rows[2]['project_name']=='Projeto removido'
+
+
 def test_settings_revision_and_local_removal_keep_cron_but_block_schedule(automated_http):
     engine,admin,_=automated_http
     body={'revision':1,'enabled':True,'cron':'*/15 * * * *','timezone':'America/Sao_Paulo',

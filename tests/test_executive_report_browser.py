@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium')
 
 
@@ -13,6 +15,7 @@ def page():
         browser=runner.chromium.launch(headless=True,args=['--no-sandbox']);page=browser.new_page()
         page.route('**/*',lambda route:route.fulfill(content_type='text/html',body='<style>.hidden{display:none}</style><div id="settings-menu-options"></div>'))
         page.goto('https://raijin.test/');page.clock.install()
+        install_freshness(page)
         page.evaluate("""()=>{
           window.raijinConsoleRole='ADMIN';window.calls=[];window.items=[];window.approved=true;window.fail=false;
           window.ask=async()=>approved;

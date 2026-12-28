@@ -141,6 +141,7 @@ def status(after:int=Query(default=-1,ge=-1,le=2**63-1)):
                 names=dict(c.execute(text('SELECT id,name FROM migration_projects WHERE id IN :ids')
                     .bindparams(bindparam('ids',expanding=True)),{'ids':ids}).all())
             for row in rows[:50]:
+                row['project_removed']=row['project_id']!=0 and row['project_id'] not in names
                 row['project_name']='Teste de acesso' if row['project_id']==0 else names.get(row['project_id'],'Projeto removido')
                 end=exports.now() if row['state'] in store.ACTIVE else exports.utc(row['updated_at'])
                 row['duration_seconds']=max(0,int((end-exports.utc(row['created_at'])).total_seconds()))
