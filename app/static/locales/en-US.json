@@ -1,4 +1,6 @@
 {
+  "Não há waves dinâmicas para exibir nesta source.": "There are no dynamic waves to display for this source.",
+  "Não há waves registradas nesta execução.": "There are no waves recorded for this run.",
   "timelineControl.globalLoading": "Checking the global wave timeline.",
   "timelineControl.globalAvailable": "View the global timeline of wave planning, queueing, restores and transfers.",
   "timelineControl.globalEmpty": "There are no dynamic waves to display.",

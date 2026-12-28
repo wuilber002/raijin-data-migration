@@ -4713,6 +4713,7 @@ window.visualViewport?.addEventListener('scroll',scheduleSourceComboboxPosition)
 if(window.ResizeObserver){const sourceComboboxResizeObserver=new ResizeObserver(scheduleSourceComboboxPosition);for(const element of [$('#source-select-trigger'),$('.app-banner'),$('#operational-statusbar')])if(element)sourceComboboxResizeObserver.observe(element)}
 startBannerClock();
 function refreshLocalizedView(){
+  if(document.querySelector('#flight-board-modal:not(.hidden)'))return;
   if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();
   if($('#view-migrations').classList.contains('active')&&
      !document.querySelector('#discovery-modal:not(.hidden),#discovery-changes-modal:not(.hidden)'))
@@ -5249,13 +5250,13 @@ async function saveAwsConnectionRegion(event){
     const tr=text=>window.uiText?.(text)||text;
     const source=sourceId?sources.find(item=>Number(item.id)===Number(sourceId)):null;
     await loadFlightBoard({path:sourceId?`/api/flight-board?source_id=${sourceId}`:'/api/flight-board',
-      loadingTitle:tr("Inventário de bordo")+` — ${sourceId?(source?.name||'source'):tr('todas as sources')}`,
+      get loadingTitle(){return tr("Inventário de bordo")+` — ${sourceId?(source?.name||'source'):tr('todas as sources')}`},
       title:d=>tr("Inventário de bordo")+` — ${sourceId?(d.source_name||d.waves[0]?.source_name||'source'):tr('todas as sources')}`,
       introduction:'A lane contínua consolida os períodos de transferência observados a partir dos segmentos persistidos. Barras azuis listradas projetam apenas o backlog já restaurado na fila aguardando Raiju; waves em restore não recebem previsão de transferência.',
       emptyMessage:sourceId?'Não há waves dinâmicas para exibir nesta source.':'Não há waves ativas para exibir.'},{initial:true});
   };
   async function showPipelineHistoryFlightBoard(runId){const tr=text=>window.uiText?.(text)||text;await loadFlightBoard({path:`/api/flight-board?run_id=${runId}`,
-    loadingTitle:tr("Histórico de bordo")+` — ${tr("Execução").toLowerCase()} #${runId}`,
+    get loadingTitle(){return tr("Histórico de bordo")+` — ${tr("Execução").toLowerCase()} #${runId}`},
     title:()=>tr("Histórico de bordo")+` — ${tr("Execução").toLowerCase()} #${runId}`,
     introduction:'Linha do tempo persistida desta execução. A lane consolida transferências observadas; seu trecho listrado, quando existir, é calculado exclusivamente da fila de objetos restaurados aguardando Raiju.',
     emptyMessage:'Não há waves registradas nesta execução.'},{initial:true})};

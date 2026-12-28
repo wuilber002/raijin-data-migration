@@ -429,7 +429,47 @@ def test_reopened_previous_board_stays_visible_if_refresh_fails(page):
     assert page.evaluate('calls.length') == 2
 
 
-@pytest.mark.parametrize('mode', ['generic-close', 'source', 'project', 'language'])
+def test_language_change_retains_scoped_publication_and_reading_position(page):
+    opened(page)
+    page.evaluate("""()=>{
+      document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:{topics:['waves']}}));
+      document.querySelector('details').open=true;
+      document.querySelector('summary').focus();
+      const content=document.querySelector('#flight-board-content');
+      content.style='max-height:24px;overflow:auto';
+      content.scrollTop=16;
+      raijinLocale=()=> 'en-US';
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    assert page.locator('details[open] summary:focus').count() == 1
+    assert page.eval_on_selector('#flight-board-content', 'node=>node.scrollTop') == 16
+    assert 'timeline may have changed' in page.locator('[data-flight-board-stale]').inner_text()
+    assert 'Previous result' in page.locator('[data-flight-board-stamp]').inner_text()
+    assert page.evaluate('calls.length') == 1
+
+
+@pytest.mark.parametrize('denied', [False, True])
+def test_language_change_does_not_resurrect_denied_data_or_repeat_errors(page, denied):
+    opened(page)
+    page.evaluate("""async denied=>{
+      api=async()=>{calls.push({});throw Object.assign(new Error('error'),denied
+        ? {status:403} : {status:503,code:'FLIGHT_CAPTURE_INCOMPLETE'})};
+      await refreshFlightBoard();
+      raijinLocale=()=> 'en-US';
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""", denied)
+    assert page.locator('#flight-board-modal').is_visible()
+    if denied:
+        assert page.locator('[data-wave-id]').count() == 0
+        assert page.locator('#flight-board-title').inner_text() == 'Timeline unavailable'
+    else:
+        assert page.locator('[data-wave-id="109"]').count() == 1
+        message = page.locator('[data-panel-read-error]').inner_text()
+        assert 'previous data retained' in message and 'Full timeline coverage' in message
+    assert page.evaluate('calls.length') == 2
+
+
+@pytest.mark.parametrize('mode', ['generic-close', 'source', 'project'])
 def test_all_close_and_navigation_paths_revoke_the_visit(page, mode):
     install(page)
     page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
@@ -438,7 +478,6 @@ def test_all_close_and_navigation_paths_revoke_the_visit(page, mode):
         'generic-close': "closeModal('#flight-board-modal')",
         'source': "selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'))",
         'project': "raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))",
-        'language': "document.dispatchEvent(new Event('raijin:language-changed'))",
     }[mode]
     page.evaluate(command)
     page.evaluate('async()=>{await pending;finish();await Promise.resolve()}')
@@ -776,6 +815,8 @@ def test_english_slow_notice_does_not_cancel_the_read(page):
     page.clock.run_for(20)
     page.clock.fast_forward(120001)
     assert 'Preparation is taking longer' in page.locator('#flight-board-modal').inner_text()
+    page.evaluate("()=>{raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))}")
+    assert 'A preparação está demorando' in page.locator('#flight-board-modal').inner_text()
     assert not page.evaluate('calls[0].signal.aborted')
     assert page.evaluate('calls.length') == 1
     page.evaluate('async()=>{finish();await pending}')

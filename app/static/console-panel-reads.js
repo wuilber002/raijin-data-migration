@@ -317,7 +317,8 @@
     if (!Number.isSafeInteger(hintIntervalMs) || hintIntervalMs < 0 || hintIntervalMs > 30000)
       throw new TypeError('Invalid domain hint interval');
     let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null, suspended = false, retryTimer = null, retryRefresh = null, epoch = 0;
-    const clearError = () => { errorNote?.remove(); errorNote = null; };
+    let redrawError = null;
+    const clearError = () => { errorNote?.remove(); errorNote = null; redrawError = null; };
     const clearRetry = () => { window.clearTimeout(retryTimer); retryTimer = null; };
     let hintTimer=null, hintKey=null, nextHint=0;
     const clearHint=()=>{window.clearTimeout(hintTimer);hintTimer=null};
@@ -410,15 +411,16 @@
             request.controller.abort();
           }, timeoutMs);
           if (asyncPreparation) {
-            const note = text => {
+            const note = message => {
               if (active !== request || contextKey() !== key || !visible()) return;
               if (!progressNote) { progressNote = document.createElement('p'); progressNote.className = 'hint'; progressNote.setAttribute('role', 'status'); node.before(progressNote); }
-              progressNote.textContent = text + receipt();
+              request.redrawProgress = () => { progressNote.textContent = message() + receipt(); };
+              request.redrawProgress();
             };
-            slowTimer = window.setTimeout(() => note(window.raijinLocale?.() === 'en-US'
+            slowTimer = window.setTimeout(() => note(() => window.raijinLocale?.() === 'en-US'
               ? 'Preparation is taking longer than usual. Data will appear when available.'
               : 'A preparação está demorando mais que o habitual. Os dados serão exibidos quando estiverem disponíveis.'), 120000);
-            pendingTimer = window.setTimeout(() => note(window.raijinLocale?.() === 'en-US'
+            pendingTimer = window.setTimeout(() => note(() => window.raijinLocale?.() === 'en-US'
               ? 'Preparation is still pending. Data will appear when available.'
               : 'A preparação continua pendente. Os dados serão exibidos quando estiverem disponíveis.'), 300000);
           }
@@ -490,11 +492,15 @@
             errorNote.dataset.panelReadError = target; errorNote.setAttribute('role', 'status'); node.before(errorNote);
           }
           const retained = rendered?.key === key && rendered.node === node && node.isConnected;
-          const message = errorMessage(error);
-          errorNote.textContent = window.raijinLocale?.() === 'en-US'
-            ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${message}`
-            : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${message}`;
-          if (retained) errorNote.textContent += receipt();
+          redrawError = () => {
+            if (!errorNote?.isConnected || contextKey() !== key) return;
+            const message = errorMessage(error);
+            errorNote.textContent = window.raijinLocale?.() === 'en-US'
+              ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${message}`
+              : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${message}`;
+            if (retained) errorNote.textContent += receipt();
+          };
+          redrawError();
           onError?.(error,{reading});
           if (autoRetry && asyncPreparation && reading && transient(error))
             scheduleRetry(key);
@@ -548,7 +554,12 @@
     const viewChanged = () => {
       if ((active || retryTimer !== null || hintTimer !== null) && !visible()) suspend();
     };
-    const reader = {load, reset, scopeChanged, suspend, resume, viewChanged}; readers.add(reader); return reader;
+    const localizeNotices = () => {
+      if (!visible()) return;
+      if (active?.key === contextKey()) active?.redrawProgress?.();
+      redrawError?.();
+    };
+    const reader = {load, reset, scopeChanged, suspend, resume, viewChanged, localizeNotices}; readers.add(reader); return reader;
   };
   document.addEventListener('raijin:view-changed', () => {
     for (const reader of readers) reader.viewChanged();

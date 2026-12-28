@@ -9,7 +9,7 @@
   let invalidation = 0, readRevision = 0, observedRevision = 0;
   // One last successful board only: never show it for another context or
   // retain an unbounded collection of potentially large timelines.
-  let lastBoard = null;
+  let lastBoard = null, failure = null;
   let publicationTimer = null, followPublication = false, publishedOnly = false;
   // Bind provenance to the exact response, never the last URL to resolve.
   // A promoted board's generated_at is the rendering clock, not publication.
@@ -37,8 +37,8 @@
       : `Versão ${publication.version} · publicada em ${stamp}`);
   };
   const selectedScope = () => selection?.path === '/api/flight-board'
-    ? JSON.stringify(['global', window.raijinLocale?.() || 'pt-BR'])
-    : JSON.stringify([String(selectedSource || ''), String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
+    ? 'global'
+    : JSON.stringify([String(selectedSource || ''), String(window.raijinSelectedProjectId || '')]);
   const contextKey = () => JSON.stringify([visit, selection?.path, selectedScope()]);
   const visible = () => opened && !modal.classList.contains('hidden');
   const tr = text => window.uiText?.(text) || text;
@@ -113,6 +113,11 @@
   }
   const errorMessage = error => {
     const english = window.raijinLocale?.() === 'en-US';
+    if (error.code === 'INVALID_TIMELINE') return english
+      ? 'Incompatible timeline response.' : 'Resposta da timeline incompatível.';
+    if (error.code === 'EMPTY_TIMELINE') return tr(selection.emptyMessage);
+    if (error.code === 'INTERRUPTED_TIMELINE') return english
+      ? 'Loading interrupted. Try again.' : 'Carregamento interrompido. Tente novamente.';
     if (error.status === 503 && error.code === 'FLIGHT_CAPTURE_INCOMPLETE')
       return english ? 'Full timeline coverage could not be confirmed.'
         : 'Não foi possível confirmar a cobertura completa da timeline.';
@@ -122,6 +127,24 @@
         : 'Aguardando uma nova publicação da timeline.';
     return error.message;
   };
+  const renderBoard = data => {
+    renderFlightBoardModal(data, selection.title(data), selection.introduction);
+    target.querySelectorAll('.flight-board-chart,.flight-board-table-wrap')
+      .forEach(node => node.dataset.preserveScroll = '');
+  };
+  const previousNote = () => {
+    const note = document.createElement('p');
+    note.className = 'hint'; note.dataset.flightBoardPrevious = '';
+    note.setAttribute('role','status');
+    const timestamp = provenance(lastBoard.data);
+    note.textContent = window.raijinLocale?.() === 'en-US'
+      ? `Previous result · ${timestamp}; ${failure ? 'update unavailable.' : 'checking for updates.'}`
+      : `Resultado anterior · ${timestamp}; ${failure ? 'atualização indisponível.' : 'verificando atualizações.'}`;
+    target.prepend(note);
+  };
+  const denied = error => [401,403,404].includes(error?.status)
+    || ['AUTH_REQUIRED','PASSWORD_CHANGE_REQUIRED'].includes(error?.code);
+  const unavailable = () => window.raijinLocale?.() === 'en-US' ? 'Timeline unavailable' : 'Timeline indisponível';
   const reader = RaijinPanelReads.create({
     errorMessage,
     path: () => publishedOnly
@@ -139,20 +162,16 @@
           || kind === 'project_id' && data.project_id !== id
           || kind === 'global' && (data.source_id != null || data.project_id != null)
           || kind === 'run_id' && data.waves.some(wave => wave.pipeline_run_id !== id))
-        throw new Error(window.raijinLocale?.() === 'en-US'
-          ? 'Incompatible timeline response.' : 'Resposta da timeline incompatível.');
-      if (!data.waves.length) throw new Error(tr(selection.emptyMessage));
+        throw Object.assign(new Error(), {code:'INVALID_TIMELINE'});
+      if (!data.waves.length) throw Object.assign(new Error(), {code:'EMPTY_TIMELINE'});
       return data;
     },
     // A response clock alone cannot remove focus/scroll or rebuild a chart.
     // Actual phase clocks, forecasts and publication metadata remain compared.
     fingerprint: ({generated_at, ...data}) => data,
-    render: data => {
-      renderFlightBoardModal(data, selection.title(data), selection.introduction);
-      target.querySelectorAll('.flight-board-chart,.flight-board-table-wrap')
-        .forEach(node => node.dataset.preserveScroll = '');
-    },
+    render: renderBoard,
     after: data => {
+      failure = null;
       confirmed = true;
       lastBoard = {scope: selectedScope(), path: selection.path, data};
       let stamp = modal.querySelector('[data-flight-board-stamp]');
@@ -171,6 +190,7 @@
       notice();
     },
     onError: error => {
+      failure = error;
       handledError = true;
       // A protected 503 identifies a published route even before the first
       // successful response. A retry must not start a live aggregation if
@@ -178,27 +198,25 @@
       if (error.status === 503 && (error.code === 'FLIGHT_CAPTURE_INCOMPLETE'
           || error.code === 'FLIGHT_READ_UNAVAILABLE' || error.code?.startsWith?.('FLIGHT_PRIVATE_')))
         publishedOnly = true;
-      if ([401,403,404].includes(error.status) || ['AUTH_REQUIRED','PASSWORD_CHANGE_REQUIRED'].includes(error.code)) {
+      if (denied(error)) {
         // A denied or removed scope is not a temporary preparation delay.
         cancelPublication();
         lastBoard = null; confirmed = false; ++visit;
         reader.scopeChanged();
-        document.querySelector('#flight-board-title').textContent =
-          window.raijinLocale?.() === 'en-US' ? 'Timeline unavailable' : 'Timeline indisponível';
+        document.querySelector('#flight-board-title').textContent = unavailable();
         modal.querySelector('[data-flight-board-stamp]')?.remove();
         notice();
         pending = null; setFlightBoardRefreshBusy(false); target.setAttribute('aria-busy', 'false');
       }
       showStamp(true);
       const previous = target.querySelector('[data-flight-board-previous]');
-      if (previous) previous.textContent = previous.textContent.replace(
-        window.raijinLocale?.() === 'en-US' ? 'checking for updates.' : 'verificando atualizações.',
-        window.raijinLocale?.() === 'en-US' ? 'update unavailable.' : 'atualização indisponível.');
+      if (previous) { previous.remove(); previousNote(); }
       if (!confirmed) renderFlightBoardLoadError(errorMessage(error));
     },
   });
   const closeBase = closeFlightBoardModal;
   function discard({close = false} = {}) {
+    failure = null;
     cancelPublication(); publishedOnly = false;
     ++visit; opened = false; pending = null; selection = null; selectionScope = null; confirmed = false; handledError = false;
     invalidation = 0; readRevision = 0; observedRevision = 0; notice();
@@ -214,21 +232,15 @@
     cancelPublication(); publishedOnly = guarded;
     if (!visible() || selectionScope !== selectedScope() || selection?.path !== context.path || initial) {
       ++visit; reader.reset(); selection = context; selectionScope = selectedScope();
-      opened = true; confirmed = false; handledError = false;
+      opened = true; confirmed = false; handledError = false; failure = null;
       invalidation = 0; readRevision = 0; observedRevision = 0; notice();
       reader.scopeChanged();
       modal.querySelector('[data-flight-board-stamp]')?.remove();
       modal.querySelector('[data-panel-read-error="#flight-board-content"]')?.remove();
       openFlightBoardLoading(context.loadingTitle);
       if (lastBoard?.scope === selectionScope && lastBoard.path === context.path) {
-        renderFlightBoardModal(lastBoard.data, context.title(lastBoard.data), context.introduction);
-        const note = document.createElement('p');note.className='hint';note.dataset.flightBoardPrevious='';
-        note.setAttribute('role','status');
-        const timestamp = provenance(lastBoard.data);
-        note.textContent = window.raijinLocale?.() === 'en-US'
-          ? `Previous result · ${timestamp}; checking for updates.`
-          : `Resultado anterior · ${timestamp}; verificando atualizações.`;
-        target.prepend(note);confirmed = true;
+        renderBoard(lastBoard.data);
+        previousNote(); confirmed = true;
       }
     } else selection = context;
     const currentVisit = visit;
@@ -244,9 +256,10 @@
       return reader.load({background, afterCurrent: guarded ? startRead : null});
     })
       .then(ok => {
-        if (!ok && currentVisit === visit && visible() && !confirmed && !handledError)
-          renderFlightBoardLoadError(window.raijinLocale?.() === 'en-US'
-            ? 'Loading interrupted. Try again.' : 'Carregamento interrompido. Tente novamente.');
+        if (!ok && currentVisit === visit && visible() && !confirmed && !handledError) {
+          failure = {code:'INTERRUPTED_TIMELINE'};
+          renderFlightBoardLoadError(errorMessage(failure));
+        }
         return ok;
       }).finally(() => {
         if (currentVisit === visit) {
@@ -292,8 +305,33 @@
   new MutationObserver(() => {
     if (opened && modal.classList.contains('hidden')) discard();
   }).observe(modal, {attributes: true, attributeFilter: ['class']});
-  for (const name of ['raijin:source-changed', 'raijin:project-changed', 'raijin:language-changed'])
+  document.addEventListener('raijin:language-changed', () => {
+    if (!visible() || !selection) return;
+    if (selectionScope !== selectedScope()) return discard({close:true});
+    // Locale is presentation only. Reuse the same visit, request and publication.
+    const controls = () => [...target.querySelectorAll('button,summary,[tabindex]')];
+    const focus = controls().indexOf(document.activeElement);
+    const scrollers = () => [target, ...target.querySelectorAll('[data-preserve-scroll]')];
+    const positions = scrollers().map(node => [node.scrollLeft, node.scrollTop]);
+    const expanded = [...target.querySelectorAll('details')].map(node => node.open);
+    if (confirmed && lastBoard?.scope === selectionScope && lastBoard.path === selection.path) {
+      const retained = target.querySelector('[data-flight-board-previous]');
+      renderBoard(lastBoard.data);
+      if (retained) previousNote();
+      showStamp(Boolean(failure || retained) || invalidation > observedRevision);
+      notice();
+    } else if (failure) {
+      document.querySelector('#flight-board-title').textContent = denied(failure) ? unavailable() : selection.loadingTitle;
+      renderFlightBoardLoadError(errorMessage(failure));
+    } else openFlightBoardLoading(selection.loadingTitle);
+    setFlightBoardRefreshBusy(Boolean(pending));
+    reader.localizeNotices();
+    target.querySelectorAll('details').forEach((node,i) => { if (i < expanded.length) node.open = expanded[i]; });
+    if (focus >= 0) controls()[focus]?.focus({preventScroll:true});
+    scrollers().forEach((node,i) => { if (positions[i]) [node.scrollLeft,node.scrollTop] = positions[i]; });
+  });
+  for (const name of ['raijin:source-changed', 'raijin:project-changed'])
     document.addEventListener(name, () => {
-      if (opened && (name === 'raijin:language-changed' || selection?.path !== '/api/flight-board')) discard({close: true});
+      if (opened && selection?.path !== '/api/flight-board') discard({close:true});
     });
 })();

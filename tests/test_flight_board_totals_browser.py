@@ -110,6 +110,16 @@ def test_published_resync_keeps_focus_scroll_and_original_modal_owner(browser, o
         }""")
     p.clock.fast_forward(600)
     p.wait_for_function('calls.length===2')
+    p.evaluate("""()=>{
+      window.uiText=text=>t(text);
+      raijinLocale=()=> 'en-US';
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    assert p.locator('#flight-board-refresh').inner_text() == 'Refreshing…'
+    assert 'Transfer' in p.locator('.flight-board-legend').inner_text()
+    assert 'Transferência' not in p.locator('.flight-board-legend').inner_text()
+    assert 'timeline may have changed' in p.locator('[data-flight-board-stale]').inner_text()
+    assert p.evaluate("$('#flight-board-content').scrollTop") == 120
     if overlay == 'refresh':
         assert p.evaluate('document.activeElement.id') == 'flight-board-refresh'
         assert p.locator('#flight-board-refresh').is_disabled()
@@ -126,6 +136,9 @@ def test_published_resync_keeps_focus_scroll_and_original_modal_owner(browser, o
     assert p.evaluate("document.activeElement.id") == expected
     assert p.evaluate("$('#flight-board-content').scrollTop") == 120
     assert p.evaluate("$('#flight-board-modal')._returnFocus.id") == 'launch'
+    p.evaluate("()=>{raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))}")
+    assert 'Transferência' in p.locator('.flight-board-legend').inner_text()
+    assert p.evaluate('calls.length') == 2
     p.evaluate('closeFlightBoardModal()')
     assert p.evaluate("document.activeElement.id") == 'launch'
     p.close()
