@@ -1,4 +1,7 @@
 {
+  "queuedRestore.sourceHelp": "Open this wave's source on the Migrations page.",
+  "queuedRestore.openingHelp": "Locating the source and its project before opening Migrations.",
+  "queuedRestore.waitingSource": "Waiting for the wave's source.",
   "restoreEvidenceResume.busy": "Waiting for confirmation or the monitoring request result.",
   "restoreEvidenceResume.inactive": "Reopen the wave report before resuming monitoring. This report read is no longer active.",
   "restoreObservation.inactive": "Reopen the report before approving a restore. This report read is no longer active.",

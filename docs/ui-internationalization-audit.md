@@ -477,7 +477,23 @@ covered. Recheck generated states and error paths before closing each area.
     locale cases, 218 frontend contracts, five catalog checks and five
     complete-console restore/navigation cases). Syntax, release metadata and
     whitespace checks pass. No VM/cloud/production operation is performed.
-39. Next: queued-restore navigation notices; then other
+39. Queued-restore source navigation now localizes its own source/project/
+    changed-owner errors and busy/ready/waiting button help in place.
+    Unknown service errors stay literal. A loading-source span is owned by
+    the selected source/project and follows locale changes after the modal
+    closes, but never overwrites a newer summary or another selection.
+    Lookup, selection, role and generation fences are unchanged; late
+    selection errors also require the same project. The shared notice
+    renderer now treats function callbacks as explicit locale owners,
+    protecting provider literals while plain-string legacy copy still
+    follows its existing translation path. No reads or navigation are
+    replayed by a language change. Validation: 418 unique cases pass
+    (24 navigation locale cases, 37 live cases, 20 report cases, all 218
+    frontend contracts, five catalog checks, all 107 console-locale audit
+    cases and seven complete-console restore/navigation cases). Syntax,
+    release metadata and whitespace checks pass. These are local synthetic
+    checks, not a production deployment or full-interface VDI acceptance.
+40. Next: other
    remaining restore-monitor generated summaries and notices,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
@@ -491,6 +507,7 @@ change is included in this localization release.
 | --- | --- | --- |
 | Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. test_restore_reason_pagination_locale_browser.py covers live page-navigation controls, first-page export qualifiers, loading/error states and known server messages without extra reads or changed cursors. test_console_report_reason_pages_browser.py retains bounded navigation, cancellation and exact download contracts. |
 | Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
+| Queued-restore source navigation and notices | Checked | test_restore_source_navigation_locale_browser.py covers both languages, own/unknown errors, pending lookups, single dispatch, source/project ownership changes, modal close, handoff loading copy, newer-summary ownership and keyboard popup at 390 px. Two new complete-console cases verify a pending lookup and live error copy; existing real navigation/expiry cases remain in regression. Shared notice function/literal and legacy-string behavior is tested without changing destination routing. |
 | Queued-restore live identity and metrics | Checked | test_queued_restore_live_locale_browser.py covers both languages and 390/1440 px, retained nodes/focus/text selection, literal identities and provider data, zero/missing values, pending-expiry and waiting/failure rules, polling fallback, empty global queue, role visibility/click guard, failed/wrong-scope reads, long values and catalog readiness. No locale-triggered read or navigation occurs. Navigation outcomes are reviewed separately. |
 | Tier chart and progress catalog readiness | Checked | test_tier_catalog_readiness_browser.py covers report/queued valid, empty and missing tiers, resolved/rejected catalog loading, absent translation function, retained root/metric/focus and no extra reads. Existing tier and queued-report locale tests cover both normal locales and narrow layouts. This does not change tier statistics or imply VDI acceptance. |
 | Queued-restore report facts and attempt history | Checked | test_queued_restore_report_locale_browser.py checks both directions at 390/1440 px, retained history nodes/focus/provider selection/tier subtree, literal technical data, dates/counts, completion and empty-state rules, readable report-copy fallbacks and failed/malformed refresh retention without rereads. Five complete-console restore-detail/navigation cases retain source/wave ownership and expiry behavior. Live identity/metric repainting remains separate. |
@@ -523,7 +540,7 @@ change is included in this localization release.
 | Application logs and diagnostic bundle | Checked | test_console_locale_audit_browser.py switches EN/PT without replacing raw logs, losing the PAR prefix or repeating requests. Covers empty results, collection conflicts, HTTP rejection and the save-only action. test_console_panel_reads_browser.py and test_diagnostic_telemetry_browser.py cover polling, telemetry selection, upload and clipboard messages. |
 | Standalone diagnostics | Checked | test_diagnostics_browser.py covers live changes during collection, PAR replacement, retry, host failure, rejected intervals, unreadable and incompatible results. Pending takes precedence over an older failure even without catalogs. Host messages are not displayed verbatim and switching languages does not start an upload. |
 | Persisted notifications | Checked | test_console_locale_audit_browser.py checks the Status heading, period, older page button, active tooltip, retained errors, severity, original event text, names and focus through both languages without fetching again. test_console_notification_center_browser.py covers paging, filtering, cancellation, SSE and error recovery. Stored event messages and codes stay verbatim. |
-| Transient notifications | In review | test_console_locale_audit_browser.py covers dismiss and destination actions, keyboard focus, project moves, timeout deduplication and open hints. test_operational_locale_catalogs.py checks fixed shell notices. Remaining: interpolated messages in individual callers. |
+| Transient notifications | In review | test_console_locale_audit_browser.py covers dismiss and destination actions, keyboard focus, project moves, timeout deduplication and open hints. Function renderers now own their locale and can safely retain provider literals; plain-string legacy translation is unchanged. test_restore_source_navigation_locale_browser.py verifies both contracts. test_operational_locale_catalogs.py checks fixed shell notices. Remaining: interpolated messages in individual callers. |
 | About and anonymous presence | Checked | test_console_locale_audit_browser.py verifies every descriptive paragraph, metric label, link, version and image alt in EN/PT; missing, singular, plural, zero and grouped values reuse the existing heartbeat. test_console_health_panels_browser.py checks both languages for the two-minute window in the Status popup. |
 | Operational status bar and top alerts | Checked | test_console_locale_audit_browser.py covers live switches with an active alert, focus, navigation, count formatting, low disk, retained data and loading states. test_console_health_panels_browser.py verifies stale leases, failed tasks and no additional host samples or reads. test_async_operational_ticker_browser.py exercises independent VM and alert requests. |
 | PostgreSQL backup settings | Checked | test_console_locale_audit_browser.py and test_backup_settings_browser.py cover scheduling, OCI bucket resolution, live hints, draft prefixes, last and recent jobs, empty history and errors. Language switches retain provider evidence without replaying requests. Reopening clears stale scheduler observations. |

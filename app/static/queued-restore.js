@@ -11,6 +11,9 @@
     "close": "Close",
     "goToSource": "Go to source",
     "opening": "Opening…",
+    "sourceHelp": "Open this wave's source on the Migrations page.",
+    "openingHelp": "Locating the source and its project before opening Migrations.",
+    "waitingSource": "Waiting for the wave's source.",
     "sourceUnavailable": "Source unavailable.",
     "projectUnavailable": "Project unavailable.",
     "sourceChanged": "Source changed. Try again.",
@@ -89,13 +92,45 @@
   const sourceButton = $('#restore-open-source');
   const canNavigate = () => ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole);
   let destination = null, opening = false, generation = 0;
+  let sourceNotice = null;
+  const navigationErrors = new WeakMap();
+  function navigationError(key) {
+    const error = Error(copy(key)); navigationErrors.set(error,key); return error;
+  }
+  function navigationMessage(error) {
+    const key = navigationErrors.get(error);
+    return key ? copy(key) : String(error?.message ?? error ?? '');
+  }
+  function paintSourceButton() {
+    const title = copy(opening ? 'opening' : 'goToSource');
+    if (sourceButton.textContent !== title) sourceButton.textContent = title;
+    const key = opening ? 'openingHelp' : destination ? 'sourceHelp' :
+      liveData === undefined ? 'waitingSource' : 'sourceUnavailable';
+    window.RaijinButtonTooltips?.set(sourceButton,{title,description:copy(key)});
+  }
+  function prepareSourceNotice(id,project) {
+    const node = document.createElement('span');
+    node.dataset.restoreSourceLoading = id; window.raijinExplicitLocale?.(node);
+    node.textContent = copy('loadingSource');
+    $('#source-summary').replaceChildren(node); sourceNotice = {id,project,node};
+  }
+  function paintSourceNotice() {
+    if (!sourceNotice) return;
+    const {id,project,node} = sourceNotice;
+    if (!node.isConnected || node.parentElement !== $('#source-summary') ||
+      String(selectedSource) !== id || String(window.raijinSelectedProjectId || '') !== project) {
+      sourceNotice = null; return;
+    }
+    const text = copy('loadingSource');
+    if (node.textContent !== text) node.textContent = text;
+  }
   sourceButton.addEventListener('click', async () => {
     if (!visible() || !destination || opening || !canNavigate()) return;
     const token = generation, id = destination;
     const current = () => token === generation && visible() && id === destination && canNavigate();
     opening = true;
     sourceButton.disabled = true;
-    sourceButton.textContent = copy('opening');
+    paintSourceButton();
     try {
       // Queue is global. Resolve ownership by ID, never by display name.
       const findSource = () => sources.find(source => String(source.id) === id);
@@ -104,21 +139,21 @@
         if (!current()) return;
       }
       const source = findSource();
-      if (!source) throw Error(copy('sourceUnavailable'));
+      if (!source) throw navigationError('sourceUnavailable');
       const project = String(source.migration_project_id || '');
       const selector = $('#migration-project-select');
       const hasProject = () => [...selector.options].some(option => option.value === project);
       if (project && !hasProject()) {
         await window.raijinRefreshProjectCatalog();
         if (!current()) return;
-        if (!hasProject()) throw Error(copy('projectUnavailable'));
+        if (!hasProject()) throw navigationError('projectUnavailable');
       }
       if (String(findSource()?.migration_project_id || '') !== project || !findSource())
-        throw Error(copy('sourceChanged'));
+        throw navigationError('sourceChanged');
       closeWaveRestoreModal();
       showView('migrations',{load:false,scroll:false});
       if (String(selectedSource) !== id) {
-        $('#source-summary').textContent = copy('loadingSource');
+        prepareSourceNotice(id,project);
         $('#source-context-tags').replaceChildren();
       }
       // Set both identifiers before notifying listeners to avoid loading the
@@ -132,17 +167,18 @@
         window.raijinResumeProjectPanels?.();
       }
       void selectSource().catch(error => {
-        if (selectedSource === id && error.name !== 'AbortError') say(error.message,true);
+        if (String(selectedSource) === id && String(window.raijinSelectedProjectId || '') === project &&
+          error?.name !== 'AbortError') say(() => navigationMessage(error),true);
       });
       $('#source-select-trigger').focus({preventScroll:true});
       $('.source-inventory-heading').scrollIntoView({block:'start'});
     } catch (error) {
-      if (current()) say(error.message,true);
+      if (current()) say(() => navigationMessage(error),true);
     } finally {
       if (token === generation) {
         opening = false;
         sourceButton.disabled = !destination;
-        sourceButton.textContent = copy('goToSource');
+        paintSourceButton();
       }
     }
   });
@@ -170,6 +206,7 @@
     sourceButton.hidden = !canNavigate();
     sourceButton.style.display = sourceButton.hidden ? 'none' : '';
     sourceButton.disabled = opening || !destination;
+    paintSourceButton();
     if (languageOnly && identityPainter) { identityPainter(); return; }
     const view = presenter(), fragment = document.createDocumentFragment();
     for (const [index,[key,read]] of [
@@ -421,11 +458,12 @@
       || badges.wave(liveData) || badges.wave(reportData));
   }
   function localize() {
+    paintSourceNotice();
     if (!visible()) return;
     $('#wave-restore-title').textContent = copy('title',{id:wave});
     markPriority(selected);
     $(modal).querySelector('.modal-close').textContent = copy('close');
-    sourceButton.textContent = copy(opening ? 'opening' : 'goToSource');
+    paintSourceButton();
     if (liveData !== undefined || selected) renderLive(liveData,{languageOnly:true});
     else identity(null,{languageOnly:true});
     if (reportData !== undefined) renderReport(reportData,{languageOnly:true});
@@ -440,7 +478,7 @@
     opening = false;
     destination = null;
     sourceButton.disabled = true;
-    sourceButton.textContent = copy('goToSource');
+    paintSourceButton();
     wave = null;
     selected = null;
     liveData = reportData = undefined;

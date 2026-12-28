@@ -771,6 +771,44 @@ def test_restore_navigation_is_cancelled_on_close(console):
     assert not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+def test_restore_source_navigation_error_is_live_without_another_lookup(console,initial,target):
+    page,_,errors,_,_=console
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    page.evaluate("""()=>{
+      closeModal('#wave-configurations-modal');
+      showView('queue',{load:false});
+      window.navigationSourceReads=0;
+      window.raijinMonitorWave=id=>({wave_id:id,source_id:999});
+      window.loadSources=()=>{
+        navigationSourceReads++;
+        return new Promise(resolve=>window.finishNavigationSources=resolve);
+      };
+      const original=window.api;
+      window.api=(path,options)=>path==='/api/transfer-queue'||path==='/api/waves/130/report'
+        ?new Promise(()=>{}):original(path,options);
+      void showQueuedRestore(130);
+    }""")
+    button=page.locator('#restore-open-source')
+    button.click()
+    page.wait_for_function('typeof finishNavigationSources==="function"')
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert button.is_disabled()
+    assert button.inner_text()==page.evaluate("t('queuedRestore.opening')")
+    page.evaluate('finishNavigationSources()')
+    candidate=page.locator('#notification-stack .notification-message').filter(
+        has_text=page.evaluate("t('queuedRestore.sourceUnavailable')")).last
+    candidate.wait_for()
+    message=candidate.element_handle()
+    assert message is not None
+    assert message.inner_text()==page.evaluate("t('queuedRestore.sourceUnavailable')")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    assert message.inner_text()==page.evaluate("t('queuedRestore.sourceUnavailable')")
+    assert page.evaluate('navigationSourceReads')==1
+    assert page.evaluate('String(selectedSource)')=='34'
+    assert not errors
+
+
 def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console):
     p,_requests,errors,_old,_controls=console
     p.evaluate("""()=>{

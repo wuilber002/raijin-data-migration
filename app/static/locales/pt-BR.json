@@ -1,4 +1,7 @@
 {
+  "queuedRestore.sourceHelp": "Abrir a source desta wave na tela de Migrações.",
+  "queuedRestore.openingHelp": "Localizando a source e seu projeto antes de abrir Migrações.",
+  "queuedRestore.waitingSource": "Aguardando a source da wave.",
   "restoreEvidenceResume.busy": "Aguardando confirmação ou resultado da solicitação de acompanhamento.",
   "restoreEvidenceResume.inactive": "Reabra o relatório da wave antes de retomar o acompanhamento. Esta leitura do relatório não está mais ativa.",
   "restoreObservation.inactive": "Reabra o relatório antes de aprovar um restore. Esta leitura do relatório não está mais ativa.",

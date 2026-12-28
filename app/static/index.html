@@ -1113,6 +1113,8 @@ function say(text, severity=false, target=null){
     (bad||warning?'<span class="notification-kicker"></span>':'')+
     '<span class="notification-message"></span><span class="notification-destination"></span></span></button>';
   const link=item.querySelector('.notification-link'),body=item.querySelector('.notification-message');
+  // Function renderers own localization and may return literal provider evidence.
+  if(typeof text==='function')window.raijinExplicitLocale?.(body);
   const kicker=item.querySelector('.notification-kicker');
   link.addEventListener('click',()=>openOperationalMessage(message,view));
   attachNotice(item,()=>{
