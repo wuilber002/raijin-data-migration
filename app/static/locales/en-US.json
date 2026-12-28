@@ -1,4 +1,10 @@
 {
+  "permissionHistoryUI.loadingMore": "Loading history…",
+  "permissionHistoryUI.loadingRun": "Opening the selected report…",
+  "permissionHistoryUI.historyHelp": "Choose a saved validation or return to the current report. This does not run AWS permission checks.",
+  "permissionHistoryUI.moreHelp": "Loads the next saved history page, without running AWS permission checks.",
+  "permissionHistoryUI.dateMissing": "time not recorded",
+  "permissionHistoryUI.dateInvalid": "recorded time unavailable",
   "permissionReportTable.permissionInfo": "About {{permission}}",
   "permissionReportTable.helpAssume": "Lets Raijin assume the migration role and obtain temporary credentials with the granted privileges for discovery, restore and transfer.",
   "permissionReportTable.helpBucketRegion": "Queries the real bucket region. Raijin confirms topology before using a source or control bucket; S3 Batch Operations must use the correct region.",

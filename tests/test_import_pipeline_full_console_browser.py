@@ -406,6 +406,66 @@ def test_complete_permission_table_help_is_live_without_running_a_check(console,
     assert len(calls)==before and all(method=='GET' for method,_ in calls) and not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('scope',[True,None])
+def test_complete_permission_history_keeps_selection_warnings_and_saved_evidence(console,initial,target,scope):
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    calls=[];held=[]
+    check={'scope':'SOURCE','scope_id':34,'probe_source_id':34,'permission':'s3:ListBucket',
+        'capability':'Discovery remoto (prefixo Salvar/)','resource':'s3://Salvar/Fechar',
+        'method':'REAL','status':'FAILED','evidence':{'message':'Falhou'},
+        'probe_metadata':{'method':'REAL','effect':'READ','may_cost':True}}
+    payload={'project_id':2,'project_name':'Salvar','no_history':False,
+        'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z',
+        'connections':[],'sources':[{'source_id':34,'source_name':'Fechar','region':'us-east-1','checks':[check]}]}
+    def report(route):
+        calls.append((route.request.method,route.request.url))
+        if '/runs/7' in route.request.url:
+            held.append(route);return
+        if '/runs' in route.request.url:
+            return route.fulfill(json={'items':[{'id':7,'generated_at':'2026-12-24T10:00:00Z'}]})
+        route.fulfill(json=payload)
+    def probes(route):
+        calls.append((route.request.method,route.request.url));route.fulfill(json={'items':[]})
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',probes)
+    page.select_option('#migration-project-select','2')
+    with page.expect_response('**/api/migration-projects/2/aws-permission-probes'):
+        page.locator('#migration-project-aws-permissions').click()
+    page.locator('#permission-report-history option[value="7"]').wait_for(state='attached')
+    with page.expect_request('**/api/migration-projects/2/aws-permissions-report/runs/7'):
+        page.select_option('#permission-report-history','7')
+    page.wait_for_function("document.querySelector('#permission-report-history').disabled")
+    before=len(calls)
+    page.evaluate('(language)=>setLanguage(language)',target)
+    choice=page.locator('#permission-report-history')
+    assert choice.input_value()=='7' and choice.get_attribute('aria-busy')=='true'
+    assert choice.get_attribute('data-popup-text')==page.evaluate("t('permissionHistoryUI.loadingRun')")
+    assert len(calls)==before and len(held)==1
+    held[0].fulfill(json={**payload,'historical':True,'report_run_id':7,
+        'scope_changed_since_validation':scope,'generated_at':'2026-12-24T10:00:00Z'})
+    page.locator('[data-permission-history-copy="historicalNotice"]').wait_for()
+    page.wait_for_function("!document.querySelector('#permission-report-history-more').disabled")
+    assert choice.input_value()=='7'
+    before=len(calls)
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    expected='#7 · '+page.evaluate("new Date('2026-12-24T10:00:00Z').toLocaleString(raijinLocale())")
+    assert choice.locator('option[value="7"]').inner_text()==expected
+    key='scopeChanged' if scope else 'scopeUnknown'
+    warning=page.locator('[data-permission-history-copy="'+key+'"]')
+    assert 'warning' in warning.get_attribute('class')
+    warning_key=('A configuração local de conexões, sources, prefixos, regiões ou roles mudou após esta validação. Esta evidência não confirma o acesso atual; refaça os testes e regenere qualquer template IAM baixado antes da alteração.'
+        if scope else 'Este relatório foi criado antes do controle de alterações de escopo. Não é possível confirmar se suas sources e roles continuam iguais; refaça os testes antes de considerar a evidência atual.')
+    assert warning.inner_text()==page.evaluate('key=>t(key)',warning_key)
+    assert page.locator('[data-permission-retry]').is_disabled()
+    assert page.locator('#permission-report-download-json').is_enabled()
+    assert page.locator('#project-aws-permissions-content table tbody tr').first.locator('td').nth(3).inner_text()=='Falhou'
+    assert page.locator('#permission-report-history-more').is_hidden()
+    assert len(calls)==before and all(method=='GET' for method,_ in calls) and not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")

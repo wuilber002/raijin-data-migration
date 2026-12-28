@@ -8336,6 +8336,7 @@ async function saveAwsConnectionRegion(event){
 </style>
 <style>
   /* Executive-summary component: every top card has the same label/value layout. */
+  #project-aws-permissions-modal #permission-report-history-more[hidden]{display:none!important}
   .migration-project-toolbar{gap:.55rem}.migration-project-toolbar .field{flex:0 1 560px;max-width:560px}.migration-project-toolbar #migration-project-create{margin-left:auto}.migration-project-refresh{min-width:2.55rem!important;padding-left:.5rem!important;padding-right:.5rem!important;font-size:1.25rem;line-height:1}.project-waves-header{align-items:center;flex-wrap:nowrap}.project-waves-header h3{flex:0 0 auto;margin:0;white-space:nowrap;font-size:1.5rem;line-height:1.2}.project-waves-filter{display:block;min-width:0;margin:0}.project-waves-filter>span{display:none}.project-waves-filter select{width:100%}.project-waves-header #project-transfer-drain{flex:0 0 auto}.aws-connection-configuration-grid .metric{position:relative;display:flex;flex-direction:column;min-height:142px;padding:.75rem .85rem}.aws-connection-configuration-grid .metric>span{position:relative;z-index:1;width:100%}.aws-connection-configuration-grid .metric>b{position:absolute;top:50%;left:50%;display:flex;align-items:center;justify-content:center;width:calc(100% - 1.7rem);max-width:calc(100% - 1.7rem);margin:0;transform:translate(-50%,-50%);color:#fff;font-size:clamp(1.05rem,1.45vw,1.35rem)!important;line-height:1.2;text-align:center;overflow-wrap:anywhere}
   .modal-panel.wide.project-executive-summary-panel{width:min(1800px,calc(100vw - 2rem))}#project-aws-permissions-modal .modal-panel.wide{width:min(1800px,calc(100vw - 2rem));max-width:calc(100vw - 2rem)}#project-aws-permissions-modal .modal-header-actions{display:flex;align-items:center;gap:.75rem;flex:0 0 auto}#project-aws-permissions-actions{display:grid;gap:.55rem;margin:.8rem 0 1rem;padding:.8rem;border:1px solid #475569;border-radius:8px;background:#101a2d}#project-aws-permissions-actions>strong{display:block}#project-aws-permissions-actions .hint{margin:0}.permission-role-test{display:grid;grid-template-columns:146px minmax(0,1fr);align-items:center;gap:.75rem;padding:.6rem .7rem;border:1px solid #334155;border-radius:6px;background:#182237}.permission-role-test p{margin:0;line-height:1.35}.permission-role-test button{display:flex;align-items:center;justify-content:center;width:146px;height:52px;margin:0;padding:.45rem .7rem;line-height:1.15;white-space:normal}#project-aws-permissions-actions [data-permission-run]{box-sizing:border-box!important;flex:0 0 146px!important;min-width:146px!important;max-width:146px!important;width:146px!important;min-height:52px!important;height:52px!important;max-height:52px!important}@media(max-width:560px){.permission-role-test{grid-template-columns:1fr}.permission-role-test button{justify-self:start}}#project-aws-permissions-content table{width:100%;table-layout:fixed}#project-aws-permissions-content table th:nth-child(1){width:12%}#project-aws-permissions-content table th:nth-child(2){width:10%}#project-aws-permissions-content table th:nth-child(3){width:32%}#project-aws-permissions-content table th:nth-child(4){width:8%}#project-aws-permissions-content table th:nth-child(5){width:22%}#project-aws-permissions-content table th:nth-child(6){width:8%}#project-aws-permissions-content table th:nth-child(7){width:8%}#project-aws-permissions-content table td{overflow-wrap:anywhere}#project-aws-permissions-content table td:last-child{white-space:nowrap}
   .permission-role-test-spinner{display:inline-block;flex:0 0 auto;width:.82rem;height:.82rem;margin-right:.4rem;border:2px solid #dbeafe66;border-top-color:#fff;border-radius:50%;animation:permission-role-test-spin .75s linear infinite}@keyframes permission-role-test-spin{to{transform:rotate(360deg)}}
@@ -9801,6 +9802,87 @@ async function saveAwsConnectionRegion(event){
     });
     awsPermissionReportCsv=report=>{const quote=value=>`"${String(value??'').replace(/"/g,'""')}"`,rows=[['Escopo','Origem','Role','Capacidade','Permissão','Recurso','Método','Resultado','Última validação','Código AWS','HTTP','Evidência AWS']],evidenceText=evidence=>[evidence?.aws_code&&`AWS: ${evidence.aws_code}`,evidence?.http_status&&`HTTP ${evidence.http_status}`,evidence?.message].filter(Boolean).join(' · '),append=(scope,origin,checks)=>(checks||[]).forEach(check=>{const evidence=check.evidence||{};rows.push([scope,origin,check.role||'',check.capability||'',check.permission||'',check.resource||'',check.method||'',check.status||'',check.validated_at?new Date(check.validated_at).toLocaleString(raijinLocale()):'',evidence.aws_code||'',evidence.http_status||'',evidenceText(evidence)])});(report.connections||[]).forEach(connection=>append('CONEXÃO AWS',connection.connection_label||'',connection.checks));(report.sources||[]).forEach(source=>append('SOURCE',`${source.source_name||''} · ${source.region||''}`,source.checks));return '\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n')};
     let permissionReportHistoryRender=0;
+    const permissionHistoryDefaults={
+      run:'Execution',aria:'AWS validation history',current:'Current report',
+      more:'Load previous runs',retry:'Retry history',json:'Download JSON',
+      loadingMore:'Loading history…',loadingRun:'Opening the selected report…',
+      historyHelp:'Choose a saved validation or return to the current report. This does not run AWS permission checks.',
+      moreHelp:'Loads the next saved history page, without running AWS permission checks.',
+      dateMissing:'time not recorded',dateInvalid:'recorded time unavailable',
+      historyError:'AWS permissions history: {{details}}',openRunError:'Open AWS permissions run: {{details}}',
+      invalidPage:'Invalid history page.',selectionMismatch:'Run does not match the selection.',
+      jsonHelp:'Downloads the original report evidence without translating provider data.',
+      readOnly:'Historical run: open the current report to run checks',
+      historicalNotice:'Historical run: evidence preserved at validation time. Open the current report to test again.',
+      scopeChanged:'The local connection, source, prefix, region or role configuration changed after this validation. This evidence does not confirm current access; rerun the checks and regenerate any IAM template downloaded before the change.',
+      scopeUnknown:'This report predates scope-change tracking. Its sources and roles cannot be confirmed as unchanged; rerun the checks before considering this evidence current.'
+    };
+    const permissionHistoryAliases={
+      run:'Execução',aria:'Histórico de validações AWS',current:'Relatório atual',
+      more:'Carregar anteriores',retry:'Tentar histórico novamente',json:'Baixar JSON',
+      historyError:'migrationPermission.historyError',openRunError:'migrationPermission.openRunError',
+      invalidPage:'Página de histórico inválida.',selectionMismatch:'Execução incompatível com a seleção.',
+      jsonHelp:'permissionReportTable.jsonHelp',
+      readOnly:'Execução histórica: abra o relatório atual para executar testes',
+      historicalNotice:'Execução histórica: evidência preservada no momento da validação. Para testar novamente, abra o relatório atual.',
+      scopeChanged:'A configuração local de conexões, sources, prefixos, regiões ou roles mudou após esta validação. Esta evidência não confirma o acesso atual; refaça os testes e regenere qualquer template IAM baixado antes da alteração.',
+      scopeUnknown:'Este relatório foi criado antes do controle de alterações de escopo. Não é possível confirmar se suas sources e roles continuam iguais; refaça os testes antes de considerar a evidência atual.'
+    };
+    function permissionHistoryText(key,values={}){
+      const alias=Object.hasOwn(permissionHistoryAliases,key)?permissionHistoryAliases[key]:null;
+      const full=alias||'permissionHistoryUI.'+key,translated=window.t?.(full,values);
+      const literalAlias=alias&&!/^(migrationPermission|permissionReportTable)\./.test(alias);
+      if(translated&&(translated!==full||literalAlias&&window.raijinLocale?.()==='pt-BR'))return translated;
+      return (Object.hasOwn(permissionHistoryDefaults,key)?permissionHistoryDefaults[key]:String(key))
+        .replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    }
+    function permissionHistoryError(error){
+      const message=String(error?.message??error);
+      const key=new Map([['Página de histórico inválida.','invalidPage'],
+        ['Execução incompatível com a seleção.','selectionMismatch']]).get(message);
+      return key?permissionHistoryText(key):message;
+    }
+    function renderPermissionHistoryOption(option){
+      window.raijinExplicitLocale?.(option);
+      if(option.value===''){const text=permissionHistoryText('current');if(option.textContent!==text)option.textContent=text;return;}
+      const value=option.permissionHistoryGeneratedAt,date=value==null||value===''?null:new Date(value);
+      const stamp=date&&Number.isFinite(date.getTime())?date.toLocaleString(window.raijinLocale?.()||'en-US'):
+        permissionHistoryText(value==null||value===''?'dateMissing':'dateInvalid');
+      const text='#'+String(option.value)+' · '+stamp;
+      if(option.textContent!==text)option.textContent=text;
+    }
+    function localizePermissionHistoryBar(bar){
+      if(!bar?.isConnected||!bar.permissionHistoryView)return;
+      const view=bar.permissionHistoryView,choice=bar.querySelector('#permission-report-history');
+      const set=(node,text)=>{if(!node)return;window.raijinExplicitLocale?.(node);if(node.textContent!==text)node.textContent=text;};
+      const attribute=(node,name,value)=>{if(node.getAttribute(name)!==String(value))node.setAttribute(name,String(value));};
+      set(bar.querySelector('label'),permissionHistoryText('run'));
+      attribute(choice,'aria-label',permissionHistoryText('aria'));
+      attribute(choice,'aria-busy',Boolean(view.loadingRun));
+      attribute(choice,'data-live-popup','');
+      attribute(choice,'data-popup-text',permissionHistoryText(view.loadingRun?'loadingRun':'historyHelp'));
+      for(const option of choice.options)renderPermissionHistoryOption(option);
+      const more=bar.querySelector('#permission-report-history-more'),json=bar.querySelector('#permission-report-download-json');
+      const moreLabel=permissionHistoryText(view.phase==='loading'?'loadingMore':view.phase==='retry'?'retry':'more');
+      set(more,moreLabel);set(json,permissionHistoryText('json'));
+      window.RaijinButtonTooltips?.set(more,{title:moreLabel,description:permissionHistoryText('moreHelp')});
+      window.RaijinButtonTooltips?.set(json,{title:permissionHistoryText('json'),description:permissionHistoryText('jsonHelp')});
+      const content=bar.parentElement;
+      for(const note of content?.querySelectorAll('[data-permission-history-copy]')||[])
+        set(note,permissionHistoryText(note.dataset.permissionHistoryCopy));
+      for(const button of content?.querySelectorAll('[data-permission-history-readonly]')||[]){
+        if(button.permissionHistoryOwnHelp||!button.dataset.tooltipDescription){
+          button.permissionHistoryOwnHelp=true;
+          window.RaijinButtonTooltips?.set(button,{description:permissionHistoryText('readOnly')});
+        }
+        button.removeAttribute('title');
+      }
+    }
+    function refreshPermissionHistoryLocale(){
+      for(const bar of document.querySelectorAll('[data-permission-history-view]'))localizePermissionHistoryBar(bar);
+    }
+    document.addEventListener('raijin:language-changed',refreshPermissionHistoryLocale);
+    window.raijinI18nReady?.then(refreshPermissionHistoryLocale,()=>{});
     let permissionHistoryController=null;
     function cancelPermissionHistory(){
       clearTimeout(permissionModalRefreshTimer);
@@ -9824,50 +9906,57 @@ async function saveAwsConnectionRegion(event){
         projectId===String(selected())&&!modal.classList.contains('hidden');
       const content=$('#project-aws-permissions-content'),bar=document.createElement('div');
       bar.className='modal-header-actions';bar.style.cssText='margin:.55rem 0;flex-wrap:wrap';
-      bar.innerHTML='<label for="permission-report-history">Execução</label><select id="permission-report-history" aria-label="Histórico de validações AWS"><option value="">Relatório atual</option></select><button type="button" class="secondary" id="permission-report-history-more" hidden>Carregar anteriores</button><button type="button" class="secondary" id="permission-report-download-json">Baixar JSON</button>';
+      bar.dataset.permissionHistoryView='';
+      bar.permissionHistoryView={phase:'idle',loadingRun:false};
+      bar.innerHTML='<label for="permission-report-history"></label><select id="permission-report-history"><option value=""></option></select><button type="button" class="secondary" id="permission-report-history-more" hidden></button><button type="button" class="secondary" id="permission-report-download-json"></button>';
       content.prepend(bar);
-      if(report.scope_changed_since_validation){
+      if(report.scope_changed_since_validation||report.scope_changed_since_validation===null){
         const warning=document.createElement('p');warning.className='warning';
-        warning.textContent='A configuração local de conexões, sources, prefixos, regiões ou roles mudou após esta validação. Esta evidência não confirma o acesso atual; refaça os testes e regenere qualquer template IAM baixado antes da alteração.';
-        bar.after(warning);
-      }else if(report.scope_changed_since_validation===null){
-        const warning=document.createElement('p');warning.className='warning';
-        warning.textContent='Este relatório foi criado antes do controle de alterações de escopo. Não é possível confirmar se suas sources e roles continuam iguais; refaça os testes antes de considerar a evidência atual.';
+        warning.dataset.permissionHistoryCopy=report.scope_changed_since_validation?'scopeChanged':'scopeUnknown';
         bar.after(warning);
       }
       if(report.historical){
-        content.insertAdjacentHTML('afterbegin','<p class="hint">Execução histórica: evidência preservada no momento da validação. Para testar novamente, abra o relatório atual.</p>');
-        content.querySelectorAll('[data-permission-run],[data-permission-retry],[data-connection-restore-test],.permission-tiering-probe button').forEach(button=>{button.disabled=true;button.title='Execução histórica: abra o relatório atual para executar testes'});
+        const note=document.createElement('p');note.className='hint';note.dataset.permissionHistoryCopy='historicalNotice';
+        content.prepend(note);
+        content.querySelectorAll('[data-permission-run],[data-permission-retry],[data-connection-restore-test],.permission-tiering-probe button').forEach(button=>{
+          button.disabled=true;button.dataset.permissionHistoryReadonly='';
+        });
       }
-      $('#permission-report-download-json').onclick=()=>{const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-aws-permissions-${report.report_run_id||'atual'}.json`;link.click();URL.revokeObjectURL(url)};
+      $('#permission-report-download-json').onclick=()=>{const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='raijin-'+String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')+'-aws-permissions-'+(report.report_run_id||'atual')+'.json';link.click();URL.revokeObjectURL(url)};
       const choice=$('#permission-report-history'),more=$('#permission-report-history-more');
-      if(report.historical&&report.report_run_id){const option=document.createElement('option');option.value=String(report.report_run_id);option.textContent=`#${report.report_run_id} · ${new Date(report.generated_at).toLocaleString(raijinLocale())}`;choice.append(option);choice.value=option.value}
+      const appendOption=item=>{
+        if([...choice.options].some(option=>option.value===String(item.id)))return;
+        const option=document.createElement('option');option.value=String(item.id);
+        option.permissionHistoryGeneratedAt=item.generated_at;choice.append(option);renderPermissionHistoryOption(option);
+      };
+      if(report.historical&&report.report_run_id){appendOption({id:report.report_run_id,generated_at:report.generated_at});choice.value=String(report.report_run_id);}
+      localizePermissionHistoryBar(bar);
       const readHistory=path=>window.RaijinPanelReads.fetchLong(
-        `/api/migration-projects/${projectId}/aws-permissions-report/runs${path}`,{signal,priority:2});
+        '/api/migration-projects/'+projectId+'/aws-permissions-report/runs'+path,{signal,priority:2});
       const previous=report.historical?String(report.report_run_id):'';
       const loadRuns=async beforeId=>{
         if(!current()||more.disabled)return;
-        more.disabled=true;
+        more.disabled=true;bar.permissionHistoryView.phase='loading';localizePermissionHistoryBar(bar);
         const done=window.RaijinPanelReads.progress(bar,signal);
         try{
-          const query=beforeId?`?limit=100&before_id=${beforeId}`:'?limit=100';
+          const query=beforeId?'?limit=100&before_id='+beforeId:'?limit=100';
           const data=await readHistory(query);
           if(!current())return;
           if(!Array.isArray(data?.items))throw new Error('Página de histórico inválida.');
-          for(const item of data.items||[]){if([...choice.options].some(option=>option.value===String(item.id)))continue;const option=document.createElement('option');option.value=String(item.id);option.textContent=`#${item.id} · ${new Date(item.generated_at).toLocaleString(raijinLocale())}`;choice.append(option)}
+          for(const item of data.items)appendOption(item);
           if(!choice.disabled)choice.value=previous;
-          more.textContent='Carregar anteriores';
+          bar.permissionHistoryView.phase='idle';
           more.hidden=!data.next_before_id;more.onclick=()=>loadRuns(data.next_before_id);
         }catch(error){
           if(!current()||error.name==='AbortError')return;
-          more.hidden=false;more.textContent='Tentar histórico novamente';more.onclick=()=>loadRuns(beforeId);
-          say((window.t?.('migrationPermission.historyError',{details:error.message})??`Histórico de permissões AWS: ${error.message}`),true);
-        }finally{done();more.disabled=false}
+          more.hidden=false;bar.permissionHistoryView.phase='retry';more.onclick=()=>loadRuns(beforeId);
+          say(()=>permissionHistoryText('historyError',{details:permissionHistoryError(error)}),true);
+        }finally{done();more.disabled=false;localizePermissionHistoryBar(bar);}
       };
       choice.onchange=async()=>{
         if(!current()||choice.disabled)return;
         clearTimeout(permissionModalRefreshTimer);
-        choice.disabled=true;
+        choice.disabled=true;bar.permissionHistoryView.loadingRun=true;localizePermissionHistoryBar(bar);
         const done=window.RaijinPanelReads.progress(bar,signal);
         try{
           const id=choice.value;
@@ -9877,8 +9966,8 @@ async function saveAwsConnectionRegion(event){
             throw new Error('Execução incompatível com a seleção.');
           openAwsPermissionReport(snapshot);
         }catch(error){
-          if(current()&&error.name!=='AbortError')say((window.t?.('migrationPermission.openRunError',{details:error.message})??`Abrir execução de permissões AWS: ${error.message}`),true);
-        }finally{done();choice.value=previous;choice.disabled=false}
+          if(current()&&error.name!=='AbortError')say(()=>permissionHistoryText('openRunError',{details:permissionHistoryError(error)}),true);
+        }finally{done();choice.value=previous;choice.disabled=false;bar.permissionHistoryView.loadingRun=false;localizePermissionHistoryBar(bar);}
       };
       loadRuns();
     };

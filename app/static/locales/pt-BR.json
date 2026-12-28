@@ -1,4 +1,10 @@
 {
+  "permissionHistoryUI.loadingMore": "Carregando histórico…",
+  "permissionHistoryUI.loadingRun": "Abrindo o relatório selecionado…",
+  "permissionHistoryUI.historyHelp": "Escolha uma validação salva ou volte ao relatório atual. Isso não executa testes de permissões na AWS.",
+  "permissionHistoryUI.moreHelp": "Carrega a próxima página salva do histórico sem executar testes de permissões na AWS.",
+  "permissionHistoryUI.dateMissing": "horário não registrado",
+  "permissionHistoryUI.dateInvalid": "horário registrado indisponível",
   "permissionReportTable.permissionInfo": "Sobre {{permission}}",
   "permissionReportTable.helpAssume": "Permite ao Raijin assumir a role de migration e obter credenciais temporárias com os privilégios concedidos para executar discovery, restore e transferência.",
   "permissionReportTable.helpBucketRegion": "Consulta a região real do bucket. O Raijin confirma a topologia antes de usar a source ou o bucket de controle; S3 Batch Operations precisa operar na região correta.",

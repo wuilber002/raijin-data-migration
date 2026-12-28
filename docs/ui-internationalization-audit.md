@@ -718,8 +718,24 @@ covered. Recheck generated states and error paths before closing each area.
     catalog/contracts and 23 complete-console permission cases). JavaScript
     syntax checks passed. Provider operations were simulated; no production
     AWS request, restore or operational acceptance was performed.
-52. Next: AWS permission-report history-generated messages, individual-result
-    export, exact authored backend-evidence messages and Intelligent-Tiering
+52. Permission-report history now explicitly localizes its controls, saved-
+    run dates, pagination/retry/loading phases, selection help, historical
+    notice and scope-change/unknown-scope warnings. Existing catalog aliases
+    are retained; only new phase/date/help copy adds keys. Option IDs remain
+    literal and option/control identity, focus and the pending selection
+    survive locale changes. Exact authored errors translate while unknown
+    provider details remain literal in live notices. Failed or mismatched
+    reads retain the prior report and restore its selection.
+    Readonly history actions remain disabled, JSON evidence stays raw, and
+    page/snapshot reads keep their independent guards, limit/cursor, priority
+    and cancellation. Language changes never open a snapshot or retry a
+    page. A scoped hidden-state rule prevents flex styling from exposing the
+    history-more action when no cursor exists.
+    Validation: 301 local tests passed (274 history/reader/catalog/frontend
+    checks and 27 complete-console permission cases). JavaScript syntax checks
+    passed. Provider replies were mocked; this is not real AWS or VDI acceptance.
+53. Next: Individual-result export, permission-report opening/refresh feedback,
+    exact authored backend-evidence messages and Intelligent-Tiering
     search controls/feedback remain separate. Complete-console
     download tests use keyboard activation: the synthetic unhealthy-worker
     alert ribbon can intercept the report header's pointer path; assess this
@@ -735,6 +751,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| AWS permission-report saved-history controls and notices | Checked | test_permission_history_locale_browser.py covers both languages, exact large IDs, ISO/missing/invalid/epoch dates, retained option identity/focus/selection, pagination and selected-run concurrency, retry and current-report reads, scoped/malformed failures, closed/project-changed cancellation, late catalogs, readonly warnings and keyboard popups at 390 px without locale-triggered requests. Four complete-console cases verify pending selection, saved evidence, historical action disabling, scope warnings and actual end-of-history hiding. Existing asynchronous reader and snapshot guards remain in regression. Initial report opening, individual-result export and authored provider-adjacent evidence remain separate. |
 | AWS permission-table descriptions, metadata/result help and legacy captions | Checked | test_permission_report_help_locale_browser.py exercises nine permission descriptions, combined/unknown permissions, both locale directions, live mouse/keyboard help, 390 px bounds, five metadata icon types, six unchanged result states/colors, disabled controls, newer individual-result ownership and exact legacy row/CSV mappings. The static AST/catalog test guards authored backend labels and the active probe permission catalog. Four new complete-console cases distinguish live from simulated checks and prove no permission operation or reread on locale changes. History, authored evidence messages and individual CSV remain separately scoped. |
 | AWS permission-report summary and certification-chain facts/help | Checked | test_permission_report_overview_locale_browser.py checks EN/PT, large/missing/zero counts, ready/pending copy, exact known notes vs literal unknown evidence, seven steps, existing/candidate/absent/certified metadata, Intelligent-Tiering retention, missing facts, unchanged identifiers, node/focus retention and live popups at 390 px. Four new complete-console cases inject a certification event through the real listener and verify retained/newly translated status without resubscription or rereads. Table-specific help, history, individual CSV and HeadObject-search flows remain separate. |
 | AWS permission-report table identity, validation and CSV formatting | Checked | test_permission_report_table_locale_browser.py covers EN/PT, stable rows/actions and literal selection, current preview capability templates, missing/invalid/epoch dates, raw evidence and codes, exact twelve-column quoted CSV, missing catalogs, alternate schema safety, newer probe ownership and keyboard download help at 390 px. Complete-console tests verify live table copy and keyboard CSV/JSON downloads without rereading the report; JSON remains raw. Summary, historical labels, operational chain/help and metadata remain separately scoped. |
