@@ -98,6 +98,13 @@ python3 scripts/summarize-panel-wait.py < "$amostras"
 
 O P95 considera somente amostras com tarefa pendente; não é o P95 das
 requisições HTTP nem a duração individual de cada tarefa concluída.
+O resumo retorna código 3 se faltarem evidências: menos de 600 s ou 60
+coletas, intervalo acima de 20 s, painel ausente, snapshot sem geração
+compatível ou controle sem avanço confirmado em SHADOW. Coletas antigas
+de oito colunas ainda produzem estatísticas, mas não comprovam o controle.
+Versão estável de um painel com conteúdo idêntico não equivale a Kei parado.
+Código 0 indica cobertura, não aprovação: revisar atrasos, erros e impacto
+na operação. Amostras duplicadas ou inválidas interrompem a análise.
 
 ## Aceite gradual de Operações e Queue
 

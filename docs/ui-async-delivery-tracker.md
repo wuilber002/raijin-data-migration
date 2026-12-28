@@ -23,6 +23,11 @@ uma política global e trata a política do monitor separadamente. Passaram
 PostgreSQL disponível. No bundle abaixo, faltam regras individuais: conferir
 os projetos 1–4 antes de alterar qualquer rota. Não houve promoção.
 
+Kei: o par measure-panel-wait.sql / summarize-panel-wait.py verifica
+cobertura, geração, prontidão e avanço do controle sem exigir alteração
+do conteúdo de cada painel. Consulta conferida no PostgreSQL 16 local,
+10 testes sintéticos de cobertura. Ainda falta a série sob carga real.
+
 Referência parcial: bundle 20261227T223918Z-d5605f50d02c (8ca7e216).
 O comparador encontrou leituras globais entre 22:33:16 e 22:39:19 UTC,
 sem HTTP 202 ou erros nos seis painéis. Operations persistida: 41 respostas
