@@ -4483,30 +4483,39 @@ async function saveAwsConnectionRegion(event){
       }finally{done()}
       if(!current())return;
       if(preview.sources.length){
-        if(preview.divergent_source_ids.length)throw Error(tr('divergent',{ids:preview.divergent_source_ids.join(', ')}));
+        if(preview.divergent_source_ids.length){
+          say(()=>tr('profileError',{detail:tr('divergent',{ids:preview.divergent_source_ids.join(', ')})}),true);
+          return;
+        }
         const names={aws_region:'Região AWS',control_bucket:'Bucket de controle',s3_endpoint_url:'Endpoint S3',s3control_endpoint_url:'Endpoint S3 Control',sts_endpoint_url:'Endpoint STS',s3_addressing_style:'Endereçamento S3',tls_ca_bundle_path:'CA TLS',active:'Região ativa'};
         const old=preview.current_profile,changes=Object.keys(names).filter(key=>(old[key]??null)!==(payload[key]??null));
-        if(!changes.length){say(ui('Nenhuma alteração no perfil regional.'));return}
-        if(!window.RaijinRegionalMaintenance)throw Error(ui('A preparação de manutenção não está disponível; atualize a página.'));
+        if(!changes.length){say('Nenhuma alteração no perfil regional.');return}
+        if(!window.RaijinRegionalMaintenance){say('A preparação de manutenção não está disponível; atualize a página.',true);return}
         const format=value=>typeof value==='boolean'?ui(value?'Sim':'Não'):value??'—';
         const review=()=>tr('preview',{
-          changes:changes.map(key=>`${ui(names[key])}: ${format(old[key])} → ${format(payload[key])}`).join('\n'),
+          changes:[
+            ...(old.access_mode&&old.access_mode!==mode?[tr('mode')+': '+tr(old.access_mode)+' → '+tr(mode)]:[]),
+            ...changes.map(key=>`${ui(names[key])}: ${format(old[key])} → ${format(payload[key])}`)].join('\n'),
           sources:preview.sources.map(s=>tr('source',{id:s.id,name:s.name,project:s.project_id||'—'})).join('\n')
         });
         if(!await window.RaijinRegionalMaintenance.confirmChange(review,()=>ui('Salvar perfil e aplicar')))return;
         if(!current())return;
         const applied=await window.RaijinRegionalMaintenance.run(async()=>{
-          if(!current())throw Error(ui('O formulário foi alterado; revise a configuração antes de continuar.'));
+          if(!current())throw Error('O formulário foi alterado; revise a configuração antes de continuar.');
           const latest=await api(`${base}/s3-endpoint-rollout`,{signal,readTimeoutMs:15000});
-          if(!current()||latest.preview_token!==preview.preview_token)throw Error(ui('O perfil ou as sources mudaram durante a espera. Revise a prévia antes de aplicar.'));
+          if(!current()||latest.preview_token!==preview.preview_token)throw Error('O perfil ou as sources mudaram durante a espera. Revise a prévia antes de aplicar.');
           const result=await api(`${base}/profile-rollout`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:payload,preview_token:preview.preview_token,confirmed:true})});
-          if(current())say(tr('applied',{total:result.source_count.toLocaleString(window.raijinLocale())}));
+          if(current())say(()=>{
+            const total=result?.source_count;
+            if(!Number.isSafeInteger(total)||total<0)return tr('appliedUnknown');
+            return total===1?tr('appliedOne'):tr('applied',{total:total.toLocaleString(window.raijinLocale())});
+          });
         },{canContinue:current});
         if(!applied||!current())return;
       }else{await api(`/api/aws-connections/${id}/regions/${regionId}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!current())return;say('Perfil regional atualizado.')}
     }else{await api(`/api/aws-connections/${id}/regions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!current())return;say('Perfil regional adicionado.')}
     await Promise.all([renderAwsConnectionRegions({signal}),loadAwsConnections()]);
-  }catch(error){if(current())say(tr('profileError',{detail:ui(error.message)}),true)}finally{if(button.isConnected)button.disabled=false}
+  }catch(error){if(current())say(()=>tr('profileError',{detail:window.RaijinRegionalMaintenance?.errorText(error)??ui(error.message)}),true)}finally{if(button.isConnected)button.disabled=false}
 }
 </script>
 <style>#pipeline-history{overflow-x:auto}#pipeline-history table{min-width:1100px}#pipeline-history td:last-child{white-space:nowrap}</style>
@@ -7650,7 +7659,7 @@ async function saveAwsConnectionRegion(event){
   #regional-maintenance-session aside h3{margin:0 0 .4rem}#regional-maintenance-session ul{list-style:none;padding:0;margin:0}
   #regional-maintenance-session li{display:flex;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}
   #regional-maintenance-session .held{color:#86efac}#regional-maintenance-session .waiting{color:#fcd34d}#regional-maintenance-session [data-blockers]{overflow-wrap:anywhere}
-  body:has(#regional-maintenance-session) #raijin-context-tooltip{z-index:2147483647}
+  body:has(#regional-maintenance-session) :is(#raijin-context-tooltip,#raijin-button-tooltip){z-index:2147483647}
   @media(max-width:700px){#regional-maintenance-session .regional-maintenance-card{grid-template-columns:1fr}}
 </style>
 <script src="/static/maintenance-ui.js"></script>

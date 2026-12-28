@@ -10,6 +10,47 @@
     'raikou-kai':'Executa auditorias de integridade solicitadas pelo operador.',
     'raikou-kei':'Consolida estatísticas e projeções usadas pela console.',
     'raiju':'Transfere objetos da AWS para o OCI Object Storage.'};
+  const knownErrors = new Set([
+    "control_bucket is not a valid S3 bucket name",
+    "This AWS region is already configured for the connection",
+    "AWS connection region not found",
+    "Região não encontrada no catálogo. Consulte as regiões AWS antes de cadastrar.",
+    "O código de uma região cadastrada não pode ser alterado",
+    "Este perfil está associado a sources. A alteração exige uma revalidação segura; nenhuma configuração foi modificada.",
+    "Perfil regional não encontrado.",
+    "Confirme explicitamente a alteração e as sources afetadas.",
+    "É necessária manutenção global em repouso seguro.",
+    "Executores ainda não confirmaram o repouso.",
+    "Há operações locais em andamento.",
+    "Ainda há trabalho local em andamento.",
+    "A configuração mudou; atualize a prévia.",
+    "Há sources com configurações divergentes; nenhuma alteração foi aplicada.",
+    "O código da região cadastrada é somente leitura.",
+    "Já existe um perfil para a região informada.",
+    "Informe hostnames específicos, sem curinga (*).",
+    "Há tentativa de restore sem conclusão; conclua ou trate a operação antes de alterar o bucket ou desativar a região.",
+    "Há preparação de restore pendente que preserva a configuração anterior.",
+    "Acesso público não aceita endpoints privados nem CA personalizada.",
+    "Informe o endpoint privado S3 para acesso privado.",
+    "O endpoint S3 informado é público; informe um endpoint privado.",
+    "A região do endpoint S3 não corresponde à região cadastrada.",
+    "O endpoint S3 Control informado é público; informe um endpoint privado.",
+    "A região do endpoint S3 Control não corresponde à região cadastrada.",
+    "O endpoint STS informado é público; informe um endpoint privado.",
+    "A região do endpoint STS não corresponde à região cadastrada.",
+    "AWS connection not found",
+    "O perfil ou as sources mudaram durante a espera. Revise a prévia antes de aplicar.",
+    "O formulário foi alterado; revise a configuração antes de continuar.",
+  ]);
+  const failure = key => Object.assign(Error(tr(key)), {
+    regionalMessage: () => tr(key)
+  });
+  const errorText = error => {
+    if (typeof error?.regionalMessage === 'function') return error.regionalMessage();
+    if (knownErrors.has(error?.message)) return window.t(error.message);
+    if (error instanceof TypeError || error?.message === 'offline') return tr('network');
+    return Number.isInteger(error?.status) ? tr('http', {status:error.status}) : tr('unknown');
+  };
   let running = false;
   const storageKey='raijin-regional-maintenance-wait';
   const remember=value=>{try{if(value)sessionStorage.setItem(storageKey,value);else sessionStorage.removeItem(storageKey)}catch(_error){}};
@@ -31,7 +72,7 @@
   }
 
   async function run(action, {canContinue=()=>true,resumeId=null}={}) {
-    if (running) throw Error(tr('busy'));
+    if (running) throw failure('busy');
     running = true;
     let overlay = null, controller = new AbortController(), cancelled = false, applying = false;
     const inertBefore = new Map();
@@ -41,6 +82,9 @@
       const setText = (node, text) => {if (node.textContent !== text) node.textContent = text};
       for (const node of overlay.querySelectorAll('[data-regional-label]'))
         setText(node, tr(node.dataset.regionalLabel));
+      window.RaijinButtonTooltips?.set(overlay.querySelector('[data-cancel]'), {
+        title:tr('cancel'), description:tr('cancelHelp')
+      });
       setText(overlay.querySelector('[data-message]'), tr(messageKey));
       setText(overlay.querySelector('[data-blockers]'), blockers.map(reason =>
         window.raijinMaintenance.blockerText(reason)).join(' · '));
@@ -83,7 +127,7 @@
       }
       document.addEventListener('raijin:language-changed', localize);
       localize();
-      for (const node of document.body.children) if (node instanceof HTMLElement && node.id!=='raijin-context-tooltip') {inertBefore.set(node,node.inert);node.inert=true}
+      for (const node of document.body.children) if (node instanceof HTMLElement && !['raijin-context-tooltip','raijin-button-tooltip'].includes(node.id)) {inertBefore.set(node,node.inert);node.inert=true}
       document.body.append(overlay);overlay.querySelector('[data-cancel]').onclick=stop;
       window.addEventListener('beforeunload',warn);overlay.focus();
     };
@@ -113,8 +157,8 @@
       }
       check();
       if(!canContinue())return false;
-      if(resumeId&&!snapshot.active){window.say(tr('inactive'),true);return false}
-      if(resumeId&&resumeId!=='pending'&&snapshot.execution_id!==resumeId)throw Error(tr('changed'));
+      if(resumeId&&!snapshot.active){window.say(()=>tr('inactive'),true);return false}
+      if(resumeId&&resumeId!=='pending'&&snapshot.execution_id!==resumeId)throw failure('changed');
       if (!snapshot.active) {
         if (!await confirmChange(()=>tr('confirm'),()=>window.t('Entrar em manutenção'))) return false;
         check();if(!canContinue())return false;show();remember('pending');
@@ -122,13 +166,13 @@
         snapshot = await window.api('/api/admin/maintenance/enter',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reason:'Rollout de perfil regional AWS'})});
       } else if(!overlay) show();
       check();
-      if (!snapshot.active || !snapshot.execution_id) throw Error(tr('unconfirmed'));
+      if (!snapshot.active || !snapshot.execution_id) throw failure('unconfirmed');
       const executionId=snapshot.execution_id;
       remember(executionId);
       while (true) {
         check();
-        if (!snapshot.active || snapshot.execution_id!==executionId) throw Error(tr('ended'));
-        if (!['DRAINING','QUIESCENT'].includes(snapshot.state)) throw Error(tr('other'));
+        if (!snapshot.active || snapshot.execution_id!==executionId) throw failure('ended');
+        if (!['DRAINING','QUIESCENT'].includes(snapshot.state)) throw failure('other');
         draw(snapshot, snapshot.quiescent && snapshot.state==='QUIESCENT'?'applying':'waiting');
         if (snapshot.quiescent && snapshot.state==='QUIESCENT') break;
         await delay();check();
@@ -143,14 +187,14 @@
       },30000);
       try {await action();return true} finally {clearTimeout(applicationTimer)}
     } catch(error) {
-      if(error?.name==='AbortError') {window.say(tr('cancelled'),false);return false}
+      if(error?.name==='AbortError') {window.say(()=>tr('cancelled'),false);return false}
       throw error;
     } finally {remember(null);close();running=false;void window.raijinMaintenance?.refresh?.()}
   }
-  window.RaijinRegionalMaintenance={run,confirmChange};
+  window.RaijinRegionalMaintenance={run,confirmChange,errorText};
   document.addEventListener('raijin:auth-ready',()=>{
     const resumeId=remembered();if(!resumeId||running)return;
-    void run(async()=>window.say(tr('reloaded')),{resumeId})
-      .catch(error=>window.say(tr('error',{detail:error.message}),true));
+    void run(async()=>window.say(()=>tr('reloaded')),{resumeId})
+      .catch(error=>window.say(()=>tr('error',{detail:errorText(error)}),true));
   });
 })();

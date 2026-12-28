@@ -12,9 +12,14 @@ def setup(browser):
     page = browser.new_page()
     setup_console(page, '<main id="app"><button id="under">Ação de fundo</button></main>')
     page.add_script_tag(content=Path('app/static/maintenance-ui.js').read_text())
+    page.add_style_tag(content=Path('app/static/button-tooltips.css').read_text())
+    page.add_script_tag(content=Path('app/static/button-tooltips.js').read_text())
     page.evaluate('''()=>{
       window.calls=[];window.approved=true;window.applied=0;window.messages=[];
-      window.ask=async()=>approved;window.say=(...args)=>messages.push(args);
+      window.ask=async()=>approved;window.say=(message,severity)=>{
+        window.readMessage=()=>typeof message==='function'?message():message;
+        messages.push([readMessage(),severity]);
+      };
       window.raijinMaintenance.refresh=async()=>{};
       window.current={active:false,state:'NORMAL',workers:[]};
       window.api=async(path,options={})=>{calls.push({path,method:options.method||'GET'});
@@ -55,10 +60,49 @@ def test_language_switch_preserves_worker_focus_and_never_repeats_maintenance():
         assert panel.locator('.held').inner_text()=='Retido'
         assert page.evaluate("calls")==[{'path':'/api/maintenance','method':'GET'}]
         page.evaluate("setLanguage('en')")
-        panel.get_by_role('button',name='Stop monitoring').click()
+        stop=panel.get_by_role('button',name='Stop monitoring')
+        stop.focus()
+        hint=page.locator('#raijin-button-tooltip')
+        hint.wait_for(state='visible')
+        assert 'does not release maintenance' in hint.inner_text()
+        page.evaluate("setLanguage('pt')")
+        assert 'sem liberar a manutenção' in hint.inner_text()
+        page.evaluate("setLanguage('en')")
+        stop.click()
         assert page.evaluate('result') is False
         assert 'Maintenance may still be active' in page.evaluate('messages[0][0]')
+        page.evaluate("setLanguage('pt')")
+        assert 'manutenção pode continuar ativa' in page.evaluate('readMessage()')
         assert page.evaluate("applied===0 && calls.every(item=>item.method==='GET')")
+        browser.close()
+
+
+def test_regional_rejections_translate_only_known_details_without_retrying():
+    playwright = pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True)
+        page = setup(browser)
+        page.evaluate("""()=>{
+          window.rejections = [
+            Error('AWS connection region not found'),
+            Error('A configuração mudou; atualize a prévia.'),
+            Error('O endpoint STS informado é público; informe um endpoint privado.'),
+            Object.assign(Error('internal body'),{status:409}),
+            Error('internal body'),
+            TypeError('Failed to fetch')
+          ];
+        }""")
+        for language, expected in (
+            ('en', ['AWS connection region not found', 'Refresh the preview', 'STS endpoint is public',
+                    'Request failed (HTTP 409)', 'Unexpected response', 'Cannot reach the console']),
+            ('pt', ['Região da conexão AWS não encontrada', 'atualize a prévia', 'endpoint STS informado é público',
+                    'Falha na solicitação (HTTP 409)', 'Resposta inesperada', 'Não foi possível acessar o console']),
+        ):
+            page.evaluate('setLanguage', language)
+            messages = page.evaluate('rejections.map(RaijinRegionalMaintenance.errorText)')
+            for text, message in zip(expected, messages, strict=True):
+                assert text in message and 'internal body' not in message
+        assert page.evaluate('calls') == []
         browser.close()
 
 

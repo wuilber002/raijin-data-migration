@@ -28,11 +28,14 @@ def test_save_confirms_regional_changes_and_posts_complete_profile(stale, langua
         page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.awsConnectionProfileId=2;
           window.awsConnectionProfileOpenSequence=1;window.awsConnectionRegionEditSequence=1;window.awsConnectionProfileController=new AbortController();
           window.calls=[];window.confirmations=[];window.messages=[];
-          window.ask=async text=>{confirmations.push(text);return true};window.say=message=>messages.push(message);
+          window.ask=async text=>{confirmations.push(text);return true};window.say=message=>{
+            window.readMessage=()=>typeof message==='function'?message():message;
+            messages.push(readMessage());
+          };
           window.renderAwsConnectionRegions=async()=>{};window.loadAwsConnections=async()=>{};
           window.RaijinRegionalMaintenance.run=async action=>{await action();return true};
           window.api=async(path,options={})=>{calls.push({path,options});return options.method==='POST'
-            ?{source_count:1}:{region:'us-east-1',current_profile:{aws_region:'us-east-1',control_bucket:'old-control',
+            ?{source_count:1}:{region:'us-east-1',current_profile:{aws_region:'us-east-1',access_mode:'PUBLIC',control_bucket:'old-control',
               s3_endpoint_url:'https://old.example',s3control_endpoint_url:null,sts_endpoint_url:null,
               s3_addressing_style:'auto',tls_ca_bundle_path:null,active:true},preview_token:(window.stale&&calls.length>1?'b':'a').repeat(64),
               divergent_source_ids:[],sources:[{id:18,name:'fonte',project_id:2}]}}}''')
@@ -41,6 +44,7 @@ def test_save_confirms_regional_changes_and_posts_complete_profile(stale, langua
         page.evaluate("saveAwsConnectionRegion({preventDefault(){},currentTarget:document.querySelector('#aws-connection-region-form')})")
         confirmation=page.evaluate('confirmations[0]')
         assert '#18 fonte' in confirmation
+        assert ('Access mode: Public → Private' if language=='en' else 'Modo de acesso: Público → Privado') in confirmation
         assert ('Affected sources:' if language=='en' else 'Sources afetadas:') in confirmation
         assert ('Control bucket' if language=='en' else 'Bucket de controle') + ': old-control → new-control' in confirmation
         calls=page.evaluate('calls')
@@ -52,6 +56,11 @@ def test_save_confirms_regional_changes_and_posts_complete_profile(stale, langua
             assert 'https://new.example' in calls[2]['options']['body']
             assert 'new-control' in calls[2]['options']['body'] and 'profile-rollout' in calls[2]['path']
             assert ('maintenance' if language=='en' else 'manutenção') in page.evaluate('messages[0]')
+        page.evaluate('setLanguage','pt' if language=='en' else 'en')
+        expected=('mudaram durante a espera','changed while waiting') if stale else ('uma source','one source')
+        assert expected[language=='pt'] in page.evaluate('readMessage()')
+        assert len(calls)==page.evaluate('calls.length')
+        assert page.evaluate('confirmations.length')==1
         browser.close()
 
 
