@@ -1,4 +1,9 @@
 {
+  "migrationProjectAction.invalidName": "Use de 2 a 128 caracteres. Comece com uma letra ou número e use apenas letras de A a Z, números, espaços, hífens ou sublinhados.",
+  "migrationProjectAction.duplicate": "Já existe um projeto com esse nome.",
+  "migrationProjectAction.notFound": "Projeto não encontrado.",
+  "migrationProjectAction.archived": "Projetos arquivados são somente para leitura.",
+  "migrationProjectAction.unconfirmed": "Não foi possível confirmar a alteração. Confira a lista de projetos antes de tentar novamente.",
   "consoleReadProgress.preparing": "Preparando informações…",
   "consoleReadProgress.preparationSlow": "A preparação está demorando mais que o habitual. Os dados serão exibidos quando estiverem disponíveis.",
   "consoleReadProgress.preparationWaiting": "A preparação continua pendente. Os dados serão exibidos quando estiverem disponíveis.",

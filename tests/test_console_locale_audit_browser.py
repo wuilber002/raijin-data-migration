@@ -1130,6 +1130,61 @@ def test_about_translates_all_copy_and_formats_cached_heartbeat_without_a_new_re
     assert count.text_content() == 'Consoles ativas: 0'
 
 
+@pytest.mark.parametrize('action', ['create', 'rename'])
+def test_migration_project_forms_switch_with_pending_write_and_live_notices(shell, action):
+    p = shell
+    html = (STATIC/'index.html').read_text()
+    p.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      window.raijinSelectedProjectId='7';window.raijinSelectedProjectName='Anterior';
+      window.calls=[];window.reads=[];
+      window.syncSourceCreationProjectState=()=>{};
+      window.refreshMigration=async()=>reads.push('refresh');
+      window.loadHealth=window.renderSourceCombobox=()=>reads.push('behind');
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      document.querySelectorAll('.view').forEach(node=>node.classList.remove('active'));
+      $('#view-migrations').classList.add('active');
+    }""")
+    p.add_script_tag(path=str(STATIC/'button-tooltips.js'))
+    p.add_script_tag(content=html[html.index('function dismissNotification('):html.index('const dismissedTopAlerts=')])
+    p.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const modalStack=')))
+    p.add_script_tag(content=html[html.index('function closeMigrationProjectCreateModal('):html.index('function selectedSourceCreationProject(')])
+    start = html.index('function migrationProjectError(')
+    p.add_script_tag(content=html[start:html.index('\n',html.index("$('#migration-project-rename-form').addEventListener",start))])
+    install_locale_refresh(p, html)
+    creating = action == 'create'
+    p.evaluate(f'openMigrationProject{action.title()}Modal()')
+    modal = p.locator(f'#migration-project-{action}-modal')
+    field = modal.locator('input')
+    assert field.input_value() == ('' if creating else 'Anterior')
+    field.fill('Salvar')
+    p.evaluate("setLanguage('en')")
+    assert field.evaluate('el=>el===document.activeElement')
+    assert modal.locator('h2').inner_text() == ('New migration project' if creating else 'Rename project')
+    assert modal.locator('.field span').inner_text() == ('Project name' if creating else 'New project name')
+    assert modal.locator('.hint').inner_text().startswith('New sources' if creating else 'The name is displayed')
+    if creating:
+        assert field.get_attribute('placeholder') == 'E.g. Archive-100TB'
+    assert modal.locator('button').all_inner_texts() == ['Close','Cancel','Create project' if creating else 'Rename']
+    modal.locator('button[type=submit]').click()
+    p.evaluate("setLanguage('pt')")
+    assert p.evaluate("calls.map(c=>c.options.method)") == ['POST' if creating else 'PUT']
+    p.evaluate("calls[0].reject(Error('Migration project name already exists'))")
+    error = p.locator('.notification.error .notification-message')
+    assert error.inner_text().endswith('Já existe um projeto com esse nome.')
+    p.evaluate("setLanguage('en')")
+    assert error.inner_text().endswith('A project with this name already exists.')
+    assert field.input_value() == 'Salvar'
+    assert p.evaluate('reads') == []
+    modal.locator('button[type=submit]').click()
+    p.evaluate("calls[1].resolve({id:7,name:'Salvar'})")
+    success = p.locator('.notification.ok .notification-message')
+    assert success.inner_text() == ('Project “Salvar” created and selected.' if creating else 'Project renamed to “Salvar”.')
+    p.evaluate("setLanguage('pt')")
+    assert success.inner_text() == ('Projeto “Salvar” criado e selecionado.' if creating else 'Projeto renomeado para “Salvar”.')
+    assert p.evaluate('calls.map(c=>JSON.parse(c.options.body).name)') == ['Salvar','Salvar']
+
+
 def test_live_toasts_keep_action_focus_and_timeout_deduplication(shell):
     page = shell
     html = (STATIC/'index.html').read_text()

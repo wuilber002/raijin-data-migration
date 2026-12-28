@@ -1,4 +1,9 @@
 {
+  "migrationProjectAction.invalidName": "Use 2–128 characters. Start with a letter or digit and use only letters A–Z, digits, spaces, hyphens or underscores.",
+  "migrationProjectAction.duplicate": "A project with this name already exists.",
+  "migrationProjectAction.notFound": "Project not found.",
+  "migrationProjectAction.archived": "Archived projects are read-only.",
+  "migrationProjectAction.unconfirmed": "Could not confirm the change. Check the project list before trying again.",
   "consoleReadProgress.preparing": "Preparing information…",
   "consoleReadProgress.preparationSlow": "Preparation is taking longer than usual. Data will appear when available.",
   "consoleReadProgress.preparationWaiting": "Preparation is still pending. Data will appear when available.",
