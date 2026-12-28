@@ -171,9 +171,24 @@ covered. Recheck generated states and error paths before closing each area.
     modules also match base 240b08c0. The two complementary runs cover all
     197 reader cases: 194 pass and these three remain separate baseline
     findings. The 112 affected-panel cases and 107 locale-audit cases pass.
-19. Next: shared operational-card help and accessible labels (including the
-   observed mixed-language "Sobre Active consoles"), then remaining
-   configuration creation/validation errors, source actions
+19. Shared operational-card help and accessible labels: complete messages
+    now use catalogs rather than a fixed Portuguese prefix. Registered help
+    is resolved against already-loaded resources in either initial language;
+    identities, values and unknown technical descriptions remain literal.
+    Cards and controls survive language changes, including open help, prior
+    aria-describedby references and late catalog initialization (or failure,
+    retaining readable fallback text). Button help
+    uses RaijinButtonTooltips when loaded; existing legacy card and field
+    popups retain their design and now update accessible descriptions live.
+    Browser coverage includes factory/enhanced cards, both locale directions,
+    mouse/keyboard access, narrow viewports and the complete Status shell.
+    Two unrelated static wave-list assertions in test_frontend_contract.py
+    also fail (obsolete response-discard and ETag substring expectations);
+    that test file and index.html are byte-identical to base d5a588c8.
+    They are baseline findings, not counted as passes for this delivery.
+    Validation: 77 scoped/catalog/button tests and 130 locale/history
+    regressions pass; the shared-card static contract also passes separately.
+20. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -241,4 +256,5 @@ change is included in this localization release.
 | Deep-audit queue pause/resume controls | Checked | test_deep_audit_queue_locale_browser.py covers both actions and locale directions, retained keyboard focus, stale/pending disabled controls, counts, incomplete replies and refresh warnings without replay. Progress coverage is listed separately below. |
 | Deep-audit progress cards | Checked | test_deep_audit_progress_locale_browser.py uses the real locale runtime for all six states, both language directions, dates and counts, literal identities, known/unknown errors, retained data, focus and expansion, empty data and a pending response. The reader remains global rather than language-scoped. |
 | Status/Queue locale-only refresh | Checked | test_operational_locale_refresh_browser.py verifies retained values/errors, in-flight reads, focus, both locales and daily feeds. The complete-shell case in test_console_health_panels_browser.py checks both views with the API cache cleared and without manually refreshing after translation. Periodic/manual refresh and publication-driven reads remain separate mechanisms. |
+| Shared operational card and field-help popups | Checked | test_operational_card_locale_browser.py uses the real locale runtime for both initial languages, factory/enhanced controls, known/unknown help, literal identities, retained focus and descriptions, viewport limits and late readiness. test_console_health_panels_browser.py checks About/Sobre labels in the complete shell. Reusable field-help coverage is synthetic, not a claim of VDI acceptance. |
 | Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths beyond the scoped rows above. |

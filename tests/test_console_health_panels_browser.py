@@ -277,6 +277,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     }""")
     assert operational_requests == before_language
     consoles.focus()
+    assert consoles.get_attribute('aria-label') == 'About Active consoles'
     assert 'last 2 minutes' in health.locator('.operational-card-tooltip').inner_text()
     uptime.locator('.operational-card-info').focus(timeout=5000)
     assert 'Requested by Ana Silva' in health.locator('.operational-card-tooltip').inner_text()
@@ -286,6 +287,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     }""")
     assert operational_requests == before_language
+    assert consoles.get_attribute('aria-label') == 'Sobre Consoles ativas'
     for key,value in [('projects','4'),('cpu','20'),('memory','50')]:
         assert health.locator(f'#health [data-status-metric="{key}"] .platform-health-number').inner_text() == value
     assert operations_requests and all('project_id=' not in url for url in operations_requests)
