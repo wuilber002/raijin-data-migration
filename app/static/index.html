@@ -9504,68 +9504,148 @@ async function saveAwsConnectionRegion(event){
   // the durable queue read model. A click requests a drain; completion is
   // announced only after leases have actually reached zero.
   (()=>{
-    let transferControls={global:{state:'RUNNING'},sources:{}};
+    let transferControls={global:{state:'RUNNING'},sources:{}},hasTransferSnapshot=false;
+    const defaults={
+      "sourceMissing": "The source was not found. Refresh the source list.",
+      "projectMissing": "The project was not found. Refresh the project list.",
+      "blockedGlobal": "Transfers remain blocked by the global drain. Resume global transfers first.",
+      "blockedProject": "Transfers for this source remain blocked by the project drain. Resume project transfers first.",
+      "globalStop": "Stop new transfers and drain",
+      "resume": "Resume transfers",
+      "stop": "Stop and drain",
+      "resumeGlobal": "Resume global transfers",
+      "resumeProject": "Resume project transfers",
+      "resumeSource": "Resume transfers",
+      "scopeGlobal": "the entire continuous queue",
+      "scopeSource": "this source",
+      "labelGlobal": "global queue",
+      "labelSource": "selected source",
+      "confirmResume": "Resume transfers for {{scope}}? Preserved items will return to the queue.",
+      "confirmDrain": "Stop new transfers for {{scope}} and drain copies in progress? AWS restores will not be canceled and no items will be lost.",
+      "confirmProject": "Resume project transfers? New transfers will be allowed for the sources in this project.",
+      "resumed": "Transfers resumed.",
+      "drained": "Drain completed.",
+      "requested": "Drain requested; copies in progress will finish safely.",
+      "completedClean": "Transfer drain completed: {{scope}}. No copies remain in progress.",
+      "completedWarning": "Drain completed with warnings: {{scope}}. {{count}} item(s) had already failed and require operator action.",
+      "controlError": "Transfer controls: {{details}}",
+      "refreshFailed": "The transfer control request was confirmed, but the screen could not be refreshed: {{details}}",
+      "resumedCount": "Resumed transfer tasks: {{count}}.",
+      "unknown": "Not available",
+      "globalStoppedHelp": "The global queue is blocked for new transfers. Resume admissions to let Raijin start copying again.",
+      "globalRunningHelp": "Blocks new admissions across the continuous queue and drains only copies already in progress. AWS restores are not canceled and no items are removed.",
+      "sourceGlobalHelp": "The global queue is blocked for new transfers. Reactivate it; this source can receive copies only after the global queue resumes.",
+      "sourceProjectHelp": "The project queue is blocked for new transfers. Reactivate the project; this source can receive copies after admissions resume.",
+      "sourceStoppedHelp": "Transfers for this source are blocked. Resume admissions; preserved restores and waves will not change.",
+      "sourceRunningHelp": "Blocks new transfer admissions for this source only and drains copies already in progress. AWS restores are not canceled."
+    };
+    const copy=(key,values={})=>{
+      const full='transferDrain.'+key,translated=window.t?.(full,values);
+      if(translated&&translated!==full)return translated;
+      return (Object.hasOwn(defaults,key)?defaults[key]:String(key))
+        .replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    };
+    const failureDetail=error=>error.message==='Source not found'?copy('sourceMissing'):
+      error.message==='Migration project not found'?copy('projectMissing'):error.message;
+    const blockedKey=result=>result.blocked_by_global?'blockedGlobal':result.blocked_by_project?'blockedProject':null;
     const announced=new Set();
-    const notifyCompleted=(key,control,label)=>{
+    const notifyCompleted=(key,control,labelKey)=>{
       if(control?.state!=='DRAINED'||announced.has(key))return;
       announced.add(key);
       const pending=Number(control.failed_items||0);
-      say(pending?`Drenagem concluída com atenção: ${label}. ${fmt(pending)} item(ns) já estavam com falha e exigem ação do operador.`:`Drenagem de transferências concluída: ${label}. Nenhuma cópia permaneceu em execução.`,Boolean(pending));
+      say(()=>copy(pending?'completedWarning':'completedClean',
+        {scope:copy(labelKey),count:fmt(pending)}),Boolean(pending));
+    };
+    const refreshAfterControl=async()=>{
+      try{await Promise.all([loadHealth(),loadTasks(),loadEvents()]);}
+      catch(error){say(()=>copy('refreshFailed',{details:error.message}),true);}
     };
     window.toggleTransferDrain=async scope=>{
-      const sourceId=scope==='global'?null:Number(scope);
+      const sourceId=scope==='global'?null:Number(scope),sourceContext=String(selectedSource);
       const control=sourceId==null?transferControls.global:transferControls.sources[String(sourceId)];
       const stopped=control?.state!=='RUNNING';
-      const label=sourceId==null?'toda a fila contínua':'esta source';
-      const message=stopped
-        ?`Retomar transferências para ${label}? Itens preservados voltarão à fila.`
-        :`Parar novas transferências para ${label} e drenar as cópias em andamento? Restores AWS não serão cancelados e nenhum item será perdido.`;
-      if(!await ask(message,{confirmLabel:stopped?'Retomar transferências':'Parar e drenar',danger:!stopped}))return;
+      if(!await confirmLocalizedAction(()=>({
+        message:copy(stopped?'confirmResume':'confirmDrain',{scope:copy(sourceId==null?'scopeGlobal':'scopeSource')}),
+        confirmLabel:copy(stopped?'resume':'stop')}),!stopped))return;
+      if(sourceId!=null&&String(selectedSource)!==sourceContext)return;
       try{
         const url=sourceId==null?`/api/transfer-queue/${stopped?'resume':'drain'}`:`/api/sources/${sourceId}/transfer/${stopped?'resume':'drain'}`;
         const result=await api(url,{method:'POST'});
-        say(stopped?'Transferências retomadas.':result.state==='DRAINED'?'Drenagem concluída.':'Drenagem solicitada; as cópias em andamento serão concluídas com segurança.');
-        await Promise.all([loadHealth(),loadTasks(),loadEvents()]);
-      }catch(error){say(`Controle de transferências: ${error.message}`,true)}
+        const blocked=stopped&&blockedKey(result);
+        const key=blocked||(stopped?'resumed':result.state==='DRAINED'?'drained':'requested');
+        say(()=>copy(key),blocked?'warning':false);
+      }catch(error){say(()=>copy('controlError',{details:failureDetail(error)}),true);return}
+      await refreshAfterControl();
+    };
+    const renderGlobalControl=()=>{
+      const global=transferControls.global||{state:'RUNNING'};
+      const button=copy(global.state==='RUNNING'?'globalStop':'resume');
+      const target=$('#global-transfer-drain-button');
+      if(target){
+        const stopped=global.state!=='RUNNING';
+        window.raijinExplicitLocale?.(target);
+        target.textContent=button;
+        target.className=`${stopped?'secondary transfer-drain-resume-attention':'secondary'} queue-global-transfer-drain`;
+        target.dataset.drainHelp=copy(stopped?'globalStoppedHelp':'globalRunningHelp');
+        target.setAttribute('aria-label',button);
+        window.RaijinButtonTooltips?.set(target,{title:button,description:target.dataset.drainHelp,tone:'danger'});
+        target.onclick=()=>toggleTransferDrain('global');
+      }
     };
     const renderBase=renderTransferQueue;
     renderTransferQueue=function(queue){
       transferControls=queue.transfer_controls||transferControls;
+      hasTransferSnapshot=true;
       renderBase(queue);
-      const global=transferControls.global||{state:'RUNNING'};
-      const button=global.state==='RUNNING'?'Parar novas transferências e drenar':'Retomar transferências';
-      const target=$('#global-transfer-drain-button');
-      if(target){const stopped=global.state!=='RUNNING';target.textContent=button;target.className=`${stopped?'secondary transfer-drain-resume-attention':'secondary'} queue-global-transfer-drain`;target.dataset.drainHelp=stopped?'A fila global está bloqueada para novas transferências. Clique para retomar as admissões e permitir que o Raijin volte a iniciar cópias.':'Bloqueia novas admissões em toda a fila contínua e drena apenas as cópias já em execução. Restores AWS não são cancelados e nenhum item é removido.';target.setAttribute('aria-label',button);target.onclick=()=>toggleTransferDrain('global')}
-      notifyCompleted('global',global,'fila global');
+      renderGlobalControl();
+      notifyCompleted('global',transferControls.global,'labelGlobal');
       addSourceTransferDrainButton();
     };
-    window.addSourceTransferDrainButton=()=>{
+    window.addSourceTransferDrainButton=({announce=true}={})=>{
       const button=$('.source-transfer-drain-action');if(!button||!selectedSource)return;
-      const control=transferControls.sources[String(selectedSource)]||{state:'RUNNING'};
+      const sourceId=String(selectedSource);
+      const control=transferControls.sources[sourceId]||{state:'RUNNING'};
       const stopped=control.state!=='RUNNING';
-      const source=sources.find(item=>String(item.id)===String(selectedSource));
+      const source=sources.find(item=>String(item.id)===sourceId);
       const blockedByGlobal=Boolean(control.blocked_by_global);
       const blockedByProject=!blockedByGlobal&&Boolean(control.blocked_by_project);
       const resumeScope=blockedByGlobal?'global':blockedByProject?'project':stopped?'source':null;
-      const text=resumeScope==='global'?'Retomar transferências globais':resumeScope==='project'?'Retomar transferências do projeto':stopped?'Retomar transfers':'Parar e drenar transfers';
+      const text=resumeScope==='global'?copy('resumeGlobal'):resumeScope==='project'?copy('resumeProject'):
+        stopped?copy('resumeSource'):t('Parar e drenar transfers');
+      window.raijinExplicitLocale?.(button);
       if(button.textContent!==text)button.textContent=text;
       button.classList.toggle('transfer-drain-resume-attention',Boolean(resumeScope));
       button.disabled=false;
-      button.dataset.drainHelp=resumeScope==='global'?'A fila global está bloqueada para novas transferências. Clique para reativá-la; esta source só voltará a receber cópias quando a fila global for retomada.':resumeScope==='project'?'A fila deste projeto está bloqueada para novas transferências. Clique para reativar o projeto; esta source voltará a receber cópias quando a admissão for retomada.':resumeScope==='source'?'A transferência desta source está bloqueada. Clique para retomar as admissões; restores e waves preservados não serão alterados.':'Bloqueia novas admissões para transferência apenas nesta source e drena as cópias já em execução. Restores AWS não são cancelados.';
+      button.dataset.drainHelp=copy(resumeScope==='global'?'sourceGlobalHelp':resumeScope==='project'?
+        'sourceProjectHelp':resumeScope==='source'?'sourceStoppedHelp':'sourceRunningHelp');
+      button.setAttribute('aria-label',text);
       window.RaijinButtonTooltips?.set(button,{title:text,description:button.dataset.drainHelp,tone:'danger'});
       button.onclick=async()=>{
         if(resumeScope==='global'){await toggleTransferDrain('global');return}
         if(resumeScope==='project'){
           const projectId=source?.migration_project_id;
-          if(!projectId){say('Não foi possível identificar o projeto desta source.',true);return}
-          if(!await ask('Retomar transferências do projeto? As admissões das sources deste projeto serão liberadas.',{confirmLabel:'Retomar transferências'}))return;
-          try{const result=await api(`/api/migration-projects/${projectId}/transfer/resume`,{method:'POST'});say(`${fmt(result.resumed||0)} tarefa(s) de transferência retomada(s).`);await Promise.all([loadHealth(),loadTasks(),loadEvents()])}catch(error){say(`Controle de transferências: ${error.message}`,true)}
+          if(!projectId){say(()=>t('Não foi possível identificar o projeto desta source.'),true);return}
+          if(!await confirmLocalizedAction(()=>({message:copy('confirmProject'),confirmLabel:copy('resume')}),false))return;
+          if(String(selectedSource)!==sourceId||sources.find(item=>String(item.id)===sourceId)?.migration_project_id!==projectId)return;
+          try{
+            const result=await api(`/api/migration-projects/${projectId}/transfer/resume`,{method:'POST'});
+            const blocked=blockedKey(result);
+            say(()=>blocked?copy(blocked):copy('resumedCount',{count:result.resumed==null?copy('unknown'):fmt(result.resumed)}),
+              blocked?'warning':false);
+          }catch(error){say(()=>copy('controlError',{details:failureDetail(error)}),true);return}
+          await refreshAfterControl();
           return;
         }
-        await toggleTransferDrain(selectedSource);
+        await toggleTransferDrain(sourceId);
       };
-      notifyCompleted(`source:${selectedSource}`,control,`source selecionada`);
+      if(announce)notifyCompleted(`source:${sourceId}`,control,'labelSource');
     };
+    const localize=()=>{
+      if(!hasTransferSnapshot)return;
+      renderGlobalControl();addSourceTransferDrainButton({announce:false});
+    };
+    document.addEventListener('raijin:language-changed',localize);
+    window.raijinI18nReady?.then(localize,()=>{});
   })();
 </script>
 <script>

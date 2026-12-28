@@ -1593,7 +1593,11 @@ def test_all_confirmation_questions_use_the_raijin_modal_instead_of_browser_conf
     assert "function finishConfirmation" in page
     assert "window.confirm" not in page
     assert "confirm(" not in page
-    assert page.count("await ask(") >= 14
+    # Live-localized confirmations delegate to the same Raijin modal.
+    assert page.count("await ask(") + page.count("await confirmLocalizedAction(") >= 14
+    localized = page.split("async function confirmLocalizedAction(", 1)[1].split(
+        "function openAwsSecretTemplateModal(", 1)[0]
+    assert "return await ask(message,{confirmLabel,danger})" in localized
 
 
 def test_discovery_origin_is_visible_and_retired_lab_mode_is_not_exposed():
@@ -2678,7 +2682,9 @@ def test_continuous_transfer_drain_has_global_and_source_controls_with_completio
     assert "const target=$('#global-transfer-drain-button');" in page
     assert "/api/transfer-queue/${stopped?'resume':'drain'}" in page
     assert "/api/sources/${sourceId}/transfer/${stopped?'resume':'drain'}" in page
-    assert "Drenagem de transferências concluída" in page
+    assert "copy(pending?'completedWarning':'completedClean'" in page
+    check_copy('transferDrain.completedClean', 'Drenagem de transferências concluída')
+    check_copy('transferDrain.completedWarning', '{{count}}')
     assert "button.dataset.drainHelp=" in page
     assert 'class="secondary source-transfer-drain-action"' in page
     assert ".transfer-stop-icon{color:#ef4444" in page

@@ -524,11 +524,31 @@ covered. Recheck generated states and error paths before closing each area.
     cases, 12 popup-locale cases, 27 freshness-locale cases, 14 read-model
     browser cases, all 218 frontend contracts, five catalog checks and six
     complete-console cases). JavaScript syntax and whitespace checks pass.
-42. Next: remaining transfer admission/drain confirmations and feedback,
-    configuration creation/validation errors, source actions and
-    Status/Queue generated states, followed by maintenance/update substeps.
-    AWS permission-report probes/certification also require a separate
-    dynamic review. Keep existing checked areas in regression.
+42. Global/source transfer admission controls and project resume from a source
+    now resolve catalog labels and standard button help in place. Live
+    confirmations, completion notices, request errors and refresh warnings
+    follow both locale directions without another read or mutation.
+    Existing HTTP endpoints/payloads, drain semantics and completion
+    deduplication are unchanged. A source/project changed during confirmation
+    cannot submit the old target; a genuinely global action stays global.
+    A confirmed action with failed refresh is distinguished from an
+    unconfirmed request. Backend-reported global/project holds remain
+    warnings instead of a false resume success, and absent task counts are
+    distinct from zero. The two authored scope-not-found errors translate;
+    unknown diagnostics remain literal. A locale refresh cannot reveal the
+    global control before the first lane snapshot. This scoped review does
+    not yet cover project-wave-header actions.
+    Validation: 301 unique cases pass (60 live drain-locale cases plus
+    frontend contracts, operational catalogs, standard tooltip/source-action
+    regressions and five complete-console lane/monitor cases). JavaScript
+    syntax and whitespace checks pass. The shared confirmation contract now
+    counts live-localized delegates as well as direct modal calls and checks
+    that the delegate still calls the same modal.
+43. Next: project-wave-header drain/resume controls and generated read errors,
+    then remaining configuration creation/validation errors, source actions
+    and Status/Queue generated states, followed by maintenance/update
+    substeps. AWS permission-report probes/certification also require a
+    separate dynamic review. Keep existing checked areas in regression.
 
 Operational acceptance on the VDI remains separate from synthetic browser
 verification. No reader promotion, production writes or backend behavior
@@ -555,6 +575,7 @@ change is included in this localization release.
 | Shared freshness metadata copy | Checked | test_console_freshness_locale_browser.py covers available/stale/preparing/failed/unknown timestamps, both locale directions, readable fallbacks on delayed/rejected catalogs, absent translator, unknown scopes, exact large version IDs, retained popup focus and no reads. test_console_read_models_browser.py covers projection metadata and retained data with current fixture dependencies. No freshness/availability policy changed. |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |
 | Monitor removal confirmation and read/lane notices | Checked | test_restore_monitor_feedback_locale_browser.py checks both languages with the real shared confirmation helper and catalogs, cancel focus, one POST on acceptance, retained rows on failure, role recheck, unknown literal server details, standard keyboard help at 390 px and independent lane notices. Existing monitor and complete-console cases retain global scope, durable-list refresh and lane independence. No wave/history deletion or restore/transfer request is added. |
+| Global/source transfer drain and source-entry project resume | Checked | test_transfer_drain_locale_browser.py checks both locales, live confirmations and notices, source/project ownership, current-state labels, count formatting, unknown vs zero, provider literals, known scope errors, confirmed-write/failed-refresh distinction and reported admission holds. Keyboard popups retain focus at 390 px. Locale-only work does not reload the queue, reannounce completion or expose a control before its first lane snapshot. Existing source-action, tooltip and complete-console monitor cases remain in regression. Project-wave-header controls remain separate. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |
 | Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |
