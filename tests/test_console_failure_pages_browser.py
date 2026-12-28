@@ -52,7 +52,7 @@ def test_initial_page_has_dated_partial_evidence_safe_text_and_exact_complete_fi
     expected = page.evaluate("new Date(point.sampled_at).toLocaleString('pt-BR')")
     assert expected not in panel(page).inner_text()
     assert f'Consolidado em {expected}' in panel(page).locator('[data-freshness]').get_attribute('data-popup-text')
-    assert 'Prévia parcial' in panel(page).inner_text() and '150000000000000001 bytes' in panel(page).inner_text()
+    assert 'Prévia parcial' in panel(page).inner_text() and '150.000.000.000.000.001 bytes' in panel(page).inner_text()
     assert page.locator('#unsafe-failure').count() == 0
     assert '<img' in panel(page).locator('pre').first.inner_text()
     link = panel(page).get_by_role('link').first

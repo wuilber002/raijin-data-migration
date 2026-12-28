@@ -7,7 +7,7 @@ from pathlib import Path
 
 def test_operational_catalogs_have_matching_keys_and_interpolation():
     root = Path(__file__).resolve().parents[1] / 'app/static/locales'
-    prefixes = ('s3TierChart.', 'waveActionMenu.', 'migrationWaveControl.', 'waveReprocess.', 'operationalCard.', 'deepAuditProgress.', 'deepAuditQueue.', 'migrationImportFile.', 'migrationImportPreview.', 'migrationImportSubmission.', 'migrationSourcePrefixes.', 'migrationSourceControl.', 'migrationSourceProject.', 'activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
+    prefixes = ('waveFailurePages.', 's3TierChart.', 'waveActionMenu.', 'migrationWaveControl.', 'waveReprocess.', 'operationalCard.', 'deepAuditProgress.', 'deepAuditQueue.', 'migrationImportFile.', 'migrationImportPreview.', 'migrationImportSubmission.', 'migrationSourcePrefixes.', 'migrationSourceControl.', 'migrationSourceProject.', 'activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
                 'expressPrep.', 'expressDispatch.', 'awsAuth.', 'regionalMaintenance.', 'pipelinePrefix.', 'expressImport.',
                 'notificationCenter.', 'notice.', 'ticker.', 'topAlerts.', 'updateCancel.', 'updateFlow.', 'queuedRestore.', 'transferLane.',
                 'diagnosticsPage.', 'awsRegionCatalog.', 'migrationCost.', 'awsPricing.', 'awsConnectionAction.',
@@ -30,6 +30,24 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
     portuguese = read('pt-BR')
     assert all(any(key.startswith(prefix) for key in english) for prefix in prefixes)
     assert english == portuguese
+
+
+def test_signed_failure_pages_translate_current_backend_refusals():
+    root = Path(__file__).resolve().parents[1] / 'app'
+    backend = (root / 'console_failure_pages.py').read_text()
+    messages = set(re.findall(r"raise (?:PageChanged|rm\.ProjectionUnavailable)\('([^']+)'\)", backend))
+    api = (root / 'main.py').read_text()
+    route = api[api.index("@app.get('/api/waves/{wave_id}/report/failures/page')"):
+                api.index("@app.get('/api/waves/{wave_id}/report/failures/file')")]
+    messages.update(re.findall(r"detail='([^']+)'", route))
+    source = (root / 'static/wave-report-failure-pages.js').read_text()
+    mapping = source[source.index('const backendKeys = new Map(['):source.index('const copy =')]
+    keys = dict(re.findall(r"\['([^']+)','([^']+)'\]", mapping))
+    assert len(messages) >= 9
+    assert messages <= keys.keys()
+    for locale in ('en-US', 'pt-BR'):
+        catalog = json.loads((root / f'static/locales/{locale}.json').read_text())
+        assert {'waveFailurePages.backend.'+key for key in keys.values()} <= catalog.keys()
 
 
 def test_report_configuration_translates_worker_failures():

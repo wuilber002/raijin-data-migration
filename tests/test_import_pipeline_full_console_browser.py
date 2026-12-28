@@ -950,6 +950,49 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     assert not errors
 
 
+def test_signed_failure_page_language_switch_keeps_actual_report_and_download(console):
+    page,_,errors,_,_=console
+    page.evaluate("""async () => {
+      closeModal('#wave-configurations-modal');apiReadCache.clear();window.failureReportReads=0;
+      const original=window.api,ref='reference.'+'a'.repeat(64);
+      window.api=(path,options)=>{
+        if(path.split('?')[0]==='/api/waves/64/report'){
+          failureReportReads++;
+          return Promise.resolve({wave_id:64,status:'TRANSFER_DRAINING',objects:1,bytes:100,
+            object_states:{COPY_FAILED:1},tasks:[],restore_attempts:[],
+            integrity:{verified:0,failed:0,pending:1},
+            object_sample:{reference:'APPLIED_REPORT_SAMPLE',order:'OBJECT_ID_ASC',total:1,
+              limit:20,offset:0,items:[]},
+            failure_pages:{protocol:2,wave_id:64,generation:'c'.repeat(32),source_version:44,
+              sampled_at:'2026-12-04T03:00:00+00:00',sample_size:1,group_count:1,limit:5,next:null},
+            transfer_failure_evidence:[{representative_id:12,objects:1,sample_queue_item_ids:[12],
+              signature:'b'.repeat(64),complete:false,evidence:{message:'Private <literal>'},
+              evidence_file:{cursor:ref,filename:'wave-64-failure-12.json',
+                size_bytes:'9223372036854775807',media_type:'application/json'}}]});
+        }
+        return original(path,options);
+      };
+      await report(64);
+    }""")
+    panel=page.locator('.wave-report-failure-pages')
+    panel.wait_for(state='attached')
+    page.locator('.wave-error-history > summary').click()
+    link=panel.get_by_role('link')
+    link.focus()
+    before=link.get_attribute('href')
+    page.evaluate('window.retainedFailurePanel=document.querySelector(".wave-report-failure-pages")')
+    for locale,label in [('en','Download complete JSON evidence'),('pt','Baixar evidência JSON completa')]:
+        page.evaluate('(locale)=>setLanguage(locale)',locale)
+        assert panel.evaluate('(node)=>node===retainedFailurePanel&&node.open')
+        assert link.evaluate('(node)=>node===document.activeElement')
+        assert label in link.inner_text()
+        assert link.get_attribute('href')==before
+        assert link.get_attribute('download')=='wave-64-failure-12.json'
+        assert 'Private <literal>' in panel.locator('pre').inner_text()
+        assert page.evaluate('failureReportReads')==1
+    assert not errors
+
+
 def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     p,_,errors,_,_=console
     p.set_default_timeout(7000)

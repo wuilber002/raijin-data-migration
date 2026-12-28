@@ -255,8 +255,24 @@ covered. Recheck generated states and error paths before closing each area.
     Validation: 98 tier/report/help/menu/catalog cases, two complete-console
     source/restore cases and three static contracts pass. JavaScript syntax
     and catalog interpolation checks are clean.
-25. Next: remaining configuration creation/validation errors, source actions
-   and dynamic Migrations reports, then Status/Queue generated states and
+25. Signed wave-report failure pages now use explicit catalog messages for
+    the frozen sample, paging, loading, errors, download descriptions and
+    standard keyboard-accessible button help. Locale changes update those
+    nodes in place, retaining focused JSON previews/links, disclosures,
+    selected cached pages, pending reads and signed download references.
+    File sizes use exact integer formatting without conversion through a
+    JavaScript Number. Provider JSON remains literal and is never rewritten.
+    Known current-server reference/coverage/signing errors are localized
+    without changing their status handling; unknown details remain literal.
+    Manual next-page reads, cancellation, the bounded cache and explicit
+    report reopening retain their original behavior. Legacy inline failure
+    evidence is a separate renderer and remains under review.
+    Validation: 90 failure/report/catalog cases plus one complete-console
+    report integration pass. A static contract cross-checks current backend
+    refusal messages against the UI mapping. JavaScript syntax is clean.
+26. Next: legacy wave failure evidence and remaining dynamic report sections,
+   then remaining configuration creation/validation errors, source actions
+   and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
 
 Operational acceptance on the VDI remains separate from synthetic browser
@@ -265,6 +281,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| Wave-report signed failure pages | Checked | test_wave_failure_locale_browser.py covers both locales, narrow/wide views, in-flight reads, changed/incompatible references, known server errors, cancellation, cached navigation, individual evidence, exact large file sizes, standard button help and literal JSON/download identities. test_console_failure_pages_browser.py retains bounded-cache and stale-response regression coverage. Legacy inline evidence remains separate. |
 | S3 tier chart and wave/restore tier progress | Checked | test_wave_tier_locale_browser.py checks all three metrics, both locales, narrow/wide reports, empty/missing totals, literal tier names, live keyboard help, stable chart/table/select nodes and no new reads. Complete-console restore/source checks exercise integration; other report sections remain separately scoped. |
 | Incremental configuration outcomes and queued receipts | Checked | test_incremental_configuration_locale_browser.py checks creation/discovery/scope outcomes, both locale directions, known and unknown failures, incomplete receipts, P0 refresh warnings, literal pipeline IDs and stable manual-retry identities. Broader creation flows retain their separate evidence below. |
 | Wave configuration edit feedback | Checked | test_wave_edit_locale_browser.py covers EN/PT switches in eight save/refresh outcomes with the real notification renderer, retained drafts/focus/locks and unchanged request counts. Creation methods and other lifecycle controls remain separately scoped. |
