@@ -1101,6 +1101,43 @@ def test_global_comparison_releases_root_but_promotion_requires_it(pipeline_post
             panels.configure_reader(engine,panel,0,promote=True)
 
 
+def test_dashboard_rejects_inflight_read_after_demotion_or_generation_switch(pipeline_postgres, monkeypatch):
+    from app import console_read_admission as admission
+    engine, factory, project, _ = pipeline_postgres
+    original = rm.published_payload
+    for family in panels.GLOBAL_OPERATIONAL_PANELS:
+        assert panels.configure_reader(engine, family, 0, promote=True)['promoted']
+        scope = 0 if family == 'observability' else project
+        with monkeypatch.context() as patch:
+            def rollback(*args, **kwargs):
+                result = original(*args, **kwargs)
+                assert not panels.configure_reader(engine, family, scope, demote=True)['enabled']
+                return result
+            patch.setattr(rm, 'published_payload', rollback)
+            with factory() as session, panels.observe_http_reads() as reads:
+                response = admission.read_projection(session, family, scope, managed=True)
+                assert getattr(response, 'status_code', None) == 202, family
+                assert not reads
+        with factory() as session:
+            assert admission.read_projection(session, family, scope, managed=True) is None
+            if scope:
+                assert panels.read(session, family, 0)['read_model']['availability'] == 'AVAILABLE'
+
+    def switch(*args, **kwargs):
+        result = original(*args, **kwargs)
+        with engine.begin() as connection:
+            connection.execute(update(rm.control).where(rm.control.c.id == 1).values(generation='replaced'))
+        return result
+    monkeypatch.setattr(rm, 'published_payload', switch)
+    with factory() as session, pytest.raises(HTTPException) as error:
+        panels.read(session, 'transfer-queue', 0)
+    assert error.value.status_code == 409
+    assert error.value.headers['X-Raijin-Error-Code'] == 'PANEL_PUBLICATION_CHANGED'
+    with factory() as session, pytest.raises(HTTPException) as invalid:
+        admission.read_projection(session, 'transfer-queue', 0, managed=True)
+    assert invalid.value.status_code == 503  # The stored point itself is now incompatible.
+
+
 def test_remaining_operational_comparisons_share_slots_and_preserve_scoped_rollback(pipeline_postgres, monkeypatch):
     from app import console_read_admission as admission
     engine, factory, project, _ = pipeline_postgres

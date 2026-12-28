@@ -139,6 +139,9 @@ def read_projection(session, family, scope_id=0, *, managed=False, wave_page=Non
             return console_read_panels.read(session, family, scope_id, wave_page=wave_page)
         return console_read_panels.read(session, family, scope_id)
     except HTTPException as error:
+        if (managed and family in console_read_panels.GLOBAL_OPERATIONAL_PANELS and error.status_code == 409
+                and (error.headers or {}).get('X-Raijin-Error-Code') == 'PANEL_PUBLICATION_CHANGED'):
+            return pending()
         if (managed and family == 'waves' and wave_page is not None and error.status_code == 409
                 and (error.headers or {}).get('X-Raijin-Error-Code') == 'WAVE_PUBLICATION_CHANGED'):
             return pending()

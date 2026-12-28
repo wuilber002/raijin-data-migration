@@ -769,7 +769,10 @@ def test_verified_persisted_reads_do_not_wait_for_legacy_slots(http_runtime, mon
     monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: {'verified':'projection'})
     monkeypatch.setattr(admission, 'try_admit', lambda *_args, **_kwargs: pytest.fail('Persisted read acquired a legacy slot'))
     monkeypatch.setattr(console_observability, 'live_envelope', lambda data: data)
-    monkeypatch.setattr(console_operations_metrics, 'live_envelope', lambda _session, data: data)
+    def live_envelope(_session, data, *, global_scope):
+        assert global_scope
+        return data
+    monkeypatch.setattr(console_operations_metrics, 'live_envelope', live_envelope)
     monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args, **_kwargs: object())
     client=client_for('ADMIN')
     for path in ('/api/operations?managed_read=true','/api/observability?managed_read=true',
@@ -777,7 +780,30 @@ def test_verified_persisted_reads_do_not_wait_for_legacy_slots(http_runtime, mon
                  '/api/migration-projects/7/summary?operational=true&managed_read=true',
                  '/api/operational-alerts?managed_read=true'):
         result=client.get(path)
-        assert result.status_code==200 and result.json()=={'verified':'projection'}
+        assert result.status_code == 200, path
+        data = result.json()
+        if path.startswith('/api/operations?'):
+            assert 'raijin_uptime' in data
+            data.pop('raijin_uptime')
+            activity = data.pop('activity')
+            assert activity['transfer_live_mbps'] is None
+            assert activity['transfer_planning_rate']['status'] == 'INSUFFICIENT'
+        assert data == {'verified': 'projection'}, path
+
+
+def test_dashboard_rollbacks_wait_only_for_managed_reads(http_runtime, monkeypatch):
+    def changed(*_args, **_kwargs):
+        raise HTTPException(409, detail='PANEL_PUBLICATION_CHANGED',
+                            headers={'X-Raijin-Error-Code': 'PANEL_PUBLICATION_CHANGED'})
+    monkeypatch.setattr(console_read_panels, 'read', changed)
+    client = client_for('VIEWER')
+    for family in console_read_panels.GLOBAL_OPERATIONAL_PANELS:
+        path = '/api/' + family
+        response = client.get(path + '?managed_read=true')
+        assert response.status_code == 202, family
+        assert response.headers['cache-control'] == 'no-store'
+        assert response.json()['raijin_async_read']['state'] == 'WAITING'
+        assert client.get(path).status_code == 409
 
 
 def test_tasks_and_events_preserve_their_normal_http_contract_when_admitted(http_runtime, monkeypatch):

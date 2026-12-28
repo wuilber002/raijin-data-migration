@@ -351,7 +351,7 @@ def test_dashboard_reader_switch_same_workload_and_rollback(pipeline_postgres, m
             dict(source_id=source, wave_id=wave_id, object_key=f'sample-{n}', size_bytes=n+1,
                  storage_class='STANDARD', state='DISCOVERED') for n in range(64)])
     settle(engine, max_turns=200)
-    readers = {'operations': main.operations_overview, 'transfer-queue': main.transfer_queue,
+    readers = {'operations': main.operations_route, 'transfer-queue': main.transfer_queue,
                'active-operations': main.active_operations, 'discovery-queue': main.discovery_queue,
                'deep-audits': main.deep_audits, 'observability': main.observability}
     assert set(readers) == set(panels.GLOBAL_OPERATIONAL_PANELS)
@@ -382,6 +382,9 @@ def test_dashboard_reader_switch_same_workload_and_rollback(pipeline_postgres, m
                     'from events ', 'from console_read_cells ')), (family, statements)
             if family in ('operations', 'observability'):
                 assert result.pop('disk')
+            if family == 'operations':
+                assert 'raijin_uptime' in result
+                result.pop('raijin_uptime')  # Monotonic runtime is independent of panel ownership.
             if turn:
                 assert result == previous, family
                 timings.append(elapsed)

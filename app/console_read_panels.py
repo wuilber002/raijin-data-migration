@@ -523,6 +523,23 @@ def project_wave_batch(session, project_id, requested):
     return result
 
 
+def _dashboard_job(connection, current, family, identity, generation):
+    """Fence the selected publication against a concurrent scoped or global rollback."""
+    from app import console_read_models as models
+    control, jobs = models.control, facts.panel_jobs
+    enabled = models.effective_route_flag(family, identity, fallback_global=True)
+    # Reuse the job lookup so validating the final policy costs no extra trip.
+    row = connection.execute(select(jobs.c.queued_at, jobs.c.error_code).select_from(
+        control.outerjoin(jobs, and_(jobs.c.tenant_id == control.c.tenant_id,
+            jobs.c.family == family, jobs.c.scope_id == identity))).where(
+        control.c.id == models.generation_context.slot(),
+        control.c.tenant_id == current['tenant_id'], control.c.generation == generation,
+        enabled.is_(True))).mappings().first()
+    if row is None:
+        raise models.PublicationChanged('PANEL_PUBLICATION_CHANGED')
+    return row if row['queued_at'] is not None else None
+
+
 def read(session, family, identity=0, *, wave_page=None):
     from app import console_read_models as models
     from fastapi import HTTPException
@@ -555,9 +572,15 @@ def read(session, family, identity=0, *, wave_page=None):
         if family == 'wave-cost' and not models.cost_publications.valid_payload(payload, identity):
             raise models.ProjectionUnavailable('Estimativa persistida incompatível ou inválida; necessária revisão administrativa.')
         current_control = models.state(session.connection())
-        job = session.connection().execute(select(facts.panel_jobs).where(
-            facts.panel_jobs.c.tenant_id == current_control["tenant_id"],
-            facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
+        blocked = models.membership.panel_blocked(
+            session.connection(), current_control["tenant_id"], family, identity)
+        if family in GLOBAL_OPERATIONAL_PANELS:
+            job = _dashboard_job(session.connection(), current_control, family, identity,
+                                 payload['read_model']['generation'])
+        else:
+            job = session.connection().execute(select(facts.panel_jobs).where(
+                facts.panel_jobs.c.tenant_id == current_control["tenant_id"],
+                facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
         if family == 'source-summary-light' and payload.pop(LIGHT_INVENTORY_KEY, None) != LIGHT_INVENTORY_VERSION:
             payload['read_model']['availability'] = 'STALE'
             payload['read_model']['reason_codes'] = list(payload['read_model']['reason_codes']) + ['INVENTORY_UPGRADE_PENDING']
@@ -565,8 +588,7 @@ def read(session, family, identity=0, *, wave_page=None):
                 session.connection(), models.state(session.connection())['tenant_id'], source_id=identity):
             payload['read_model']['availability'] = 'STALE'
             payload['read_model']['reason_codes'] = list(payload['read_model']['reason_codes']) + ['SOURCE_CHANGES_PENDING']
-        _panel_health(payload, job, models.membership.panel_blocked(
-            session.connection(), current_control["tenant_id"], family, identity))
+        _panel_health(payload, job, blocked)
         if family == 'waves' and wave_page is not None:
             # Replace the second control read with a final, atomic check of
             # both generation and rollout. A scoped OFF overrides global ON.
@@ -593,6 +615,9 @@ def read(session, family, identity=0, *, wave_page=None):
         note_http_read(payload["read_model"])
         return payload
     except models.PublicationChanged as error:
+        if family in GLOBAL_OPERATIONAL_PANELS:
+            raise HTTPException(409, detail=str(error), headers={
+                'X-Raijin-Error-Code': 'PANEL_PUBLICATION_CHANGED', 'Cache-Control': 'no-store'}) from error
         if family == 'pipeline-history':
             raise HTTPException(503, detail=str(error), headers={
                 'X-Raijin-Error-Code': 'PIPELINE_PUBLICATION_CHANGED', 'Cache-Control': 'no-store'}) from error
