@@ -571,6 +571,30 @@ def _completed_closure_project(session):
     return project, source, wave, now
 
 
+def test_project_closure_reuses_current_source_counts_without_repeating_inventory_aggregate():
+    from app import main
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project, source, wave, _ = _completed_closure_project(session)
+        for identity, state, current in [(1, ObjectState.VERIFIED, True),
+                                         (2, ObjectState.FAILED, True),
+                                         (3, ObjectState.FAILED, False)]:
+            session.add(ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=f'item-{identity}',
+                size_bytes=20, storage_class='STANDARD', state=state, is_current_revision=current))
+        session.commit()
+        expected = main.migration_project_metrics(session, project)
+        queries = []
+        event.listen(session.connection(), 'before_cursor_execute',
+                     lambda _c, _cursor, sql, *_args: queries.append(' '.join(sql.lower().split())))
+        actual = project_closure_readiness(session, project)
+        assert actual['project'] == expected
+        assert actual['project']['inventory']['objects'] == 3
+        assert actual['source_aggregates'][source.id]['failed'] == 1
+        assert not actual['ready']
+        assert sum('group by objects.source_id' in sql for sql in queries) == 1
+
+
 def test_project_closure_gates_require_current_destination_evidence_and_no_pending_work():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

@@ -15,7 +15,7 @@ try:  # Keep local validation possible on Oracle Linux Python 3.10 too.
 except ImportError:  # pragma: no cover - exercised only on Python < 3.11
     class StrEnum(str, Enum):
         pass
-from typing import Generator, TypeVar
+from typing import Generator, NamedTuple, TypeVar
 from sqlalchemy.engine import Row
 from collections import deque
 from itertools import chain
@@ -13540,8 +13540,15 @@ def source_inventory_is_observed(source: Source, object_count: int, *,
     )
 
 
+class _ClosureInputs(NamedTuple):
+    sources: list[Source]
+    counts: dict[int, tuple[int, int, int, int, int]]
+    discovered: set[int]
+
+
 def migration_project_completion_evidence(session: Session, project: MigrationProject,
-                                          sources: list[Source] | None = None) -> dict:
+                                          sources: list[Source] | None = None, *,
+                                          _closure_inputs: _ClosureInputs | None = None) -> dict:
     """Derive project completion from the same durable evidence as a source.
 
     A terminal wave alone is not proof of delivery: a project is complete only
@@ -13568,7 +13575,10 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
             state in {"READY", "RUNNING"} and kind == "VERIFY_INTEGRITY" and counts.get("objects")
             for state, kind, counts in projection.metadata(identity, "tasks"))}
     else:
-        if source_ids:
+        if _closure_inputs is not None:
+            totals = _closure_inputs.counts
+            successful_discovery_source_ids = _closure_inputs.discovered
+        elif source_ids:
             successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
                 DiscoveryJob.source_id.in_(source_ids),
                 DiscoveryJob.mode != incremental_pipeline.JOB_MODE,
@@ -13629,15 +13639,17 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
     }
 
 
-def migration_project_summary(session: Session, project: MigrationProject) -> dict:
+def migration_project_summary(session: Session, project: MigrationProject, *,
+                              _sources=None, _waves=None, _closure_inputs: _ClosureInputs | None = None) -> dict:
     """Return durable project metadata and a derived, non-authoritative state."""
-    sources = list(session.scalars(select(Source).where(
+    sources = _sources if _sources is not None else list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.id)))
     source_ids = [source.id for source in sources]
-    waves = list(session.scalars(select(Wave).where(Wave.source_id.in_(source_ids)))) if source_ids else []
+    waves = _waves if _waves is not None else (
+        list(session.scalars(select(Wave).where(Wave.source_id.in_(source_ids)))) if source_ids else [])
     wave_statuses = {wave.status for wave in waves}
-    completion = migration_project_completion_evidence(session, project, sources)
+    completion = migration_project_completion_evidence(session, project, sources, _closure_inputs=_closure_inputs)
     scheduler = session.scalar(select(ProjectSchedulerState).where(
         ProjectSchedulerState.project_id == project.id
     ))
@@ -13690,10 +13702,10 @@ def migration_project_summary(session: Session, project: MigrationProject) -> di
 
 
 def migration_project_metrics(session: Session, project: MigrationProject,
-                              *, include_costs: bool = False) -> dict:
+                              *, include_costs: bool = False, _closure_inputs: _ClosureInputs | None = None) -> dict:
     """Aggregate project evidence without changing source/wave ownership."""
     projection = console_read_panels.current(session)
-    sources = list(session.scalars(select(Source).where(
+    sources = _closure_inputs.sources if _closure_inputs is not None else list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.id)))
     source_ids = [source.id for source in sources]
@@ -13726,7 +13738,8 @@ def migration_project_metrics(session: Session, project: MigrationProject,
             object_totals["failed_objects"] += int(failed or 0)
     waves = list(session.scalars(select(Wave).where(Wave.source_id.in_(source_ids)).order_by(Wave.id))) if source_ids else []
     metrics = {
-        **migration_project_summary(session, project),
+        **migration_project_summary(session, project, _sources=sources, _waves=waves,
+                                    _closure_inputs=_closure_inputs),
         "inventory": object_totals,
         "storage_classes": classes,
         "discovery_elapsed_seconds": int(sum(float(source.discovery_elapsed_seconds or 0) for source in sources)),
@@ -15244,6 +15257,7 @@ def project_closure_readiness(session: Session, project: MigrationProject) -> di
         blockers.append({"code": "NO_SOURCES", "description": "O projeto não possui sources."})
     source_ids = [source.id for source in sources]
     aggregates: dict[int, dict] = {}
+    completion_counts = {}
     successful_discovery_source_ids: set[int] = set()
     if source_ids:
         successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
@@ -15264,11 +15278,14 @@ def project_closure_readiness(session: Session, project: MigrationProject) -> di
             func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
             func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
             func.max(ObjectRecord.transferred_at),
+            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
         ).where(
             ObjectRecord.source_id.in_(source_ids),
             ObjectRecord.is_current_revision.is_(True),
         ).group_by(ObjectRecord.source_id)):
-            source_id, objects, size, delivered, delivered_bytes, accepted, failed, last_transfer = row
+            source_id, objects, size, delivered, delivered_bytes, accepted, failed, last_transfer, verified = row
+            completion_counts[int(source_id)] = tuple(int(value or 0) for value in (
+                objects, delivered, verified, accepted, failed))
             aggregates[int(source_id)] = {
                 "objects": int(objects or 0), "bytes": int(size or 0),
                 "delivered": int(delivered or 0), "delivered_bytes": int(delivered_bytes or 0),
@@ -15330,7 +15347,8 @@ def project_closure_readiness(session: Session, project: MigrationProject) -> di
         blockers.append({"code": "PENDING_TRANSFERS", "description": f"Há {pending_queue} item(ns) pendente(s) na lane contínua."})
     # Customer closure is evidence of migration, not a pricing surface. Cost
     # configuration and optional Deep Audit are intentionally absent here.
-    metrics = migration_project_metrics(session, project, include_costs=False)
+    metrics = migration_project_metrics(session, project, include_costs=False,
+        _closure_inputs=_ClosureInputs(sources, completion_counts, successful_discovery_source_ids))
     next_revision = int(session.scalar(select(func.coalesce(func.max(ProjectClosureReport.revision), 0)).where(
         ProjectClosureReport.project_id == project.id
     )) or 0) + 1
