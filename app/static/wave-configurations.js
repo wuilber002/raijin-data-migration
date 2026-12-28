@@ -518,12 +518,15 @@
     try{
       const result=await api('/api/sources/'+id+'/waves/incremental',{method:'POST',
         headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-      if(!result?.configuration_id)throw new Error(inc('unconfirmed',"Cadastro não confirmado."));
+      if(!result?.configuration_id){
+        if(sameSource()&&id===context)say(()=>inc('unconfirmed',"Cadastro não confirmado."),true);
+        return;
+      }
       if(sameSource()&&id===context){
         resetDraft();
         await loadWaveConfigurations(false,{postMutation:true});
       }
-    }catch(error){if(sameSource()&&id===context)say(error.message,true);}
+    }catch(error){if(sameSource()&&id===context)say(()=>errorText(error.message),true);}
     finally{creationRequests--;sync();}
   };
   function creationState() {
@@ -701,11 +704,14 @@
     try{
       const result=await api(`/api/sources/${source}/wave-configurations/${item.id}/incremental-${discovery?'discovery':'scope'}`,
         {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-      if(!result?.job_id)throw new Error(inc('discoveryUnconfirmed',"Resposta do discovery não confirmada."));
+      if(!result?.job_id){
+        if(sameSource()&&source===context)say(()=>inc('discoveryUnconfirmed',"Resposta do discovery não confirmada."),true);
+        return;
+      }
       discoveryRequests.delete(key);
       if(sameSource()&&source===context&&visible())await loadWaveConfigurations(false,{postMutation:true});
     }catch(error){
-      if(sameSource()&&source===context)say(error.message,true);
+      if(sameSource()&&source===context)say(()=>errorText(error.message),true);
     }finally{creationRequests--;sync();}
   }
   const p0Text=(key,values)=>window.t('expressImport.'+key,values);
@@ -731,7 +737,7 @@
       await api('/api/express-import/'+source+'/'+id+'/'+button.dataset.p0Action,
         {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
       if(sameSource()&&source===context)await loadWaveConfigurations();
-    }catch(error){say(p0Text('refresh'),true);}
+    }catch(error){say(()=>p0Text('refresh'),true);}
     finally{creationRequests--;sync();}
   }
   function configurationStatus(item) {
@@ -1239,7 +1245,7 @@
       if(['import-pipeline','prioritized-import'].includes(match[2]))window.raijinMissingImports?.saved(match[2]);
       resetDraft({dynamicAccepted:match[2]==='dynamic'});
       void loadWaveConfigurations();
-      if(result.status==='QUEUED')say(`Pipeline #${result.pipeline_run_id} cadastrado na fila da source.`);
+      if(result.status==='QUEUED')say(()=>inc('pipelineQueued','Pipeline #{{id}} cadastrado na fila da source.',{id:result.pipeline_run_id}));
     }
     return result;
   };

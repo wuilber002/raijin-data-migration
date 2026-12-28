@@ -2813,6 +2813,7 @@
   "incrementalConfig.route": "Destino: {{uri}}",
   "incrementalConfig.prefixExample": "prefixo",
   "incrementalConfig.unconfirmed": "Cadastro não confirmado.",
+  "incrementalConfig.pipelineQueued": "Pipeline #{{id}} cadastrado na fila da source.",
   "incrementalConfig.unavailable": "Atualize a configuração da origem antes de continuar.",
   "incrementalConfig.prefix": "Informe a URI de um prefixo desta origem terminado em /.",
   "incrementalConfig.size": "Informe um tamanho válido até 10 TB.",

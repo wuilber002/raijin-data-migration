@@ -2823,6 +2823,7 @@
   "incrementalConfig.route": "Destination: {{uri}}",
   "incrementalConfig.prefixExample": "prefix",
   "incrementalConfig.unconfirmed": "Configuration was not confirmed.",
+  "incrementalConfig.pipelineQueued": "Pipeline #{{id}} queued for this source.",
   "incrementalConfig.unavailable": "Refresh the source configuration before continuing.",
   "incrementalConfig.prefix": "Enter an S3 URI for a prefix in this source ending with /.",
   "incrementalConfig.size": "Enter a valid size up to 10 TB.",

@@ -226,7 +226,21 @@ covered. Recheck generated states and error paths before closing each area.
     no locale-triggered reads. Technical details remain literal.
     Validation: 95 locale/draft/history/catalog cases and 10 existing save
     feedback cases pass; first-party JavaScript syntax is clean.
-23. Next: remaining configuration creation/validation errors, source actions
+23. Incremental creation, discovery and scope-selection failures now keep
+    their notification copy live. Incomplete receipts retain their original
+    localized meaning rather than becoming a message fixed in the response
+    language. Known backend refusals resolve through the catalogs; unknown
+    technical details remain literal. Pending drafts and the discovery
+    request identity survive failure and locale changes.
+    The configuration wrapper also localizes queued-pipeline receipts with
+    exact IDs across manual, automatic, continuous and imported creation.
+    P0 import action refresh warnings use the same live-copy contract.
+    No success receipt is inferred, no write is retried on a language
+    change, and the existing source guards and manual retry policy remain.
+    Validation: 32 focused locale cases, 14 incremental/catalog regressions,
+    six complete-console cases and five static contracts pass. JavaScript
+    syntax and catalog key/interpolation parity are clean.
+24. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -236,6 +250,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| Incremental configuration outcomes and queued receipts | Checked | test_incremental_configuration_locale_browser.py checks creation/discovery/scope outcomes, both locale directions, known and unknown failures, incomplete receipts, P0 refresh warnings, literal pipeline IDs and stable manual-retry identities. Broader creation flows retain their separate evidence below. |
 | Wave configuration edit feedback | Checked | test_wave_edit_locale_browser.py covers EN/PT switches in eight save/refresh outcomes with the real notification renderer, retained drafts/focus/locks and unchanged request counts. Creation methods and other lifecycle controls remain separately scoped. |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
