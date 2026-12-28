@@ -16,18 +16,18 @@
   };
   const reader = RaijinPanelReads.create({
     path: '/api/operations', target: '#health', hintIntervalMs: 30000, asyncPreparation: true, priority: 0, managedRead: true, globalRead: true,
-    contextKey: () => window.raijinLocale?.() || 'pt-BR',
+    contextKey: () => 'global',
     visible: () => Boolean(document.querySelector('#view-dashboard.active')),
-    fingerprint: ({time, read_model, ...data}) => data,
+    fingerprint: ({time, read_model, ...data}) => [window.raijinLocale?.(), data],
     render: data => window.RaijinHealthPanels.acceptOperations(data, 'status'),
     after: data => { updateFreshness(data); window.RaijinHealthPanels.recovered('operations'); },
     onError: () => window.RaijinHealthPanels.failed('operations'),
   });
   const queueReader = RaijinPanelReads.create({
     path: '/api/operations', target: '#activity', hintIntervalMs: 30000, asyncPreparation: true, priority: 0, managedRead: true, globalRead: true,
-    contextKey: () => window.raijinLocale?.() || 'pt-BR',
+    contextKey: () => 'global',
     visible: () => Boolean(document.querySelector('#view-queue.active')),
-    fingerprint: ({time, read_model, ...data}) => data,
+    fingerprint: ({time, read_model, ...data}) => [window.raijinLocale?.(), data],
     render: data => window.RaijinHealthPanels.acceptOperations(data, 'global'),
     after: data => { updateFreshness(data, 'global'); window.RaijinHealthPanels.recovered('operations'); },
     onError: () => window.RaijinHealthPanels.failed('operations'),

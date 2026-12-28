@@ -182,6 +182,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         requested_by="Ana Silva",requested_at="2026-12-26T11:59:13Z",cause="MANUAL",host_rebooted=False)
     data["ops"]["read_model"] = {"availability": "AVAILABLE", "computed_at": "2026-12-26T12:58:37Z", "version": 73}
     errors, catalog_requests, unknown, operations_requests = [], [], [], []
+    operational_requests = []
     file_requests = []
     health.on("pageerror", lambda error: errors.append(str(error)))
     root = Path("app/static").resolve()
@@ -195,6 +196,11 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
 
     def route_request(route):
         path = urlsplit(route.request.url).path
+        if path in {"/api/operations", "/api/platform/status", "/api/observability",
+                    "/api/transfer-queue", "/api/restore-monitor", "/api/active-operations",
+                    "/api/discovery-queue", "/api/deep-audits", "/api/tasks", "/api/events",
+                    "/api/operational-alerts", "/api/flight-board/availability"}:
+            operational_requests.append(route.request.url)
         if path == '/api/operations':
             operations_requests.append(route.request.url)
         if path == '/api/transfer-file-history':
@@ -217,7 +223,10 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         else:
             payload = {
                 "/api/operations": data["ops"], "/api/platform/status": data["host"],
-                "/api/observability": data["obs"], "/api/events": [], "/api/tasks": [],
+                "/api/observability": data["obs"],
+                "/api/events": [{"id": 1, "created_at": "2026-12-28T10:11:12Z",
+                                 "kind": "USER_NOTE", "message": "Salvar <private>"}],
+                "/api/tasks": [],
                 "/api/maintenance": {"active": False, "state": "NORMAL"},
                 "/api/migration-projects": [], "/api/operational-alerts": {"items": []},
                 "/api/active-operations": {"items": [], "limit_per_kind": 20},
@@ -261,12 +270,22 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     consoles=health.locator('#health [data-status-metric="consoles"] .operational-card-info')
     consoles.focus()
     assert 'últimos 2 min' in health.locator('.operational-card-tooltip').inner_text()
-    health.evaluate("setLanguage('en')")
+    before_language = list(operational_requests)
+    health.evaluate("""async()=>{
+      apiReadCache.clear();await setLanguage('en');
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    }""")
+    assert operational_requests == before_language
     consoles.focus()
     assert 'last 2 minutes' in health.locator('.operational-card-tooltip').inner_text()
     uptime.locator('.operational-card-info').focus(timeout=5000)
     assert 'Requested by Ana Silva' in health.locator('.operational-card-tooltip').inner_text()
-    health.evaluate("setLanguage('pt')")
+    before_language = list(operational_requests)
+    health.evaluate("""async()=>{
+      apiReadCache.clear();await setLanguage('pt');
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    }""")
+    assert operational_requests == before_language
     for key,value in [('projects','4'),('cpu','20'),('memory','50')]:
         assert health.locator(f'#health [data-status-metric="{key}"] .platform-health-number').inner_text() == value
     assert operations_requests and all('project_id=' not in url for url in operations_requests)
@@ -333,14 +352,21 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     health.keyboard.press('Escape')
     health.evaluate("queue=>renderTransferQueue(queue,{refreshMonitor:false})", queue)
+    health.evaluate("loadDaily()")
     for language, label, controls, summary, speed in [
         ('en', 'VM CPU', ['Refresh now', 'Auto refresh', 'Interval'], 'Active sources', '286.33 Mbps'),
         ('pt', 'CPU da VM', ['Atualizar agora', 'Atualização automática', 'Intervalo'], 'Origens em cópia', '286,33 Mbps'),
     ]:
+        before_language = list(operational_requests)
         health.evaluate("""async language => {
-          await setLanguage(language);
-          await raijinRefreshOperationsPanel();
+          apiReadCache.clear();await setLanguage(language);
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
         }""", language)
+        assert operational_requests == before_language
+        assert health.locator("#daily-events [data-daily-literal]").last.text_content() == "Salvar <private>"
+        assert health.evaluate("new Date('2026-12-28T10:11:12Z').toLocaleString(raijinLocale())") in health.locator(
+            "#daily-events"
+        ).text_content()
         assert health.locator('#activity .activity-metric').count() == 6
         assert health.locator('#activity .activity-title-label').first.inner_text() == label
         lane = health.locator('.raikou-shin-domain .raiju-progress')

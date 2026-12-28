@@ -145,7 +145,35 @@ covered. Recheck generated states and error paths before closing each area.
     a response received after a locale change, without discarding the read.
     Browser cases cover all six states in both directions, open details,
     summary focus, retained failures, empty data and missing vs zero values.
-18. Next: remaining configuration creation/validation errors, source actions
+18. Operational locale-only refresh: Status/Queue no longer call the general
+    network refresh merely to change language. Operations, host, observability,
+    lane and daily-feed reads retain global identity while presentation uses
+    the current locale. Observability and daily feeds redraw retained data;
+    failures are not cleared by translation. Browser coverage includes both
+    views/directions, pending reads, retained errors, feed dates and keyboard
+    popup ownership. The complete shell test clears its API cache before each
+    language switch and checks that no operational request was issued.
+    An obsolete operations-reader test expected project-scoped cancellation
+    for the global endpoint; its failure was reproduced with the previous
+    main asset. It now asserts shared in-flight global evidence, consistent
+    with the existing health-panel contract; scoped-reader tests are unchanged.
+    The expanded reader run also exposes two pre-existing failures:
+    test_publication_during_failed_read_retries_after_backoff and
+    test_publication_during_backoff_is_not_lost_and_resets_cancel_it.
+    Both expect a retry timer but observe none with autoRetry disabled.
+    Their source blocks, console-panel-reads.js and
+    console-publication-refresh.js match the preceding main revision exactly;
+    isolated reruns reproduce both failures. They are not counted as passing,
+    and this delivery does not change retry policy to satisfy them.
+    The complementary reader run reports a third unchanged case,
+    test_publication_follow_up_is_cancelled_when_reader_is_reset, timing out
+    before its refresh callback is entered. Its source block and both reader
+    modules also match base 240b08c0. The two complementary runs cover all
+    197 reader cases: 194 pass and these three remain separate baseline
+    findings. The 112 affected-panel cases and 107 locale-audit cases pass.
+19. Next: shared operational-card help and accessible labels (including the
+   observed mixed-language "Sobre Active consoles"), then remaining
+   configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -212,4 +240,5 @@ change is included in this localization release.
 | Discovery cancellation outcomes | Checked | test_console_discovery_panel_browser.py covers both locale directions, pending requests, confirmed vs uncertain stop outcomes, separate refresh warnings and no repeated actions or reads when switching languages. |
 | Deep-audit queue pause/resume controls | Checked | test_deep_audit_queue_locale_browser.py covers both actions and locale directions, retained keyboard focus, stale/pending disabled controls, counts, incomplete replies and refresh warnings without replay. Progress coverage is listed separately below. |
 | Deep-audit progress cards | Checked | test_deep_audit_progress_locale_browser.py uses the real locale runtime for all six states, both language directions, dates and counts, literal identities, known/unknown errors, retained data, focus and expansion, empty data and a pending response. The reader remains global rather than language-scoped. |
+| Status/Queue locale-only refresh | Checked | test_operational_locale_refresh_browser.py verifies retained values/errors, in-flight reads, focus, both locales and daily feeds. The complete-shell case in test_console_health_panels_browser.py checks both views with the API cache cleared and without manually refreshing after translation. Periodic/manual refresh and publication-driven reads remain separate mechanisms. |
 | Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths beyond the scoped rows above. |

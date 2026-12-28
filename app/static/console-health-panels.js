@@ -11,6 +11,7 @@
     value >= 70 ? 'high' : value >= 50 ? 'elevated' : 'normal';
   const painted = new Map();
   let globalOperations = null, platform = null, observation = null, backupPage = 1;
+  let dailyTasks = null, dailyEvents = null;
   let planningExpiryTimer, rateExpiryTimer;
   const errors = {operations: false, host: false, observability: false};
   const missingBackupConfirmed = RaijinHostSignals.backupTracker();
@@ -28,6 +29,7 @@
     const details = new Map([...node.querySelectorAll('details[id]')].map(item => [item.id, item.open]));
     const scrollers = [...node.querySelectorAll('.table-wrap,[data-preserve-scroll]')].map(item => [item.scrollLeft, item.scrollTop]);
     render(node);
+    window.OperationalShell?.enhanceCards({root: node, observe: false});
     for (const item of node.querySelectorAll('details[id]')) if (details.has(item.id)) item.open = details.get(item.id);
     [...node.querySelectorAll('.table-wrap,[data-preserve-scroll]')].forEach((item, index) => {
       if (scrollers[index]) [item.scrollLeft, item.scrollTop] = scrollers[index];
@@ -230,8 +232,8 @@
   const settle = loaders => Promise.allSettled(loaders.map(loader => Promise.resolve().then(loader)));
   const hostReader = RaijinPanelReads.create({path: '/api/platform/status', target: '#services', visible,
     asyncPreparation: true, coordinated: false,
-    contextKey: () => window.raijinLocale?.() || 'pt-BR',
-    fingerprint: ({age_seconds, ...data}) => data,
+    contextKey: () => 'global',
+    fingerprint: ({age_seconds, ...data}) => [locale(), data],
     prepare: data => {
       if (typeof data.available !== 'boolean' || (data.available && (!data.services || typeof data.services !== 'object'
           || Array.isArray(data.services) || !Number.isFinite(Date.parse(data.generated_at)))))
@@ -239,16 +241,22 @@
       return data;
     }, render: acceptHost, after: () => recovered('host'), onError: () => failed('host')});
   const queueVisible = () => Boolean(document.querySelector('#view-queue.active'));
+  const presentTasks = rows => paint('#daily-queue', [window.raijinLocale?.(), rows], node => {
+      node.innerHTML = `<h3>${text('Fila', 'Queue')}</h3><p>${rows.length ? rows.map(item => `#${item.id} · <span data-daily-literal>${escape(item.kind)}</span> · <b data-daily-literal>${escape(item.state)}</b>`).join('<br>') : text('Fila vazia.', 'Empty queue.')}</p>`;
+      node.querySelectorAll('[data-daily-literal]').forEach(item => window.raijinExplicitLocale?.(item));
+    });
+  const presentEvents = rows => paint('#daily-events', [window.raijinLocale?.(), rows], node => {
+      node.innerHTML = `<h3>${text('Últimas atividades', 'Recent activity')}</h3><p>${rows.length ? rows.map(item => `${item.created_at ? new Date(item.created_at).toLocaleString(raijinLocale()) : '—'} · <span data-daily-literal>${escape(item.kind)}</span> · <span data-daily-literal>${escape(item.message)}</span>`).join('<br>') : text('Nenhum evento registrado.', 'No recorded events.')}</p>`;
+      node.querySelectorAll('[data-daily-literal]').forEach(item => window.raijinExplicitLocale?.(item));
+    });
   const taskFeed = RaijinPanelReads.create({path: '/api/tasks?limit=8', target: '#daily-queue', visible: queueVisible,
-    asyncPreparation: true, managedRead: true, globalRead: true, contextKey: () => window.raijinLocale?.() || 'pt-BR', priority: 2,
-    render: rows => paint('#daily-queue', [window.raijinLocale?.(), rows], node => {
-      node.innerHTML = `<h3>${text('Fila', 'Queue')}</h3><p>${rows.length ? rows.map(item => `#${item.id} · ${escape(item.kind)} · <b>${escape(item.state)}</b>`).join('<br>') : text('Fila vazia.', 'Empty queue.')}</p>`;
-    })});
+    asyncPreparation: true, managedRead: true, globalRead: true, contextKey: () => 'global', priority: 2,
+    fingerprint: rows => [locale(), rows],
+    render: rows => { dailyTasks = rows; presentTasks(rows); }});
   const eventFeed = RaijinPanelReads.create({path: '/api/events?limit=8', target: '#daily-events', visible: queueVisible,
-    asyncPreparation: true, managedRead: true, globalRead: true, contextKey: () => window.raijinLocale?.() || 'pt-BR', priority: 2,
-    render: rows => paint('#daily-events', [window.raijinLocale?.(), rows], node => {
-      node.innerHTML = `<h3>${text('Últimas atividades', 'Recent activity')}</h3><p>${rows.length ? rows.map(item => `${item.created_at ? new Date(item.created_at).toLocaleString(raijinLocale()) : '—'} · ${escape(item.kind)} · ${escape(item.message)}`).join('<br>') : text('Nenhum evento registrado.', 'No recorded events.')}</p>`;
-    })});
+    asyncPreparation: true, managedRead: true, globalRead: true, contextKey: () => 'global', priority: 2,
+    fingerprint: rows => [locale(), rows],
+    render: rows => { dailyEvents = rows; presentEvents(rows); }});
   const refreshCore = options => {
     if (document.hidden || !visible()) return Promise.resolve([]);
     return settle([() => window.raijinRefreshOperationsPanel(options), () => hostReader.load(options), () => window.raijinRefreshObservabilityPanel(options)]);
@@ -266,6 +274,8 @@
     alerts(false);
     if (queueVisible()) activity();
     if (document.querySelector('#view-dashboard.active')) { health(); services(); }
+    if (dailyTasks !== null) presentTasks(dailyTasks);
+    if (dailyEvents !== null) presentEvents(dailyEvents);
   });
   window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived,
     refreshDaily: options => Promise.allSettled([taskFeed.load(options), eventFeed.load(options)]),

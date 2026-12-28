@@ -2565,11 +2565,11 @@ def test_observability_reader_preserves_focus_details_and_global_read_across_pro
     assert page.locator("#observability button").inner_text() == "3"
 
 
-def test_operations_reader_aborts_and_rejects_previous_project_response(page):
+def test_global_operations_reader_preserves_pending_read_across_projects(page):
     page.evaluate("""() => {
       $('#test-panel').id='health';
       for(const id of ['activity','workers-status']){const node=document.createElement('div');node.id=id;$('#view-queue').append(node)}
-      window.finishes=[];window.signals=[];window.api=async()=>({objects:raijinSelectedProjectId});
+      window.finishes=[];window.signals=[];window.api=async()=>({objects:2});
       window.renderConsolePresence=()=>{};window.renderCompactWorkerStatus=()=>{};
       window.renderPlatformHealthMetrics=data=>$('#health').textContent=data.objects;
       window.renderActivity=data=>$('#activity').textContent='current';
@@ -2583,12 +2583,9 @@ def test_operations_reader_aborts_and_rejects_previous_project_response(page):
     page.evaluate("() => {window.oldRead=raijinRefreshOperationsPanel()}")
     page.wait_for_function("finishes.length===1")
     page.evaluate("() => {raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));window.newRead=raijinRefreshOperationsPanel()}")
-    page.wait_for_function("finishes.length===2")
-    assert page.evaluate("signals[0].aborted")
-    assert page.locator("#health").inner_text() == "Preparando informações…"
-    page.evaluate("finishes[1]({objects:3});newRead")
-    assert page.locator("#health").inner_text() == "3"
-    page.evaluate("finishes[0]({objects:2});oldRead")
+    assert page.evaluate("finishes.length===1&&!signals[0].aborted")
+    assert page.locator("#health").inner_text() == "2"
+    page.evaluate("finishes[0]({objects:3});Promise.all([oldRead,newRead])")
     assert page.locator("#health").inner_text() == "3"
 
 
