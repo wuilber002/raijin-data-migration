@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
+from console_freshness_browser import install_freshness
 
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
@@ -19,6 +20,7 @@ def test_project_summary_accepts_late_response_and_cancels_old_project():
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
+        install_freshness(page)
         page.set_content('<div id="summary"><div class="migration-project-summary">dados anteriores</div></div><div id="buttons"></div>')
         page.evaluate('''() => {
           window.summary=document.querySelector('#summary');window.projectSummaryReadController=null;
@@ -62,6 +64,7 @@ def test_project_summary_recovers_from_read_failure_without_duplicate_refresh():
     wrap=html[start:html.index('    window.raijinRefreshProjectSummary=',start)]
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        install_freshness(page)
         page.set_content('<div id="summary"><div class="migration-project-summary">anterior</div></div><div id="buttons"></div>')
         page.evaluate('''()=>{
           window.summary=document.querySelector('#summary');window.projectSummaryReadController=null;
@@ -96,6 +99,7 @@ def test_project_summary_explicit_failure_cancels_retry_and_preserves_data():
     wrap=html[start:html.index('    window.raijinRefreshProjectSummary=',start)]
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        install_freshness(page)
         page.set_content('<div id="summary"><div class="migration-project-summary">anterior</div></div><div id="buttons"></div>')
         page.evaluate('''()=>{window.summary=document.querySelector('#summary');window.projectSummaryReadController=null;
           window.projectId=1;window.selected=()=>projectId;window.raijinLocale=()=> 'pt-BR';window.calls=0;window.mode='transient';
@@ -125,6 +129,7 @@ def test_project_summary_retry_stays_in_context_and_waits_for_visibility():
     wrap=html[start:html.index('    window.raijinRefreshProjectSummary=',start)]
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        install_freshness(page)
         page.set_content('<div id="view-migrations" class="active"><div id="summary">anterior</div></div><div id="buttons"></div>')
         page.evaluate('''()=>{
           window.summary=document.querySelector('#summary');window.projectSummaryReadController=null;window.projectId=1;window.selected=()=>projectId;
@@ -155,6 +160,7 @@ def test_project_summary_distinguishes_unknown_from_real_zero():
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
+        install_freshness(page)
         page.set_content('<div id="summary"></div><div id="buttons"></div>')
         page.evaluate('''() => {
           window.summary=document.querySelector('#summary');window.projectSummaryReadController=null;

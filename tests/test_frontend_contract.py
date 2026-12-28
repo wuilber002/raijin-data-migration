@@ -1848,8 +1848,9 @@ def test_project_summary_counts_sources_and_waves_formats_cost_and_tags_state():
     assert "function showProjectStateTooltip(target)" in page
     assert "event.stopImmediatePropagation();ensureProjectStateHelp(target);showProjectStateTooltip(target)" in page
     assert "void show().then(()=>{if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()" in page
-    assert "Status possíveis do projeto" in page
-    assert "COMPLETED WITH ATTENTION','Processamento concluído com pendências" in page
+    assert "projectSummaryText('legendTitle')" in page
+    check_copy('projectSummaryUI.legendTitle', 'Status possíveis do projeto')
+    check_copy('projectSummaryUI.COMPLETED_WITH_ATTENTION', 'Processamento concluído com pendências')
 
 
 def test_project_state_card_reflects_status_without_error_red():

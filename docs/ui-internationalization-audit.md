@@ -566,11 +566,30 @@ covered. Recheck generated states and error paths before closing each area.
     JavaScript syntax and whitespace checks pass. Source-contract checks
     now verify the scoped ownership guards and catalog-backed copy rather
     than requiring the previous one-line implementation.
-44. Next: generated project-summary states/help and remaining AWS permission
-    report/probe/certification feedback. Remaining configuration validation,
-    source actions and Status/Queue generated states, then maintenance/update
-    substeps, still need closure against the scope matrix. Keep existing
-    checked areas in regression.
+44. Project-summary state descriptions, cost states, totals, retained-value
+    notices and scope-limit copy now resolve the catalogs from one displayed
+    snapshot. Locale repaint retains card/help identity, focus, observation
+    times and numeric evidence; it does not reread or rerun the retainer.
+    The snapshot keeps only displayed inputs. Existing status colors and
+    archive/closure gates remain unchanged. The same two display percentages
+    format their numeric inputs directly rather than reparsing localized
+    strings; mixed observations and unknown/zero values remain distinct.
+    Attention names and raw evidence stay literal. The state legend uses
+    catalog descriptions with canonical state codes, viewport limits, an
+    accessible owner description and Escape dismissal. Scrolling the popup
+    or changing language preserves its reading position. The existing
+    extracted summary fixtures now load their real translation dependency.
+    These checks do not certify the remaining permission-report actions.
+    Validation: 283 cases pass (52 summary-locale browser cases, five
+    async-summary regressions, all 218 frontend contracts, five catalog
+    checks and three complete-console cases). JavaScript syntax and
+    whitespace checks pass. The state-description contract now checks the
+    catalogs while retaining its palette and lifecycle assertions.
+45. Next: remaining AWS permission report/probe/certification feedback.
+    Remaining configuration validation, source actions and Status/Queue
+    generated states, then maintenance/update substeps, still need closure
+    against the scope matrix. Retained summary cards do not close the separate
+    first-read/progress-message audit. Keep existing checked areas in regression.
 
 Operational acceptance on the VDI remains separate from synthetic browser
 verification. No reader promotion, production writes or backend behavior
@@ -599,6 +618,7 @@ change is included in this localization release.
 | Monitor removal confirmation and read/lane notices | Checked | test_restore_monitor_feedback_locale_browser.py checks both languages with the real shared confirmation helper and catalogs, cancel focus, one POST on acceptance, retained rows on failure, role recheck, unknown literal server details, standard keyboard help at 390 px and independent lane notices. Existing monitor and complete-console cases retain global scope, durable-list refresh and lane independence. No wave/history deletion or restore/transfer request is added. |
 | Global/source transfer drain and source-entry project resume | Checked | test_transfer_drain_locale_browser.py checks both locales, live confirmations and notices, source/project ownership, current-state labels, count formatting, unknown vs zero, provider literals, known scope errors, confirmed-write/failed-refresh distinction and reported admission holds. Keyboard popups retain focus at 390 px. Locale-only work does not reload the queue, reannounce completion or expose a control before its first lane snapshot. Existing source-action, tooltip and complete-console monitor cases remain in regression. Project-wave-header controls remain separate. |
 | Project-wave list, pager and project-header admission controls | Checked | test_project_wave_locale_browser.py checks both locales, 390/1440 px, retained table/row/control identity and focus, literal names/IDs, live keyboard popups, formatted metrics, pending page cursors, retained values and original observation times, known/unknown errors, first/slow reads, late/rejected catalogs, live confirmations, one mutation per approval, project-context changes, admission holds and confirmed-write/failed-refresh distinction. Existing read-model, sticky-table, tooltip and complete-console cases retain paging/filter/cancellation and independent lane behavior. No production or cloud operation is exercised. |
+| Project-summary displayed values and state legend | Checked | test_project_summary_locale_browser.py checks both languages, 390/1440 px, state codes/descriptions and unchanged archive gates, six cost states, retained data/times after a failed refresh, pending reads, literal attention evidence, numeric formatting, live card help, focused popup owner, viewport bounds, accessible description, Escape and popup scroll retention. Existing async-summary cases preserve cancellation/retry/zero/mixed-value behavior; complete-console cases verify language-only formatting without another summary read. First-read/progress feedback retains a separate audit scope rather than being certified by this row. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |
 | Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |

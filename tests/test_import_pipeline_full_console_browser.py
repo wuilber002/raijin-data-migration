@@ -49,6 +49,34 @@ def test_project_waves_switch_language_without_reloading_project_data(console):
     assert not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+def test_complete_project_summary_relocalizes_cached_numbers_and_cost_state(console,initial,target):
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal')")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    calls=[]
+    def capture(route):
+        calls.append(route.request.url)
+        route.fulfill(json={'name':'Salvar','status':'READY','source_count':1234,
+            'inventory':{'objects':123456,'bytes':4000000000,'transferred_objects':1234,'transferred_bytes':1000000000},
+            'waves':{'total':2345},'completion':{},'cost':{'one_time':1234.56,'currency':'USD'},
+            'cost_read_model':{'availability':'PREPARING'}})
+    page.route('**/api/migration-projects/2/summary**',capture)
+    page.select_option('#migration-project-select','2')
+    panel=page.locator('#migration-project-summary')
+    page.wait_for_function("document.querySelector('#migration-project-summary .metric:nth-child(2) b')?.textContent===fmt(1234)")
+    before=len(calls)
+    page.locator('.migration-project-state-help').focus()
+    page.evaluate('window.completeSummaryOwner=document.activeElement')
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert panel.locator('.metric').nth(1).locator('b').inner_text()==page.evaluate('fmt(1234)')
+    assert panel.locator('.metric').nth(2).locator('b').inner_text()==page.evaluate('fmt(2345)')
+    assert panel.locator('.metric').nth(5).locator('.migration-project-card-footer').inner_text()==(
+        'costs preparing' if target=='en' else 'custos em preparação')
+    assert page.evaluate('completeSummaryOwner===document.activeElement')
+    assert len(calls)==before and not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")
