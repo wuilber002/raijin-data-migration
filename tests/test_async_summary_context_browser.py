@@ -11,7 +11,9 @@ pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason=
 @pytest.mark.parametrize('changed', ['source', 'project'])
 def test_summary_wrapper_drops_changed_context(prefix, changed):
     playwright = pytest.importorskip('playwright.sync_api')
-    line = next(line for line in Path('app/static/index.html').read_text().splitlines() if line.startswith(prefix))
+    html = Path('app/static/index.html').read_text()
+    start = html.index(prefix)
+    line = html[start:html.index('\n};',start)+3] if prefix.startswith('const loadSummaryBeforeRediscovery') else html[start:].splitlines()[0]
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()

@@ -28,6 +28,9 @@ def page():
           window.summary={source_id:7,destination_validation:{current_for_modified_changes:true}}}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         install_inventory_locale(page)
+        confirmation=html.index('async function confirmLocalizedAction(')
+        page.add_script_tag(content=html[confirmation:html.index('\n}',confirmation)+2])
+        page.add_script_tag(content=html[html.index('function discoveryErrorText('):html.index('async function submitDiscovery(')])
         page.add_script_tag(content=script)
         yield page
         browser.close()

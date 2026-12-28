@@ -42,6 +42,12 @@ def shell(browser):
     assert not errors
 
 
+def install_locale_refresh(page, html):
+    start=html.index('function refreshLocalizedView()')
+    page.add_script_tag(content=html[start:html.index('\n}',start)+2]+
+                        "\ndocument.addEventListener('raijin:language-changed',refreshLocalizedView);")
+
+
 @pytest.fixture
 def discovery_form(shell):
     page=shell
@@ -64,8 +70,9 @@ def discovery_form(shell):
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const fmt =')))
     page.add_script_tag(content=html[html.index('function selectedSourceHasDiscovery('):html.index('const selectSourceBeforeRediscovery=')]
                         +html[html.index('function openDiscoveryModal('):html.index('let discoveryChangesController=')])
-    for prefix in ("$('#discovery-form').addEventListener('submit'", "document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard')"):
-        page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
+    page.add_script_tag(content=next(line for line in html.splitlines() if
+                                    line.startswith("$('#discovery-form').addEventListener('submit'")))
+    install_locale_refresh(page,html)
     page.evaluate("openDiscoveryModal()")
     return page
 
@@ -134,6 +141,65 @@ def test_discovery_distinguishes_queued_action_from_refresh_failure(discovery_fo
     assert page.evaluate('calls.map(c=>c.path)')==['/api/sources/17/discovery']
 
 
+def test_rediscovery_review_switches_without_query_or_approval_replay(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.openModal=id=>$(id).classList.remove('hidden');
+      window.closeModal=id=>$(id).classList.add('hidden');
+      window.calls=[];window.selectedSource='17';window.raijinSelectedProjectId='8';
+      window.refreshMigration=()=>calls.push('refresh');
+      window.loadSummary=async()=>{};window.sourceSummaryPresentation=()=>({
+        discovery:{changes:{MODIFIED:1234,UPDATED:1},pending_modified_changes:1},
+        destination_validation:{current_for_modified_changes:true}});
+      window.RaijinPanelReads={fetchLong:async path=>{
+        calls.push(path);
+        if(path.includes('summary'))return {source_id:17,destination_validation:{current_for_modified_changes:true}};
+        return [{object_key:'Salvar',type:'MODIFIED',previous_size_bytes:0,current_size_bytes:1536,
+          detected_at:'2026-12-27T20:15:00Z'},
+          {object_key:'<test>',type:'UPDATED',reprocessed_object_id:3456}];
+      }};
+      window.ask=(message,options)=>new Promise(resolve=>{
+        $('#confirm-modal-message').textContent=message;
+        $('#confirm-modal-submit').textContent=options.confirmLabel;
+        window.answer=resolve;
+      });
+      document.querySelectorAll('.view').forEach(node=>node.classList.remove('active'));
+      $('#view-migrations').classList.add('active');
+      document.body.insertAdjacentHTML('beforeend','<div id="source-message-banner"><span id="source-message-content"></span><small id="source-message-count"></small></div>');
+    }""")
+    for prefix in ('const fmt =','const bytes =','function inventoryText('):
+        page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
+    start=html.index('async function confirmLocalizedAction(')
+    page.add_script_tag(content=html[start:html.index('\n}',start)+2])
+    page.add_script_tag(content=html[html.index('let sourceMessageRotationTimer='):html.index('// The release contract is selected')])
+    start=html.index('let discoveryChangesController=')
+    page.add_script_tag(content=html[start:html.index('// Contextual help',start)])
+    install_locale_refresh(page,html)
+    page.evaluate('loadSummary()')
+    assert 'Modificado: 1.234' in page.inner_text('#source-message-content')
+    page.get_by_role('button',name='Ver alterações').click()
+    content=page.locator('#discovery-changes-content')
+    action=content.locator('button')
+    action.focus()
+    page.evaluate("setLanguage('en')")
+    assert 'Modified: 1,234' in page.inner_text('#source-message-content')
+    assert page.locator('#source-message-content button').inner_text()=='View changes'
+    assert content.locator('th').nth(1).inner_text()=='Change type'
+    assert content.locator('code').all_inner_texts()==['Salvar','<test>']
+    assert content.locator('tr').nth(1).locator('td').all_inner_texts()[1:4]==['Modified','0 B','1.5 KB']
+    assert content.locator('tr').nth(2).locator('td').all_inner_texts()[1:]==['Updated','—','—','—','Prepared (#3456)']
+    assert content.locator('button:focus').count()==1
+    page.evaluate('()=>{window.approval=reprocessModifiedDiscoveryObjects()}')
+    assert 'Historical versions' in page.inner_text('#confirm-modal-message')
+    page.evaluate("setLanguage('pt')")
+    assert '1,5 KB' in content.inner_text()
+    assert 'Preparar reprocessamento' in page.inner_text('#confirm-modal-submit')
+    page.evaluate('answer(false);approval')
+    assert page.evaluate('calls')==['/api/sources/17/discovery-changes?limit=100','/api/sources/17/summary?operational=true']
+
+
 def test_aws_secret_locale_keeps_selection_rejections_and_cached_data(shell):
     page=shell
     html=(STATIC/'index.html').read_text()
@@ -157,8 +223,7 @@ def test_aws_secret_locale_keeps_selection_rejections_and_cached_data(shell):
       document.body.append($('#aws-connection-form'),$('#aws-secret-rejections'),$('#aws-secret-cache-status'));
     }""")
     page.add_script_tag(content=html[html.index('const awsSecretText='):html.index('function renderAwsConnectionOptions(')])
-    page.add_script_tag(content=next(line for line in html.splitlines() if
-                                    line.startswith("document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard')")))
+    install_locale_refresh(page,html)
     assert page.evaluate('loadAwsSecrets()')
     page.select_option('#aws-connection-secret','b')
     panel=page.locator('#aws-secret-rejections')
