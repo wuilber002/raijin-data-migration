@@ -189,7 +189,7 @@ def measure(connection, wave):
 
 
 def advance(engine, *, now=None):
-    """Refresh one due wave per admitted turn. Back off on timeout, retaining the last good point."""
+    """Return the committed outcome, or None if no wave was sampled."""
     from app.main import Wave, WaveRecoverySnapshot
     now = now or datetime.now(timezone.utc)
     p = points.c
@@ -218,11 +218,13 @@ def advance(engine, *, now=None):
             if isinstance(error, DBAPIError) and (getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)) not in ("57014", "55P03"):
                 raise
             failures = min(6, (wave.failures or 0) + 1)
+            outcome = "DEFERRED"
             values.update(failures=failures, next_check=now + timedelta(seconds=
                 60 if isinstance(error, StatisticsPending) else 15 * 2**failures))
             if wave.changed:
                 values.update(metrics=None, observed_at=None)
         else:
+            outcome = "UPDATED"
             interval = 1800 if wave.status in QUIET else 30
             sampled = metrics.pop('_sampled_at', now)
             stale = metrics.pop('_stale', False)
@@ -232,6 +234,7 @@ def advance(engine, *, now=None):
             connection.execute(points.insert().values(wave_id=wave.id, **values))
         else:
             connection.execute(points.update().where(p.wave_id == wave.id).values(**values))
+    return outcome
 
 
 def page(session, query, total):

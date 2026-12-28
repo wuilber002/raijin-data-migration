@@ -416,6 +416,32 @@ class FlightWindow:
         return bool(self.remaining)
 
 
+class WaveSamplingCadence:
+    """Limit aggregate pressure across distinct waves, never sleep the producer."""
+
+    def __init__(self):
+        self.due = 0.
+        self.delay = 2.
+
+    def refresh(self, engine, telemetry):
+        now = time.monotonic()
+        if now < self.due:
+            return
+        self.due = now + 2.
+        outcome = source_wave_statistics.advance(engine)
+        if outcome not in ('UPDATED', 'DEFERRED'):
+            return
+        counter = 'wave_samples_updated' if outcome == 'UPDATED' else 'wave_samples_deferred'
+        telemetry.counters[counter] = telemetry.counters.get(counter, 0) + 1
+        if outcome == 'UPDATED':
+            self.delay = 2.
+        else:
+            # A timed-out turn can consume 1.5 s of the 2 s period. Leave
+            # time for shared publications even if the next wave also times out.
+            self.due = time.monotonic() + self.delay
+            self.delay = min(8., self.delay * 2)
+
+
 def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blocking=False,
           _flight_scope=None):
     """Run one lane. Production selects producer (Kei) or consumers (Shin).
@@ -444,7 +470,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
         consumer_turn = 0
         next_preparation = 0.0
         next_copy_estimate = 0.0
-        next_wave_statistics = 0.0
+        wave_sampling = WaveSamplingCadence()
         while not stop.is_set():
             unit_started = time.monotonic()
             token = None
@@ -467,10 +493,9 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                     adaptive.reduce(resource=True)
                     result = {'state':'RESOURCE_PAUSED','processed':0}
                 else:
-                    if mode != 'consumers' and time.monotonic() >= next_wave_statistics:
-                        next_wave_statistics = time.monotonic()+2
+                    if mode != 'consumers':
                         try:
-                            source_wave_statistics.advance(engine)
+                            wave_sampling.refresh(engine, telemetry)
                         except Exception as error:
                             code = console_read_models.safe_error_code(error)
                             print(f"source wave statistics refresh failed: {code}", flush=True)

@@ -1,5 +1,5 @@
 """Check production wave page inputs without requesting any cloud operations."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import event, select, text
 import pytest
@@ -51,7 +51,10 @@ def test_background_point_and_pending_expiry(session):
     metric = session.scalar(select(stats.points.c.metrics))
     assert (metric["objects"], metric["bytes"], metric["transferred_bytes"]) == (2, 10, 9)
     assert metric["work_seconds"] == 15 and metric["retry"] == 1 and metric["available"] == 0
-    assert metric["expires_at"].startswith((now + timedelta(hours=8)).isoformat()[:19])
+    expiry = datetime.fromisoformat(metric["expires_at"])
+    if expiry.tzinfo is None:  # SQLite returns naive UTC for this aggregate.
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    assert expiry == now + timedelta(hours=8)
     assert metric["completed_at"]
     obj.restored_at = None
     obj.state = "FAILED"
@@ -99,7 +102,7 @@ def test_postgres_timeout_keeps_previous_point_and_defers_retry(session, monkeyp
     source, wave, _, _ = queued(session, "timeout")
     now = m.utcnow()
     engine = session.get_bind()
-    stats.advance(engine, now=now)
+    assert stats.advance(engine, now=now) == "UPDATED"
 
     def timeout(connection, selected):
         assert selected.id == wave.id
@@ -107,8 +110,8 @@ def test_postgres_timeout_keeps_previous_point_and_defers_retry(session, monkeyp
         connection.execute(text("SELECT pg_sleep(0.1)"))
 
     monkeypatch.setattr(stats, "measure", timeout)
-    stats.advance(engine, now=now+timedelta(seconds=31))
-    stats.advance(engine, now=now+timedelta(seconds=32))
+    assert stats.advance(engine, now=now+timedelta(seconds=31)) == "DEFERRED"
+    assert stats.advance(engine, now=now+timedelta(seconds=32)) is None
     row = m.list_wave_heads(source.id, session, limit=10, page=1)[0]
     assert row["statistics"] == "STALE" and row["observed_at"] == now
     assert row["objects"] == 1 and row["available"] == 1

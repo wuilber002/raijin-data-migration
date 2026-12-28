@@ -184,6 +184,29 @@ quatro projetos e o monitor herdam a Queue. Não promover por esta coleta.
   processo principal, não as cópias dos workers paralelos. Captura em
   SHADOW, zero falhas consecutivas do controle não excluem essas perdas.
 
+Correções candidatas, não instaladas:
+
+- 03c2b2f2: lista com verificação de edição adiada até a gravação.
+  85 testes passaram, 25 variantes sem PostgreSQL não executadas naquela
+  bateria. Seleção posterior com PostgreSQL: seis passaram. Três casos
+  de console integrado e quatro de catálogos passaram. Reabrir a lista
+  da #34 na próxima coleta e verificar o fim da leitura e os 202; não
+  salvar alterações apenas para testar.
+- Amostragem de wave: manter o recuo já existente por wave. Se o Kei
+  receber cancelamento SQL ou indisponibilidade de lock tratados na
+  medição, aguardar 2, 4 e até 8 s após o término antes de medir outra.
+  Sem dormir no produtor. Uma gravação bem-sucedida retorna ao intervalo
+  normal de 2 s entre inícios. A atualização pode demorar mais sob carga.
+  Conferir `wave_samples_updated` e `wave_samples_deferred` na telemetria
+  de preparação (ausência não prova zero sem cobertura). 97 testes do
+  worker e cinco das estatísticas passaram; cenário de timeout real
+  executado em PostgreSQL e ignorado em SQLite.
+- Resta investigar o caminho de materialização do Shin, verificar a
+  frequência de totais defasados e medir o monitor de restore (quatro
+  respostas HTTP 200 entre 1.496 e 2.129 ms) e timeline global (duas
+  respostas entre 1.599 e 1.948 ms). Não atribuir a espera ao PostgreSQL
+  sem correlação. Nenhuma mudança nas políticas dos leitores.
+
 ### Fechamento local da medição da source — 28/12
 
 - 4373065a: a coleta opcional separa HTTP 200, 304 e respostas sem

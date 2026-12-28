@@ -19,6 +19,32 @@ def no_runtime_probe_or_activation(monkeypatch):
     monkeypatch.setattr(worker.reports, 'publish', lambda _engine: False)
 
 
+def test_wave_timeout_bursts_yield_to_other_producer_work(monkeypatch):
+    clock = [0.]
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
+    calls = []
+    outcomes = iter(['DEFERRED'] * 4 + ['UPDATED', None, 'DEFERRED'])
+
+    def advance(_engine):
+        calls.append(clock[0])
+        outcome = next(outcomes)
+        if outcome == 'DEFERRED':
+            clock[0] += 1.5
+        return outcome
+
+    monkeypatch.setattr(worker.source_wave_statistics, 'advance', advance)
+    cadence = worker.WaveSamplingCadence()
+    telemetry = worker.Telemetry('producer')
+    for start in [0., 3.5, 9., 18.5, 28., 30., 32.]:
+        clock[0] = start
+        cadence.refresh(None, telemetry)
+        assert calls[-1] == start
+        clock[0] = cadence.due - .01
+        cadence.refresh(None, telemetry)
+    assert len(calls) == 7 and cadence.due == 35.5
+    assert telemetry.counters == {'wave_samples_deferred': 5, 'wave_samples_updated': 1}
+
+
 def test_close_waits_for_in_flight_transaction(monkeypatch):
     entered, release, closing, closed = Event(), Event(), Event(), Event()
 
