@@ -1185,6 +1185,102 @@ def test_migration_project_forms_switch_with_pending_write_and_live_notices(shel
     assert p.evaluate('calls.map(c=>JSON.parse(c.options.body).name)') == ['Salvar','Salvar']
 
 
+@pytest.fixture
+def project_catalog(shell):
+    p = shell
+    html = (STATIC/'index.html').read_text()
+    p.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      window.raijinSelectedProjectId='7';window.projectCatalogRevision=0;
+      window.projectListReadController=null;window.calls=[];
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.show=async()=>{};
+      window.timers={};const original=setTimeout;
+      window.setTimeout=(fn,ms,...args)=>[120000,300000].includes(ms)
+        ? (timers[ms]=fn,ms) : original(fn,ms,...args);
+      document.querySelectorAll('.view').forEach(node=>node.classList.remove('active'));
+      $('#view-migrations').classList.add('active');
+    }""")
+    for script in ['button-tooltips.js','console-panel-reads.js']:
+        p.add_script_tag(path=str(STATIC/script))
+    p.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const modalStack=')))
+    p.add_script_tag(content=html[html.index('let confirmationResolver=null;'):html.index('\n}',html.index('async function confirmLocalizedAction('))+2])
+    p.add_script_tag(content=html[html.index('function dismissNotification('):html.index('const dismissedTopAlerts=')])
+    p.add_script_tag(content=html[html.index('function migrationProjectError('):html.index('\n}',html.index('function migrationProjectError('))+2])
+    toolbar = html.index("    let projectId=String(window.raijinSelectedProjectId",html.index('// The project is the navigation context'))
+    panel = html[toolbar:html.index('    function projectStatusTone(',toolbar)]
+    actions = html[html.index('    async function load(metadataOnly=false)'):html.index('    // Selecting a source does not change')]
+    p.add_script_tag(content='(()=>{'+panel+actions+'\nwindow.load=load;window.button=button;window.selected=selected;})();')
+    return p
+
+
+def test_project_catalog_waits_keep_selection_names_and_toolbar_hints(project_catalog):
+    p = project_catalog
+    select = p.locator('#migration-project-select')
+    notice = p.locator('#migration-project-panel [role=status]')
+    p.evaluate('()=>{window.pending=load(true)}')
+    p.wait_for_function('calls.length===1')
+    p.evaluate('timers[120000]()')
+    assert 'ainda' in notice.inner_text()
+    p.evaluate("setLanguage('en')")
+    assert notice.inner_text() == 'The project list is still loading.'
+    p.evaluate('timers[300000]()')
+    p.wait_for_function("document.querySelector('#migration-project-panel [role=status]').innerText.includes('still pending')")
+    p.evaluate("calls[0].resolve([{id:7,name:'Salvar',status:'READY'},{id:8,name:'Old',status:'ARCHIVED'}]);pending")
+    assert not notice.count()
+    refresh = p.locator('#migration-project-refresh')
+    refresh.focus()
+    for lang, prompt, help_text, label in [
+        ('pt','Selecione um projeto','Atualizar a lista de projetos','Atualizar projetos'),
+        ('en','Select a project','Reload the project list','Refresh projects'),
+    ]:
+        p.evaluate('lang=>setLanguage(lang)',lang)
+        assert select.locator('option').all_text_contents() == [prompt,'Salvar']
+        assert select.input_value() == '7'
+        assert refresh.get_attribute('aria-label') == label
+        assert refresh.evaluate('el=>el===document.activeElement')
+        assert not refresh.get_attribute('title')
+        assert help_text in p.locator('.raijin-button-tooltip-body').inner_text()
+    assert p.evaluate('calls.length') == 1
+    refresh.click()
+    p.wait_for_function('calls.length===2')
+    p.evaluate("calls[1].reject(new TypeError('Failed to fetch'))")
+    error = p.locator('.notification.error .notification-message')
+    assert 'Could not load project information' in error.inner_text()
+    p.evaluate("setLanguage('pt')")
+    assert 'Não foi possível carregar os dados do projeto' in error.inner_text()
+    assert select.input_value() == '7'
+    assert p.evaluate('calls.length') == 2
+
+
+def test_project_archive_handles_invalid_preview_and_active_work_in_both_languages(project_catalog):
+    p = project_catalog
+    p.evaluate("button('archive').disabled=false")
+    archive = p.locator('#migration-project-archive')
+    archive.click()
+    p.wait_for_function('calls.length===1')
+    p.evaluate('calls[0].resolve({id:8})')
+    errors = p.locator('.notification.error .notification-message')
+    assert errors.first.inner_text() == 'Prévia de arquivamento incompatível.'
+    p.evaluate("setLanguage('en')")
+    assert errors.first.inner_text() == 'Invalid archive preview.'
+    archive.click()
+    p.wait_for_function('calls.length===2')
+    p.evaluate("calls[1].resolve({id:7,name:'Salvar',names:['Excluir'],has_more:false})")
+    message = p.locator('#confirm-modal-message')
+    assert 'Affected sources: Excluir' in message.inner_text()
+    p.evaluate("setLanguage('pt')")
+    assert 'Arquivar o projeto Salvar?' in message.inner_text()
+    p.locator('#confirm-modal-submit').click()
+    p.wait_for_function('calls.length===3')
+    p.evaluate("calls[2].reject(Error('Pause or complete all project sources before archiving; archive never abandons active work'))")
+    assert 'Pause ou conclua todas as sources' in errors.last.inner_text()
+    p.evaluate("setLanguage('en')")
+    assert 'Pause or complete all project sources' in errors.last.inner_text()
+    assert p.evaluate("calls.filter(c=>c.options.method==='POST').map(c=>c.path)") == ['/api/migration-projects/7/archive']
+    assert p.evaluate('selected()') == 7
+
+
 def test_live_toasts_keep_action_focus_and_timeout_deduplication(shell):
     page = shell
     html = (STATIC/'index.html').read_text()

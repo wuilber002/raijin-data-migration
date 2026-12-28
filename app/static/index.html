@@ -4153,7 +4153,10 @@ $('#source-form').addEventListener('submit',async event=>{event.preventDefault()
 $('#source-identity-copy').addEventListener('change',syncSourceIdentityCopy);
 $('#source-auto-discovery').nextElementSibling.textContent='Executar discovery remoto';
 $('#source-form').addEventListener('reset',()=>setTimeout(()=>{setSourcePrefixes([]);syncSourceIdentityCopy()},0));
-function migrationProjectError(error){
+function migrationProjectError(error,reading=false){
+  if(error.message==='Pause or complete all project sources before archiving; archive never abandons active work')return t('migrationProjectAction.archiveActive');
+  if(error.message==='Resposta de preparação incompatível.')return t('migrationProjectAction.invalidRead');
+  if(reading&&(error instanceof TypeError||error.name==='AbortError'||error.name==='TimeoutError'))return t('migrationProjectAction.readError');
   if(error.invalidFields?.includes('name'))return t('migrationProjectAction.invalidName');
   if(error.message==='Migration project name already exists')return t('migrationProjectAction.duplicate');
   if(error.message==='Migration project not found')return t('migrationProjectAction.notFound');
@@ -7775,12 +7778,22 @@ async function saveAwsConnectionRegion(event){
     let projectId=String(window.raijinSelectedProjectId||'');
     const panel=document.createElement('div');
     panel.id='migration-project-panel';panel.className='migration-project-area';
-    panel.innerHTML=`<div class="row"><h2>Projetos de migração <span class="help" tabindex="0" data-help="Agrega sources independentes sem misturar bucket AWS, região, manifestos ou evidências de wave. A seleção define também onde uma nova source será criada.">i</span></h2><span class="queue-panel-tag">Multi-source</span></div><div class="migration-project-toolbar"><label class="field"><span>Projeto ativo</span><select id="migration-project-select"><option value="">Selecione um projeto</option></select></label><button type="button" id="migration-project-executive-summary" class="secondary" onclick="openProjectExecutiveSummaryModal()" disabled>Resumo executivo</button><button type="button" id="migration-project-closure" class="secondary" onclick="openProjectClosureModal()" disabled>Pacote de encerramento</button><button type="button" id="migration-project-rename" class="secondary" onclick="openMigrationProjectRenameModal()" disabled>Renomear</button><button type="button" class="secondary" id="migration-project-archive" disabled>Arquivar</button><button type="button" class="secondary migration-project-refresh" id="migration-project-refresh" title="Atualizar projetos" aria-label="Atualizar projetos">↻</button><button type="button" id="migration-project-create" onclick="openMigrationProjectCreateModal()">Novo projeto</button></div><div id="migration-project-summary" class="hint">Nenhum projeto selecionado. A criação de source permanece desativada.</div><div id="migration-project-waves" class="project-waves hint">Selecione um projeto para ver as ondas agregadas.</div>`;
+    panel.innerHTML=`<div class="row"><h2>Projetos de migração <span class="help" tabindex="0" data-help="Agrega sources independentes sem misturar bucket AWS, região, manifestos ou evidências de wave. A seleção define também onde uma nova source será criada.">i</span></h2><span class="queue-panel-tag">Multi-source</span></div><div class="migration-project-toolbar"><label class="field"><span>Projeto ativo</span><select id="migration-project-select"><option value="">Selecione um projeto</option></select></label><button type="button" id="migration-project-executive-summary" class="secondary" onclick="openProjectExecutiveSummaryModal()" disabled>Resumo executivo</button><button type="button" id="migration-project-closure" class="secondary" onclick="openProjectClosureModal()" disabled>Pacote de encerramento</button><button type="button" id="migration-project-rename" class="secondary" onclick="openMigrationProjectRenameModal()" disabled>Renomear</button><button type="button" class="secondary" id="migration-project-archive" disabled>Arquivar</button><button type="button" class="secondary migration-project-refresh" id="migration-project-refresh" aria-label="Atualizar projetos">↻</button><button type="button" id="migration-project-create" onclick="openMigrationProjectCreateModal()">Novo projeto</button></div><div id="migration-project-summary" class="hint">Nenhum projeto selecionado. A criação de source permanece desativada.</div><div id="migration-project-waves" class="project-waves hint">Selecione um projeto para ver as ondas agregadas.</div>`;
     const parent=document.querySelector('#view-migrations > section.card');if(!parent)return;parent.prepend(panel);
     const select=panel.querySelector('#migration-project-select'),summary=panel.querySelector('#migration-project-summary'),projectWaves=panel.querySelector('#migration-project-waves');
-    const awsPermissionsButton=document.createElement('button');awsPermissionsButton.type='button';awsPermissionsButton.id='migration-project-aws-permissions';awsPermissionsButton.className='secondary';awsPermissionsButton.disabled=true;awsPermissionsButton.textContent='Validar permissões AWS';awsPermissionsButton.title='Valida permissões compartilhadas por conexão e permissões específicas de cada source, sem criar restores ou Batch Jobs.';panel.querySelector('#migration-project-closure').before(awsPermissionsButton);
+    const awsPermissionsButton=document.createElement('button');awsPermissionsButton.type='button';awsPermissionsButton.id='migration-project-aws-permissions';awsPermissionsButton.className='secondary';awsPermissionsButton.disabled=true;awsPermissionsButton.textContent='Validar permissões AWS';panel.querySelector('#migration-project-closure').before(awsPermissionsButton);
     const button=name=>name==='csv'?document.querySelector('#migration-project-csv'):panel.querySelector(`#migration-project-${name}`);
     const selected=()=>Number(projectId||0);
+    function localizeProjectToolbar(){
+      window.RaijinButtonTooltips?.set(button('refresh'),{title:t('Atualizar projetos'),description:t('migrationProjectAction.refreshHelp')});
+      window.RaijinButtonTooltips?.set(awsPermissionsButton,{title:t('Validar permissões AWS'),description:t('migrationProjectAction.permissionHelp')});
+    }
+    document.addEventListener('raijin:language-changed',localizeProjectToolbar);
+    window.raijinI18nReady?.then(localizeProjectToolbar);
+    document.addEventListener('DOMContentLoaded',localizeProjectToolbar,{once:true});
+    function projectReadFailed(error){
+      say(()=>t('migrationProjectAction.projectsError',{details:migrationProjectError(error,true)}),true,'migrations');
+    }
     function projectStatusTone(status){return({CONFIGURED:'neutral',DISCOVERING:'waiting',READY:'audited',RUNNING:'transferring',PAUSED:'neutral',COMPLETED:'completed',COMPLETED_WITH_ATTENTION:'waiting',ARCHIVED:'neutral'})[String(status||'CONFIGURED').toUpperCase()]||'neutral'}
     function projectSizePair(done,total){const maximum=Math.max(Number(total)||0,Number(done)||0),units=[[1099511627776,'terabytes'],[1073741824,'gigabytes'],[1048576,'megabytes'],[1024,'kilobytes'],[1,'bytes']],unit=units.find(([factor])=>maximum>=factor)||units[units.length-1],format=value=>value==null?'—':(Number(value)/unit[0]).toLocaleString(raijinLocale(),{minimumFractionDigits:unit[0]===1?0:2,maximumFractionDigits:2});return{done:format(done),total:format(total),unit:unit[1]}}
     let projectSummaryCache=null;
@@ -7910,7 +7923,7 @@ async function saveAwsConnectionRegion(event){
       if(!projectRefreshPending||!projectSummaryVisible())return;
       projectRefreshPending=false;
       if(!selected())return;
-      void window.raijinRefreshProjectSummary().catch(error=>say(`Projetos: ${error.message}`,true));
+      void window.raijinRefreshProjectSummary().catch(error=>projectReadFailed(error));
       void loadProjectWaves().catch(()=>{});
     };
     // The API supplies null for unknown totals and persisted values otherwise.
@@ -8264,7 +8277,7 @@ async function saveAwsConnectionRegion(event){
       },1200);
     });
     new MutationObserver(()=>{awsPermissionsButton.disabled=!selected()}).observe(summary,{childList:true,subtree:true});
-    async function load(metadataOnly=false){projectListReadController?.abort();const controller=new AbortController();projectListReadController=controller;const observedRevision=projectCatalogRevision;let projects,notice=null;const announce=message=>{if(controller.signal.aborted||projectListReadController!==controller)return;if(!notice){notice=document.createElement('p');notice.className='hint';notice.setAttribute('role','status');select.after(notice)}notice.textContent=message};const slow=setTimeout(()=>announce('A lista de projetos ainda está sendo carregada.'),120000),pending=setTimeout(()=>announce('A lista de projetos continua pendente e será exibida quando estiver disponível.'),300000);try{projects=await window.RaijinPanelReads.fetchLong('/api/migration-projects?selector=true',{signal:controller.signal,priority:0,managedRead:true})}catch(error){if(controller.signal.aborted||error.name==='AbortError')return;throw error}finally{clearTimeout(slow);clearTimeout(pending);notice?.remove()}if(controller.signal.aborted||observedRevision!==projectCatalogRevision)return;const available=projects.filter(p=>p.status!=='ARCHIVED'),missing=Boolean(projectId&&!available.some(p=>String(p.id)===projectId)),uncertain=missing&&typeof projectCatalogFlight!=='undefined'&&Boolean(projectCatalogFlight?.dirty);let contextReset=false;if(missing&&!uncertain){projectId='';window.raijinSelectedProjectId='';persistProjectSelection('');contextReset=true;document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:''}}))}select.innerHTML='<option value="">Selecione um projeto</option>'+available.map(p=>`<option value="${p.id}">${escape(p.name)}</option>`).join('')+(uncertain?`<option value="${escape(projectId)}">Carregando projeto…</option>`:'');select.value=projectId;if(uncertain)return false;if(metadataOnly){if(contextReset)void show().catch(error=>say(`Projetos: ${error.message}`,true));return}const currentProjectId=selected();void show().then(()=>{if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()}).catch(error=>say(`Projetos: ${error.message}`,true))}
+    async function load(metadataOnly=false){projectListReadController?.abort();const controller=new AbortController();projectListReadController=controller;const observedRevision=projectCatalogRevision;let projects,notice=null;const announce=message=>{if(controller.signal.aborted||projectListReadController!==controller)return;if(!notice){notice=document.createElement('p');notice.className='hint';notice.setAttribute('role','status');select.after(notice)}notice.textContent=message};const slow=setTimeout(()=>announce('A lista de projetos ainda está sendo carregada.'),120000),pending=setTimeout(()=>announce('A lista de projetos continua pendente e será exibida quando estiver disponível.'),300000);try{projects=await window.RaijinPanelReads.fetchLong('/api/migration-projects?selector=true',{signal:controller.signal,priority:0,managedRead:true})}catch(error){if(controller.signal.aborted||error.name==='AbortError')return;throw error}finally{clearTimeout(slow);clearTimeout(pending);notice?.remove()}if(controller.signal.aborted||observedRevision!==projectCatalogRevision)return;const available=projects.filter(p=>p.status!=='ARCHIVED'),missing=Boolean(projectId&&!available.some(p=>String(p.id)===projectId)),uncertain=missing&&typeof projectCatalogFlight!=='undefined'&&Boolean(projectCatalogFlight?.dirty);let contextReset=false;if(missing&&!uncertain){projectId='';window.raijinSelectedProjectId='';persistProjectSelection('');contextReset=true;document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:''}}))}select.innerHTML='<option value="">Selecione um projeto</option>'+available.map(p=>`<option data-project-name value="${p.id}">${escape(p.name)}</option>`).join('')+(uncertain?`<option value="${escape(projectId)}">Carregando projeto…</option>`:'');for(const option of select.querySelectorAll('option[data-project-name]'))window.raijinExplicitLocale?.(option);select.value=projectId;if(uncertain)return false;if(metadataOnly){if(contextReset)void show().catch(error=>projectReadFailed(error));return}const currentProjectId=selected();void show().then(()=>{if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()}).catch(error=>projectReadFailed(error))}
     const loadProjectCatalogUncoalesced=load;
     let projectCatalogFlight=null;
     load=function(metadataOnly=false){
@@ -8278,7 +8291,7 @@ async function saveAwsConnectionRegion(event){
     };
     window.raijinRefreshProjectCatalog=()=>load(true);
     select.addEventListener('change',async()=>{projectId=select.value;window.raijinSelectedProjectId=projectId;window.raijinSelectedProjectName=select.selectedOptions[0]?.textContent?.split(' — ')[0]||'';document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId}}));await show()});
-    button('refresh').onclick=()=>load().catch(e=>say(`Projetos: ${e.message}`,true));
+    button('refresh').onclick=()=>load().catch(projectReadFailed);
     button('csv').onclick=()=>{if(selected())location.href=`/api/migration-projects/${selected()}/inventory.csv`};
     let archiveFlight=null;
     button('archive').onclick=async()=>{
@@ -8290,6 +8303,7 @@ async function saveAwsConnectionRegion(event){
       const invalidate=()=>{if(selected()!==id)controller.abort()};
       document.addEventListener('raijin:project-changed',invalidate);
       const done=window.RaijinPanelReads.progress(button('archive'),signal);
+      let submitted=false;
       try{
         const report=await window.RaijinPanelReads.fetchLong(`/api/migration-projects/${id}/archive-preview`,
           {signal,managedRead:true,priority:2});
@@ -8297,28 +8311,32 @@ async function saveAwsConnectionRegion(event){
         if(!current())return;
         if(report?.id!==id||typeof report.name!=='string'||!Array.isArray(report.names)
           ||!report.names.every(name=>typeof name==='string')||typeof report.has_more!=='boolean')
-          throw Error(t('migrationProjectAction.invalidPreview'));
+          return say(()=>t('migrationProjectAction.invalidPreview'),true,'migrations');
         const confirmed=await confirmLocalizedAction(()=>({
           message:t('migrationProjectAction.archiveConfirm',{name:report.name,sources:report.names.join(', ')||t('migrationProjectAction.noSources'),extra:report.has_more?t('migrationProjectAction.archiveMore'):''}),
           confirmLabel:t('migrationProjectAction.archive')
         }),true);
         if(!confirmed||!current())return;
+        submitted=true;
         await api(`/api/migration-projects/${id}/archive`,{method:'POST'});
         projectCatalogRevision++;
         if(!current()){await load(true);return}
         projectId='';window.raijinSelectedProjectId='';
         document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:''}}));
-        void show().catch(e=>say(`Projetos: ${e.message}`,true));
+        void show().catch(e=>projectReadFailed(e));
         await load(true);await refreshMigration();
-      }catch(e){if(current())say(e.message,true)}
+      }catch(e){if(current())say(()=>t('migrationProjectAction.archiveError',{details:migrationProjectError(e,!submitted)}),true,'migrations')}
       finally{done();document.removeEventListener('raijin:project-changed',invalidate);archiveFlight=null}
     };
     // Selecting a source does not change project membership. Recomputing the
     // entire project inventory here scanned millions of objects per click.
-    document.addEventListener('raijin:project-created',event=>{projectCatalogRevision++;projectId=String(event.detail?.projectId||'');void show().catch(e=>say(`Projetos: ${e.message}`,true));load(true).catch(e=>say(`Projetos: ${e.message}`,true))});
-    document.addEventListener('raijin:project-renamed',()=>{projectCatalogRevision++;load().catch(e=>say(`Projetos: ${e.message}`,true))});
+    document.addEventListener('raijin:project-created',event=>{projectCatalogRevision++;projectId=String(event.detail?.projectId||'');void show().catch(e=>projectReadFailed(e));load(true).catch(e=>projectReadFailed(e))});
+    document.addEventListener('raijin:project-renamed',()=>{projectCatalogRevision++;load().catch(e=>projectReadFailed(e))});
     document.addEventListener('raijin:project-changed',event=>{const next=String(event.detail?.projectId||'');if(next!==projectId){projectId=next;select.value=next;show().catch(()=>{})}});
-    syncSourceCreationProjectState();load().catch(e=>{summary.textContent=`Projetos indisponíveis: ${e.message}`});
+    syncSourceCreationProjectState();load().catch(error=>{
+      if(!summary.querySelector('.migration-project-summary'))summary.textContent='Lista de projetos indisponível. Atualize para tentar novamente.';
+      projectReadFailed(error);
+    });
   })();
 </script>
 <style>

@@ -1715,7 +1715,8 @@ def test_project_is_required_before_the_ui_can_create_a_source():
     assert "method:'PUT'" in page
     assert "t('migrationProjectAction.renameError',{details:" in page
     check_copy('migrationProjectAction.renameError', 'Renomear projeto:')
-    assert 'id="migration-project-refresh" title="Atualizar projetos"' in page
+    assert 'id="migration-project-refresh" aria-label="Atualizar projetos"' in page
+    assert "RaijinButtonTooltips?.set(button('refresh')" in page
     assert "function syncSourceCreationProjectState()" in page
     assert "action.disabled=!projectId" in page
     assert "payload.migration_project_id=creationProjectId" in page
