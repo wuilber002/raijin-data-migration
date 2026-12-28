@@ -12,7 +12,7 @@ from test_restore_statistics_browser import browser
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium')
 
 
-def install_table(page,language,value='2026-12-25T12:34:56Z',status='PASSED',message='Falhou'):
+def install_table(page,language,value='2026-12-25T12:34:56Z',status='PASSED',message='Falhou',certification=False):
     install_probe(page,language)
     html=Path('app/static/index.html').read_text()
     page.evaluate("""({value,status,message})=>{
@@ -33,11 +33,18 @@ def install_table(page,language,value='2026-12-25T12:34:56Z',status='PASSED',mes
         page.add_script_tag(content=html[start:html.index('\n',start)])
     start=html.index('    const openAwsPermissionReportWithTableActions=')
     page.add_script_tag(content=html[start:html.index('    const permissionBatchDefaults=',start)])
-    for marker in ['    const openAwsPermissionReportWithValidationTimes=',
-                   '    const openAwsPermissionReportWithActionsAndDates=',
-                   '    const openAwsPermissionReportWithLeds=']:
+    markers=['    const openAwsPermissionReportWithValidationTimes=',
+             '    const openAwsPermissionReportWithActionsAndDates=']
+    if certification:
+        markers+=['    const openAwsPermissionReportWithOperationalProgress=',
+                  '    const openAwsPermissionReportWithPermanentWaveLink=']
+    markers+=['    const openAwsPermissionReportWithLeds=']
+    for marker in markers:
         start=html.index(marker)
         page.add_script_tag(content=html[start:html.index('\n',start)])
+    if certification:
+        start=html.index('    const openAwsPermissionReportWithBatchDetails=')
+        page.add_script_tag(content=html[start:html.index('    let stopPermissionOverlay;',start)])
     page.add_script_tag(path='app/static/aws-permission-report-locale.js')
     page.evaluate("""()=>{
       openAwsPermissionReport(tableReport);

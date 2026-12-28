@@ -1,6 +1,36 @@
 (() => {
   'use strict';
   const defaults={
+    summaryReady:'Validation completed without failures.',
+    summaryPending:'Some checks failed or still need operational evidence.',
+    summaryCounts:'{{passed}} passed · {{failed}} failed',
+    summaryUnknown:' · {{unknown}} unconfirmed',
+    sharedHeading:'Shared connection checks',sourceHeading:'Source-specific checks',
+    noSources:'This project has no active sources.',
+    noHistory:'No validation has been recorded for this project. Active sources have not been tested; choose a test above to start live AWS validation.',
+    previewNote:'Local preview: no permission is confirmed until its live test is run.',
+    scopeNote:'The role and control bucket are evaluated per profile and regional route. Each source checks its bucket, prefixes and a real read of up to one byte. Operational certification creates an operator-approved production wave; when the Batch report accepts the restore per object, the Batch role is certified and the wave continues through OCI copying.',
+    originalNote:'The summary and CSV refer to the original report. Individual checks appear in their rows and are stored separately; review each result before drawing conclusions about current access.',
+    chainTitle:'Operational Batch certification — chained steps',
+    chainHelp:'These permissions belong to one real S3 Batch Operations operation. Raijin does not simulate them separately: an approved one-object production wave lets each step use the previous step’s safe output. PASSED or FAILED is shown only when AWS supplies execution evidence.',
+    writeManifestStep:'write manifest',passRoleStep:'delegate role to Batch',createJobStep:'create job',
+    readManifestStep:'Batch reads manifest',requestRestoreStep:'request restore',
+    writeReportStep:'Batch writes report',readReportStep:'Raijin reads report',
+    inProgress:'IN PROGRESS',realStep:'Real operation',
+    realStepHelp:'A live certification step; executed only after explicit approval.',
+    costStep:'May incur charges',costStepHelp:'Batch certification and restore may incur AWS charges.',
+    writeStep:'Creates or changes resources',
+    writeStepHelp:'This step may create or change AWS resources as part of an approved production certification.',
+    waveLabel:'Wave',sourceLabel:'Source',
+    notStarted:'Not started yet: use “Test Batch Operations role” to create a production certification wave.',
+    noSource:'no eligible source',unidentifiedSource:'not identified',
+    noArchived:'No eligible archived object was found.',waitingObject:'waiting for an eligible restore object.',
+    object:'Object',candidate:'Candidate object',unidentifiedObject:'not identified yet',
+    sizeUnavailable:'size unavailable',tierUnavailable:'storage tier not identified',
+    tierHelp:'S3 {{tier}}\nSize: {{size}}',
+    restore:'Restore',retention:'retention',retentionValue:'{{days}} d',
+    retentionNotApplicable:'does not apply to this storage class',unavailable:'unavailable',
+    batchJob:'Batch job',notSubmitted:'not submitted yet',waiting:'waiting',batchReport:'Batch report',
     downloadCsv:'Download report CSV',downloadJson:'Download JSON',
     csvHelp:'Downloads the displayed report using the selected interface language. It does not run permission checks.',
     jsonHelp:'Downloads the original report evidence without translating provider data.',
@@ -71,6 +101,131 @@
     evidence?.http_status&&'HTTP '+evidence.http_status,
     includeDecision&&evidence?.decision&&'IAM: '+evidence.decision,evidence?.message
   ].filter(Boolean).join(' · ');
+  const number=value=>{
+    const valid=typeof value==='string'&&/^\d+$/.test(value)?BigInt(value):value;
+    return typeof valid==='bigint'||typeof valid==='number'&&Number.isFinite(valid)?
+      valid.toLocaleString(locale()):copy('unavailable');
+  };
+  function attribute(element,name,value){
+    if(element.getAttribute(name)!==String(value))element.setAttribute(name,String(value));
+  }
+  function help(element,label,render){
+    if(!element)return;
+    const update=()=>{
+      if(!element.isConnected)return;
+      attribute(element,'aria-label',typeof label==='function'?label():copy(label));
+      const description=render();attribute(element,'data-popup-text',description);
+      if(element.hasAttribute('aria-description'))attribute(element,'aria-description',description);
+      attribute(element,'data-live-popup','');element.removeAttribute('title');
+    };
+    bindings.push(update);update();
+  }
+  function textNode(node,render){
+    if(!node)return;
+    window.raijinExplicitLocale?.(node.parentElement);
+    const update=()=>{if(node.isConnected){const value=String(render());if(node.nodeValue!==value)node.nodeValue=value;}};
+    bindings.push(update);update();
+  }
+  function field(parent,tag,render){
+    const element=document.createElement(tag);parent.append(element);bind(element,render);
+    if(tag==='code')element.setAttribute('data-i18n-literal','');
+    return element;
+  }
+  function mountCertificationDetail(detail,wave){
+    if(!detail)return;
+    const icon=detail.querySelector('.s3-tier-icon');detail.replaceChildren();
+    field(detail,'span',()=>copy(wave.existing_wave_id?'object':'candidate')+': ');
+    field(detail,'code',()=>wave.object_key||copy('unidentifiedObject'));
+    const size=()=>wave.size_bytes!=null?(typeof bytes==='function'?bytes(wave.size_bytes):number(wave.size_bytes)+' B'):copy('sizeUnavailable');
+    field(detail,'span',()=>' · '+size()+' · ');
+    if(icon){
+      detail.append(icon);icon.removeAttribute('data-rich-help');
+      help(icon,()=>String(icon.getAttribute('aria-label')||'S3 '+wave.storage_class),
+        ()=>copy('tierHelp',{tier:wave.storage_class,size:size()}));
+    }else field(detail,'span',()=>wave.storage_class||copy('tierUnavailable'));
+    if(!wave.existing_wave_id)return;
+    detail.append(document.createElement('br'));
+    field(detail,'span',()=>copy('restore')+': '+(wave.restore_tier||copy('unavailable'))+' · '+copy('retention')+' '+
+      (wave.retention_applies===false?copy('retentionNotApplicable'):wave.restore_days!=null?
+        copy('retentionValue',{days:number(wave.restore_days)}):copy('unavailable')));
+    detail.append(document.createElement('br'));
+    field(detail,'span',()=>copy('batchJob')+': ');
+    field(detail,'code',()=>wave.batch_job_id||copy('notSubmitted'));
+    field(detail,'span',()=>' · '+(wave.batch_job_status||copy('waiting')));
+    if(wave.batch_report_key){
+      detail.append(document.createElement('br'));field(detail,'span',()=>copy('batchReport')+': ');
+      field(detail,'code',()=>String(wave.batch_report_key));
+    }
+  }
+  function mountChain(chain,connection){
+    if(!chain?.classList.contains('permission-operational-chain'))return;
+    const wave=connection.restore_test,heading=chain.querySelector('h4');
+    directLabel(heading,()=>copy('chainTitle')+' ');
+    help(heading?.querySelector('.help'),'chainTitle',()=>copy('chainHelp'));
+    const steps=['writeManifestStep','passRoleStep','createJobStep','readManifestStep','requestRestoreStep','writeReportStep','readReportStep'];
+    const certified=connection.checks?.some(check=>check.method==='BATCH_COMPLETION_REPORT');
+    const state=()=>certified?'PASSED':wave?.existing_wave_id?copy('inProgress'):'UNKNOWN';
+    [...(chain.querySelector('ol')?.children||[])].forEach((item,index)=>{
+      if(!steps[index])return;
+      const old=[...item.childNodes].find(node=>node.nodeType===Node.TEXT_NODE&&node.nodeValue.trim().startsWith('—'));
+      if(old)textNode(old,()=>' — '+copy(steps[index]));
+      item.querySelector('code')?.setAttribute('data-i18n-literal','');
+      const led=item.querySelector('.permission-led');
+      if(led){led.tabIndex=0;help(led,state,state);}
+      else bind(item.querySelector('.permission-step-state'),state);
+      const hints=new Map([['Operação real',['realStep','realStepHelp']],
+        ['Pode gerar custo',['costStep','costStepHelp']],['Altera ou cria recursos',['writeStep','writeStepHelp']]]);
+      for(const icon of item.querySelectorAll('.help')){
+        const keys=icon.permissionChainHelpKeys||hints.get(icon.getAttribute('aria-label'));
+        if(keys){icon.permissionChainHelpKeys=keys;help(icon,keys[0],()=>copy(keys[1]));}
+      }
+    });
+    const status=chain.querySelector('p'),source=status?.querySelector('b');
+    // Legacy renderers without the permanent wave/source block remain untouched.
+    if(source){
+      const nodes=[...status.childNodes].filter(node=>node.nodeType===Node.TEXT_NODE&&node.nodeValue.trim());
+      textNode(nodes[0],()=>copy('waveLabel')+': '+(wave?.existing_wave_id?'':copy('notStarted')));
+      textNode(nodes[1],()=>copy('sourceLabel')+': ');
+      bind(source,()=>wave?.source_name||copy(wave?.existing_wave_id?'unidentifiedSource':'noSource'));
+      const link=status.querySelector('[data-permission-certification-wave]');
+      if(link)bind(link,()=>wave.wave_name||'#'+String(wave.existing_wave_id));
+      const live=status.querySelector('.permission-wave-status');if(live)window.raijinExplicitLocale?.(live);
+      if(!wave?.existing_wave_id&&!wave?.eligible)textNode(nodes[2],()=>' — '+
+        (wave?.reason==='Nenhum objeto arquivado elegível foi encontrado.'?copy('noArchived'):wave?.reason||copy('waitingObject')));
+    }
+    if(wave)mountCertificationDetail(chain.querySelector('[data-permission-certification-detail]'),wave);
+  }
+  function mountOverview(root,report){
+    const summary=[...root.children].find(node=>node.tagName==='P'&&node.querySelector(':scope > b'));
+    if(summary){
+      const title=summary.querySelector('b'),counts=document.createElement('span');
+      summary.dataset.permissionReportSummary='';summary.replaceChildren(title,document.createTextNode(' '),counts);
+      bind(title,()=>copy(report.ready?'summaryReady':'summaryPending'));
+      bind(counts,()=>copy('summaryCounts',{passed:number(report.counts?.PASSED||0),failed:number(report.counts?.FAILED||0)})+
+        (Number(report.counts?.UNKNOWN||0)!==0?copy('summaryUnknown',{unknown:number(report.counts.UNKNOWN)}):'')+'.');
+    }
+    for(const heading of root.querySelectorAll(':scope > h3:not([data-permission-connection-index]):not([data-permission-source-index])')){
+      if(heading.querySelector('small'))continue;
+      const key=heading.permissionOverviewKey||new Map([['Verificações compartilhadas por conexão','sharedHeading'],['Verificações específicas por source','sourceHeading']]).get(heading.textContent.trim());
+      if(key){heading.permissionOverviewKey=key;bind(heading,()=>copy(key));}
+    }
+    const notes=new Map([
+      ['O projeto não possui sources ativas.','noSources'],
+      ['Ainda não há validação registrada para este projeto. As sources ativas não foram testadas ainda; escolha um dos testes acima para iniciar a validação real na AWS.','noHistory'],
+      ['Prévia local: nenhuma permissão é confirmada até que o teste real seja executado.','previewNote'],
+      ['O resumo e o CSV referem-se ao relatório original. Os testes individuais aparecem nas linhas e são guardados separadamente; confira cada resultado antes de concluir sobre o acesso atual.','originalNote'],
+      ['A role e o bucket de controle são avaliados por perfil e rota regional. Cada source testa seu bucket, prefixos e uma leitura real de até 1 byte. A certificação operacional cria uma wave produtiva aprovada pelo operador; quando o relatório Batch aceita o restore por objeto, a role Batch é certificada e a wave continua até a cópia OCI.','scopeNote']
+    ]);
+    for(const paragraph of root.querySelectorAll(':scope > p')){
+      const key=paragraph.permissionOverviewNoteKey||notes.get(paragraph.textContent);
+      if(key){paragraph.permissionOverviewNoteKey=key;bind(paragraph,()=>copy(key));}
+      else if(report.note&&paragraph.textContent===report.note)bind(paragraph,()=>String(report.note));
+    }
+    for(const [index,connection] of (report.connections||[]).entries()){
+      const heading=root.querySelector('h3[data-permission-connection-index="'+index+'"]');
+      mountChain(heading?.nextElementSibling,connection);
+    }
+  }
   function mount(root,report){
     bindings=[];if(!root)return;
     const modal=root.closest('.modal');
@@ -124,6 +279,7 @@
         }else bind(timeLabel,()=>copy(value==null||value===''?'notValidated':'invalidDate'));
       });
     });
+    mountOverview(root,report);
   }
   function csv(report){
     const keys=['scope','origin','role','capability','permission','resource','method','result','validatedAt','awsCode','http','evidence'];

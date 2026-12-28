@@ -9895,7 +9895,7 @@ async function saveAwsConnectionRegion(event){
         const heading=content.querySelectorAll('h3[data-permission-connection-index]')[connectionIndex];
         const chain=heading?.nextElementSibling;
         if(!chain?.classList.contains('permission-operational-chain'))continue;
-        const detail=document.createElement('p');detail.className='hint';
+        const detail=document.createElement('p');detail.className='hint';detail.dataset.permissionCertificationDetail='';
         const retention=wave.retention_applies===false?'não se aplica a esta classe':wave.restore_days!=null?`${wave.restore_days} dia(s)`:'—';
         detail.innerHTML=`${wave.existing_wave_id?'Objeto':'Objeto candidato'}: <code>${escape(wave.object_key||'ainda não identificado')}</code> · ${wave.size_bytes!=null?bytes(wave.size_bytes):'—'} · ${(wave.storage_class && window.raijinStorageTierIcon?.(wave.storage_class,{bytes:wave.size_bytes})) || escape(wave.storage_class||'tier não identificado')}${wave.existing_wave_id?`<br>Restore: ${escape(wave.restore_tier||'—')} · retenção ${escape(retention)}<br>Batch Job: <code>${escape(wave.batch_job_id||'ainda não submetido')}</code> · ${escape(wave.batch_job_status||'aguardando')}${wave.batch_report_key?`<br>Relatório Batch: <code>${escape(wave.batch_report_key)}</code>`:''}`:''}`;
         chain.append(detail);

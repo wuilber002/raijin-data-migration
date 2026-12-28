@@ -287,6 +287,71 @@ def test_complete_permission_tables_and_downloads_use_live_locale_without_reread
     assert len(reads)==before and not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('intelligent',[False,True])
+def test_complete_permission_certification_overview_keeps_facts_and_live_status(console,initial,target,intelligent):
+    page,_,errors,_,_=console
+    page.evaluate("""()=>{
+      closeModal('#wave-configurations-modal');window.certificationStreams=[];
+      window.EventSource=class extends EventTarget{
+        constructor(path){super();this.path=String(path);
+          if(this.path.includes('/aws-operational-certifications/'))certificationStreams.push(this);}
+        close(){this.closed=true;}
+      };
+    }""")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    reads=[]
+    wave={'existing_wave_id':765432,'source_id':34,'source_name':'Salvar','wave_name':'Fechar',
+        'status':'RESTORING','eligible':True,'object_key':'Salvar/Fechar',
+        'storage_class':'INTELLIGENT_TIERING' if intelligent else 'DEEP_ARCHIVE',
+        'size_bytes':201853434,'restore_tier':'BULK','restore_days':3,
+        'retention_applies':not intelligent,'batch_job_id':'Fechar','batch_job_status':'Active',
+        'batch_report_key':'Salvar/Fechar.csv'}
+    payload={'project_id':2,'project_name':'Salvar','no_history':False,
+        'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z',
+        'counts':{'PASSED':1234,'FAILED':0,'UNKNOWN':1},'ready':False,'sources':[],
+        'note':'Prévia local: nenhuma permissão é confirmada até que o teste real seja executado.',
+        'connections':[{'connection_label':'Salvar','region':'us-east-1','control_bucket':'control',
+            'source_ids':[34],'checks':[],'restore_test':wave}]}
+    def report(route):
+        reads.append(route.request.url);route.fulfill(json={'items':[]} if '/runs' in route.request.url else payload)
+    def probes(route):
+        reads.append(route.request.url);route.fulfill(json={'items':[]})
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',probes)
+    page.select_option('#migration-project-select','2')
+    page.locator('#migration-project-aws-permissions').click()
+    detail=page.locator('[data-permission-certification-detail]');detail.wait_for()
+    page.wait_for_function("!document.querySelector('#permission-report-history-more').disabled")
+    page.evaluate("""()=>{
+      const chain=document.querySelector('.permission-operational-chain');
+      window.originalDetail=chain.querySelector('[data-permission-certification-detail]');
+      window.originalTier=originalDetail.querySelector('.s3-tier-icon');
+      window.originalStatus=chain.querySelector('.permission-wave-status');
+      certificationStreams[0].dispatchEvent(new MessageEvent('certification',{
+        data:JSON.stringify({certified:true,terminal:true})}));
+      chain.querySelector('h4 .help').focus();
+    }""")
+    before=len(reads)
+    page.evaluate('(language)=>setLanguage(language)',target)
+    chain=page.locator('.permission-operational-chain')
+    assert chain.locator('h4').inner_text().startswith(page.evaluate("t('permissionReportTable.chainTitle')"))
+    assert detail.locator('code').all_text_contents()==['Salvar/Fechar','Fechar','Salvar/Fechar.csv']
+    assert page.evaluate('originalDetail===document.querySelector("[data-permission-certification-detail]")')
+    assert page.evaluate('originalTier===originalDetail.querySelector(".s3-tier-icon")')
+    assert page.evaluate('originalStatus===document.querySelector(".permission-wave-status")')
+    assert chain.locator('.permission-wave-status').inner_text()==page.evaluate("t('restoreCertificationUI.certified')")
+    assert chain.locator('h4 .help').evaluate('node=>node===document.activeElement')
+    key='retentionNotApplicable' if intelligent else 'retentionValue'
+    assert page.evaluate('key=>t("permissionReportTable."+key,{days:"3"})',key) in detail.inner_text()
+    popup=page.locator('#raijin-context-tooltip')
+    assert ' '.join(popup.inner_text().split())==' '.join(page.evaluate("t('permissionReportTable.chainHelp')").split())
+    assert page.locator('[data-permission-report-summary] b').inner_text()==page.evaluate("t('permissionReportTable.summaryPending')")
+    assert len(reads)==before and not errors
+    assert page.evaluate('certificationStreams.length')==1
+    assert page.evaluate('certificationStreams[0].closed') is True
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")

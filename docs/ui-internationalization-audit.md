@@ -677,8 +677,27 @@ covered. Recheck generated states and error paths before closing each area.
     popup checks, 104 permission probe/batch regressions and 15 complete-
     console permission/certification cases. JavaScript syntax checks passed.
     Provider routes were mocked; this is not production AWS acceptance.
-50. Next: AWS permission-report summary, older capability labels, chain/help,
-    metadata and history-generated messages remain separate. Complete-console
+50. The AWS permission-report summary, standard explanatory notes and seven
+    chained certification steps now use explicit locale bindings. Persisted
+    counts format in the selected locale, including exact large decimal
+    strings and known zero values. Certification help, per-step cost/write
+    warnings and informational LEDs use keyboard/mouse popups without native
+    titles; their existing status colors and decisions do not change.
+    Candidate/existing-object metadata localizes labels, missing facts,
+    sizes, restore tier/retention and Batch details while keeping customer
+    names, object/report keys, job IDs and provider statuses literal.
+    Intelligent-Tiering's non-applicable retention remains explicit.
+    Locale changes retain the chain, help focus, tier icon and live status
+    node: newer certification events cannot be overwritten by the initial
+    report. Known explanatory notes translate; unknown provider text stays
+    literal. No discovery, restore, copy or extra reader is introduced.
+    Validation: 415 local tests passed (396 overview/table/certification/
+    navigation/catalog/contracts and 19 complete-console permission cases).
+    JavaScript syntax checks passed. Provider replies/events were simulated;
+    this does not prove a real AWS restore or production operational acceptance.
+51. Next: AWS permission-report table help/older capability labels, history-
+    generated messages, individual-result export and Intelligent-Tiering
+    search controls/feedback remain separate. Complete-console
     download tests use keyboard activation: the synthetic unhealthy-worker
     alert ribbon can intercept the report header's pointer path; assess this
     in the top-alert layout review, not as proof of pointer acceptance here.
@@ -693,6 +712,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| AWS permission-report summary and certification-chain facts/help | Checked | test_permission_report_overview_locale_browser.py checks EN/PT, large/missing/zero counts, ready/pending copy, exact known notes vs literal unknown evidence, seven steps, existing/candidate/absent/certified metadata, Intelligent-Tiering retention, missing facts, unchanged identifiers, node/focus retention and live popups at 390 px. Four new complete-console cases inject a certification event through the real listener and verify retained/newly translated status without resubscription or rereads. Table-specific help, history, individual CSV and HeadObject-search flows remain separate. |
 | AWS permission-report table identity, validation and CSV formatting | Checked | test_permission_report_table_locale_browser.py covers EN/PT, stable rows/actions and literal selection, current preview capability templates, missing/invalid/epoch dates, raw evidence and codes, exact twelve-column quoted CSV, missing catalogs, alternate schema safety, newer probe ownership and keyboard download help at 390 px. Complete-console tests verify live table copy and keyboard CSV/JSON downloads without rereading the report; JSON remains raw. Summary, historical labels, operational chain/help and metadata remain separately scoped. |
 | AWS certification-wave source navigation | Checked | test_certification_navigation_locale_browser.py exercises both languages, exact large IDs, literal wave names, accessible live popups at 390 px, one source handoff, missing/foreign context, failed reads and leave/return invalidation without cloud writes or replay. Complete-console certification cases also follow the resulting wave link through the real source selector. Report tables, dates, exports and other identities remain separate. |
 | Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. test_restore_reason_pagination_locale_browser.py covers live page-navigation controls, first-page export qualifiers, loading/error states and known server messages without extra reads or changed cursors. test_console_report_reason_pages_browser.py retains bounded navigation, cancellation and exact download contracts. |
