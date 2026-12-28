@@ -1101,6 +1101,57 @@ def test_global_comparison_releases_root_but_promotion_requires_it(pipeline_post
             panels.configure_reader(engine,panel,0,promote=True)
 
 
+def test_remaining_operational_comparisons_share_slots_and_preserve_scoped_rollback(pipeline_postgres, monkeypatch):
+    from app import console_read_admission as admission
+    engine, factory, project, _ = pipeline_postgres
+    families = ('observability', 'discovery-queue', 'active-operations', 'deep-audits')
+    original = panels.build_payload
+    seen = []
+
+    def reference(session, family, identity):
+        assert session.scalar(text('SHOW transaction_read_only')) == 'on'
+        assert session.scalar(text('SHOW transaction_isolation')) == 'repeatable read'
+        with engine.begin() as other:
+            assert rm._lock(other)
+            assert not admission.try_admit(other, family, identity)
+        seen.append((family, identity))
+        return original(session, family, identity)
+
+    for family in families:
+        scopes = [0] if family == 'observability' else [0, project]
+        for scope in scopes:
+            with engine.begin() as busy:
+                assert admission.try_admit(busy, family, scope)
+                with pytest.raises(rm.ProjectionUnavailable, match='vaga'):
+                    panels.configure_reader(engine, family, scope)
+            with monkeypatch.context() as patch:
+                patch.setattr(panels, 'build_payload', reference)
+                result = panels.configure_reader(engine, family, scope)
+                assert result['matches'] and not result['promoted']
+                assert seen.pop() == (family, scope) and not seen
+        with engine.begin() as owner:
+            assert rm._lock(owner)
+            with pytest.raises(rm.ProjectionUnavailable, match='consolidador'):
+                panels.configure_reader(engine, family, 0, promote=True)
+        with factory() as session:
+            assert panels.read(session, family, 0) is None
+        assert panels.configure_reader(engine, family, 0, promote=True)['promoted']
+        with factory() as session:
+            for scope in scopes:
+                assert panels.read(session, family, scope) is not None
+        if project in scopes:
+            panels.configure_reader(engine, family, project, demote=True)
+            with factory() as session:
+                assert panels.read(session, family, project) is None
+                assert panels.read(session, family, 0) is not None
+        with engine.begin() as busy:
+            assert admission.try_admit(busy, family, 0)
+            assert not panels.configure_reader(engine, family, 0, demote=True)['enabled']
+        with factory() as session:
+            assert panels.read(session, family, 0) is None
+            assert rm.published_payload(session.connection(), 'ui/'+family, 0)['read_model']
+
+
 def test_wave_diagnostic_shares_slots_without_holding_root(pipeline_postgres, monkeypatch):
     from app import console_read_admission as admission
     engine, _, _, source = pipeline_postgres

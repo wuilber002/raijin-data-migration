@@ -1532,7 +1532,7 @@ def _comparison_transaction(engine):
 def _admit_source_comparison(connection, family, source, *, promote, demote):
     """Share an interactive slot; reserve Root only for rollout changes."""
     from app import console_read_admission, console_read_models as models
-    if family not in ('waves', 'pipeline-history', 'operations', 'transfer-queue'):
+    if family not in ('waves', 'pipeline-history') and family not in GLOBAL_OPERATIONAL_PANELS:
         raise ValueError('Unexpected source comparison')
     if not demote:
         if not promote and connection.dialect.name == 'postgresql':
@@ -1700,7 +1700,7 @@ def _configure_once(engine, family, identity, *, promote=False, demote=False,
         return reference.configure_reader(engine, family, identity, promote=promote, demote=demote)
     from app.console_generation_admin import admitted
     with (admitted(engine) if family=='transfer-queue' else nullcontext()), _comparison_transaction(engine) as connection:
-        if family in ('waves', 'operations', 'transfer-queue'):
+        if family == 'waves' or family in GLOBAL_OPERATIONAL_PANELS:
             _admit_source_comparison(connection, family, identity, promote=promote, demote=demote)
         elif not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")

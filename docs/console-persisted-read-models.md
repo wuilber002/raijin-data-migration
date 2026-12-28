@@ -140,8 +140,13 @@ PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel op
 PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel transfer-queue --scope-id 0 --wait-seconds 120 --confirm
 ```
 
-A comparação usa uma vaga de leitura e uma transação PostgreSQL somente
-leitura em REPEATABLE READ, sem travar o consolidador. Para a fila, a
+A comparação dos seis painéis globais (inclusive por projeto, quando
+aplicável) usa uma vaga de leitura e uma transação PostgreSQL somente
+leitura em REPEATABLE READ, sem travar o consolidador. Isso inclui
+active-operations, discovery-queue, deep-audits e observability. Estes
+quatro recusam a comparação imediatamente se não houver vaga. Promover
+também exige a trava do consolidador; reverter exige a trava, mas não
+disputa uma vaga de leitura nem apaga o snapshot. Para a fila, a
 admissão de manutenção ainda registra e encerra uma operação à parte.
 For `operations` and `transfer-queue`, `--wait-seconds` retries transient
 admission and publication barriers for up to 120 seconds. Each attempt releases

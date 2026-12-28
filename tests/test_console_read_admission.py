@@ -935,13 +935,18 @@ def test_published_source_catalog_does_not_use_a_legacy_slot(http_runtime, monke
 
 def test_published_queue_panels_do_not_wait_for_legacy_slots(http_runtime, monkeypatch):
     monkeypatch.setattr(console_read_panels, 'read', lambda _s,family,*_args,**_kwargs:
-        {'items': []} if family=='discovery-queue' else {'verified':'projection'})
+        {'items': []} if family=='discovery-queue' else
+        {'verified':'projection', 'items':[{'wave_id': None}]} if family=='active-operations' else
+        {'verified':'projection'})
     monkeypatch.setattr(admission, 'try_admit', lambda *_args, **_kwargs: pytest.fail('Published panel waited for legacy slot'))
     client=client_for('ADMIN')
     for path in ('/api/active-operations?managed_read=true','/api/transfer-queue?managed_read=true',
                  '/api/deep-audits?managed_read=true'):
         response=client.get(path)
-        assert response.status_code==200 and response.json()=={'verified':'projection'}
+        expected = {'verified':'projection'}
+        if path.startswith('/api/active-operations'):
+            expected['items'] = [{'wave_id': None}]
+        assert response.status_code==200 and response.json()==expected
     assert client.get('/api/discovery-queue?managed_read=true').json()==[]
 
 
