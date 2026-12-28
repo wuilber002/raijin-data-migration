@@ -30,6 +30,30 @@ do conteúdo de cada painel. Consulta conferida no PostgreSQL 16 local,
 
 ### Evidência local — 28/12
 
+- f5bba315: comparação dos quatro leitores adicionais em PostgreSQL sem
+  reter o bloqueio de escrita do Kei. Testados publicação sintética,
+  herança, desativação por projeto e reversão global com a vaga ocupada.
+  Seleção de 22 testes de navegador aprovada, incluindo invalidações,
+  troca de contexto e medição da #24.
+- 74c2940a: removida a divergência artificial por marcação P0 na Queue
+  e em operações ativas. Teste com troca de leitor e reversão preservou
+  as marcas. Divergência real de contagem continua impedindo a promoção.
+- c4ec4371: uma falha antes da escolha do leitor conserva o escopo
+  validado nos seis painéis; projetos não entram na série global.
+  Referências antigas podem ter falhas sem escopo identificável.
+- bdd17991: relatório de source legado com 101 waves em SQLite e
+  PostgreSQL: 4 consultas de agregação (2 por lote) em vez de 303.
+  Resultado comparado com a referência individual, incluindo waves
+  vazias, entregas e expiração. Ainda é um relatório síncrono.
+- a5502a87: Operations voltou ao orçamento de até 12 comandos do teste
+  PostgreSQL; sem consulta ao total de projetos na visão individual.
+  Cinco verificações selecionadas de Operations e Queue passaram.
+- 31f27145: custos, relatórios de wave/source e prévia JSON de encerramento
+  visíveis no comparador. Ausência de resumo de custo não vale como
+  resposta rápida do cálculo. Passaram 55 testes de diagnóstico e comparação
+  e 6 verificações HTTP e de contrato. O bundle antigo manteve os mesmos
+  números dos seis painéis; não há dados dessas cinco rotas nele.
+
 - PostgreSQL 16 isolado, dados sintéticos. As referências dos seis painéis
   coincidiram sem promover. Testes de exclusão mútua de Operations e Queue
   aprovados. Houve timeouts em DDL e no catálogo com carga de gravação
@@ -267,6 +291,15 @@ o controle corrente são as oito etapas e o roteiro de aceite.
   por confirmação. Nenhuma alteração no worker ou no banco.
 
 ### Aceite operacional pendente — não instalar a branch para coletar a referência
+
+Para acompanhar o Kei no mesmo intervalo, usar a consulta somente leitura
+[measure-panel-wait.sql](../scripts/measure-panel-wait.sql) desta branch,
+sem atualizar o Raijin. A versão em 335943ef só traz oito colunas e não
+comprova o avanço do controle. Se não for permitido levar o SQL até a
+VDI, coletar o bundle e os tempos da aba mesmo assim e manter B em aberto.
+Separar a saída do psql do bundle. Só compartilhar os metadados agregados
+autorizados. O roteiro do PostgreSQL está em
+[leituras persistidas](console-persisted-read-models.md).
 
 1. Na VDI, anotar revisão, schema, horário/fuso, perfil de acesso, source e
    carga de transferência. Por dez minutos, em uso normal, abrir Queue,
