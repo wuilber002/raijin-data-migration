@@ -90,6 +90,77 @@ def snapshot(page):
         "items=>items.map(el=>({id:el.id,value:el.value,checked:el.checked,max:el.getAttribute('max'),unit:el.dataset.unit||null}))")
 
 
+@pytest.mark.parametrize('method',['priority-import','import-pipeline'])
+@pytest.mark.parametrize('state',['empty','empty-file','large','failed','reading'])
+def test_import_file_read_states_relocalize_without_rereading_or_submitting(page, method, state):
+    page.select_option('#wave-creation-method',method)
+    page.evaluate("""state=>{
+      window.fileReads=[];window.pendingFiles=[];
+      File.prototype.text=function(){
+        fileReads.push(this.name);
+        if(state==='empty-file')return Promise.resolve('');
+        if(state==='failed')return Promise.reject(Error('Private read detail'));
+        return new Promise((resolve,reject)=>pendingFiles.push({name:this.name,resolve,reject}));
+      };
+    }""",state)
+    before=page.evaluate('calls.length')
+    field=page.locator('#'+method+'-file')
+    if state=='empty':
+        field.set_input_files([])
+    else:
+        field.set_input_files({'name':'Private source list.txt','mimeType':'text/plain',
+                               'buffer':b'x'*(8*1024*1024+1) if state=='large' else b'' if state=='empty-file' else b's3://test-source/one'})
+    target=page.locator('#'+method+'-wave-preview')
+    key={'empty':'priorityRequired' if method=='priority-import' else 'required',
+         'empty-file':'empty','large':'tooLarge','failed':'failed','reading':'reading'}[state]
+    page.wait_for_function("({id,key})=>document.getElementById(id).textContent===t('migrationImportFile.'+key)",
+                           arg={'id':method+'-wave-preview','key':key})
+    for locale in ('en-US','pt-BR','en-US'):
+        page.evaluate("locale=>{fixtureLocale=locale;document.dispatchEvent(new Event('raijin:language-changed'))}",locale)
+        assert target.inner_text()==page.evaluate("key=>t('migrationImportFile.'+key)",key)
+    assert page.evaluate('calls.length')==before
+    assert page.evaluate('fileReads.length')==int(state in ('reading','failed','empty-file'))
+    if state in ('large','failed'):
+        assert isinstance(page.evaluate('notes.at(-1)()'),str)
+        if state=='failed':
+            assert 'Private read detail' in page.evaluate('notes.at(-1)()')
+    if state!='empty':
+        assert field.evaluate('node=>node.files[0].name')=='Private source list.txt'
+    if state=='reading':
+        page.evaluate("pendingFiles[0].resolve('s3://test-source/one')")
+        page.wait_for_function("id=>!document.getElementById(id).textContent.includes('Reading the selected file')",arg=method+'-wave-preview')
+        assert page.evaluate('fileReads.length')==1
+
+
+@pytest.mark.parametrize('method',['priority-import','import-pipeline'])
+@pytest.mark.parametrize('change',['replace','cancel'])
+def test_import_file_read_late_completion_cannot_replace_current_file_status(page,method,change):
+    page.select_option('#wave-creation-method',method)
+    page.evaluate("()=>{window.pendingFiles=[];File.prototype.text=function(){return new Promise(resolve=>pendingFiles.push({name:this.name,resolve}))}}")
+    field=page.locator('#'+method+'-file')
+    field.set_input_files({'name':'old.txt','mimeType':'text/plain','buffer':b'old'})
+    page.wait_for_function('pendingFiles.length===1')
+    if change=='replace':
+        field.set_input_files({'name':'new.txt','mimeType':'text/plain','buffer':b'new'})
+        page.wait_for_function('pendingFiles.length===2')
+    else:
+        page.evaluate("closeModal('#wave-configurations-modal')")
+    before=page.evaluate('calls.length')
+    page.evaluate("pendingFiles[0].resolve('s3://test-source/old')")
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert page.evaluate('calls.length')==before
+    target=page.locator('#'+method+'-wave-preview')
+    if change=='replace':
+        assert target.inner_text()=='Reading the selected file…'
+        assert field.evaluate('node=>node.files[0].name')=='new.txt'
+        page.evaluate("pendingFiles[1].resolve('s3://test-source/new')")
+        page.wait_for_function("calls.some(call=>call.path.endsWith('/prioritized-import/preview'))")
+        assert page.evaluate("JSON.parse(calls.find(call=>call.path.endsWith('/prioritized-import/preview')).options.body).content")=='s3://test-source/new'
+    else:
+        assert field.evaluate('node=>node.files.length')==0
+        assert 'Reading the selected file' not in target.text_content()
+
+
 @pytest.mark.parametrize('method',['automatic','prefix','dynamic'])
 def test_estimate_shares_pending_get_and_cancels_on_reset(page,method):
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
