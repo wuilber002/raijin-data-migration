@@ -13,7 +13,8 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
                 'diagnosticsPage.', 'awsRegionCatalog.', 'migrationCost.', 'awsPricing.', 'awsConnectionAction.',
                 'awsLocalConfig.', 'awsTemplate.', 'awsSecret.', 'migrationDiscovery.', 'rediscoveryReview.',
                 'migrationSourceControl.', 'timelineControl.', 'migrationPipelineHistory.', 'migrationInventory.',
-                'migrationSource.', 'durableQueue.', 'csvExport.', 'executiveCsv.', 'executiveAutomation.')
+                'migrationSource.', 'durableQueue.', 'csvExport.', 'executiveCsv.', 'executiveAutomation.',
+                'reportConfig.')
 
     def read(locale):
         pairs = json.loads((root / f'{locale}.json').read_text(), object_pairs_hook=list)
@@ -29,6 +30,15 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
     portuguese = read('pt-BR')
     assert all(any(key.startswith(prefix) for key in english) for prefix in prefixes)
     assert english == portuguese
+
+
+def test_report_configuration_translates_worker_failures():
+    root = Path(__file__).resolve().parents[1] / 'app'
+    codes = set(re.findall(r"""['"](REPORT_[A-Z_]+)['"]""", (root / 'executive_report_worker.py').read_text()))
+    assert 'REPORT_SNAPSHOT_INVALID' in codes
+    for locale in ('en-US', 'pt-BR'):
+        catalog = json.loads((root / 'static/locales' / f'{locale}.json').read_text())
+        assert not {code for code in codes if 'reportConfig.' + code not in catalog}
 
 
 def test_durable_queue_translates_all_backend_wait_reasons():

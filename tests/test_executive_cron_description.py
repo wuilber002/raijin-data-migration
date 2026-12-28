@@ -36,6 +36,18 @@ def test_label_exactly_describes_parsed_fields(expression,label):
         schedule.day,schedule.month,schedule.weekday)
 
 
+@pytest.mark.parametrize('expression,days,weekdays,months,interval',[
+    ('0 1 1 * 1',[1],[1],[],1440),
+    ('0 1 */1 * 1',[],[],[],1440),
+    ('*/45 * * 1,12 0,7',[],[0],[1,12],None),
+    ('0 1,13 1,15 * *',[1,15],[],[],720),
+])
+def test_schedule_display_uses_canonical_day_and_interval_rules(expression,days,weekdays,months,interval):
+    schedule=Schedule(expression)
+    assert schedule.display_fields()==dict(hours=sorted(schedule.hour),minutes=sorted(schedule.minute),
+        interval=interval,days=days,weekdays=weekdays,months=months)
+
+
 def test_daily_and_hourly_labels_do_not_change_occurrences():
     at=datetime(2026,12,9,3,tzinfo=timezone.utc)
     daily=Schedule('0 1 * * *');hourly=Schedule('0 * * * *')

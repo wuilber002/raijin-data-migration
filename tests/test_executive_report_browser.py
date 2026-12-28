@@ -82,7 +82,7 @@ def test_schedule_preview_is_scoped_and_distinguishes_failures(page):
     assert page.evaluate('previews[0].options.signal.aborted')
     page.evaluate("previews[1].reject(new Error('offline'))")
     page.evaluate("previews[0].reject(Object.assign(new Error('old'),{status:422}))")
-    assert 'Prévia indisponível: offline' in status.inner_text()
+    assert 'Prévia indisponível: Sem conexão.' in status.inner_text()
     zone.fill('invalid')
     page.wait_for_function('previews.length===3')
     page.evaluate("previews[2].reject(Object.assign(new Error('timezone'),{status:422}))")
@@ -196,7 +196,7 @@ def test_project_catalog_recovers_transient_error_without_reloading_list(page):
 
 def test_entry_section_project_combobox_roundtrip_and_cron_fields(page):
     new(page)
-    assert root(page).get_by_role('heading',name='Report Executivo - Export').is_visible() and editor(page).locator('[aria-label="Desativado"]').count()==1
+    assert root(page).get_by_role('heading',name='Exportação do relatório executivo').is_visible() and editor(page).locator('[aria-label="Desativado"]').count()==1
     combo=editor(page).locator('#executive-report-project');assert combo.locator('option').count()==2
     combo.select_option('8');editor(page).get_by_role('button',name='Adicionar projeto').click()
     assert combo.locator('option').count()==1 and 'Projeto <B>' in editor(page).locator('.report-export-projects').inner_text()
@@ -233,7 +233,7 @@ def test_enable_requires_par_and_export_request_key_survives_lost_response(page)
     editor(page).locator('[name=enabled]').uncheck();editor(page).get_by_role('button',name='Salvar configuração').click()
     page.wait_for_function("document.querySelector('#executive-report-editor').classList.contains('hidden')")
     for fail in (True,False):
-        page.evaluate('fail='+str(fail).lower());root(page).locator('summary').click();root(page).get_by_role('button',name='Export',exact=True).click()
+        page.evaluate('fail='+str(fail).lower());root(page).locator('summary').click();root(page).get_by_role('button',name='Exportar',exact=True).click()
         page.wait_for_function("!document.querySelector('#executive-reports-modal button').disabled")
     calls=[c for c in page.evaluate('calls') if c['path'].endswith('/export')]
     assert len(calls)==2 and calls[0]['body']['request_key']==calls[1]['body']['request_key']
@@ -252,7 +252,7 @@ def test_revoke_par_preserves_draft_and_new_par_can_be_saved(page):
     page.wait_for_function("document.querySelector('#executive-report-editor').classList.contains('hidden')")
     root(page).locator('summary').click();root(page).get_by_role('button',name='Editar',exact=True).click()
     editor(page).locator('[name=name]').fill('Nome ainda não salvo')
-    editor(page).get_by_role('button',name='Revogar/remover PAR do Raijin').click()
+    editor(page).get_by_role('button',name='Remover PAR do Raijin').click()
     page.wait_for_function('items[0].revision===2')
     assert editor(page).locator('[name=name]').input_value()=='Nome ainda não salvo'
     assert editor(page).locator('[name=enabled]').is_checked() is False
@@ -321,7 +321,7 @@ def test_changed_report_poll_keeps_focus_by_id_and_horizontal_scroll(page):
     open(page)
     area=root(page).locator('.report-export-scroll')
     area.locator('summary').click()
-    action=area.get_by_role('button',name='Export',exact=True)
+    action=area.get_by_role('button',name='Exportar',exact=True)
     action.focus()
     left=area.evaluate("el=>{el.style.width='300px';el.scrollLeft=140;return el.scrollLeft}")
     assert left>0
@@ -387,7 +387,7 @@ def test_execution_column_friendly_schedule_alignment_and_refresh(page,tmp_path)
     assert '0 1 * * *' not in root(page).inner_text()
     assert 'Não foi possível concluir a exportação.' in cells.nth(3).inner_text()
     assert 'O prazo para enviar o CSV foi excedido.' in cells.nth(3).inner_text()
-    assert 'HTTP 403 · Request ID: oci-test-request' in cells.nth(3).inner_text()
+    assert 'HTTP 403 · ID da solicitação: oci-test-request' in cells.nth(3).inner_text()
     assert '09/12/2026, 09:00:00' in cells.nth(3).inner_text()
     assert root(page).locator('th,td').evaluate_all("nodes=>nodes.every(n=>getComputedStyle(n).textAlign==='left'&&getComputedStyle(n).verticalAlign==='middle')")
     page.screenshot(path=str(tmp_path/'automation-last-execution.png'))

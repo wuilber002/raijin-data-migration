@@ -1810,6 +1810,124 @@ def test_csv_confirmation_stays_above_list_and_targets_one_job(csv_exports,actio
     assert not p.evaluate("document.body.classList.contains('modal-open')")
 
 
+@pytest.fixture
+def report_configuration(shell):
+    p=shell
+    html=(STATIC/'index.html').read_text()
+    p.clock.install()
+    p.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.raijinConsoleRole='ADMIN';window.calls=[];
+      window.ask=(message,options)=>new Promise(resolve=>{
+        $('#confirm-modal-message').textContent=message;
+        $('#confirm-modal-submit').textContent=options.confirmLabel;
+        window.answer=resolve;
+      });
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.row={id:'a'.repeat(32),name:'Salvar',filename:'Teste.csv',project_ids:[7],revision:3,
+        enabled:true,prefix:'reports',timezone:'UTC',cron:'0,45 * 1 3 1',par_configured:true,
+        next_due_at:'2026-03-30T13:00:00Z',file_available:true,file_sequence:1,
+        file_generated_at:'2026-03-23T12:30:00Z',file_data_as_of:'2026-03-23T12:00:00Z',
+        schedule_description:'Executar nos minutos 00 e 45 de todas as horas; (dia 1 do mês OU dias da semana: segunda-feira); meses: março',
+        schedule_fields:{minutes:[0,45],hours:Array.from({length:24},(_,i)=>i),days:[1],
+          months:[3],weekdays:[1],interval:null},
+        job:{state:'BUILDING',projects_done:1,projects_total:2,error_code:'REPORT_SUMMARY_PENDING',request_id:'Salvar'}};
+    }""")
+    start=html.index('async function confirmLocalizedAction(')
+    p.add_script_tag(content=html[start:html.index('\n}',start)+2])
+    install_locale_refresh(p,html)
+    for script in ('action-menu','status-led','console-panel-reads','executive-automation','executive-report-configurations'):
+        p.add_script_tag(path=str(STATIC/(script+'.js')))
+    p.evaluate("()=>{window.opening=RaijinExecutiveReports.open()}")
+    p.wait_for_function('calls.length===2')
+    modal=p.locator('#executive-reports-modal')
+    p.evaluate("setLanguage('en')")
+    assert 'Loading configurations' in modal.inner_text() and 'Loading projects' in modal.inner_text()
+    p.evaluate("""()=>{
+      for(const c of calls)c.resolve(c.path.endsWith('/projects')
+        ?{items:[{id:7,name:'Salvar',archived_at:'2025'},{id:8,name:'Cancelar'}]}
+        :{items:[row],legacy_enabled:true});
+      return opening;
+    }""")
+    return p,modal
+
+
+def test_report_configuration_list_localizes_schedule_popup_and_confirmation(report_configuration):
+    p,modal=report_configuration
+    assert 'Run at minutes 00 and 45 of every hour; (day 1 of the month OR days of the week: Monday); months: March' in modal.inner_text()
+    assert 'Projects processed: 1/2' in modal.inner_text()
+    assert 'Request ID: Salvar' in modal.inner_text()
+    assert '03/23/2026' in modal.inner_text() or '3/23/2026' in modal.inner_text()
+    assert 'The previous automation is still enabled' in modal.inner_text()
+    led=modal.get_by_role('img',name='Enabled')
+    led.focus()
+    tip=p.locator('#raijin-context-tooltip')
+    assert tip.inner_text()=='Enabled'
+    p.evaluate("setLanguage('pt')")
+    assert tip.inner_text()=='Ativado'
+    assert 'dias da semana: segunda-feira' in modal.inner_text()
+    assert 'ID da solicitação: Salvar' in modal.inner_text()
+    assert '23/03/2026' in modal.inner_text()
+    modal.locator('summary').click()
+    modal.get_by_role('button',name='Deletar').focus()
+    p.evaluate("setLanguage('en')")
+    assert modal.get_by_role('button',name='Delete').evaluate('el=>el===document.activeElement')
+    assert modal.locator('summary').get_attribute('aria-label')=='Actions for Salvar'
+    modal.get_by_role('button',name='Delete').click()
+    assert 'Delete configuration “Salvar”' in p.text_content('#confirm-modal-message')
+    p.evaluate("setLanguage('pt')")
+    assert 'Deletar a configuração “Salvar”' in p.text_content('#confirm-modal-message')
+    assert p.evaluate('calls.length')==2
+    p.evaluate('answer(true)')
+    p.wait_for_function('calls.length===3')
+    p.evaluate("setLanguage('en')")
+    assert p.evaluate("calls[2].options.method")=='DELETE'
+    p.evaluate("calls[2].reject(Object.assign(Error('internal'),{code:'REPORT_CONFIG_CHANGED'}))")
+    assert 'The configuration changed.' in modal.inner_text()
+    p.evaluate("setLanguage('pt')")
+    assert 'A configuração mudou.' in modal.inner_text()
+    assert p.evaluate('calls.length')==3
+
+
+def test_report_editor_preserves_custom_cron_preview_selection_and_secret(report_configuration):
+    p,modal=report_configuration
+    modal.locator('summary').click()
+    modal.get_by_role('button',name='Edit',exact=True).click()
+    editor=p.locator('#executive-report-editor')
+    assert editor.get_by_role('button',name='Remove project Salvar (archived)').is_visible()
+    assert editor.locator('#executive-report-project').inner_text()=='Cancelar'
+    assert editor.locator('[name=minute] option:checked').inner_text()=='0,45 (current schedule)'
+    editor.locator('[name=name]').fill('Test draft')
+    editor.get_by_role('button',name='Add project').click()
+    secret=editor.locator('[name=par_url]')
+    secret.fill('TEST_ONLY')
+    p.clock.run_for(360)
+    p.wait_for_function('calls.length===3')
+    p.evaluate("setLanguage('pt')")
+    assert 'Validando agenda' in editor.inner_text()
+    assert secret.evaluate('el=>el===document.activeElement')
+    assert editor.locator('[name=month] option:checked').inner_text()=='03 - Março'
+    p.evaluate("calls[2].resolve({timezone:'UTC',next_occurrences:['2026-03-30T13:00:00Z']})")
+    assert '30/03/2026' in editor.inner_text()
+    p.evaluate("setLanguage('en')")
+    assert '3/30/2026' in editor.inner_text()
+    assert editor.locator('[name=weekday] option:checked').inner_text()=='Monday'
+    assert secret.input_value()=='TEST_ONLY'
+    editor.get_by_role('button',name='Save configuration').click()
+    p.evaluate("setLanguage('pt')")
+    assert 'Substituir a PAR armazenada' in p.text_content('#confirm-modal-message')
+    p.evaluate('answer(true)')
+    p.wait_for_function('calls.length===4')
+    p.evaluate("setLanguage('en')")
+    assert 'Saving configuration' in editor.inner_text()
+    p.evaluate("calls[3].reject(Object.assign(Error('TEST_ONLY'),{code:'PAR_URL_INVALID'}))")
+    assert 'Your edits were preserved.' in editor.inner_text() and 'TEST_ONLY' not in editor.inner_text()
+    assert editor.locator('[name=name]').input_value()=='Test draft'
+    assert p.evaluate("calls.map(c=>c.options.method||'GET')")==['GET','GET','GET','POST']
+    body=p.evaluate('JSON.parse(calls[3].options.body)')
+    assert body['cron']=='0,45 * 1 3 1' and body['project_ids']==[7,8] and body['confirm_replace']
+
+
 def test_automation_switch_keeps_schedule_secrets_and_pending_consent(shell):
     p=shell
     html=(STATIC/'index.html').read_text()

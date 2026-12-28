@@ -81,6 +81,22 @@ class Schedule:
             return dom
         return dom or dow
 
+    def _interval(self):
+        gaps=[b-a for a,b in zip(self.slots,self.slots[1:])]
+        gaps.append(1440+self.slots[0]-self.slots[-1])
+        return gaps[0] if len(set(gaps))==1 else None
+
+    def display_fields(self):
+        """Bounded presentation data for live locale changes, not a second cron parser."""
+        days = [] if self.raw[2]=='*' else sorted(self.day)
+        weekdays = [] if self.raw[4]=='*' else sorted(self.weekday)
+        # An unrestricted side of an explicit OR matches every day.
+        if len(days)==31 or len(weekdays)==7:
+            days,weekdays=[],[]
+        return dict(minutes=sorted(self.minute), hours=sorted(self.hour),
+                    interval=self._interval(), days=days, weekdays=weekdays,
+                    months=[] if len(self.month)==12 else sorted(self.month))
+
     def description(self):
         """Describe the parsed schedule, including cron's day-of-month OR rule.
 
@@ -91,9 +107,7 @@ class Schedule:
         if len(self.slots)==1:
             clock='à '+f'{hours[0]:02d}:{minutes[0]:02d}'
         else:
-            gaps=[b-a for a,b in zip(self.slots,self.slots[1:])]
-            gaps.append(1440+self.slots[0]-self.slots[-1])
-            interval=gaps[0] if len(set(gaps))==1 else None
+            interval=self._interval()
             if interval and interval>=60 and interval%60==0:
                 count=interval//60
                 clock=f'a cada {count} '+('hora' if count==1 else 'horas')

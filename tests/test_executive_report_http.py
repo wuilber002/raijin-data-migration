@@ -45,6 +45,9 @@ def test_rbac_csrf_crud_and_download(runtime,monkeypatch):
     result=admin.post(ROOT,json=draft());assert result.status_code==201,result.text
     row=result.json();identity=row['id'];assert admin.get(ROOT).json()['items'][0]['id']==identity
     assert row['schedule_description']=='Executar a cada 1 hora'
+    assert row['schedule_fields']==dict(hours=list(range(24)),minutes=[0],interval=60,
+                                        days=[],weekdays=[],months=[])
+    assert admin.get(ROOT).json()['items'][0]['schedule_fields']==row['schedule_fields']
     assert row['created_at'].endswith('+00:00')
     assert admin.get(ROOT+'/projects').json()['items'][0]['name']=='Clínico' and admin.post(ROOT,json=draft()).status_code==409
     assert admin.post(ROOT+'/'+identity+'/enabled',json={'revision':1,'enabled':True}).status_code==409
