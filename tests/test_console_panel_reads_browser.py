@@ -260,6 +260,46 @@ def test_scoped_retry_waits_for_tab_visibility_before_next_request(page):
     assert page.evaluate('calls')==2
 
 
+@pytest.mark.parametrize('state', ['created', 'attention', 'unknown', 'failed', 'pending', 'queued', 'accepted',
+                                  'noticeQueued', 'noticeAccepted'])
+def test_pipeline_launch_messages_switch_locale_without_restarting_watch(page, state):
+    import json
+    script(page,'console-panel-reads.js')
+    script(page,'vendor/i18next-26.0.0.min.js')
+    resources = {locale: {'translation': json.loads(Path(f'app/static/locales/{locale}.json').read_text())}
+                 for locale in ('en-US', 'pt-BR')}
+    page.evaluate("""async resources=>{
+      await i18next.init({lng:'pt-BR',fallbackLng:'pt-BR',keySeparator:false,nsSeparator:false,resources});
+      window.t=(key,values)=>i18next.t(key,values);
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="active"><div id="continuous-pipeline-launch-status"></div></div>');
+      window.updates=0;window.loadWaves=()=>updates++;
+      window.api=(path,{signal})=>new Promise((resolve,reject)=>calls.push({path,signal,resolve,reject}));
+    }""", resources)
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('let dynamicPipelineWatchToken='):shell.index('previewDynamicWaves=async function()')])
+    if state in ('created','attention','unknown','failed'):
+        page.evaluate("window.done=watchInitialDynamicPipelineWave('64',123,0);void 0")
+        page.wait_for_function('calls.length===1')
+        page.evaluate("""state=>{
+          if(state==='failed')calls[0].reject(Object.assign(Error('Request forbidden'),{status:403}));
+          else calls[0].resolve({source_id:64,run_id:123,wave_created:state==='created'?true:state==='attention'?false:null,
+            status:state==='attention'?'NEEDS_ATTENTION':'IN_PROGRESS'});
+        }""", state)
+        page.evaluate('done')
+    else:
+        page.evaluate("state=>showDynamicPipelineLaunchStatus('64',dynamicLaunchMessage(state,{id:123}))", state)
+    for locale in ('en-US', 'pt-BR', 'en-US'):
+        page.evaluate("""async locale=>{
+          await i18next.changeLanguage(locale);document.dispatchEvent(new Event('raijin:language-changed'));
+        }""", locale)
+        expected=resources[locale]['translation']['incrementalConfig.launch.'+state].replace('{{id}}','123').replace('{{details}}','Request forbidden')
+        assert page.locator('#continuous-pipeline-launch-status').inner_text() == expected
+    assert page.evaluate('calls.length') == int(state in ('created','attention','unknown','failed'))
+    page.evaluate("document.dispatchEvent(new Event('raijin:source-changed'))")
+    page.evaluate("document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert not page.locator('#continuous-pipeline-launch-status').inner_text()
+
+
 @pytest.mark.parametrize('action',['created','unknown','source-changed','project-changed'])
 def test_launch_watch_waits_for_view_and_ignores_stale_result(page, action):
     script(page,'console-panel-reads.js')

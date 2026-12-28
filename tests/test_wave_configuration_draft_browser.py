@@ -131,7 +131,7 @@ def test_accepted_dynamic_reset_keeps_first_wave_watch_visible(page):
     shell=Path('app/static/index.html').read_text()
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function setDynamicWaveCreationBusy(')))
-    page.add_script_tag(content=shell[shell.index('let dynamicWatchController='):shell.index('previewDynamicWaves=async function()')])
+    page.add_script_tag(content=shell[shell.index('let dynamicLaunchCopy='):shell.index('previewDynamicWaves=async function()')])
     page.add_script_tag(content=shell[shell.index('async function submitDynamicWaves(){'):shell.index('let automaticWaveContextRevision=')])
     page.evaluate("""()=>{
       document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="active"></div>');

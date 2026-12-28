@@ -5085,13 +5085,25 @@ function updateDynamicWaveSizeUnit(){
   input.dataset.unit=unit;input.max=String(10*scale.TB/scale[unit]);previewDynamicWaves()
 }
 let dynamicPipelineWatchToken=0;
+let dynamicLaunchCopy=null;
+function dynamicLaunchMessage(key,values){
+  const fallback={"created":"Pipeline #{{id}}: primeira wave criada. Acompanhe a execução em Ondas.","attention":"Pipeline #{{id}} exige atenção. Consulte o histórico de bordo e os eventos.","unknown":"Pipeline #{{id}} aceito. Confirmação da primeira wave indisponível. Consulte Ondas.","failed":"Pipeline #{{id}} foi aceito; não foi possível consultar a materialização ({{details}}).","pending":"Pipeline #{{id}} foi aceito e continua sob responsabilidade do controlador. Acompanhe as waves e os eventos; a página permanece disponível.","queued":"Pipeline #{{id}} cadastrado em fila. Aguarda a conclusão das configurações anteriores desta source.","accepted":"Pipeline #{{id}} aceito. O controlador está materializando a primeira wave; em inventários grandes isso pode levar vários minutos. Você pode continuar navegando.","noticeQueued":"Pipeline contínuo #{{id}} cadastrado em fila.","noticeAccepted":"Pipeline contínuo #{{id}} aceito. Acompanhe a materialização das waves nesta página."};
+  return ()=>{
+    const name='incrementalConfig.launch.'+key,translated=window.t?.(name,values);
+    return translated&&translated!==name?translated:fallback[key].replace(/{{(\w+)}}/g,(_,field)=>values[field]??'');
+  };
+}
+document.addEventListener('raijin:language-changed',()=>{
+  if(dynamicLaunchCopy)showDynamicPipelineLaunchStatus(...dynamicLaunchCopy);
+});
 let dynamicWatchController=null;
 function cancelDynamicWatch(){
+  dynamicLaunchCopy=null;
   dynamicPipelineWatchToken++;dynamicWatchController?.abort();dynamicWatchController=null;
   const status=$('#continuous-pipeline-launch-status');status.classList.add('hidden');status.textContent='';
 }
 for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,cancelDynamicWatch);
-function showDynamicPipelineLaunchStatus(sourceId,message){if(String(selectedSource)!==String(sourceId))return;const status=$('#continuous-pipeline-launch-status');status.textContent=message;status.classList.remove('hidden')}
+function showDynamicPipelineLaunchStatus(sourceId,message){if(String(selectedSource)!==String(sourceId))return;dynamicLaunchCopy=[sourceId,message];const status=$('#continuous-pipeline-launch-status');status.textContent=typeof message==='function'?message():message;status.classList.remove('hidden')}
 async function watchInitialDynamicPipelineWave(sourceId,runId,token){
   dynamicWatchController?.abort();
   const controller=dynamicWatchController=new AbortController(),signal=controller.signal;
@@ -5104,13 +5116,13 @@ async function watchInitialDynamicPipelineWave(sourceId,runId,token){
         {signal,priority:2,visible:()=>view.classList.contains('active'),visibilityTarget:view});
       if(!current())return;
       if(String(run.source_id)!==String(sourceId)||String(run.run_id)!==String(runId))throw Error('Resposta de outro pipeline');
-      if(run.wave_created===true){showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId}: primeira wave criada. Acompanhe a execução em Ondas.`);void loadWaves();return}
-      if(run&&['FAILED','NEEDS_ATTENTION'].includes(run.status)){showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} exige atenção. Consulte o histórico de bordo e os eventos.`);return}
-      if(run.wave_created!==false){showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} aceito. Confirmação da primeira wave indisponível. Consulte Ondas.`);return}
+      if(run.wave_created===true){showDynamicPipelineLaunchStatus(sourceId,dynamicLaunchMessage('created',{id:runId}));void loadWaves();return}
+      if(run&&['FAILED','NEEDS_ATTENTION'].includes(run.status)){showDynamicPipelineLaunchStatus(sourceId,dynamicLaunchMessage('attention',{id:runId}));return}
+      if(run.wave_created!==false){showDynamicPipelineLaunchStatus(sourceId,dynamicLaunchMessage('unknown',{id:runId}));return}
     }catch(error){
       if(!current())return;
       if(attempt===59||[401,403,404].includes(error.status)){
-        showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito; não foi possível consultar a materialização (${error.message}).`);return
+        showDynamicPipelineLaunchStatus(sourceId,dynamicLaunchMessage('failed',{id:runId,details:error.message}));return
       }
     }
     await new Promise(resolve=>{
@@ -5119,7 +5131,7 @@ async function watchInitialDynamicPipelineWave(sourceId,runId,token){
     });
   }
   if(!current())return;
-  showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito e continua sob responsabilidade do controlador. Acompanhe as waves e os eventos; a página permanece disponível.`)
+  showDynamicPipelineLaunchStatus(sourceId,dynamicLaunchMessage('pending',{id:runId}))
 }
 previewDynamicWaves=async function(){
   if($('#incremental-enabled')?.checked)return;
@@ -5184,8 +5196,8 @@ async function submitDynamicWaves(){
     setDynamicWaveCreationBusy(false);submitting=false;
     $('#wave-creation-method').disabled=true;$('#wave-create-submit').disabled=true;
     $('#continuous-wave-creation-lock').classList.remove('hidden');
-    showDynamicPipelineLaunchStatus(sourceId,d.status==='QUEUED'?`Pipeline #${d.pipeline_run_id} cadastrado em fila. Aguarda a conclusão das configurações anteriores desta source.`:`Pipeline #${d.pipeline_run_id} aceito. O controlador está materializando a primeira wave; em inventários grandes isso pode levar vários minutos. Você pode continuar navegando.`);
-    say(d.status==='QUEUED'?`Pipeline contínuo #${d.pipeline_run_id} cadastrado em fila.`:`Pipeline contínuo #${d.pipeline_run_id} aceito. Acompanhe a materialização das waves nesta página.`);
+    showDynamicPipelineLaunchStatus(sourceId,dynamicLaunchMessage(d.status==='QUEUED'?'queued':'accepted',{id:d.pipeline_run_id}));
+    say(dynamicLaunchMessage(d.status==='QUEUED'?'noticeQueued':'noticeAccepted',{id:d.pipeline_run_id}));
     const token=++dynamicPipelineWatchToken;
     if(d.status!=='QUEUED')void watchInitialDynamicPipelineWave(sourceId,d.pipeline_run_id,token);
     void loadSources().then(()=>Promise.all([loadSummary(),loadWaves(),loadPipelineHistory()])).catch(error=>say(`Atualização da tela: ${error.message}`,true));

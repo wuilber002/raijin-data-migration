@@ -18,7 +18,16 @@ covered. Recheck generated states and error paths before closing each area.
    Live Chromium tests cover stale revisions, exhausted work and missing
    configurations; preserve the draft and never replay PUT/DELETE on language
    change. Unrecognized server details and customer text remain literal.
-2. Next: remaining configuration creation/validation errors, source actions
+2. Continuous pipeline launch: queued and accepted receipts, first wave
+   created, needs-attention, unavailable confirmation, failed lookup and
+   long-running controller ownership now use interpolated catalog messages.
+   The visible receipt and creation toast retain a live translation function.
+   Language changes do not restart the launch watcher; navigation clears its
+   retained receipt. Request IDs, pipeline IDs and raw diagnostic details
+   are not translated. Chromium exercises nine message variants in both
+   directions plus the existing view visibility and context cancellation cases
+   (13 tests). Catalog parity and interpolation checks pass separately.
+3. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
