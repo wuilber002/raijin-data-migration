@@ -79,6 +79,38 @@ def test_help_added_after_keyboard_focus_is_visible_without_stealing_focus_or_re
     assert page.evaluate('calls')==[]
 
 
+def test_metadata_for_focused_button_does_not_steal_another_hovered_popup(page):
+    # Separate the targets so the first popup cannot physically cover the hover target.
+    page.locator('#disabled').evaluate("node=>node.style.cssText='position:fixed;right:24px;top:24px'")
+    page.locator('#objects').focus();page.locator('#disabled').hover()
+    assert page.locator('.raijin-button-tooltip-body').inner_text()=='Corrija a configuração antes de continuar.'
+    page.evaluate("RaijinButtonTooltips.set(document.querySelector('#objects'),{title:'Objects',description:'Updated focused-button help.'})")
+    assert page.locator('.raijin-button-tooltip-body').inner_text()=='Corrija a configuração antes de continuar.'
+    assert page.locator('#objects').evaluate('node=>node===document.activeElement')
+    page.locator('#cost').focus();page.locator('#objects').focus()
+    assert page.locator('.raijin-button-tooltip-body').inner_text()=='Updated focused-button help.'
+    assert page.evaluate('calls')==[]
+
+
+def test_field_popup_and_button_popup_keep_one_owner_during_metadata_changes(page):
+    page.locator('#field-help').evaluate("node=>node.style.cssText='position:fixed;right:24px;top:24px'")
+    page.locator('#objects').focus();page.locator('#field-help').hover()
+    assert page.locator('[role="tooltip"]:visible').count()==1
+    assert page.locator('#raijin-context-tooltip').is_visible()
+    page.evaluate("RaijinButtonTooltips.set(document.querySelector('#objects'),{title:'Objects',description:'Updated focused-button help.'})")
+    assert page.locator('[role="tooltip"]:visible').count()==1
+    assert page.locator('#raijin-context-tooltip').is_visible()
+    page.locator('#cost').focus()
+    assert page.locator('[role="tooltip"]:visible').count()==1
+    assert page.locator('#raijin-button-tooltip').is_visible()
+    page.evaluate("document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert not page.locator('#raijin-context-tooltip').is_visible()
+    page.locator('#field-help').focus()
+    assert page.locator('[role="tooltip"]:visible').count()==1
+    assert page.locator('#raijin-context-tooltip').is_visible()
+    assert page.evaluate('calls')==[]
+
+
 def test_focus_escape_aria_and_click_handlers_are_preserved(page):
     button = page.locator('#objects')
     button.evaluate("el=>el.setAttribute('aria-describedby','existing-description')")

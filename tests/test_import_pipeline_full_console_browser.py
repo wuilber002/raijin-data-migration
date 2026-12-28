@@ -352,6 +352,60 @@ def test_complete_permission_certification_overview_keeps_facts_and_live_status(
     assert page.evaluate('certificationStreams[0].closed') is True
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('method',['REAL','SIMULATED'])
+def test_complete_permission_table_help_is_live_without_running_a_check(console,initial,target,method):
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    calls=[]
+    status='PASSED' if method=='REAL' else 'UNKNOWN'
+    check={'scope':'CONNECTION','scope_id':5,'probe_source_id':34,
+        'permission':'s3:GetBucketLocation','capability':'Configuração regional AWS',
+        'resource':'arn:aws:s3:::Salvar','method':'DIRECT_SAFE_PROBE' if method=='REAL' else 'IAM_SIMULATION',
+        'status':status,'validated_at':'2026-12-25T12:34:56Z',
+        'evidence':{'message':'Falhou'},'probe_metadata':{'method':method,'effect':'READ',
+            'may_cost':True,'requires_confirmation':False}}
+    def report(route):
+        calls.append((route.request.method,route.request.url))
+        if '/runs' in route.request.url:return route.fulfill(json={'items':[]})
+        route.fulfill(json={'project_id':2,'project_name':'Salvar','no_history':False,
+            'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z','sources':[],
+            'connections':[{'connection_id':5,'connection_label':'Salvar','region':'us-east-1',
+                'source_ids':[34],'control_bucket':'Fechar','checks':[check]}]})
+    def probes(route):
+        calls.append((route.request.method,route.request.url));route.fulfill(json={'items':[]})
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',probes)
+    page.select_option('#migration-project-select','2')
+    page.locator('#migration-project-aws-permissions').click()
+    row=page.locator('#project-aws-permissions-content tbody tr').first;row.wait_for()
+    page.wait_for_function("!document.querySelector('#permission-report-history-more').disabled")
+    before=len(calls)
+    permission_help=row.locator('.permission-help');permission_help.focus()
+    page.evaluate('(language)=>setLanguage(language)',target)
+    popup=page.locator('#raijin-context-tooltip')
+    expected='s3:GetBucketLocation: '+page.evaluate("t('permissionReportTable.helpBucketRegion')")
+    assert ' '.join(popup.inner_text().split())==' '.join(expected.split())
+    assert row.locator('td').first.inner_text().startswith(page.evaluate("t('permissionReportTable.regionalConfig')"))
+    assert row.locator('[data-permission-retry]').get_attribute('data-capability')=='Configuração regional AWS'
+    key='probeReal' if method=='REAL' else 'probeSimulation'
+    label=page.evaluate('key=>t("permissionReportTable."+key)',key)
+    icon=next(item for item in row.locator('.permission-probe-icons .help').all()
+              if item.get_attribute('aria-label')==label)
+    icon.focus();page.evaluate('(language)=>setLanguage(language)',initial)
+    assert icon.evaluate('node=>node===document.activeElement')
+    assert icon.get_attribute('aria-label')==page.evaluate('key=>t("permissionReportTable."+key)',key)
+    assert popup.inner_text()==page.evaluate('key=>t("permissionReportTable."+key+"Help")',key)
+    led=row.locator('.permission-led')
+    assert led.get_attribute('data-state')==('success' if method=='REAL' else 'muted')
+    assert led.get_attribute('aria-label')==page.evaluate(
+        'status=>t("permissionReportTable.resultLabel",{status})',status)
+    assert row.locator('td').nth(3).inner_text()=='Falhou'
+    assert row.locator('[title]:not([title=""])').count()==0
+    assert len(calls)==before and all(method=='GET' for method,_ in calls) and not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")

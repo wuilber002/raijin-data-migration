@@ -12,6 +12,10 @@
   tooltip.hidden = true;
   document.body.append(tooltip);
   let owner = null, hovered = null, focused = null, dismissed = null, waitForPointer = false;
+  const fieldHelpVisible = () => {
+    const field = document.querySelector('#raijin-context-tooltip');
+    return field && !field.classList.contains('hidden');
+  };
   const tr = (pt,en) => window.raijinLocale?.() === 'en-US' ? en : pt;
   const clean = value => String(value || '').replace(/\s+/g,' ').trim().replace(/^[^\p{L}\p{N}]+/u,'');
   const label = button => {
@@ -99,6 +103,7 @@
   }
   function show(button) {
     if (!button?.isConnected || button === dismissed || !normalize(button)) return hide();
+    document.dispatchEvent(new Event('raijin:button-tooltip-open'));
     if (owner !== button) { unlink(); owner = button; }
     const data = content(button);
     const title = document.createElement('strong'); title.className = 'raijin-button-tooltip-title'; title.textContent = data.title;
@@ -119,6 +124,7 @@
     if (waitForPointer) return;
     const button = target(event.target);
     if (button && !button.contains(event.relatedTarget)) { dismissed = null; hovered = button; select(); }
+    else if (!button && fieldHelpVisible()) { hovered = null; hide(); }
   });
   document.addEventListener('pointermove',event => {
     if (!waitForPointer) return;
@@ -184,9 +190,9 @@
       for (const [key,value] of Object.entries({tooltipTitle:title,tooltipDescription:description,tooltipTone:tone})) {
         if (button.dataset[key] !== String(value || '')) button.dataset[key] = String(value || '');
       }
-      if (normalize(button) && button === document.activeElement && button !== dismissed && !waitForPointer) {
+      if (normalize(button) && button === document.activeElement && button !== dismissed && !waitForPointer &&
+          (!hovered || hovered === button) && !fieldHelpVisible()) {
         focused = button;
-        if (hovered !== button) hovered = null;
         show(button);
       }
     },

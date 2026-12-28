@@ -1,6 +1,29 @@
 (() => {
   'use strict';
   const defaults={
+    permissionInfo:'About {{permission}}',
+    helpAssume:'Lets Raijin assume the migration role and obtain temporary credentials with the granted privileges for discovery, restore and transfer.',
+    helpBucketRegion:'Queries the real bucket region. Raijin confirms topology before using a source or control bucket; S3 Batch Operations must use the correct region.',
+    helpList:'Lists bucket keys and prefixes. Remote discovery uses it to build inventory; the control bucket uses it to locate S3 Batch Operations manifests and reports.',
+    helpRead:'Reads object content. Validation safely reads up to one byte; transfer then uses this permission to read source objects, manifests and Batch reports.',
+    helpVersion:'Reads the exact object version for versioned migrations, preserving the version discovered for transfer.',
+    helpWrite:'Writes the S3 Batch Operations manifest and certification/migration reports to the control bucket.',
+    helpRestore:'Requests AWS restoration of an archived object so it becomes available for copying to OCI.',
+    helpPassRole:'Allows Raijin to delegate the Batch Operations role to S3 Batch. Without this delegation, AWS cannot run the restore job.',
+    helpCreateJob:'Creates the S3 Batch Operations job that processes the manifest and requests restoration of the selected objects.',
+    helpOther:'AWS permission used by Raijin at this migration step.',
+    probeReal:'Live check',probeRealHelp:'When run, queries AWS or assumes a role; this is not an IAM simulation.',
+    probeSimulation:'IAM simulation',probeSimulationHelp:'Does not execute the operation and does not confirm bucket or endpoint policies or actual access.',
+    probeCost:'May incur charges',probeCostHelp:'Live AWS requests may incur charges according to the service and contract.',
+    probeRead:'Does not change resources',probeReadHelp:'This check reads or authenticates without changing resources. Authentication may issue temporary credentials.',
+    probeWrite:'Creates or changes resources',probeWriteHelp:'A live check that may create or change AWS resources and requires explicit confirmation.',
+    resultLabel:'Recorded result: {{status}}',
+    resultHelp:'Recorded report result: {{status}}. Individual checks are stored separately and shown in this row.',
+    testLabel:'Test',disabledCheckHelp:'This row has no repeat action in this report. Review its evidence and the available project or source checks.',
+    connectionConfig:'AWS connection configuration',regionalConfig:'AWS regional configuration',
+    executeRestore:'Run Batch restore and process manifest/report',writeTest:'Write a test object to the control bucket',
+    identity:'AWS identity',connectionSession:'AWS connection session',
+    submitBatch:'Submit Batch job and delegate role (operational certification)',sourceTests:'Source bucket checks',
     summaryReady:'Validation completed without failures.',
     summaryPending:'Some checks failed or still need operational evidence.',
     summaryCounts:'{{passed}} passed · {{failed}} failed',
@@ -59,7 +82,13 @@
     ['Assumir role de migração','assume'],['Região e topologia do bucket','location'],
     ['Região do bucket de controle','controlRegion'],['Listar manifestos e relatórios do Batch','listBatch'],
     ['Gravar manifesto produtivo','writeManifest'],['Criar job Batch produtivo','createJob'],
-    ['Delegar role ao Batch','passRole'],['Leitura de objetos versionados','versioned']
+    ['Delegar role ao Batch','passRole'],['Leitura de objetos versionados','versioned'],
+    ['Configuração da conexão AWS','connectionConfig'],['Configuração regional AWS','regionalConfig'],
+    ['Executar restore Batch e processar manifesto/relatório','executeRestore'],
+    ['Gravar objeto de teste no bucket de controle','writeTest'],['Identidade AWS','identity'],
+    ['Sessão da conexão AWS','connectionSession'],
+    ['Submeter job Batch e delegar role (certificação operacional)','submitBatch'],
+    ['Testes do bucket da source','sourceTests']
   ]);
   function capability(value){
     const raw=String(value??'');
@@ -226,6 +255,39 @@
       mountChain(heading?.nextElementSibling,connection);
     }
   }
+  const permissionDescriptions=new Map([
+    ['sts:AssumeRole','helpAssume'],['s3:GetBucketLocation','helpBucketRegion'],['s3:ListBucket','helpList'],
+    ['s3:GetObject','helpRead'],['s3:GetObjectVersion','helpVersion'],['s3:PutObject','helpWrite'],
+    ['s3:RestoreObject','helpRestore'],['iam:PassRole','helpPassRole'],['s3:CreateJob','helpCreateJob']
+  ]);
+  function mountTableHelp(row,check){
+    const permission=String(check.permission||'');
+    help(row.querySelector('.permission-help'),()=>copy('permissionInfo',{permission}),()=>
+      permission.split(' · ').map(value=>value.trim()).filter(Boolean)
+        .map(value=>value+': '+copy(permissionDescriptions.get(value)||'helpOther')).join('\n\n'));
+    const hints=new Map([
+      ['Teste real',['probeReal','probeRealHelp']],['Simulação IAM',['probeSimulation','probeSimulationHelp']],
+      ['Pode gerar custo',['probeCost','probeCostHelp']],['Sem alteração de recursos',['probeRead','probeReadHelp']],
+      ['Cria ou altera recursos',['probeWrite','probeWriteHelp']]
+    ]);
+    for(const icon of row.cells[0].querySelectorAll('.help')){
+      const keys=icon.permissionTableHelpKeys||hints.get(icon.getAttribute('aria-label'));
+      if(keys){icon.permissionTableHelpKeys=keys;help(icon,keys[0],()=>copy(keys[1]));}
+    }
+    const led=row.querySelector('.permission-led');
+    if(led&&!led.dataset.probeState){
+      const status=led.permissionTableStatus??String(led.getAttribute('aria-label')||check.status||'UNKNOWN');
+      led.permissionTableStatus=status;led.tabIndex=0;
+      help(led,()=>copy('resultLabel',{status}),()=>copy('resultHelp',{status}));
+    }
+    const button=row.cells[4]?.querySelector('button[disabled]:not([data-permission-retry])');
+    if(button){
+      bind(button,()=>copy('testLabel'));
+      const update=()=>{if(button.isConnected)window.RaijinButtonTooltips?.set(button,
+        {title:copy('testLabel'),description:copy('disabledCheckHelp')});};
+      bindings.push(update);update();
+    }
+  }
   function mount(root,report){
     bindings=[];if(!root)return;
     const modal=root.closest('.modal');
@@ -265,6 +327,7 @@
         const check=group.checks?.[rowIndex];if(!check||row.cells.length!==keys.length)return;
         const cell=row.cells[0],label=cell.querySelector('.permission-capability-with-led > span:not(.permission-led)');
         directLabel(label||cell,()=>capability(check.capability)||'—');
+        mountTableHelp(row,check);
         const evidence=row.cells[3],text=evidenceText(check.evidence,true);
         directLabel(evidence,()=>text||(check.status==='PASSED'?copy('authorized'):copy('unconfirmed')));
         const time=row.cells[5],value=check.validated_at,parsed=date(value);

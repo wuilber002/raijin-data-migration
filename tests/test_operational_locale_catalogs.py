@@ -34,6 +34,44 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
     assert english == portuguese
 
 
+def test_permission_report_translates_current_authored_capabilities_and_permission_help():
+    import ast
+    root=Path(__file__).resolve().parents[1]/'app'
+    labels=set();catalog_permissions=set()
+    for path in (root/'main.py',root/'aws_permission_probes.py'):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node,ast.Assign) and isinstance(node.value,ast.Dict) and any(
+                    isinstance(target,ast.Name) and target.id in {'SOURCE_PROBES','CONNECTION_PROBES'} for target in node.targets):
+                catalog_permissions.update(key.value for key in node.value.keys
+                    if isinstance(key,ast.Constant) and isinstance(key.value,str))
+            if isinstance(node,ast.Dict):
+                for key,value in zip(node.keys,node.values):
+                    if isinstance(key,ast.Constant) and key.value=='capability' and isinstance(value,ast.Constant) and isinstance(value.value,str):
+                        labels.add(value.value)
+            if isinstance(node,ast.Call) and isinstance(node.func,ast.Name):
+                index={'aws_permission_check':2,'aws_bucket_region_check':3}.get(node.func.id)
+                if index is not None and len(node.args)>index and isinstance(node.args[index],ast.Constant) and isinstance(node.args[index].value,str):
+                    labels.add(node.args[index].value)
+            if isinstance(node,ast.Tuple) and len(node.elts)==3 and all(isinstance(item,ast.Constant) and isinstance(item.value,str) for item in node.elts):
+                permission,capability,_=[item.value for item in node.elts]
+                if permission.startswith(('s3:','sts:','iam:')):labels.add(capability)
+    labels={label for label in labels if not re.fullmatch(r'[a-z0-9]+:[A-Za-z0-9]+',label)}
+    source=(root/'static/aws-permission-report-locale.js').read_text()
+    mapping=source[source.index('  const capabilities=new Map(['):source.index('  function capability(')]
+    pairs=dict(re.findall(r"\['([^']+)','([^']+)'\]",mapping))
+    assert len(labels)>=14 and labels<=pairs.keys()
+    html=(root/'static/index.html').read_text()
+    legacy=html[html.index('    function awsPermissionHelp('):html.index('    function awsPermissionCheckMarkup(')]
+    expected=set(re.findall(r"'([a-z0-9]+:[A-Za-z0-9]+)':'",legacy))
+    definitions=source[source.index('  const permissionDescriptions=new Map(['):source.index('  function mountTableHelp(')]
+    help_pairs=dict(re.findall(r"\['([^']+)','([^']+)'\]",definitions))
+    assert len(expected)==9 and expected==help_pairs.keys()
+    assert len(catalog_permissions)>=8 and catalog_permissions<=help_pairs.keys()
+    for locale in ('en-US','pt-BR'):
+        catalog=json.loads((root/f'static/locales/{locale}.json').read_text())
+        assert {'permissionReportTable.'+key for key in [*pairs.values(),*help_pairs.values()]}<=catalog.keys()
+
+
 def test_restore_certification_translates_current_backend_refusals():
     import ast
     root=Path(__file__).resolve().parents[1]/'app'
