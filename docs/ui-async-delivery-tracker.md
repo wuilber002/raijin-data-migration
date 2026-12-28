@@ -45,9 +45,18 @@ no PostgreSQL 16 local. Ainda falta a série sob carga real.
 - 56b06638: montar Active Operations por projeto com 20 tarefas e 20
   discoveries passou de 46 para 5 comandos. Testes SQLite e PostgreSQL
   com eventos de source e wave e mudança de proprietário antes da nova
-  publicação. A medição termina na montagem, não mede a drenagem de todos
-  os trabalhos do Kei. O ensaio inicial não esgotou as tarefas de todos
-  os painéis em 200 ciclos pequenos; não usar como evidência de vazão.
+  publicação. A contagem termina na montagem e não mede a drenagem.
+- Ensaio de drenagem separado: o limite inicial de 200 ciclos de 10 itens
+  não bastou para encerrar o preparo. Com PostgreSQL e orçamento padrão
+  (200 itens, 2 s por ciclo), `test_active_backlog_publishes_global_panels_with_default_budget`
+  exercitou 20 waves, 20 tarefas e 20 discoveries simultâneos. Os seis
+  painéis globais estavam disponíveis no ciclo 48 (8,74 s), mesmo com
+  171 trabalhos de painel ainda aguardando. Active Operations e Discovery
+  coincidiram com a referência campo a campo. No ciclo 200 restavam 57
+  trabalhos de painel; a fila de painéis esvaziou no ciclo 276 (42,21 s).
+  Execução anterior: 58 e 276 ciclos. O teste chama o consumidor em laço,
+  sem cadência do serviço ou entradas contínuas. Não comprova latência
+  em produção nem que todas as filas internas do Kei foram esvaziadas.
 
 Última repetição do teste abaixo, após as reduções. Máximos de SQL
 persistido agora verificados pelo teste no cenário sintético. Outros
