@@ -45,6 +45,7 @@
     });
   });
   function errorMessage(error) {
+    if (error.hostKey) return translate(error.hostKey, {defaultValue:error.message});
     if (error instanceof TypeError) return translate('diagnosticsPage.network', {
       defaultValue:'Não foi possível acessar a API. Aguarde o serviço voltar e atualize o estado.'});
     if (error instanceof SyntaxError) return translate('diagnosticsPage.response', {
@@ -106,7 +107,25 @@
         defaultValue:`Bundle parcial: dados indisponíveis em ${datasets}. Os logs coletados foram incluídos.`});
     });
   }
+  // A pending request can still carry the previous collection's result.
+  // Use only the public status; never render arbitrary host output here.
+  function checkHostResult(state) {
+    if (state?.pending === true) return;
+    const fail = (key, fallback) => {
+      throw Object.assign(new Error(fallback), {hostKey:'diagnosticUi.' + key});
+    };
+    if (state?.pending !== false) return fail('logsInvalidResponse', 'Resposta de logs da aplicação incompatível.');
+    switch (state.status) {
+      case 'IDLE':
+      case 'SUCCEEDED': return;
+      case 'FAILED': return fail('logsFailed', 'O host não conseguiu coletar os logs da aplicação.');
+      case 'REJECTED': return fail('logsRejected', 'Período de logs inválido.');
+      case 'UNKNOWN': return fail('logsUnreadable', 'Não foi possível ler o resultado da coleta de logs no host.');
+      default: return fail('logsInvalidResponse', 'Resposta de logs da aplicação incompatível.');
+    }
+  }
   function intervalFrom(state) {
+    checkHostResult(state);
     if (state.pending || state.status !== 'SUCCEEDED' || !state.available || !state.full_export || state.truncated
         || state.component !== 'all' || state.level !== 'all' || !state.from || !state.until) {
       throw new Error('Ainda não há coleta completa disponível. Aguarde a coleta em curso ou gere uma nova.');
@@ -123,7 +142,7 @@
     while (Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 2000));
       const state = await api('/api/admin/application-logs?bundle=true&include_content=false');
-      if (state.pending) continue;
+      if (state?.pending === true) continue;
       const collected = intervalFrom(state);
       if (new Date(collected.start_at).getTime() !== start.getTime() || new Date(collected.end_at).getTime() !== end.getTime()) {
         throw new Error('A coleta disponível pertence a outro período. Atualize o estado e tente novamente.');
@@ -140,6 +159,7 @@
   $('#refresh').addEventListener('click', () => action(async () => {
     await refresh();
     const state = await api('/api/admin/application-logs?bundle=true&include_content=false');
+    checkHostResult(state);
     show(status, state.pending ? 'Coleta em andamento no host. Aguarde para enviar.' : 'Diagnóstico disponível, independentemente do estado da manutenção.');
   }));
   $('#par-form').addEventListener('submit', event => {

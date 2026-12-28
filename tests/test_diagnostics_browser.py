@@ -11,7 +11,7 @@ from test_console_export_login_browser import enable_login, login
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in local Chromium')
 
 
-def emergency(browser, *, fail_upload=False, language='pt', catalogs=True):
+def emergency(browser, *, fail_upload=False, language='pt', catalogs=True, host=None):
     page = browser.new_page()
     calls, interval = [], {}
     record = dict(request_id='a'*32, revision='b'*40, phase='WAITING')
@@ -41,7 +41,7 @@ def emergency(browser, *, fail_upload=False, language='pt', catalogs=True):
                 interval.update(request.post_data_json)
                 route.fulfill(status=202, json={'accepted':True})
             elif path == '/api/admin/application-logs':
-                route.fulfill(json=dict(pending=False, status='SUCCEEDED', available=True,
+                route.fulfill(json=host if host is not None else dict(pending=False, status='SUCCEEDED', available=True,
                     full_export=True, truncated=False, component='all', level='all',
                     **{'from':interval.get('start_at'), 'until':interval.get('end_at')}))
             elif path == '/api/admin/diagnostic-bundle' and request.method == 'POST':
@@ -71,6 +71,42 @@ def generate(page):
     page.locator('#generate').click()
     page.wait_for_function("document.querySelector('#status').textContent.includes('Coletando')")
     page.clock.fast_forward(2100)
+
+
+@pytest.mark.parametrize('status,action,english,portuguese', [
+    ('FAILED', 'generate', 'The host could not collect application logs.', 'O host não conseguiu coletar os logs da aplicação.'),
+    ('REJECTED', 'retry', 'Invalid log interval.', 'Período de logs inválido.'),
+    ('UNKNOWN', 'refresh', 'The host log result is unreadable.', 'Não foi possível ler o resultado da coleta de logs no host.'),
+    ('UNEXPECTED', 'refresh', 'Unexpected application logs response.', 'Resposta de logs da aplicação incompatível.'),
+])
+def test_diagnostic_host_result_stays_localized_without_repeating_action(browser, status, action, english, portuguese):
+    host = dict(pending=False, status=status, message='private host detail')
+    page, calls, _ = emergency(browser, host=host)
+    if action == 'generate':
+        generate(page)
+    else:
+        page.locator('#' + action).click()
+    page.get_by_text(portuguese, exact=True).wait_for()
+    before = calls.copy()
+    page.locator('#language').select_option('en')
+    page.get_by_text(english, exact=True).wait_for()
+    page.locator('#language').select_option('pt')
+    page.get_by_text(portuguese, exact=True).wait_for()
+    assert calls == before
+    assert not any(c['method'] == 'POST' and c['path'].endswith('/diagnostic-bundle') for c in calls)
+    page.close()
+
+
+def test_diagnostic_refresh_prefers_pending_to_previous_failure_without_catalogs(browser):
+    host = dict(pending=True, status='FAILED')
+    page, calls, _ = emergency(browser, catalogs=False, host=host)
+    page.locator('#refresh').click()
+    page.get_by_text('Coleta em andamento no host. Aguarde para enviar.', exact=True).wait_for()
+    host['pending'] = False
+    page.locator('#refresh').click()
+    page.get_by_text('O host não conseguiu coletar os logs da aplicação.', exact=True).wait_for()
+    assert all(c['method'] == 'GET' for c in calls)
+    page.close()
 
 
 def test_emergency_switch_keeps_inputs_and_inflight_collection(browser):
