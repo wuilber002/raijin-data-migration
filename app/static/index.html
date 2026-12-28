@@ -3401,13 +3401,88 @@ const waveControlCopy=(key,values)=>t('migrationWaveControl.'+key,values);
 function confirmWaveControl(key,label,values,danger=false){
   return confirmLocalizedAction(()=>({message:waveControlCopy(key,values),confirmLabel:waveControlCopy(label)}),danger);
 }
+function waveControlLocalError(key,values){
+  return Object.assign(new Error(key),{waveControlKey:key,waveControlValues:values});
+}
+function waveValidationBlockers(values){
+  const known=new Map([
+    ['Only import-driven continuous pipelines support isolated validation','onlyImport'],
+    ['Only a failed restore submission can start isolated validation','failedSubmission'],
+    ['Validation wave already has AWS Batch acceptance evidence; retrying may duplicate a paid restore','acceptedValidation'],
+  ]);
+  return (Array.isArray(values)?values:[]).map(value=>{
+    if(known.has(value))return t('waveReprocess.blocker.'+known.get(value));
+    for(const [pattern,key] of [
+      [/^Pipeline is already validating wave #(\d+)$/,'pipelineWave'],
+      [/^Wave #(\d+) is already ([A-Z_]+)$/,'siblingState'],
+      [/^Wave #(\d+) already has AWS Batch acceptance evidence$/,'siblingAccepted'],
+      [/^Wave #(\d+) already has a pending AWS submission$/,'siblingPending'],
+    ]){
+      const match=pattern.exec(value);
+      if(match)return t('waveReprocess.blocker.'+key,{id:match[1],state:match[2]});
+    }
+    return value;
+  }).join(' · ');
+}
+function waveControlError(error,action){
+  if(error.waveControlKey)return t(error.waveControlKey,
+    typeof error.waveControlValues==='function'?error.waveControlValues():error.waveControlValues);
+  const codes={EXPRESS_RESTORE_FORBIDDEN:'expressRestoreForbidden',EXPRESS_BATCH_OWNED:'expressBatchOwned',EXPRESS_WAVE_HELD:'expressWaveHeld'};
+  if(codes[error.code])return t('waveReprocess.'+codes[error.code]);
+  if(error.status===403||error.code==='AUTH_FORBIDDEN')return waveControlCopy('denied');
+  if(['Deactivated sources are read-only','Source belongs to an archived migration project and is read-only'].includes(error.message))
+    return t('migrationDiscovery.archived');
+  if(error.message==='A região descoberta do bucket e um perfil regional ativo da conexão devem estar alinhados para usar esta source.')
+    return t('migrationDiscovery.region');
+  if(action==='reprocess'){
+    try{
+      const detail=JSON.parse(error.message);
+      if(Array.isArray(detail?.blockers)&&detail.blockers.every(value=>typeof value==='string'))
+        return t('waveReprocess.validationUnavailable',{details:waveValidationBlockers(detail.blockers)});
+    }catch{}
+  }
+  const known=new Map([
+    ['Authentication required','signInRequired'],['Insufficient console role','denied'],
+    ['Failed to fetch','networkUnconfirmed'],
+    ['Wave not found','notFound'],['Source not found','sourceNotFound'],
+    ['Only a planned wave can be added to the queue','plannedOnly'],
+    ['Only a paused wave can be resumed','pausedOnly'],
+    ['Reassimilated wave history cannot be deleted','historicalDelete'],
+    ['Reassimilated wave history cannot be paused','historicalPause'],
+    ['A wave with started restore, polling, transfer, or verification cannot be deleted','startedDelete'],
+    ['This pipeline is validating one wave; release later restores from the board','pipelineValidation'],
+    ['A pipeline is validating one wave; release later restores from the board','pipelineValidation'],
+    ['Use the import-pipeline recovery action. Direct resume bypasses the bounded restore scheduler.','importRecovery'],
+    ['No current AWS Batch restore job is available for evidence recovery','noBatch'],
+    ['This wave already has a queued or running task','alreadyQueued'],
+    ['No object is waiting for restore-expiry evidence recovery','noEvidence'],
+    ['Use isolated one-wave validation before resuming this import pipeline','isolatedValidation'],
+    ['A temporary restored copy is no longer available. A new restore may incur AWS charges; review the wave report and explicitly approve the new restore before reprocessing.','restoreApproval'],
+    ['Resume the wave before reprocessing it','resumeFirst'],
+    ['Confirme a tentativa recusada em uma nova prévia de restore.','rejectedPreview'],
+    ['The wave requests restore reapproval but no affected object evidence is available; refresh restore evidence before approving a paid restore.','refreshEvidence'],
+    ['O conjunto do restore mudou. Atualize a prévia.','changedPreview'],
+    ['No unfinished object requires restore reprocessing','noUnfinished'],
+    ['Não foi possível confirmar o resultado da gravação. Atualize o estado da wave antes de repetir.','writeUnconfirmed'],
+    ['Não foi possível concluir o reprocessamento; nenhuma alteração foi confirmada. Consulte o diagnóstico antes de repetir.','reprocessUnconfirmed'],
+    ['Não foi possível concluir o reprocessamento; nenhuma alteração foi confirmada. Consulte o diagnóstico.','reprocessUnconfirmed'],
+  ]);
+  const key=known.get(error.message);
+  return key?waveControlCopy(key):waveControlCopy('unconfirmed',{details:error.message||waveControlCopy('unknownError')});
+}
+async function refreshWaveControl(readers){
+  const refreshed=await Promise.allSettled(readers.map(read=>Promise.resolve().then(read)));
+  if(refreshed.some(result=>result.status==='rejected'))say(()=>waveControlCopy('refreshFailed'),'warning');
+}
 async function deleteWave(id){
-  if(!await confirmWaveControl('deleteConfirm','deleteAction',{id},true))return;
+  const source=selectedSource,project=window.raijinSelectedProjectId;
+  if(!await confirmWaveControl('deleteConfirm','deleteAction',{id},true)
+    ||source!==selectedSource||project!==window.raijinSelectedProjectId)return;
   try{
-    await api(`/api/waves/${id}`,{method:'DELETE'});say(waveControlCopy('deleted'));
+    await api(`/api/waves/${id}`,{method:'DELETE'});say(()=>waveControlCopy('deleted'));
     if(selectedWave===id){selectedWave='';closeWaveReportModal()}
-    await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){say(error.message,true)}
+  }catch(error){say(()=>waveControlError(error),true);return}
+  await refreshWaveControl([loadSummary,loadInventory,loadWaves,loadTasks,loadHealth,loadEvents]);
 }
 function reportContext(id){
   return JSON.stringify([window.raijinSelectedProjectId,typeof selectedSource==='undefined'?'':selectedSource,id]);
@@ -3666,12 +3741,17 @@ function renderWaveReportOverall(reportData){const errorStates=new Set(['FAILED'
     detail=`${waveReportTaskLabel(failed.kind,reportData.restore_requirement?.required)}${failed.error?`: ${failed.error}`:''}`;
   }else if(reportData.restore_diagnosis?.action_required)detail=waveReportText('attempt',{number:attempt?' #'+attempt.id:'',detail:restoreDiagnosisMessage(reportData.restore_diagnosis.summary)});else detail=waveReportText('intervention')}else if(reportData.status==='RESTORE_PERMISSION_VALIDATED')detail=waveReportText('permission');else if(reportData.status==='VERIFIED'||reportData.status==='COMPLETED')detail=waveReportText('success');else if(reportData.status==='PAUSED')detail=waveReportText('paused');else if(reportData.polling?.state==='RUNNING')detail=waveReportText('polling');else if(reportData.status==='TRANSFERRING')detail=waveReportText('transferring');else if(warningStates.has(reportData.status))detail=waveReportText('inProgress');const banner=`<section class="wave-report-overall ${severity}" role="status"><strong>${escape(waveReportText('overall',{state:reportData.status}))}</strong><span class="detail">${stamp}${escape(detail)}</span></section>`;const previous=$('#wave-report-content .wave-report-overall');if(previous){previous.insertAdjacentHTML('afterend',banner);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',banner)}
 async function retryRestoreEvidence(waveId){
-  if(!await confirmWaveControl('evidenceConfirm','evidenceAction'))return;
+  const source=selectedSource,project=window.raijinSelectedProjectId;
+  if(!await confirmWaveControl('evidenceConfirm','evidenceAction')
+    ||source!==selectedSource||project!==window.raijinSelectedProjectId)return;
   try{
     const result=await api(`/api/waves/${waveId}/retry-restore-evidence`,{method:'POST'});
-    say(waveControlCopy('evidenceQueued',{count:fmt(result.affected_objects||0)}));
-    closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){say(waveControlCopy('evidenceError',{details:error.message}),true)}
+    if(!Number.isSafeInteger(result?.affected_objects)||result.affected_objects<0)
+      throw waveControlLocalError('migrationWaveControl.invalidReply');
+    say(()=>waveControlCopy('evidenceQueued',{count:fmt(result.affected_objects)}));
+    if(source===selectedSource&&project===window.raijinSelectedProjectId&&selectedWave===waveId)closeWaveReportModal();
+  }catch(error){say(()=>waveControlError(error),true);return}
+  await refreshWaveControl([loadWaves,loadTasks,loadHealth,loadEvents]);
 }
 function renderRestoreRequirement(reportData,{languageOnly=false}={}){const requirement=reportData.restore_requirement||{};const archiveObjects=Number(requirement.archive_objects||0),archiveBytes=Number(requirement.archive_bytes||0);const taskHeading=[...document.querySelectorAll('#wave-report-content h3')].find(heading=>heading.textContent.trim()==='Tarefas');const taskItems=taskHeading?.nextElementSibling?[...taskHeading.nextElementSibling.children]:[];if(!languageOnly)taskItems.forEach((item,index)=>{const task=(reportData.tasks||[])[index];if(!task)return;item.innerHTML=`#${task.id} ${escape(waveReportTaskLabel(task.kind,requirement.required))} <code>${escape(task.kind)}</code> — <b>${escape(task.state)}</b>, tentativas: ${task.attempts}${task.error?`<br><small class="error">${escape(task.error)}</small>`:''}`});const description=`<p data-restore-requirement class="${requirement.required?'':'hint'}">${escape(waveReportText(requirement.required?'required':'notRequired',{count:fmt(archiveObjects),size:bytes(archiveBytes)}))}</p>`;const previous=$('#wave-report-content [data-restore-requirement]');if(previous){previous.insertAdjacentHTML('afterend',description);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',description);if(!requirement.required){const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');if(failed?.kind==='SUBMIT_BATCH_RESTORE'){const detail=$('#wave-report-content .wave-report-overall .detail');if(detail)detail.textContent=`${waveReportText('prepare')}${failed.error?`: ${failed.error}`:''}`}}}
 function waveTimelineDetail(stage){
@@ -3898,12 +3978,16 @@ async function waveAction(id, action){
         ||typeof preview.single_wave_validation_required!=='boolean'
         ||typeof preview.single_wave_validation_available!=='boolean'
         ||![preview.affected_objects,preview.affected_bytes].every(n=>Number.isSafeInteger(n)&&n>=0))
-        throw Error(waveActionCopy('invalidPreview'));
+        throw waveControlLocalError('waveReprocess.invalidPreview');
+      if(preview.single_wave_validation_blockers!==undefined
+        &&(!Array.isArray(preview.single_wave_validation_blockers)
+          ||!preview.single_wave_validation_blockers.every(value=>typeof value==='string')))
+        throw waveControlLocalError('waveReprocess.invalidPreview');
       const payload={};
       const affected=()=>({id,objects:fmt(preview.affected_objects),size:bytes(preview.affected_bytes)});
       if(preview.rejected_attempt_id!=null){
         if(!preview.requires_approval||!Number.isSafeInteger(preview.rejected_attempt_id)||preview.rejected_attempt_id<=0)
-          throw Error(waveActionCopy('invalidAttempt'));
+          throw waveControlLocalError('waveReprocess.invalidAttempt');
         const approved=await confirmWaveReprocess('rejected','requestRestore',()=>({...affected(),attempt:preview.rejected_attempt_id}),true);
         if(!approved||!current())return;
         payload.approve_new_restore=true;
@@ -3914,15 +3998,26 @@ async function waveAction(id, action){
       }
       if(preview.single_wave_validation_required){
         if(!preview.single_wave_validation_available)
-          throw Error(waveActionCopy('validationUnavailable',{details:(preview.single_wave_validation_blockers||[]).join(' · ')}));
+          throw waveControlLocalError('waveReprocess.validationUnavailable',()=>({details:waveValidationBlockers(preview.single_wave_validation_blockers)}));
         if(!await confirmWaveReprocess('validate','validateOnly',affected,true)||!current())return;
         payload.validate_single_wave=true;
       }
       if(!preview.requires_approval&&!preview.single_wave_validation_required){
         if(!await confirmWaveReprocess('confirm','action',affected)||!current())return;
       }
-      d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined})}else d=await api(`/api/waves/${id}/${action}`,{method:'POST'});if(!current())return;say(action==='reprocess'?[waveActionCopy('requeued',{id,objects:fmt(d.affected_objects||0)}),
-      d.validation_wave_id?waveActionCopy('retained'):null].filter(Boolean).join(' '):waveActionCopy('updated',{status:d.status}));if(selectedWave===id&&waveReportOpen())closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){if(current())say(e.message,true)}
+      d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined});
+    }else{
+      d=await api(`/api/waves/${id}/${action}`,{method:'POST'});
+    }
+    if(!current())return;
+    if(previewing?(!Number.isSafeInteger(d?.affected_objects)||d.affected_objects<0)
+      :(typeof d?.status!=='string'||!d.status))throw waveControlLocalError('migrationWaveControl.invalidReply');
+    say(()=>previewing?[waveActionCopy('requeued',{id,objects:fmt(d.affected_objects)}),
+      d.validation_wave_id?waveActionCopy('retained'):null].filter(Boolean).join(' ')
+      :waveActionCopy('updated',{id,status:d.status}));
+    if(selectedWave===id&&waveReportOpen())closeWaveReportModal();
+    await refreshWaveControl([loadWaves,loadTasks,loadHealth,loadEvents]);
+  }catch(error){if(current())say(()=>waveControlError(error,action),true)}
   finally{
     if(previewing){
       done?.();
@@ -4429,19 +4524,21 @@ loadSummary=async function(){
 async function queuePlannedWave(id){
   try{
     const result=await api(`/api/waves/${id}/queue`,{method:'POST'});
-    say(waveControlCopy('queueOne',{status:result.status}));
-    await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){say(error.message,true)}
+    if(typeof result?.status!=='string'||!result.status)throw waveControlLocalError('migrationWaveControl.invalidReply');
+    say(()=>waveControlCopy('queueOne',{id,status:result.status}));
+  }catch(error){say(()=>waveControlError(error),true);return}
+  await refreshWaveControl([loadWaves,loadTasks,loadHealth,loadEvents]);
 }
 async function queueAllPlannedWaves(){
   const source=selectedSource,project=window.raijinSelectedProjectId;
-  if(!source)return say(waveControlCopy('sourceRequired'),true);
+  if(!source)return say(()=>waveControlCopy('sourceRequired'),true);
   if(!await confirmWaveControl('queueConfirm','queueAction')||source!==selectedSource||project!==window.raijinSelectedProjectId)return;
   try{
     const result=await api(`/api/sources/${source}/waves/queue-all`,{method:'POST'});
-    say(waveControlCopy('queueMany',{count:fmt(result.queued)}));
-    await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){say(error.message,true)}
+    if(!Number.isSafeInteger(result?.queued)||result.queued<0)throw waveControlLocalError('migrationWaveControl.invalidReply');
+    say(()=>waveControlCopy('queueMany',{count:fmt(result.queued)}));
+  }catch(error){say(()=>waveControlError(error),true);return}
+  await refreshWaveControl([loadWaves,loadTasks,loadHealth,loadEvents]);
 }
 const loadWavesBase=loadWaves;
 loadWaves=async function(){

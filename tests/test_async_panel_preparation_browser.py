@@ -8,6 +8,11 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
+def install_wave_control_feedback(page, shell):
+    start = shell.index('const waveControlCopy=')
+    page.add_script_tag(content=shell[start:shell.index('async function deleteWave(', start)])
+
+
 def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
@@ -25,7 +30,7 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
         page.evaluate('''()=>{
           window.$=s=>document.querySelector(s);window.selectedSource=1;window.selectedWave=null;
           window.fmt=window.bytes=String;window.errors=[];window.posts=[];window.reads=[];
-          window.say=(msg,error)=>{if(error)errors.push(msg)};
+          window.say=(msg,error)=>{if(error)errors.push(typeof msg==='function'?msg():msg)};
           window.loadWaves=window.loadTasks=window.loadHealth=window.loadEvents=async()=>{};
           window.questions=[];window.ask=async msg=>{questions.push(msg);return true};
           window.api=async(path,opts)=>{
@@ -39,6 +44,7 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         helper=shell.index('async function confirmLocalizedAction(')
         page.add_script_tag(content=shell[helper:shell.index('\n}',helper)+2])
+        install_wave_control_feedback(page, shell)
         page.add_script_tag(content=shell[shell.index('let reprocessFlight='):shell.index('function scopedPanelLoader')])
         page.evaluate('start()')
         page.wait_for_function('reads.length===1')
@@ -112,7 +118,7 @@ def test_express_restore_guard_localizes_before_confirmation_without_post():
             window.$ = s => document.querySelector(s);
             window.selectedSource = 1; window.calls = []; window.messages = [];
             window.projectScopedPath = path => path;
-            window.say = (message, error) => messages.push([message, error]);
+            window.say = (message, error) => messages.push([typeof message==='function'?message():message, error]);
             window.fetch = async (path, opts) => {
                 calls.push([path, opts.method || 'GET']);
                 return new Response(JSON.stringify({detail:{message:'fallback'}}),
@@ -124,6 +130,7 @@ def test_express_restore_guard_localizes_before_confirmation_without_post():
         page.add_script_tag(content=shell[shell.index('function apiErrorMessage('):
                                           shell.index('const consolePresenceStorageKey=')])
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_wave_control_feedback(page, shell)
         page.add_script_tag(content=shell[shell.index('let reprocessFlight='):shell.index('function scopedPanelLoader')])
         for locale, text in (('en-US', 'Retry failed copy'), ('pt-BR', 'Retentar cópia com falha')):
             page.evaluate("""lang => {
@@ -159,6 +166,7 @@ def test_restore_evidence_control_translates_confirmation_and_only_posts_evidenc
                   for locale in ('en-US','pt-BR')}
         page.evaluate(r"""catalogs=>{
           window.language='pt-BR';window.fmt=String;window.calls=[];window.messages=[];
+          window.selectedSource=1;window.selectedWave=7;window.raijinSelectedProjectId=2;
           window.t=(key,values={})=>(catalogs[language][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
           window.$=selector=>document.querySelector(selector);
           window.ask=(message,{confirmLabel})=>new Promise(resolve=>{
@@ -167,7 +175,7 @@ def test_restore_evidence_control_translates_confirmation_and_only_posts_evidenc
             window.answer=resolve;
           });
           window.api=async(path,{method})=>{calls.push({path,method});return {affected_objects:3}};
-          window.say=message=>messages.push(message);
+          window.say=message=>messages.push(typeof message==='function'?message():message);
           for(const name of ['closeWaveReportModal','loadWaves','loadTasks','loadHealth','loadEvents'])window[name]=()=>{};
         }""",catalogs)
         start=shell.index('async function confirmLocalizedAction(')
