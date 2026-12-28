@@ -1,8 +1,34 @@
 # UI assíncrona — entregas incrementais
 
-O [plano Express P0](express-continuous-pipeline-plan.md) está em desenvolvimento
-isolado. O piloto aguarda o aceite integral da UI-ASYNC. Express não é uma
-dependência nem uma entrega da UI-ASYNC.
+## Retomada UI-ASYNC-01 — 27/12/2026, main 335943ef
+
+Este é o quadro corrente. A auditoria de idioma e o [Express P0](express-continuous-pipeline-plan.md)
+são independentes deste aceite. As anotações abaixo são históricas. Das oito
+etapas originais, 1–3 e 5–7 têm evidência local; 4 e 8 seguem abertas.
+
+| Entrega | Estado | Evidência necessária para encerrar |
+| --- | --- | --- |
+| A. Reconciliar inventário e implementação | Local | 150 rotas, 34 áreas. Após 49c37076: leitura de prontidão d22bb5d2, preparo das waves por turnos 6227652f, progresso por source d6ce49a2 e avisos de leitura 9728ca42. Não reaplicar protótipos antigos. |
+| B. Estabilidade do Kei | Parcial | Amostrar espera e versão por painel, falhas, publicação, ocupação e entregas durante carga real. Comparar janelas equivalentes. |
+| C. Transfer Queue | Em validação | Equivalência do domínio e de todas as páginas do monitor, escopos herdados, reversão e carga. Sem promoção automática. |
+| D. Demais leitores | Pendente | Medir observability, discovery-queue, active-operations e deep-audits individualmente. Manter o caminho atual quando não houver ganho comprovado. |
+| E. Source #24 e fontes grandes | Pendente | Cabeçalhos, totais, histórico e timeline: verificar custo, concorrência, exatidão e mudanças de contexto, inclusive páginas vazias. |
+| F. Consultas síncronas residuais | Pendente | Rever prévias, custos, relatórios e encerramento por custo medido; não trocar HTTP longo por trabalho duplicado. |
+| G. Aceite VDI | Pendente | Executar o roteiro de aceite, comparar bundles e obter decisão do operador. Sem implantação ou alteração de rotas nesta retomada local. |
+
+Referência parcial: bundle 20261227T223918Z-d5605f50d02c (8ca7e216).
+O comparador encontrou leituras globais entre 22:33:16 e 22:39:19 UTC,
+sem HTTP 202 ou erros nos seis painéis. Operations persistida: 41 respostas
+200, p95 27,91 ms. Legado: transfer-queue 13/969,66 ms, observability
+157/311,92 ms, active-operations 160/17,51 ms, discovery-queue 13/14,27 ms,
+deep-audits 161/10,41 ms (respostas 200/p95). Faltam cobertura integral de
+10 minutos e amostras da #24. Não inferir ganho ou equivalência.
+
+Na captura: SHADOW, baseline completa, versão 4074040, zero falhas
+consecutivas e último erro LOCK_NOT_AVAILABLE às 18:42:24 UTC. Seis
+snapshots globais com contrato e geração compatíveis. Esperas pontuais
+de 0–12 s; isto não comprova avanço sustentado. Ver [procedimento de
+validação e reversão](console-persisted-read-models.md#aceite-gradual-de-operações-e-queue).
 
 ## Kei — exclusões limitadas de fatos (23/12, base 5b9d4449)
 
