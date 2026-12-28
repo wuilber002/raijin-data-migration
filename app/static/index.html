@@ -1040,7 +1040,7 @@ function closeWaveRestoreModal(){window.raijinQueuedRestore?.reset();closeModal(
 function closeFlightBoardModal(){closeModal('#flight-board-modal')}
 function closeDurableQueueModal(){taskPanelReader.reset();closeModal('#durable-queue-modal')}
 function closeOperationalHistoryModal(){eventPanelReader.reset();closeModal('#operational-history-modal')}
-async function openDurableQueueModal(){openModal('#durable-queue-modal');await loadTasks()}
+async function openDurableQueueModal(){openModal('#durable-queue-modal');taskPanelReader.localizeNotices();await loadTasks()}
 function syncOperationalHistorySource(){const source=sources.find(item=>String(item.id)===String(selectedSource));const allSources=window.raijinLocale?.()==='en-US'?'All sources':'Todos os sources';$('#operational-history-source').textContent=`— ${source?.name||allSources}`}
 async function openOperationalHistoryModal(){syncOperationalHistorySource();openModal('#operational-history-modal');await loadEvents()}
 function closeCostPricingModal(){closeModal('#cost-pricing-modal')}
@@ -3874,19 +3874,130 @@ function scopedPanelLoader(reader,contextKey){
   load.detach=()=>{current=null};
   return load;
 }
-const taskPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),$('#task-state').value,raijinLocale()]);
+const taskPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),$('#task-state').value]);
 let displayedTaskContext=null;
+const taskCopy=(key,values)=>window.t('durableQueue.'+key,values);
+let recoveryPending=false;
+function taskError(error,fallback){
+  if(error.status===403)return taskCopy('denied');
+  if(error.status===404&&fallback==='uncertain')return taskCopy('notFound');
+  return taskCopy(error.invalidTasks?'invalid':fallback);
+}
+function localizeTaskControls(){
+  $('#task-state').setAttribute('aria-label',taskCopy('filter'));
+  window.RaijinButtonTooltips?.set($('#task-recover-expired'),{
+    title:taskCopy('recoverAll'),description:taskCopy('allHint')
+  });
+}
+function localizeTaskRows(){
+  const target=$('#tasks'),locale=raijinLocale();
+  const format=new Intl.NumberFormat(locale);
+  for(const node of target.querySelectorAll('[data-task-copy]'))
+    node.textContent=taskCopy(node.dataset.taskCopy);
+  for(const node of target.querySelectorAll('[data-task-time]')){
+    const date=new Date(node.dataset.taskTime);
+    node.textContent=Number.isFinite(date.getTime())?date.toLocaleString(locale):'—';
+  }
+  for(const node of target.querySelectorAll('[data-task-attempts]'))
+    node.textContent=format.format(Number(node.dataset.taskAttempts));
+  for(const node of target.querySelectorAll('[data-wait-reason]'))
+    node.textContent=window.t(node.dataset.waitReason);
+  for(const button of target.querySelectorAll('[data-task-id]')){
+    const id=button.dataset.taskId;
+    button.textContent=taskCopy('recover');
+    button.setAttribute('aria-label',taskCopy('recoverOne')+' #'+id);
+    window.RaijinButtonTooltips?.set(button,{title:taskCopy('recoverOne'),
+      description:button.hasAttribute('data-recoverable')?taskCopy('oneHint',{id}):taskCopy('disabled')});
+  }
+}
+function updateRecoveryControls(){
+  const blocked=recoveryPending||displayedTaskContext!==taskPanelContext();
+  const actions=$('#tasks').querySelectorAll('button[data-recoverable]');
+  $('#task-recover-expired').disabled=blocked||!actions.length;
+  for(const action of actions)action.disabled=blocked;
+}
+function renderTaskQueue(rows){
+  const target=$('#tasks'),table=document.createElement('table');
+  const header=table.createTHead().insertRow();
+  for(const key of ['id','source','type','state','reason','attempts','available','lease','error','action']){
+    const cell=document.createElement('th');cell.scope='col';
+    if(key==='id')cell.textContent='ID';else cell.dataset.taskCopy=key;
+    header.append(cell);
+  }
+  const body=table.createTBody();
+  if(!rows.length){
+    const empty=body.insertRow().insertCell();
+    empty.colSpan=header.cells.length;empty.dataset.taskCopy='empty';
+  }
+  const literal=(node,text)=>{
+    window.raijinExplicitLocale?.(node);
+    node.textContent=text||'—';
+  };
+  const stamp=(cell,value)=>{
+    const time=document.createElement('span');
+    time.dataset.taskTime=value||'';cell.append(time);
+  };
+  for(const task of rows){
+    const row=body.insertRow();
+    row.insertCell().textContent='#'+task.id;
+    const source=row.insertCell(),wave=document.createElement('small');
+    literal(source,task.source_name);
+    literal(wave,(task.wave_name||'—')+' #'+(task.wave_id??'—'));
+    source.append(document.createElement('br'),wave);
+    literal(row.insertCell(),task.kind);
+    literal(row.insertCell(),task.state);
+    const reason=row.insertCell();
+    if(task.wait_reason)reason.dataset.waitReason=task.wait_reason;
+    else reason.textContent='—';
+    const attempts=row.insertCell();
+    if(Number.isSafeInteger(task.attempts))attempts.dataset.taskAttempts=task.attempts;
+    else attempts.textContent='—';
+    stamp(row.insertCell(),task.available_at);
+    const lease=row.insertCell(),worker=document.createElement('small');
+    stamp(lease,task.lease_expires_at);literal(worker,task.worker_id);
+    lease.append(document.createElement('br'),worker);
+    literal(row.insertCell(),task.error);
+    const button=document.createElement('button');
+    button.type='button';button.className='secondary';button.disabled=true;
+    button.dataset.taskId=task.id;
+    if(task.recoverable===true){
+      button.dataset.recoverable='';
+      button.onclick=()=>recoverTask(task.id);
+    }
+    row.insertCell().append(button);
+  }
+  displayedTaskContext=taskPanelContext();
+  target.replaceChildren(table);
+  localizeTaskRows();
+  updateRecoveryControls();
+}
 const taskPanelReader=window.RaijinPanelReads.create({
   path:()=>`/api/tasks${$('#task-state').value?`?state=${encodeURIComponent($('#task-state').value)}`:''}`,
   target:'#tasks', visible:()=>!$('#durable-queue-modal').classList.contains('hidden'),
   contextKey:taskPanelContext,
   asyncPreparation:true,managedRead:true,priority:2,
-  after:rows=>{if(displayedTaskContext===taskPanelContext())$('#task-recover-expired').disabled=!rows.some(t=>t.recoverable)},
-  render:rows=>{const date=value=>value?new Date(value).toLocaleString(raijinLocale()):'—';displayedTaskContext=taskPanelContext();$('#task-recover-expired').disabled=!rows.some(t=>t.recoverable);$('#tasks').innerHTML=`<table><thead><tr><th>ID</th><th>Source / onda</th><th>Tipo</th><th>Estado</th><th>Motivo / próxima ação</th><th>Tentativas</th><th>Disponível</th><th>Lease / worker</th><th>Último erro</th><th>Ação</th></tr></thead><tbody>${rows.map(t=>`<tr><td>#${t.id}</td><td>${escape(t.source_name||'—')}<br><small>${escape(t.wave_name||'—')} #${t.wave_id}</small></td><td>${escape(t.kind)}</td><td>${escape(t.state)}</td><td>${escape(t.wait_reason||'—')}</td><td>${t.attempts}</td><td>${date(t.available_at)}</td><td>${date(t.lease_expires_at)}<br><small>${escape(t.worker_id||'—')}</small></td><td>${escape(t.error||'—')}</td><td><button type="button" class="secondary" ${t.recoverable?`onclick="recoverTask(${t.id})"`:'disabled title="Somente para tarefa RUNNING com lease expirado"'}>Recuperar</button></td></tr>`).join('')||'<tr><td colspan="10">Fila vazia.</td></tr>'}</tbody></table>`}
+  prepare:rows=>{
+    if(!Array.isArray(rows)||rows.some(row=>!Number.isSafeInteger(row?.id)||row.id<=0))
+      throw Object.assign(new Error('Invalid task response'),{invalidTasks:true});
+    return rows;
+  },
+  errorMessage:error=>taskError(error,'readError'),
+  after:updateRecoveryControls,
+  render:renderTaskQueue
 });
 const loadTaskPanel=scopedPanelLoader(taskPanelReader,taskPanelContext);
-document.addEventListener('raijin:project-changed',()=>{if(displayedTaskContext!==taskPanelContext())$('#task-recover-expired').disabled=true});
-function loadTasks(){if(displayedTaskContext!==taskPanelContext())$('#task-recover-expired').disabled=true;return loadTaskPanel()}
+document.addEventListener('raijin:project-changed',updateRecoveryControls);
+document.addEventListener('raijin:language-changed',()=>{
+  localizeTaskControls();
+  taskPanelReader.localizeNotices();
+  if(displayedTaskContext===taskPanelContext())localizeTaskRows();
+  else if(!$('#tasks table'))$('#tasks').textContent=window.t('Preparando informações…');
+});
+function loadTasks(){
+  localizeTaskControls();
+  updateRecoveryControls();
+  return loadTaskPanel();
+}
 function discoveryCheckpoint(j){
   const copy=(key,values)=>t('discoveryQueue.'+key,values);
   const checkpointLine=(message,help)=>`<span class="discovery-checkpoint-objects"${help?` tabindex="0" data-popup-text="${escape(help)}"`:''}>${escape(message)}</span>`;
@@ -4005,8 +4116,32 @@ document.addEventListener('raijin:language-changed',()=>{
 const loadEventPanel=scopedPanelLoader(eventPanelReader,eventPanelContext);
 function loadEvents(){return loadEventPanel()}
 async function loadDaily(options){return window.RaijinHealthPanels.refreshDaily(options)}
-async function recoverTasks(){if(!await ask('Recuperar todas as tarefas RUNNING com lease expirado? Elas voltarão à fila e poderão repetir trabalho ainda não confirmado. Confirme somente após verificar a saúde dos workers.',{confirmLabel:'Recuperar leases expirados'}))return;try{const button=$('#task-recover-expired');button.disabled=true;const d=await api('/api/tasks/recover',{method:'POST'});say(`${d.recovered} tarefa(s) recuperada(s).`);await Promise.all([loadTasks(),loadHealth()])}catch(e){say(e.message,true);await loadTasks()}}
-async function recoverTask(taskId){if(!await ask(`Recuperar apenas a tarefa #${taskId}? O lease expirou; a tarefa voltará à fila e poderá repetir trabalho ainda não confirmado. Verifique antes a saúde do worker.`,{confirmLabel:'Recuperar tarefa'}))return;try{const result=await api(`/api/tasks/${taskId}/recover`,{method:'POST'});say(result.recovered?`Tarefa #${taskId} recolocada na fila.`:`Tarefa #${taskId} não possui mais lease expirado.`);await Promise.all([loadTasks(),loadHealth()])}catch(error){say(error.message,true);await loadTasks()}}
+function recoverTasks(){return recoverTask(null)}
+async function recoverTask(taskId){
+  const all=taskId===null,context=taskPanelContext();
+  if(recoveryPending||displayedTaskContext!==context)return;
+  const current=()=>context===taskPanelContext()&&!$('#durable-queue-modal').classList.contains('hidden')
+    &&(all?!$('#task-recover-expired').disabled:!!$('#tasks button[data-recoverable][data-task-id="'+taskId+'"]:enabled'));
+  if(!current()||!await confirmLocalizedAction(()=>({
+    message:taskCopy(all?'confirmAll':'confirmOne',{id:taskId}),
+    confirmLabel:taskCopy(all?'recoverAll':'recoverOne')
+  }),false)||!current())return;
+  recoveryPending=true;updateRecoveryControls();
+  try{
+    const result=await api(all?'/api/tasks/recover':`/api/tasks/${taskId}/recover`,{method:'POST'});
+    const count=result?.recovered;
+    if(all?(!Number.isSafeInteger(count)||count<0):typeof count!=='boolean')throw new Error('Invalid recovery response');
+    if(all)say(()=>taskCopy(count===0?'none':count===1?'one':'many',{total:count.toLocaleString(raijinLocale())}));
+    else say(()=>taskCopy(count?'returned':'unchanged',{id:taskId}),count?false:'warning');
+    const refreshed=await Promise.allSettled([loadTasks(),loadHealth()]);
+    if(refreshed.some(r=>r.status==='rejected'))say(()=>taskCopy('refreshFailed'),'warning');
+  }catch(error){
+    say(()=>taskError(error,'uncertain'),true);
+    await loadTasks();
+  }finally{
+    recoveryPending=false;updateRecoveryControls();
+  }
+}
 $('#source-form').addEventListener('submit',async event=>{event.preventDefault();const saveCopy=(key,fallback,values={})=>window.t?.('migrationSourceEditor.'+key,values)??fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');const form=event.currentTarget;if(sourceMutationInFlight||sourceEditorLoad)return;const b=id=>$(id).value.trim(),creating=!editingSource,autoDiscovery=creating&&$('#source-auto-discovery').checked,sourceId=editingSource,creationProjectId=Number(sourceCreationProjectId||0),targetProjectId=String($('#source-migration-project').value||''),projectChanged=Boolean(sourceId&&targetProjectId&&targetProjectId!==editingSourceProjectId),targetProjectName=projectChanged?($('#source-migration-project').selectedOptions[0]?.textContent||'projeto selecionado').replace(/\s+\(projeto atual\)$/,'').trim():'';try{if(creating&&!creationProjectId)throw new Error(saveCopy('missingProject',"O projeto do cadastro não está definido. Feche e abra o formulário novamente."));if(projectChanged&&!editingSourceProjectMoveEligible)throw new Error(saveCopy('moveBlocked',"Esta source só pode trocar de projeto antes de qualquer wave, transferência ou pipeline."));const result=await runSourceMutation(()=>creating?saveCopy('creating',"Cadastrando source e validando AWS…"):projectChanged?saveCopy('moving',"Movendo source entre projetos…"):saveCopy('saving',"Salvando alterações e validando AWS…"),async()=>{let response;if(projectChanged){response=await api(`/api/sources/${sourceId}/move-project`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({migration_project_id:Number(targetProjectId)})})}else{const payload={name:b('#name'),aws_connection_id:Number($('#aws-connection').value)||null,s3_bucket:b('#bucket'),s3_prefixes:sourcePrefixesDraft,aws_region:b('#region'),destination_bucket:b('#dest'),business_priority:Number($('#source-business-priority').value)||999};if(creating){payload.migration_project_id=creationProjectId;payload.destination_identity_copy=$('#source-identity-copy').checked;payload.destination_prefix=payload.destination_identity_copy?'/':b('#source-destination-prefix');response=await api('/api/sources',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});if(Number(response.migration_project_id)!==creationProjectId)throw new Error(saveCopy('wrongProject',"A source foi cadastrada, mas o projeto retornado não confere com o projeto selecionado. Atualize a página antes de continuar."))}else response=await api(`/api/sources/${sourceId}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})}const moved=Boolean(projectChanged&&response.moved),persistedSourceId=String(response.source_id||response.id||sourceId||'');selectedSource=moved?'':persistedSourceId;await loadSources();if(selectedSource){$('#source-select').value=selectedSource;await selectSource()}if(creating&&response.aws_region_configuration!=='READY')return {response,moved,regionBlocked:true};if(autoDiscovery){try{const discovery=await api(`/api/sources/${persistedSourceId}/discovery`,{method:'POST'});await Promise.all([loadSummary(),loadEvents(),loadHealth(),loadDiscoveryQueue()]);return {response,moved,discovery}}catch(autoDiscoveryError){return {response,moved,autoDiscoveryError}}}return {response,moved}});editingSource='';editingSourceProjectMoveEligible=false;editingSourceProjectId='';sourceCreationProjectId='';sourceCreationProjectName='';form.reset();setSourcePrefixes([]);$('#source-submit').textContent='Cadastrar origem';closeSourceModal();if(result.regionBlocked){const reason=result.response.aws_region_configuration==='MISSING_REGION_PROFILE'?saveCopy('missingRegion',"Região do bucket ainda não cadastrada na conexão AWS."):result.response.aws_region_configuration==='REGION_VALIDATION_FAILED'?saveCopy('routeError',"Não foi possível validar o acesso ou a rota do bucket."):saveCopy('unknownRegion',"Não foi possível determinar a região do bucket.");say(saveCopy('savedBlocked',"Origem salva e bloqueada. {{reason}} Revise a configuração e use Revalidar antes de iniciar o discovery.",{reason}),true)}else if(result.autoDiscoveryError){say(saveCopy('autoError',"Origem salva, mas não foi possível iniciar o discovery automaticamente: {{details}}",{details:result.autoDiscoveryError.message}),true)}else if(result.discovery){say(saveCopy('queued',"Origem salva. Discovery enfileirado como job #{{id}}.",{id:result.discovery.job_id}))}else if(result.moved){sayProjectMoveComplete(result.response.migration_project_id,result.response.migration_project_name||targetProjectName)}else say(saveCopy('saved',"Origem salva."))}catch(error){say(error.message,true)}});
 $('#source-identity-copy').addEventListener('change',syncSourceIdentityCopy);
 $('#source-auto-discovery').nextElementSibling.textContent='Executar discovery remoto';

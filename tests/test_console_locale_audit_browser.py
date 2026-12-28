@@ -1589,6 +1589,127 @@ def test_operational_fields_hints_and_aws_dialogs(shell):
                 "nodes=>nodes.every(n=>!/[áéíóúçãõ]/i.test(n.dataset.help))")
 
 
+@pytest.fixture
+def durable_queue(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.openModal=id=>$(id).classList.remove('hidden');
+      window.closeModal=id=>$(id).classList.add('hidden');
+      window.raijinSelectedProjectId='2';
+      window.calls=[];window.notes=[];window.say=fn=>notes.push(fn);
+      window.loadHealth=async()=>{};
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.tasksData=[{id:1234,state:'RUNNING',kind:'TRANSFER_CONTINUOUS',wave_id:45,
+        source_name:'Salvar',wave_name:'Excluir',worker_id:'Fechar',attempts:1234,
+        wait_reason:'Lease expirado; recuperação disponível',available_at:'2026-12-25T13:35:00Z',
+        lease_expires_at:'2026-12-25T13:45:00Z',error:'Concluída',recoverable:true},
+        {id:22,state:'RUNNING',kind:'POLL_RESTORE',wait_reason:'Em execução; lease não informado',
+         attempts:0,error:'<test>',recoverable:false}];
+    }""")
+    for script in ('button-tooltips.js','console-panel-reads.js'):
+        page.add_script_tag(path=str(STATIC/script))
+    for start,end in [('let confirmationResolver=','function openAwsSecretTemplateModal('),
+                      ('function scopedPanelLoader(','function discoveryCheckpoint('),
+                      ('function recoverTasks()', "$('#source-form').addEventListener('submit'")]:
+        offset=html.index(start)
+        page.add_script_tag(content=html[offset:html.index(end,offset)])
+    page.evaluate("""()=>{
+      $('#task-state').value='RUNNING';
+      openModal('#durable-queue-modal');void loadTasks();
+    }""")
+    page.wait_for_function('calls.length===1')
+    return page
+
+
+def test_durable_queue_translates_pending_ready_and_stale_without_new_read(durable_queue):
+    p=durable_queue
+    p.evaluate("setLanguage('en')")
+    p.evaluate("calls[0].resolve(tasksData)")
+    row=p.locator('#tasks tbody tr').first
+    row.wait_for()
+    assert p.locator('#tasks th').all_text_contents()==[
+        'ID','Source / wave','Type','State','Reason / next step','Attempts','Available at',
+        'Lease / worker','Last error','Action']
+    assert p.locator('#task-state').get_attribute('aria-label')=='Task state'
+    assert 'Lease expired; recovery available' in row.inner_text()
+    assert 'Running; no lease reported' in p.locator('#tasks').inner_text()
+    assert '1,234' in row.inner_text() and '12/25/2026' in row.inner_text()
+    for value in ('#1234','Salvar','Excluir','Fechar','Concluída','<test>'):
+        assert value in p.locator('#tasks').inner_text()
+    assert p.locator('#tasks test').count()==0
+    disabled=p.locator('#tasks button').last
+    assert disabled.is_disabled() and 'Only RUNNING' in disabled.get_attribute('data-tooltip-description')
+    button=row.get_by_role('button',name='Recover task #1234')
+    button.focus()
+    popup=p.locator('#raijin-button-tooltip')
+    popup.wait_for(state='visible')
+    assert 'Requeue task #1234' in popup.inner_text()
+    p.evaluate("window.original=document.activeElement")
+    p.evaluate("setLanguage('pt')")
+    assert 'Recoloque a tarefa #1234' in popup.inner_text()
+    assert p.evaluate("document.activeElement===original&&calls.length===1")
+    assert p.locator('#task-state').input_value()=='RUNNING'
+    assert '1.234' in row.inner_text() and '25/12/2026' in row.inner_text()
+    assert 'Lease expirado; recuperação disponível' in row.inner_text()
+    p.evaluate('void loadTasks()')
+    p.wait_for_function('calls.length===2')
+    p.evaluate('calls[1].resolve({rows:null})')
+    warning=p.locator('[data-panel-read-error="#tasks"]')
+    warning.wait_for()
+    assert 'dados anteriores preservados' in warning.inner_text()
+    p.evaluate("setLanguage('en')")
+    assert 'previous data retained' in warning.inner_text()
+    assert 'could not be validated' in warning.inner_text()
+    assert p.evaluate("document.activeElement===original&&calls.length===2")
+
+
+@pytest.mark.parametrize('bulk',[True,False])
+def test_durable_queue_confirmation_does_not_repeat_recovery(durable_queue,bulk):
+    p=durable_queue
+    p.evaluate('calls[0].resolve(tasksData)')
+    p.wait_for_function("!$('#task-recover-expired').disabled")
+    p.evaluate("window.pendingRecovery="+('recoverTasks()' if bulk else 'recoverTask(1234)')+';void 0')
+    dialog=p.locator('#confirm-modal-message')
+    assert ('todos os projetos' if bulk else 'apenas a tarefa #1234') in dialog.inner_text()
+    p.evaluate("setLanguage('en')")
+    assert ('across all projects' if bulk else 'only task #1234') in dialog.inner_text()
+    assert p.locator('#confirm-modal-submit').inner_text()==('Recover expired leases' if bulk else 'Recover task')
+    p.evaluate('finishConfirmation(true)')
+    p.wait_for_function('calls.length===2')
+    assert p.evaluate("calls[1].path")==('/api/tasks/recover' if bulk else '/api/tasks/1234/recover')
+    p.evaluate("setLanguage('pt')")
+    assert p.locator('#task-recover-expired').is_disabled()
+    assert p.locator('#tasks button').first.is_disabled()
+    p.evaluate('value=>calls[1].resolve({recovered:value})',1234 if bulk else True)
+    p.wait_for_function('calls.length===3')
+    p.evaluate('calls[2].resolve([]);pendingRecovery')
+    assert ('1.234 tarefas' if bulk else 'Tarefa #1234') in p.evaluate('notes[0]()')
+    p.evaluate("setLanguage('en')")
+    assert ('1,234 tasks' if bulk else 'Task #1234') in p.evaluate('notes[0]()')
+    assert 'Empty queue.' in p.locator('#tasks').inner_text()
+    assert p.evaluate("calls.filter(c=>c.options.method==='POST').length===1&&calls.length===3")
+
+
+def test_durable_queue_skips_stale_confirmation_and_localizes_uncertain_result(durable_queue):
+    p=durable_queue
+    p.evaluate('calls[0].resolve(tasksData)')
+    p.wait_for_function("!$('#task-recover-expired').disabled")
+    p.evaluate("window.pendingRecovery=recoverTask(1234);void 0")
+    p.evaluate("$('#task-state').value='FAILED';finishConfirmation(true);pendingRecovery")
+    assert p.evaluate('calls.length')==1
+    p.evaluate("$('#task-state').value='RUNNING';window.pendingRecovery=recoverTask(1234);finishConfirmation(true)")
+    p.wait_for_function('calls.length===2')
+    p.evaluate("calls[1].reject(new TypeError('Network error'))")
+    p.wait_for_function('calls.length===3')
+    p.evaluate('calls[2].resolve(tasksData);pendingRecovery')
+    assert 'Não foi possível confirmar' in p.evaluate('notes[0]()')
+    p.evaluate("setLanguage('en')")
+    assert 'Check the queue before trying again' in p.evaluate('notes[0]()')
+    assert p.evaluate("calls.filter(c=>c.options.method==='POST').length===1&&calls.length===3")
+
+
 def test_migrations_shell_filters_and_reports(shell):
     page = shell
     prefix = page.locator('#inventory-prefix')

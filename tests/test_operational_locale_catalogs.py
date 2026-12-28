@@ -13,7 +13,8 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
                 'diagnosticsPage.', 'awsRegionCatalog.', 'migrationCost.', 'awsPricing.', 'awsConnectionAction.',
                 'awsLocalConfig.', 'awsTemplate.', 'awsSecret.', 'migrationDiscovery.', 'rediscoveryReview.',
                 'migrationSourceControl.', 'timelineControl.', 'migrationPipelineHistory.', 'migrationInventory.',
-                'migrationSource.')
+                'migrationSource.', 'durableQueue.')
+
 
     def read(locale):
         pairs = json.loads((root / f'{locale}.json').read_text(), object_pairs_hook=list)
@@ -29,6 +30,19 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
     portuguese = read('pt-BR')
     assert all(any(key.startswith(prefix) for key in english) for prefix in prefixes)
     assert english == portuguese
+
+
+def test_durable_queue_translates_all_backend_wait_reasons():
+    root = Path(__file__).resolve().parents[1] / 'app'
+    api = (root / 'main.py').read_text()
+    endpoint = api[api.index('def list_tasks('):api.index('def task_details(')]
+    reasons = {text for line in endpoint.splitlines() if line.strip().startswith('wait_reason =')
+               for text in re.findall(r'"([^"]+)"', line)}
+    assert len(reasons) >= 10
+    for locale in ('en-US', 'pt-BR'):
+        catalog = json.loads((root / f'static/locales/{locale}.json').read_text())
+        for reason in reasons:
+            assert catalog[reason] and (catalog[reason] == reason) == (locale == 'pt-BR')
 
 
 def test_fixed_shell_notices_are_in_both_catalogs():

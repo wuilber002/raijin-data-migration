@@ -2817,7 +2817,8 @@ def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
     assert "active?.controller.abort()" in reader
     assert "contextKey:taskPanelContext" in page
     assert "contextKey:eventPanelContext" in page
-    assert "$('#task-state').value,raijinLocale()" in page
+    assert "const taskPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),$('#task-state').value])" in page
+    assert "if(displayedTaskContext===taskPanelContext())localizeTaskRows()" in page
     assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
     assert "const eventPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource||'')])" in page
     assert "if(lastOperationalHistory!==eventPanelContext())return" in page
