@@ -1,4 +1,11 @@
 {
+  "restoreMonitor.removalConfirming": "Aguardando confirmação. Nenhuma remoção foi solicitada.",
+  "restoreMonitor.removalBusy": "Aguarde o resultado da remoção em andamento.",
+  "restoreMonitor.removalRole": "É necessário acesso de operador ou administrador.",
+  "restoreMonitor.laneWaiting": "Aguardando dados da transferência…",
+  "restoreMonitor.laneUnavailable": "Dados da transferência indisponíveis.",
+  "restoreMonitor.snapshotPreparing": "Acompanhamento histórico persistido em preparação ou incompatível; nenhum cálculo foi iniciado pela leitura.",
+  "restoreMonitor.snapshotIncompatible": "Acompanhamento histórico persistido incompatível; necessária revisão administrativa.",
   "restoreMonitor.counterRestoring": "Em restore",
   "restoreMonitor.counterAvailable": "Disponíveis",
   "restoreMonitor.counterRestoringHelp": "Waves em restore, inclusive parcial / máximo global configurado. Não inclui agendadas. O Raikou pode liberar menos vagas.",

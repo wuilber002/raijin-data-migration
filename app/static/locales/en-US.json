@@ -1,4 +1,11 @@
 {
+  "restoreMonitor.removalConfirming": "Waiting for confirmation. No removal has been requested.",
+  "restoreMonitor.removalBusy": "Wait for the current removal request to finish.",
+  "restoreMonitor.removalRole": "Operator or administrator access is required.",
+  "restoreMonitor.laneWaiting": "Waiting for transfer data…",
+  "restoreMonitor.laneUnavailable": "Transfer data unavailable.",
+  "restoreMonitor.snapshotPreparing": "Persisted historical monitoring is being prepared or is incompatible; no calculation was started by this read.",
+  "restoreMonitor.snapshotIncompatible": "Persisted historical monitoring is incompatible; an administrator must review it.",
   "restoreMonitor.counterRestoring": "Restoring",
   "restoreMonitor.counterAvailable": "Available",
   "restoreMonitor.counterRestoringHelp": "Active waves (including partial restores) / configured global maximum. Scheduled waves are excluded. Raikou may release fewer slots.",

@@ -9,7 +9,7 @@ from test_restore_statistics_browser import browser, wave
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
-def install_monitor(page, *, pending_catalog=False, large=False, large_files=False, with_metadata=False):
+def install_monitor(page, *, pending_catalog=False, large=False, large_files=False, with_metadata=False, queue_ready=True):
     html=Path('app/static/index.html').read_text()
     if pending_catalog:
         page.evaluate("""()=>{
@@ -62,7 +62,10 @@ def install_monitor(page, *, pending_catalog=False, large=False, large_files=Fal
     page.add_style_tag(path='app/static/list-pagination.css')
     page.add_script_tag(path='app/static/list-pagination.js')
     page.add_script_tag(path='app/static/restore-monitor.js')
-    page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
+    if queue_ready:
+        page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
+    else:
+        page.evaluate("raijinStartRestoreMonitor()")
     page.wait_for_function("document.querySelector('.restore-operation')?.getAttribute('aria-busy')==='false'")
     page.wait_for_function("document.querySelector('.monitor-wave-count b')?.textContent!=='—'")
     return page

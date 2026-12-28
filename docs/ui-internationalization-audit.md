@@ -508,11 +508,27 @@ covered. Recheck generated states and error paths before closing each area.
     frontend contracts, five catalog checks and six complete-console cases).
     JavaScript syntax, release metadata and whitespace checks pass.
     Dismissal confirmation and generated failure notices remain separate.
-41. Next: restore-monitor dismissal confirmation, generated read/lane notices,
-   then other remaining restore-monitor states,
-   then remaining configuration creation/validation errors, source actions
-   and Status/Queue generated states, followed by
-   maintenance/update substeps. Keep existing checked areas in regression.
+41. Restore-monitor list-only removal now uses the shared live-localized
+    confirmation. Pending confirmation and removal are distinct, duplicate
+    confirmations are ignored and the existing operator role is rechecked
+    before submitting. Cancel returns keyboard focus when the Queue still
+    owns the action. Standard button help describes permissions and pending
+    states; the endpoint, request body and HTTP acknowledgement behavior are
+    unchanged. Two exact persisted-reader errors use catalog messages;
+    unknown server details remain literal. Independent lane waiting/failure
+    copy also uses the catalogs. Real-catalog browser coverage checks both
+    directions, cancellation, pending/successful/failed removal, permission
+    changes, rejected confirmation, retained rows, standard help and
+    independent lane notices without language-triggered requests.
+    Validation: 362 cases pass (58 existing monitor cases, 22 feedback-locale
+    cases, 12 popup-locale cases, 27 freshness-locale cases, 14 read-model
+    browser cases, all 218 frontend contracts, five catalog checks and six
+    complete-console cases). JavaScript syntax and whitespace checks pass.
+42. Next: remaining transfer admission/drain confirmations and feedback,
+    configuration creation/validation errors, source actions and
+    Status/Queue generated states, followed by maintenance/update substeps.
+    AWS permission-report probes/certification also require a separate
+    dynamic review. Keep existing checked areas in regression.
 
 Operational acceptance on the VDI remains separate from synthetic browser
 verification. No reader promotion, production writes or backend behavior
@@ -538,6 +554,7 @@ change is included in this localization release.
 | Monitor counters, delta and publication popups | Checked | test_restore_monitor_popup_locale_browser.py checks real locale changes, retained counter/info owners and focus, large formatted counts, unchanged icon palette, long delta history and bounded live popups at 390 px, catalog readiness and no new reads. Existing test_restore_monitor_browser.py keeps delta age/history, paging, data ownership, geometry and colors in regression. |
 | Shared freshness metadata copy | Checked | test_console_freshness_locale_browser.py covers available/stale/preparing/failed/unknown timestamps, both locale directions, readable fallbacks on delayed/rejected catalogs, absent translator, unknown scopes, exact large version IDs, retained popup focus and no reads. test_console_read_models_browser.py covers projection metadata and retained data with current fixture dependencies. No freshness/availability policy changed. |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |
+| Monitor removal confirmation and read/lane notices | Checked | test_restore_monitor_feedback_locale_browser.py checks both languages with the real shared confirmation helper and catalogs, cancel focus, one POST on acceptance, retained rows on failure, role recheck, unknown literal server details, standard keyboard help at 390 px and independent lane notices. Existing monitor and complete-console cases retain global scope, durable-list refresh and lane independence. No wave/history deletion or restore/transfer request is added. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |
 | Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |

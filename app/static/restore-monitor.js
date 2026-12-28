@@ -2,9 +2,16 @@
 (() => {
   const baseRender=renderTransferQueue;
   let pager=null;
-  let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
+  let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,confirming=null,error='';
   const locale=()=>window.raijinLocale?.()||'pt-BR';
   const defaults={
+    "removalConfirming": "Waiting for confirmation. No removal has been requested.",
+    "removalBusy": "Wait for the current removal request to finish.",
+    "removalRole": "Operator or administrator access is required.",
+    "laneWaiting": "Waiting for transfer data…",
+    "laneUnavailable": "Transfer data unavailable.",
+    "snapshotPreparing": "Persisted historical monitoring is being prepared or is incompatible; no calculation was started by this read.",
+    "snapshotIncompatible": "Persisted historical monitoring is incompatible; an administrator must review it.",
     "counterRestoring": "Restoring",
     "counterAvailable": "Available",
     "counterRestoringHelp": "Active waves (including partial restores) / configured global maximum. Scheduled waves are excluded. Raikou may release fewer slots.",
@@ -72,7 +79,15 @@
     return template.replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
   };
   const number=value=>new Intl.NumberFormat(locale()).format(value);
-  const errorText=()=>['readFailed','removalFailed'].includes(error)?copy(error):error;
+  const snapshotErrors=new Map([
+    ['Acompanhamento histórico persistido em preparação ou incompatível; nenhum cálculo foi iniciado pela leitura.','snapshotPreparing'],
+    ['Acompanhamento histórico persistido incompatível; necessária revisão administrativa.','snapshotIncompatible'],
+  ]);
+  const errorText=()=>{
+    const key=snapshotErrors.get(error)||(['readFailed','removalFailed'].includes(error)?error:null);
+    return key?copy(key):error;
+  };
+  const readError=failure=>failure?.status===503&&failure.message?String(failure.message):'readFailed';
   function localize(){
     draw();
     for(const note of document.querySelectorAll('[data-restore-monitor-progress]'))
@@ -195,7 +210,7 @@
     pager?.destroy();pager=null;
     if(context!==null){deltaHistory.clear();saveDeltas();}
     context=project;queue=null;page=null;countBaseline=null;hideTooltip();++epoch;++request;
-    pending?.controller.abort();pending?.cleanup();pending=null;removing=null;error='';
+    pending?.controller.abort();pending?.cleanup();pending=null;removing=null;confirming=null;error='';
     // Invalidate on SELECTION, not on the next (potentially slow) queue read.
     // Never keep another project's waves visible under the new project filter.
     const target=document.querySelector('#transfer-queue');
@@ -265,6 +280,7 @@
     if(!queue&&!initialRead){
       const note=document.querySelector('#transfer-queue>[role=status],#transfer-queue>[role=alert]');
       if(note){
+        window.raijinExplicitLocale?.(note);
         note.className=error?'warning':'hint';note.setAttribute('role',error?'alert':'status');
         note.textContent=errorText()||copy('loading');
       }
@@ -320,9 +336,11 @@
       const button=document.createElement('button');button.type='button';button.className='secondary restore-monitor-dismiss';
       button.textContent=copy('remove');button.dataset.restoreMonitorDismiss=String(id);
       button.setAttribute('aria-label',copy('removeWave',{id}));
-      button.disabled=!canWrite()||Boolean(removing);button.dataset.requiredRole='OPERATOR';
+      button.disabled=!canWrite()||Boolean(removing||confirming);button.dataset.requiredRole='OPERATOR';
       if(removing===id)button.textContent=copy('removing');
       button.dataset.help=copy('removalHelp');
+      const help=!canWrite()?'removalRole':removing?'removalBusy':confirming?'removalConfirming':'removalHelp';
+      window.RaijinButtonTooltips?.set(button,{title:button.textContent,description:copy(help)});
       button.addEventListener('click',()=>void dismiss(id));link.parentElement.append(button);
     }
     const viewport=panel.querySelector('.queue-table-wrap');
@@ -335,7 +353,8 @@
       nav.setAttribute('aria-label',copy('navigation'));
       nav.querySelector('.raijin-page-number').classList.add('restore-monitor-page');
     }
-    if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=errorText();panel.append(note);}
+    if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');
+      window.raijinExplicitLocale?.(note);note.textContent=errorText();panel.append(note);}
     if(focused&&focusKeys.length){
       [...target.querySelectorAll(focused.tagName)].find(node=>
         focusKeys.every(([name,value])=>node.getAttribute(name)===value))?.focus({preventScroll:true});
@@ -365,8 +384,7 @@
         try{return await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,globalRead:true,visible,visibilityTarget:queueView})}
         catch(failure){
           if(isCurrent(project,token)&&!controller.signal.aborted){
-            error=failure?.status===503?failure.message:
-              'readFailed';
+            error=readError(failure);
             draw();
           }
           throw failure;
@@ -382,8 +400,7 @@
         throw new Error('Resposta de acompanhamento incompatível');
       }
       page=updateCounts(result);error='';
-    }catch(failure){if(isCurrent(project,token))error=failure.status===503?failure.message:
-      'readFailed';}
+    }catch(failure){if(isCurrent(project,token))error=readError(failure);}
     finally{
       cleanup();
       if(token===request){
@@ -394,10 +411,28 @@
     }
   }
   async function dismiss(id){
-    if(!canWrite()||removing)return;
-    const generation=epoch,project=context;
-    if(!await window.ask(copy('confirm',{id})))return;
-    if(!isCurrent(project)||generation!==epoch||removing)return;
+    if(!canWrite()||removing||confirming)return;
+    const generation=epoch,project=context,owner={id};
+    const returnFocus=document.activeElement?.getAttribute('data-restore-monitor-dismiss')===String(id);
+    confirming=owner;draw();
+    let accepted=false;
+    try{
+      accepted=await window.confirmLocalizedAction(()=>({message:copy('confirm',{id}),confirmLabel:copy('remove')}),false);
+    }catch(_){if(isCurrent(project)&&generation===epoch)error='removalFailed';}
+    finally{
+      if(confirming===owner)confirming=null;
+      if(isCurrent(project)&&generation===epoch)draw();
+    }
+    if(!accepted){
+      const view=document.querySelector('#view-queue');
+      if(returnFocus&&isCurrent(project)&&generation===epoch&&(!view||view.classList.contains('active'))&&
+        !document.querySelector('.modal:not(.hidden)')){
+        const button=document.querySelector('[data-restore-monitor-dismiss="'+id+'"]');
+        if(button&&!button.disabled)button.focus({preventScroll:true});
+      }
+      return;
+    }
+    if(!canWrite()||!isCurrent(project)||generation!==epoch||removing)return;
     ++request;pending?.controller.abort();pending?.cleanup();pending=null;removing=id;draw();
     try{
       await window.api(`/api/waves/${id}/restore-monitor/dismiss${project?`?project_id=${encodeURIComponent(project)}`:''}`,
@@ -418,9 +453,8 @@
     const status=document.querySelector('#transfer-queue .lane-operation [role=status]');
     if(!status)return;
     const failed=document.querySelector('[data-panel-read-error="#transfer-queue"]');
-    status.textContent=window.raijinLocale?.()==='en-US'
-      ? (failed?'Transfer data unavailable.':'Waiting for transfer data…')
-      : (failed?'Dados da transferência indisponíveis.':'Aguardando dados da transferência…');
+    window.raijinExplicitLocale?.(status);
+    status.textContent=copy(failed?'laneUnavailable':'laneWaiting');
   }
   window.raijinRestoreLaneUnavailable=showLaneStatus;
   window.raijinStartRestoreMonitor=()=>{
