@@ -132,7 +132,13 @@ covered. Recheck generated states and error paths before closing each area.
     cancellation failure. Six browser cases cover both locale directions,
     pending requests, confirmed/uncertain responses and refresh failures;
     language changes never repeat the cancellation or its refresh reads.
-16. Next: remaining configuration creation/validation errors, source actions
+16. Deep-audit queue actions: pause/resume labels and count notices now use
+    catalogs, including uncertain responses and separate refresh warnings.
+    Language changes preserve the same control and keyboard focus without
+    unlocking a pending or stale action. Browser cases cover both actions,
+    both locale directions, incomplete replies and duplicate-click prevention.
+    Audit progress cards remain a separate review.
+17. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -196,4 +202,6 @@ change is included in this localization release.
 | Multi-project executive reports | Checked | test_console_locale_audit_browser.py switches with an open action menu, LED tooltip, delete and PAR confirmations, preview, project selection and unsaved edits. Check literal IDs, error paths and no repeated writes. test_executive_cron_description.py and test_executive_report_http.py verify the parsed schedule used for localized descriptions. The unrelated revision 123 migration test also fails on base dbec617a. |
 | Migrations – create and rename projects | Checked | Both forms, draft and focus retention, duplicate names, pending submission and success notices in both languages. Project names remain literal; switching languages never repeats a write. |
 | Migrations – project catalog and archive | Checked | test_console_locale_audit_browser.py and test_async_project_catalog_browser.py: pending catalog, literal project and source names, refresh hint and failed refresh, invalid archive preview, live confirmation, active-work refusal and selection changes. No repeat submission or reads on language switch. |
-| Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths. |
+| Discovery cancellation outcomes | Checked | test_console_discovery_panel_browser.py covers both locale directions, pending requests, confirmed vs uncertain stop outcomes, separate refresh warnings and no repeated actions or reads when switching languages. |
+| Deep-audit queue pause/resume controls | Checked | test_deep_audit_queue_locale_browser.py covers both actions and locale directions, retained keyboard focus, stale/pending disabled controls, counts, incomplete replies and refresh warnings without replay. Progress cards remain separate. |
+| Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths beyond the scoped rows above. |

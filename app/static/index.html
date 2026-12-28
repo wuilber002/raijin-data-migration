@@ -4714,15 +4714,56 @@ const deepAuditExpandedTasks=new Set();
 function setDeepAuditExpanded(taskId,expanded){if(expanded)deepAuditExpandedTasks.add(Number(taskId));else deepAuditExpandedTasks.delete(Number(taskId))}
 function renderDeepAuditQueue(data){const audits=data.audits||[];if(!audits.length){$('#deep-audits').innerHTML='<p class="hint">Nenhuma auditoria profunda registrada.</p>';return}const labels={READY:'Aguardando',RUNNING:'Em execução',PAUSED:'Pausada',SUCCEEDED:'Concluída',FAILED:'Falhou',CANCELLED:'Cancelada'},rank={RUNNING:0,READY:1,PAUSED:2,SUCCEEDED:3,FAILED:3,CANCELLED:3},ordered=[...audits].sort((a,b)=>{const state=(rank[a.task_state]??3)-(rank[b.task_state]??3);if(state)return state;if(['READY','PAUSED'].includes(a.task_state))return a.task_id-b.task_id;if(a.task_state==='RUNNING')return a.task_id-b.task_id;return (new Date(b.completed_at||0)-new Date(a.completed_at||0))||(b.task_id-a.task_id)}),content=a=>{const processing=['READY','RUNNING'].includes(a.task_state),remaining=Math.max(0,a.bytes_total-a.bytes_checked),eta=processing?(a.rate_mbps>0?duration((remaining*8)/(a.rate_mbps*1_000_000)):'calculando…'):(a.elapsed_seconds!=null?duration(a.elapsed_seconds):'—'),started=a.started_at?new Date(a.started_at).toLocaleString(raijinLocale()):'—',completed=a.completed_at?new Date(a.completed_at).toLocaleString(raijinLocale()):'—';return `<div class="grid"><div class="metric"><span>Arquivos</span><b>${fmt(a.objects_checked)} / ${fmt(a.objects_total)}</b></div><div class="metric"><span>Dados relidos</span><b>${bytes(a.bytes_checked)} / ${bytes(a.bytes_total)}</b></div><div class="metric"><span>${processing?'Taxa atual':'Duração'}</span><b>${processing?`${fmt(a.rate_mbps)} Mbps`:eta}</b></div><div class="metric"><span>${processing?'Estimativa restante':'Conclusão'}</span><b>${processing?eta:completed}</b></div><div class="metric"><span>Divergências</span><b>${fmt(a.failed)}</b></div></div><p class="audit-progress-meta">Início: ${started}${a.error?` · <span class="error">${escape(a.error)}</span>`:''}</p>`};$('#deep-audits').innerHTML=`<div class="deep-audit-list">${ordered.map(a=>{const running=a.task_state==='RUNNING',complete=a.task_state==='SUCCEEDED',tone=complete?' completed':a.task_state==='READY'||running?'':' failed',identity=`${escape(a.project_name||a.source_name)} | #${a.wave_id}: ${escape(a.wave_name)} · ${escape(labels[a.task_state]||a.task_state)}`;if(running)return `<div class="audit-progress audit-progress-active${tone}"><h3>${identity}</h3>${content(a)}</div>`;return `<details class="audit-progress audit-progress-collapsible${tone}" data-task-id="${a.task_id}" ${deepAuditExpandedTasks.has(Number(a.task_id))?'open':''} ontoggle="setDeepAuditExpanded(${a.task_id},this.open)"><summary class="audit-progress-summary">${identity}</summary><div class="audit-progress-body">${content(a)}</div></details>`}).join('')}</div>`}
 const renderDeepAuditQueueBase=renderDeepAuditQueue;
-function renderDeepAuditControls(data){const target=$('#deep-audit-controls');if(!target)return;const paused=Boolean(data.queue_paused),en=window.raijinLocale?.()==='en-US';target.innerHTML=`<button type="button" class="secondary deep-audit-queue-toggle" onclick="toggleDeepAuditQueue(${paused?'false':'true'})">${paused?(en?'Resume queue':'Retomar fila'):(en?'Pause queue':'Pausar fila')}</button>`}
-async function toggleDeepAuditQueue(pause){try{const en=window.raijinLocale?.()==='en-US';const result=await api(`/api/deep-audits/${pause?'pause':'resume'}`,{method:'POST'});say(pause?(en?`${fmt(result.paused)} deep audit(s) paused.`:`${fmt(result.paused)} auditoria(s) profunda(s) pausada(s).`):(en?`${fmt(result.resumed)} deep audit(s) resumed.`:`${fmt(result.resumed)} auditoria(s) profunda(s) retomada(s).`));await Promise.all([loadHealth(),loadTasks(),loadEvents()])}catch(e){say(e.message,true)}}
+let deepAuditQueuePending=false,deepAuditQueuePaused=null;
+function deepAuditQueueCopy(key,fallback,values={}){
+  const id='deepAuditQueue.'+key,value=window.t?.(id,values);
+  return value&&value!==id?value:fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+}
+function renderDeepAuditControls(data){
+  const target=$('#deep-audit-controls');if(!target)return;
+  deepAuditQueuePaused=Boolean(data.queue_paused);
+  let button=target.querySelector('button');
+  if(!button){
+    button=document.createElement('button');button.type='button';
+    button.className='secondary deep-audit-queue-toggle';
+    button.onclick=()=>toggleDeepAuditQueue(!deepAuditQueuePaused);
+    target.append(button);
+  }
+  const paused=deepAuditQueuePaused;
+  button.textContent=deepAuditQueueCopy(paused?'resume':'pause',paused?'Retomar fila':'Pausar fila');
+  if(deepAuditQueuePending)button.disabled=true;
+}
+document.addEventListener('raijin:language-changed',()=>{
+  if(deepAuditQueuePaused!==null)renderDeepAuditControls({queue_paused:deepAuditQueuePaused});
+});
+async function toggleDeepAuditQueue(pause){
+  if(deepAuditQueuePending)return;
+  deepAuditQueuePending=true;
+  const button=$('#deep-audit-controls button');if(button)button.disabled=true;
+  try{
+    const result=await api(`/api/deep-audits/${pause?'pause':'resume'}`,{method:'POST'});
+    const count=result?.[pause?'paused':'resumed'];
+    if(!Number.isSafeInteger(count)||count<0)throw new TypeError('DEEP_AUDIT_QUEUE_RESPONSE_INVALID');
+    deepAuditQueuePaused=pause;
+    renderDeepAuditControls({queue_paused:pause});
+    say(()=>deepAuditQueueCopy(pause?'paused':'resumed',pause?'{{count}} auditoria(s) profunda(s) pausada(s).':'{{count}} auditoria(s) profunda(s) retomada(s).',{count:fmt(count)}));
+  }catch(error){
+    say(()=>deepAuditQueueCopy('uncertain','Não foi possível confirmar a alteração da fila de auditorias. Atualize a fila antes de tentar novamente. Detalhes: {{details}}',{details:error.message==='DEEP_AUDIT_QUEUE_RESPONSE_INVALID'?deepAuditQueueCopy('invalid','Resposta da fila de auditorias incompleta.'):error.message}),true);
+    return;
+  }finally{
+    deepAuditQueuePending=false;if(button)button.disabled=false;
+  }
+  const refreshed=await Promise.allSettled([loadHealth(),loadTasks(),loadEvents()]);
+  if(refreshed.some(result=>result.status==='rejected'))
+    say(()=>deepAuditQueueCopy('refreshFailed','Alteração da fila confirmada, mas alguns dados da tela não puderam ser atualizados.'),'warning');
+}
 renderDeepAudits=data=>{for(const audit of data.audits||[])if(audit.task_state==='RUNNING')deepAuditExpandedTasks.delete(Number(audit.task_id));renderDeepAuditControls(data);renderDeepAuditQueueBase(data)};
 const deepAuditPanelReader=RaijinPanelReads.create({path:'/api/deep-audits',target:'#deep-audits',asyncPreparation:true,managedRead:true,globalRead:true,contextKey:()=>window.raijinLocale?.()||'pt-BR',visible:()=>Boolean(document.querySelector('#view-queue.active')),priority:2,
   prepare:data=>{const states=new Set(['READY','RUNNING','PAUSED','SUCCEEDED','FAILED','CANCELLED']);
     const valid=data&&typeof data==='object'&&!Array.isArray(data)&&typeof data.queue_paused==='boolean'&&Array.isArray(data.audits)&&data.audits.length<=25&&data.audits.every(a=>a&&typeof a==='object'&&!Array.isArray(a)&&Number.isSafeInteger(a.task_id)&&a.task_id>0&&Number.isSafeInteger(a.wave_id)&&a.wave_id>0&&states.has(a.task_state));
     if(!valid)throw new TypeError(window.raijinLocale?.()==='en-US'?'Incomplete audit queue response.':'Resposta da fila de auditorias incompleta.');return data},
   onError:()=>{const button=document.querySelector('#deep-audit-controls button');if(button)button.disabled=true},
-  after:()=>{const button=document.querySelector('#deep-audit-controls button');if(button)button.disabled=false},
+  after:()=>{const button=document.querySelector('#deep-audit-controls button');if(button)button.disabled=deepAuditQueuePending},
   render:data=>renderDeepAudits(data)});
 function loadDeepAuditPanel(options){return deepAuditPanelReader.load(options)}
 const observabilityTitles={failed_tasks:'Tarefas com falha',retrying_tasks:'Tarefas aguardando retry',repeated_failures:'Falhas repetidas',restore_expiry:'Risco de expiração do restore',restore_deadlines:'Deadline de restore perdido',multipart_checkpoints:'Checkpoints multipart',stalled_transfers:'Transferências sem progresso',failures_24h:'Falhas em 24 horas',disk_space:'Espaço livre do volume persistente'};
