@@ -830,8 +830,8 @@ def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console
 
 def test_queue_restore_modal_distinguishes_pending_and_historical_expiry(console):
     page, _, errors, _, _ = console
-    page.evaluate("""()=>{
-      setLanguage('en');
+    page.evaluate("""async ()=>{
+      await setLanguage('en');
       closeModal('#wave-configurations-modal');
       apiReadCache.clear();
       const original=window.api;

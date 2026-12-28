@@ -1,8 +1,78 @@
 /* Queue is global. A slow wave report never holds back the live status. */
 (() => {
   const modal = '#wave-restore-modal';
-  let wave = null, liveData, reportData;
-  const copy = (key, values) => window.t("queuedRestore." + key, values);
+  let wave = null, liveData, reportData, reportPainter;
+  const defaults = {
+    "tier": "S3 tier",
+    "tierProgress": "Files transferred within tier",
+    "emptyTiers": "No files in this wave.",
+    "missingTiers": "Transfer progress by tier is unavailable.",
+    "title": "Restore monitoring — wave #{{id}}",
+    "close": "Close",
+    "goToSource": "Go to source",
+    "opening": "Opening…",
+    "sourceUnavailable": "Source unavailable.",
+    "projectUnavailable": "Project unavailable.",
+    "sourceChanged": "Source changed. Try again.",
+    "loadingSource": "Loading source…",
+    "unavailable": "Data unavailable.",
+    "unknown": "Not available",
+    "project": "Project",
+    "source": "Source",
+    "wave": "Wave",
+    "waveState": "Wave state",
+    "transferredFiles": "Transferred files",
+    "transferredData": "Transferred data",
+    "failedFiles": "Failed files",
+    "taskState": "Task state",
+    "waitingTime": "Time waiting",
+    "batchJob": "Batch job",
+    "awsStatus": "AWS status",
+    "lastPoll": "Last availability check",
+    "pollCount": "Availability checks",
+    "nextAttempt": "Next attempt",
+    "outsideQueue": "Wave is not in the active queue.",
+    "currentFailure": "Current failure",
+    "queueMismatch": "Response does not match the global queue.",
+    "reportMismatch": "Response does not match this wave’s restore report.",
+    "attempt": "Attempt #{{id}}",
+    "awsSubmission": "AWS submission",
+    "batchExecution": "Batch execution",
+    "attemptCounts": "{{accepted}}/{{expected}} accepted · {{failed}} failed",
+    "pollState": "Availability check state",
+    "requested": "Restore requested",
+    "firstAvailable": "First object available",
+    "lastAvailable": "Restore completed (observed by Raijin)",
+    "unconfirmed": "Not yet confirmed",
+    "restoreTime": "Restore time",
+    "pendingFiles": "Restore requests pending delivery",
+    "lastPendingExpiry": "Last expiration for undelivered files",
+    "pendingExpiry": "Next expiration for undelivered files",
+    "earliestExpiry": "First confirmed expiration in the wave",
+    "latestExpiry": "Last confirmed expiration in the wave",
+    "expiryNote": "Times are local. S3 reports expiration per object. The clock only considers files not yet delivered.",
+    "restoreNotRequired": "AWS restore is not required for this wave.",
+    "restoreRequired": "AWS restore required for {{count}} object(s).",
+    "noEvidence": "No restore evidence in the report.",
+    "window": "Restore window and monitoring",
+    "pollError": "Availability check error",
+    "attemptHistory": "Restore attempt history ({{count}})",
+    "loadingQueue": "Reading the queue…",
+    "preparingReport": "Preparing the report…",
+    "allAvailable": "RESTORE 100% AVAILABLE",
+    "partAvailable": "PARTIAL RESTORE: {{available}} / {{requested}} AVAILABLE",
+    "availabilityChecks": "Availability polling",
+    "lastCycle": "Last cycle",
+    "cycleObjects": "{{count}} object(s) in {{duration}}",
+    "total": "Total",
+    "totalRequests": "{{count}} request(s) in {{duration}}",
+    "throttleRetries": "Throttles/retries",
+  };
+  const copy = (key, values = {}) => {
+    const translated = window.t?.('queuedRestore.' + key, values);
+    if (translated && translated !== 'queuedRestore.' + key) return translated;
+    return (defaults[key] || key).replace(/{{(\w+)}}/g, (_, name) => String(values[name] ?? ''));
+  };
   const label = key => escape(copy(key));
   const unavailable = selector => () => {
     const node = $(selector);
@@ -161,55 +231,120 @@
         throw Error(copy('reportMismatch'));
       return data;
     },
-    render: data => { reportData = data; renderReport(data); },
+    render: data => { renderReport(data); reportData = data; },
   });
   function renderReport(data,{languageOnly=false}={}) {
-    markPriority(data);
     const target = $('#queued-restore-report');
+    if (languageOnly && reportPainter) { markPriority(data); reportPainter(); return; }
     const earlier = target.querySelector('details');
     const expanded = earlier?.open;
     const focused = earlier?.querySelector('summary') === document.activeElement;
-    const retainedTiers = languageOnly ? target.querySelector(':scope > .wave-tiers') : null;
-    const focusedTier = retainedTiers?.contains(document.activeElement) ? document.activeElement : null;
-    const t = data.restore_timing || {};
-    const attempts = data.restore_attempts.map(a => `<li><b>${escape(copy('attempt',{id:fmt(a.id)}))}</b>
-      · ${label('awsSubmission')}: <b>${escape(a.submission || '—')}</b>
-      ${a.job_id ? ' · ' + label('batchJob') + ': <code>' + escape(a.job_id) + '</code>' : ''}
-      <br>${label('batchExecution')}: <b>${escape(a.status || '—')}</b>
-      · ${escape(copy('attemptCounts',{accepted:value(a.succeeded,fmt),expected:value(a.expected,fmt),failed:value(a.failed,fmt)}))}
-      ${a.failure_summary ? '<br><small class="error">' + escape(a.failure_summary) + '</small>' : ''}</li>`).join('');
-    // A partial poll also has a last_available_at. It is not completion.
-    const requirement = data.restore_requirement;
+    const fragment = document.createDocumentFragment(), paints = [];
+    function node(parent, tag, text) {
+      const child = document.createElement(tag);
+      window.raijinExplicitLocale?.(child);
+      if (text !== undefined) child.textContent = String(text);
+      parent.append(child); return child;
+    }
+    function dynamic(parent, tag, read) {
+      const child = node(parent, tag);
+      paints.push(() => {
+        const text = String(read());
+        if (child.textContent !== text) child.textContent = text;
+      });
+      return child;
+    }
+    function fact(parent, key, read) {
+      const initial = read();
+      if (!initial || initial === '—') return false;
+      const row = node(parent, 'div');
+      row.style.overflowWrap = 'anywhere';
+      dynamic(row, 'b', () => copy(key) + ':'); row.append(' ');
+      dynamic(row, 'span', read); return true;
+    }
+    const t = data.restore_timing || {}, requirement = data.restore_requirement;
+    // A partial poll has last_available_at as well; keep the completion rule.
     const completed = t.requested_objects > 0 && t.available_objects === t.requested_objects
       && !(requirement?.archive_objects > t.requested_objects) && when(t.last_available_at) !== '—';
-    const hasExpiry = t.earliest_expiry_at || t.latest_expiry_at;
-    const facts = [
-      field('pollState',data.polling?.state),
-      field('requested',when(t.requested_at)),
-      field('firstAvailable',when(t.first_available_at)),
-      field('lastAvailable',completed ? when(t.last_available_at) : t.requested_at ? copy('unconfirmed') : ''),
-      field('restoreTime',completed && t.requested_at ? value(t.restore_elapsed_seconds,duration) : ''),
-      field('earliestExpiry',when(t.earliest_expiry_at)),
-      field('latestExpiry',t.latest_expiry_at !== t.earliest_expiry_at ? when(t.latest_expiry_at) : ''),
-      hasExpiry ? '<p class="hint">'+label('expiryNote')+'</p>' : '',
-    ].join('');
-    const note = requirement?.required===false && data.objects>0 ? copy('restoreNotRequired')
-      : requirement?.required===true && Number.isFinite(requirement.archive_objects) ? copy('restoreRequired',{count:fmt(requirement.archive_objects)})
-      : !facts && !attempts ? copy('noEvidence') : '';
+    const facts = document.createDocumentFragment();
+    fact(facts,'pollState',() => data.polling?.state);
+    fact(facts,'requested',() => when(t.requested_at));
+    fact(facts,'firstAvailable',() => when(t.first_available_at));
+    fact(facts,'lastAvailable',() => completed ? when(t.last_available_at) : t.requested_at ? copy('unconfirmed') : '');
+    fact(facts,'restoreTime',() => completed && t.requested_at ? value(t.restore_elapsed_seconds,duration) : '');
+    fact(facts,'earliestExpiry',() => when(t.earliest_expiry_at));
+    fact(facts,'latestExpiry',() => t.latest_expiry_at !== t.earliest_expiry_at ? when(t.latest_expiry_at) : '');
+    if (t.earliest_expiry_at || t.latest_expiry_at)
+      dynamic(facts,'p',() => copy('expiryNote')).className = 'hint';
+    const hasFacts = facts.childNodes.length > 0, hasAttempts = data.restore_attempts.length > 0;
+    const note = requirement?.required === false && data.objects > 0 ? 'restoreNotRequired' :
+      requirement?.required === true && Number.isFinite(requirement.archive_objects) ? 'restoreRequired' :
+      !hasFacts && !hasAttempts ? 'noEvidence' : null;
+    if (note) dynamic(fragment,'p',() => copy(note,{count:fmt(requirement?.archive_objects)})).className = 'hint';
+    if (hasFacts) {
+      dynamic(fragment,'h3',() => copy('window'));
+      fragment.append(facts);
+    }
+    const fallback = node(fragment,'div'); fallback.id = 'restore-report-polling';
+    const pollingData = data.polling;
+    if (pollingData && (pollingData.head_requests > 0 || pollingData.last_checked_objects > 0 || pollingData.throttle_retries > 0)) {
+      const line = node(fallback,'p'); line.className = 'hint';
+      dynamic(line,'b',() => copy('availabilityChecks') + ':'); line.append(' ');
+      node(line,'span',pollingData.method || 'HeadObject'); line.append(' · ');
+      dynamic(line,'b',() => copy('lastCycle') + ':'); line.append(' ');
+      dynamic(line,'span',() => copy('cycleObjects',{count:fmt(pollingData.last_checked_objects || 0),
+        duration:duration(pollingData.last_elapsed_seconds || 0)})); line.append(' · ');
+      dynamic(line,'b',() => copy('total') + ':'); line.append(' ');
+      dynamic(line,'span',() => copy('totalRequests',{count:fmt(pollingData.head_requests || 0),
+        duration:duration(pollingData.elapsed_seconds || 0)}));
+      if (Number(pollingData.throttle_retries || 0)) {
+        line.append(' · '); dynamic(line,'b',() => copy('throttleRetries') + ':'); line.append(' ');
+        dynamic(line,'span',() => fmt(pollingData.throttle_retries));
+      }
+    }
+    if (data.polling?.error && failed(data.polling.state)) {
+      const error = node(fragment,'p'); error.className = 'error';
+      error.style.overflowWrap = 'anywhere';
+      dynamic(error,'b',() => copy('pollError') + ':'); error.append(' ');
+      node(error,'span',data.polling.error);
+    }
+    if (hasAttempts) {
+      const details = node(fragment,'details'); details.id = 'queued-restore-attempts';
+      dynamic(details,'summary',() => copy('attemptHistory',{count:fmt(data.restore_attempts.length)}));
+      const list = node(details,'ul');
+      for (const attempt of data.restore_attempts) {
+        const item = node(list,'li');
+        item.style.overflowWrap = 'anywhere';
+        dynamic(item,'b',() => copy('attempt',{id:fmt(attempt.id)})); item.append(' · ');
+        dynamic(item,'span',() => copy('awsSubmission') + ':'); item.append(' ');
+        node(item,'b',attempt.submission || '—');
+        if (attempt.job_id) {
+          item.append(' · '); dynamic(item,'span',() => copy('batchJob') + ':'); item.append(' ');
+          node(item,'code',attempt.job_id);
+        }
+        item.append(document.createElement('br'));
+        dynamic(item,'span',() => copy('batchExecution') + ':'); item.append(' ');
+        node(item,'b',attempt.status || '—'); item.append(' · ');
+        dynamic(item,'span',() => copy('attemptCounts',{accepted:value(attempt.succeeded,fmt),
+          expected:value(attempt.expected,fmt),failed:value(attempt.failed,fmt)}));
+        if (attempt.failure_summary) {
+          item.append(document.createElement('br'));
+          node(item,'small',attempt.failure_summary).className = 'error';
+        }
+      }
+      details.open = Boolean(expanded);
+    }
+    const paint = () => {
+      for (const render of paints) render();
+      fallback.hidden = Boolean($('#restore-live-polling')?.firstElementChild);
+    };
+    paint();
+    window.raijinRestoreTierProgress(fragment,data);
     delete target.dataset.restoreNotice;
-    target.innerHTML = `
-      ${note ? '<p class="hint">'+escape(note)+'</p>' : ''}
-      ${facts ? '<h3>'+label('window')+'</h3>'+facts : ''}
-      <div id="restore-report-polling"></div>
-      ${data.polling?.error && failed(data.polling.state) ? '<p class="error"><b>'+label('pollError')+':</b> '+escape(data.polling.error)+'</p>' : ''}
-      ${attempts ? '<details id="queued-restore-attempts"><summary>'+escape(copy('attemptHistory',{count:fmt(data.restore_attempts.length)}))+'</summary><ul>'+attempts+'</ul></details>' : ''}`;
-    if (retainedTiers) target.prepend(retainedTiers);
-    else window.raijinRestoreTierProgress(target,data);
-    polling('#restore-report-polling',data.polling);
-    const details = target.querySelector('details');
-    if (details && expanded) details.open = true;
-    if (focused) details?.querySelector('summary').focus({preventScroll:true});
-    focusedTier?.focus({preventScroll:true});
+    target.replaceChildren(fragment);
+    reportPainter = paint;
+    markPriority(data);
+    if (focused) target.querySelector('details > summary')?.focus({preventScroll:true});
   }
   function notice(selector,key) {
     const target = $(selector);
@@ -235,6 +370,7 @@
     });
   }
   document.addEventListener('raijin:language-changed',localize);
+  window.raijinI18nReady?.then(localize,() => {});
   function reset() {
     generation++;
     opening = false;
@@ -244,6 +380,7 @@
     wave = null;
     selected = null;
     liveData = reportData = undefined;
+    reportPainter = null;
     for (const reader of [live,report]) { reader.reset(); reader.scopeChanged(); }
   }
   function open(id) {
