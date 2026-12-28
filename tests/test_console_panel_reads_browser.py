@@ -2239,6 +2239,25 @@ def test_navigation_stops_hidden_queue_retries_and_waiters_but_keeps_shared_read
     assert page.locator('#test-panel').inner_text() == 'current'
 
 
+def test_reader_timeout_changes_language_without_repeating_request(page):
+    page.clock.install()
+    script(page, 'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.api=()=>new Promise(()=>calls.push(1));
+      window.reader=RaijinPanelReads.create({target:'#test-panel',path:'/test',
+        contextKey:()=>'fixed',timeoutMs:500,render:()=>{}});
+      window.pending=reader.load();
+    }""")
+    page.wait_for_function('calls.length===1')
+    page.clock.fast_forward(1000)
+    page.evaluate('pending')
+    note=page.locator('[data-panel-read-error]')
+    assert 'A consulta excedeu o prazo' in note.inner_text()
+    page.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert note.inner_text() == 'Information unavailable. The request timed out. Try again.'
+    assert page.evaluate('calls.length') == 1
+
+
 def test_retained_read_dates_follow_receipt_not_failure_or_render(page):
     page.clock.install()
     page.clock.pause_at('2035-01-01T12:00:00Z')

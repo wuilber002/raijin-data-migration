@@ -1366,6 +1366,41 @@ def general_settings(accounts):
     return page
 
 
+def test_settings_relocalize_slow_and_failed_read_without_losing_inputs(general_settings):
+    page = general_settings
+    page.clock.install()
+    page.evaluate("""()=>{
+      const base=window.api;
+      window.api=(path,options)=>{
+        if(path!=='/api/admin/auth-settings')return base(path,options);
+        generalReads.push(path);
+        return new Promise(resolve=>window.answerPolicy=resolve);
+      };
+      return raijinRefreshAdminSettings();
+    }""")
+    page.wait_for_function('Boolean(window.answerPolicy)')
+    field = page.locator('#console-auth-policy input')
+    field.fill('7')
+    page.clock.fast_forward(121000)
+    notice = page.locator('#console-general-section [role=status]').filter(has_text='A preparação está demorando')
+    assert 'Última resposta recebida' in notice.inner_text()
+    count = page.evaluate('generalReads.length')
+    page.evaluate("setLanguage('en')")
+    assert 'Preparation is taking longer' in page.inner_text('#console-general-section')
+    page.clock.fast_forward(180000)
+    assert 'Preparation is still pending' in page.inner_text('#console-general-section')
+    page.evaluate("answerPolicy({password_history_count:42})")
+    error = page.locator('[data-panel-read-error="#console-auth-policy"]')
+    assert 'previous data retained. Invalid authentication policy response.' in error.inner_text()
+    assert 'Last response received:' in error.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert 'dados anteriores preservados. Resposta de política de autenticação incompatível.' in error.inner_text()
+    assert 'Última resposta recebida' in error.inner_text()
+    assert field.input_value() == '7' and field.evaluate('el=>el===document.activeElement')
+    assert page.evaluate('generalReads.length') == count
+    assert page.evaluate('saves') == []
+
+
 def test_general_settings_preserve_drafts_and_localize_notices(general_settings):
     page = general_settings
     policy = page.locator('#console-auth-policy')

@@ -1,4 +1,11 @@
 {
+  "consoleReadProgress.preparing": "Preparing information…",
+  "consoleReadProgress.preparationSlow": "Preparation is taking longer than usual. Data will appear when available.",
+  "consoleReadProgress.preparationWaiting": "Preparation is still pending. Data will appear when available.",
+  "consoleReadProgress.receipt": "Last response received: {{time}}.",
+  "consoleReadProgress.timeout": "The request timed out. Try again.",
+  "consoleReadProgress.retained": "Update unavailable; previous data retained.",
+  "consoleReadProgress.unavailable": "Information unavailable.",
   "reportConfig.REPORT_SNAPSHOT_INVALID": "The project summary is invalid.",
   "reportConfig.requestId": "Request ID: {{id}}",
   "reportConfig.sending": "Submitting request…",

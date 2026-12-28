@@ -1,4 +1,11 @@
 {
+  "consoleReadProgress.preparing": "Preparando informações…",
+  "consoleReadProgress.preparationSlow": "A preparação está demorando mais que o habitual. Os dados serão exibidos quando estiverem disponíveis.",
+  "consoleReadProgress.preparationWaiting": "A preparação continua pendente. Os dados serão exibidos quando estiverem disponíveis.",
+  "consoleReadProgress.receipt": "Última resposta recebida em {{time}}.",
+  "consoleReadProgress.timeout": "A consulta excedeu o prazo. Tente novamente.",
+  "consoleReadProgress.retained": "Atualização indisponível; dados anteriores preservados.",
+  "consoleReadProgress.unavailable": "Informações indisponíveis.",
   "reportConfig.REPORT_SNAPSHOT_INVALID": "O resumo do projeto é inválido.",
   "reportConfig.requestId": "ID da solicitação: {{id}}",
   "reportConfig.sending": "Registrando solicitação…",

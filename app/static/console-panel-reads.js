@@ -68,20 +68,32 @@
   };
   const progressByTarget = new WeakMap();
   const progressCopy = {
+    preparing: ["Preparing information…","Preparando informações…"],
+    preparationSlow: ["Preparation is taking longer than usual. Data will appear when available.","A preparação está demorando mais que o habitual. Os dados serão exibidos quando estiverem disponíveis."],
+    preparationWaiting: ["Preparation is still pending. Data will appear when available.","A preparação continua pendente. Os dados serão exibidos quando estiverem disponíveis."],
+    receipt: ["Last response received: {{time}}.","Última resposta recebida em {{time}}."],
+    timeout: ["The request timed out. Try again.","A consulta excedeu o prazo. Tente novamente."],
+    retained: ["Update unavailable; previous data retained.","Atualização indisponível; dados anteriores preservados."],
+    unavailable: ["Information unavailable.","Informações indisponíveis."],
     slow: ['Information is taking longer than usual and will appear when available.',
       'A consulta está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'],
     waiting: ['Information is still pending and will appear when available.',
       'A consulta continua pendente. Os dados serão exibidos quando disponíveis.'],
   };
+  const progressText = (stage, values) => {
+    const key = 'consoleReadProgress.'+stage, translated = window.t?.(key, values);
+    if (translated && translated !== key) return translated;
+    return progressCopy[stage][window.raijinLocale?.()==='en-US'?0:1]
+      .replace('{{time}}', values?.time || '');
+  };
   const localizeProgress = node => {
     const stage = node.dataset.panelReadProgress;
-    if(!Object.hasOwn(progressCopy,stage))return;
-    const key = 'consoleReadProgress.'+stage, translated = window.t?.(key);
-    node.textContent = translated && translated !== key
-      ? translated : progressCopy[stage][window.raijinLocale?.()==='en-US'?0:1];
+    if (Object.hasOwn(progressCopy,stage)) node.textContent = progressText(stage);
   };
-  document.addEventListener('raijin:language-changed',()=>
-    document.querySelectorAll('[data-panel-read-progress]').forEach(localizeProgress));
+  document.addEventListener('raijin:language-changed',()=>{
+    document.querySelectorAll('[data-panel-read-progress]').forEach(localizeProgress);
+    for (const reader of readers) reader.localizeNotices();
+  });
   // Shared per target: simultaneous callers must not create repeated warnings.
   const progress = (target,signal) => {
     if (!target || signal?.aborted) return () => {};
@@ -308,7 +320,8 @@
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const create = ({path, target, render, after, prepare = data => data, hintIntervalMs = 0,
     fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume,
-    errorMessage = error => error.message, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, globalRead = false, coordinated = true, autoRetry = true}) => {
+    errorMessage = error => error.message,
+    timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, globalRead = false, coordinated = true, autoRetry = true}) => {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 90000)
       throw new TypeError('Invalid panel request deadline');
     if (!Number.isSafeInteger(priority) || priority < 0 || priority > 3)
@@ -384,7 +397,7 @@
       // Reapply this scoped invalidation only when a replacement read starts.
       if (retryRefresh) { const invalidate = retryRefresh; retryRefresh = null; invalidate(); }
       if (rendered && rendered.key !== key) {
-        node.textContent = window.raijinLocale?.() === 'en-US' ? 'Preparing information…' : 'Preparando informações…';
+        node.textContent = progressText('preparing');
         rendered = null;
       }
       const request = {key, epoch, controller: new AbortController(), promise: null};
@@ -392,7 +405,7 @@
         if (rendered?.key !== key || rendered.node !== node || !node.isConnected) return '';
         const english = window.raijinLocale?.() === 'en-US';
         const time = rendered.received.toLocaleString(english ? 'en-US' : 'pt-BR');
-        return english ? ` Last response received: ${time}.` : ` Última resposta recebida em ${time}.`;
+        return ' ' + progressText('receipt', {time});
       };
       if(hintIntervalMs){clearHint();hintKey=key;nextHint=Date.now()+hintIntervalMs}
       active = request;
@@ -406,8 +419,7 @@
             request.controller.signal.addEventListener('abort', rejectAbort, {once: true});
           });
           if (timeoutMs) timer = window.setTimeout(() => {
-            request.timeoutError = new Error(window.raijinLocale?.() === 'en-US'
-              ? 'The request timed out. Try again.' : 'A consulta excedeu o prazo. Tente novamente.');
+            request.timeoutError = new Error(progressText('timeout'));
             request.controller.abort();
           }, timeoutMs);
           if (asyncPreparation) {
@@ -417,12 +429,8 @@
               request.redrawProgress = () => { progressNote.textContent = message() + receipt(); };
               request.redrawProgress();
             };
-            slowTimer = window.setTimeout(() => note(() => window.raijinLocale?.() === 'en-US'
-              ? 'Preparation is taking longer than usual. Data will appear when available.'
-              : 'A preparação está demorando mais que o habitual. Os dados serão exibidos quando estiverem disponíveis.'), 120000);
-            pendingTimer = window.setTimeout(() => note(() => window.raijinLocale?.() === 'en-US'
-              ? 'Preparation is still pending. Data will appear when available.'
-              : 'A preparação continua pendente. Os dados serão exibidos quando estiverem disponíveis.'), 300000);
+            slowTimer = window.setTimeout(() => note(() => progressText('preparationSlow')), 120000);
+            pendingTimer = window.setTimeout(() => note(() => progressText('preparationWaiting')), 300000);
           }
           reading = true;
           const response = await Promise.race([
@@ -494,10 +502,8 @@
           const retained = rendered?.key === key && rendered.node === node && node.isConnected;
           redrawError = () => {
             if (!errorNote?.isConnected || contextKey() !== key) return;
-            const message = errorMessage(error);
-            errorNote.textContent = window.raijinLocale?.() === 'en-US'
-              ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${message}`
-              : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${message}`;
+            const message = error === request.timeoutError ? progressText('timeout') : errorMessage(error);
+            errorNote.textContent = progressText(retained ? 'retained' : 'unavailable') + ' ' + message;
             if (retained) errorNote.textContent += receipt();
           };
           redrawError();
@@ -529,7 +535,7 @@
       if ((active && active.key !== contextKey()) || (failedContext && failedContext !== contextKey())) reset();
       if (failedContext && failedContext !== contextKey()) { clearError(); failedContext = null; }
       if (rendered && rendered.key !== contextKey()) {
-        rendered.node.textContent = window.raijinLocale?.() === 'en-US' ? 'Preparing information…' : 'Preparando informações…';
+        rendered.node.textContent = progressText('preparing');
         rendered = null;
       }
     };
@@ -555,7 +561,7 @@
       if ((active || retryTimer !== null || hintTimer !== null) && !visible()) suspend();
     };
     const localizeNotices = () => {
-      if (!visible()) return;
+      if ((!active?.redrawProgress && !redrawError) || !visible()) return;
       if (active?.key === contextKey()) active?.redrawProgress?.();
       redrawError?.();
     };

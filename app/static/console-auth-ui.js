@@ -280,10 +280,11 @@
     const sessionReader=window.RaijinPanelReads.create({
       path:()=>{const params=new URLSearchParams({limit:'20'});if(cursor)params.set('after',cursor);return '/api/admin/active-sessions?'+params},
       target:'#console-active-sessions-content',contextKey:()=>JSON.stringify([cursor]),
+      errorMessage:error=>uiText(error.message),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:data=>{
         if(!data||!Array.isArray(data.items)||data.items.length>20||!Number.isSafeInteger(data.total)||data.total<0
-          ||data.has_more&&!data.next_cursor)throw Error(uiText('Resposta de sessões incompatível.'));
+          ||data.has_more&&!data.next_cursor)throw Error('Resposta de sessões incompatível.');
         return data;
       },
       fingerprint:data=>[data.items,data.total,data.next_cursor,data.read_model?.availability,data.read_model?.generation],
@@ -1552,7 +1553,7 @@
     };
     const sessionResponse=data=>{
       if(!data||!Array.isArray(data.items)||data.items.length>5||!Number.isSafeInteger(data.total)||data.total<0
-        ||data.has_more&&!data.next_cursor)throw Error(uiText('Resposta de sessões incompatível.'));
+        ||data.has_more&&!data.next_cursor)throw Error('Resposta de sessões incompatível.');
       return data;
     };
     const renderSessionRows=(data,history)=>{
@@ -1576,6 +1577,7 @@
     const activeSessionReader=window.RaijinPanelReads.create({
       path:()=>'/api/admin/sessions?active_only=true&limit=5'+(activeSessionCursor?'&after='+encodeURIComponent(activeSessionCursor):''),
       target:'#console-active-sessions',contextKey:()=>JSON.stringify([activeSessionCursor]),
+      errorMessage:error=>uiText(error.message),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:sessionResponse,fingerprint:data=>[data.items,data.total,data.next_cursor,data.read_model?.availability,data.read_model?.generation],
       render:data=>{activeSessionPage=data;renderSessionRows(data,false)},
@@ -1583,6 +1585,7 @@
     const historySessionReader=window.RaijinPanelReads.create({
       path:()=>`/api/admin/sessions/history?page=${sessionHistoryPage}&page_size=5`,
       target:'#console-session-history',contextKey:()=>JSON.stringify([sessionHistoryPage]),
+      errorMessage:error=>uiText(error.message),
       asyncPreparation:true,managedRead:true,priority:2,
       prepare:sessionResponse,fingerprint:data=>[data.items,data.total,data.page,data.total_pages,data.read_model?.availability,data.read_model?.generation],
       render:data=>{sessionHistoryData=data;sessionHistoryPage=data.page;renderSessionRows(data,true)},
@@ -1623,8 +1626,9 @@
     const auditReader=window.RaijinPanelReads.create({
       path:()=>`/api/admin/auth-audit${auditQuery()}`,
       target:'#console-auth-audit',contextKey:()=>JSON.stringify([auditQuery()]),
+      errorMessage:error=>uiText(error.message),
       asyncPreparation:true,managedRead:true,priority:2,
-      prepare:rows=>{if(!Array.isArray(rows))throw Error(uiText('Resposta de auditoria incompatível.'));return rows},
+      prepare:rows=>{if(!Array.isArray(rows))throw Error('Resposta de auditoria incompatível.');return rows},
       render:audit=>{
         const panel = query('#console-auth-audit');
         delete panel.dataset.consoleI18n;
@@ -1653,10 +1657,11 @@
     });
     const authPolicyReader=window.RaijinPanelReads.create({
       path:'/api/admin/auth-settings',target:'#console-auth-policy',
+      errorMessage:error=>uiText(error.message),
       contextKey:()=>'auth-policy',asyncPreparation:true,priority:2,
       prepare:data=>{
         if(!data||!Number.isInteger(data.password_history_count)||data.password_history_count<0||data.password_history_count>12)
-          throw Error(uiText('Resposta de política de autenticação incompatível.'));
+          throw Error('Resposta de política de autenticação incompatível.');
         return data;
       },
       render:data=>{
@@ -1668,10 +1673,11 @@
     const timelineForm=query('#console-queue-timeline');
     const timelineReader=window.RaijinPanelReads.create({
       path:'/api/settings',target:'#console-queue-timeline',
+      errorMessage:error=>uiText(error.message),
       contextKey:()=>'queue-timeline',asyncPreparation:true,priority:2,
       prepare:data=>{
         const limit=data?.queue_timeline_wave_limit??10;
-        if(!Number.isInteger(limit)||limit<1||limit>500)throw Error(uiText('Limite de waves inválido.'));
+        if(!Number.isInteger(limit)||limit<1||limit>500)throw Error('Limite de waves inválido.');
         return limit;
       },
       render:limit=>{
