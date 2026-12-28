@@ -30,7 +30,7 @@ def test_comparison_localizes_values_notes_and_accessible_name_without_refetch(p
       };
     }""", catalogs)
     page.add_script_tag(content=shell[shell.index('function destinationReconciliationMarkup('):
-                                      shell.index('const loadSummaryWithContinuousSourceConfiguration=')])
+                                      shell.index('function resetInventoryCursor()')])
     page.evaluate('loadSummary()')
     comparison = page.locator('.destination-reconciliation')
     assert comparison.get_attribute('aria-label') == 'Comparação da validação entre AWS e OCI'

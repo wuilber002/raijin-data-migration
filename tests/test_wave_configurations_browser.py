@@ -357,7 +357,9 @@ def test_source_actions_match_reference_layout_and_survive_refresh(tmp_path):
           window.t=(key,values={})=>(catalog[key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
         }""",json.loads(Path('app/static/locales/pt-BR.json').read_text()))
         page.add_script_tag(content=shell[shell.index('const costTooltipResults='):shell.index('async function loadCostTooltip(')])
-        page.add_script_tag(content=line('async function loadSummary(){'))
+        page.add_script_tag(path='app/static/s3-tier-chart.js')
+        page.add_script_tag(content=shell[shell.index('function renderSourceTierChart('):shell.index('function sourceSelectorTags(')])
+        page.add_script_tag(content=shell[shell.index('async function loadSummary(){'):shell.index('function destinationReconciliationMarkup(')])
         page.add_script_tag(content=shell[shell.index('function addSourceCostButton()'):shell.index('function auditMinimumTime(')])
         page.add_script_tag(content=arrival+drain)
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())

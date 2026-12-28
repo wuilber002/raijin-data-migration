@@ -1436,6 +1436,11 @@ def test_source_summary_coalesces_same_context_and_warns_only_after_two_minutes(
     assert page.locator('.source-summary-read-progress').count() == 0
     page.evaluate('[...timers.values()].find(t=>t.ms===120000).fn()')
     assert 'ainda está sendo carregado' in page.locator('.source-summary-read-progress').inner_text()
+    page.evaluate("window.raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'still loading' in page.locator('.source-summary-read-progress').inner_text()
+    page.evaluate('[...timers.values()].find(t=>t.ms===300000).fn()')
+    assert 'still pending' in page.locator('.source-summary-read-progress').inner_text()
+    assert page.evaluate('reads') == 1
     assert page.locator('#source-summary').inner_text() == 'Anterior'
     page.evaluate('finishes.shift()()')
     page.wait_for_function('reads===2')

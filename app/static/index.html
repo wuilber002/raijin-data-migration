@@ -2439,16 +2439,18 @@ let sourceTierMetric='percent';
 function renderSourceTierChart(summary){
   const host=$('#source-summary .source-tier-distribution');
   if(!host)return;
+  host.setAttribute('aria-label',window.t('migrationSource.chart'));
   const tiers=summary.storage_class_sizes;
   if(!Array.isArray(tiers)||!tiers.length||!tiers.every(t=>Number.isSafeInteger(t?.objects)&&t.objects>=0)){
-    host.textContent='Distribuição por classe S3 indisponível neste resumo.';
+    host.textContent=window.t('migrationSource.unavailable');
     return;
   }
   if(!tiers.some(t=>t.objects)){
-    host.textContent='Nenhum arquivo no inventário.';
+    host.textContent=window.t('migrationSource.empty');
     return;
   }
-  host.setAttribute('aria-label','Distribuição por classe S3');
+  const focused=host.contains(document.activeElement)?document.activeElement:null;
+  const iconIndex=focused?[...host.querySelectorAll('.s3-tier-icon')].indexOf(focused):-1;
   const select=RaijinS3TierChart.metricSelector();
   select.value=sourceTierMetric;
   function draw(){
@@ -2457,6 +2459,8 @@ function renderSourceTierChart(summary){
   }
   select.onchange=draw;
   draw();
+  if(focused?.matches('select'))select.focus({preventScroll:true});
+  if(iconIndex>=0)host.querySelectorAll('.s3-tier-icon')[iconIndex]?.focus({preventScroll:true});
 }
 function sourceSelectorTags(source){const transfer=false?'':sourceTransferModeTag(source),status=sourceStatusTag(source),privateRoute=source?.s3_transfer_endpoint_mode==='PRIVATE';return `<span class="source-select-option-tags">${privateRoute?`${transfer}${status}`:`${status}${transfer}`}</span>`}
 function sourceInventorySize(value){let size=Math.max(0,Number(value||0)),unit=0;const units=['B','KB','MB','GB','TB','PB'];while(size>=1024&&unit<units.length-1){size/=1024;unit+=1}return `${size.toLocaleString(raijinLocale(),{minimumIntegerDigits:2,minimumFractionDigits:1,maximumFractionDigits:1})} ${units[unit]}`}
@@ -2698,14 +2702,96 @@ async function readOperationalSourceSummary(sourceId){
   }catch(error){if(error&&typeof error==='object'&&error.name!=='AbortError')sourceSummaryReadFailures.add(error);throw error}
   finally{if(sourceSummaryController===controller)sourceSummaryController=null}
 }
-async function loadSummary(){const sourceId=String(selectedSource||'');if(!sourceId)return;const raw=await readOperationalSourceSummary(sourceId);if(String(selectedSource||'')!==sourceId)return;const d=retainSourceInventoryValues(raw,sourceId,String(window.raijinSelectedProjectId||''));const s=sources.find(x=>String(x.id)===sourceId);if(!s)return;const by=Object.entries(d.object_states).map(([k,v])=>`${k}: ${fmt(v)}`).join(' · ')||'sem objetos';const discovery=d.discovery||{};const pipeline=d.pipeline||{};const inventoryCopy=(key,values)=>window.t('migrationSource.'+key,values);const inventoryText=[inventoryCopy('inventoryStatus',{status:discovery.status||'CONFIGURED'})+(discovery.error?' — '+discovery.error:discovery.completed_at?' '+inventoryCopy('inventoryCompleted',{date:new Date(discovery.completed_at).toLocaleString(raijinLocale())}):''),discovery.duration_seconds==null?null:inventoryCopy(discovery.completed_at?'inventoryElapsed':'inventoryRunning',{duration:duration(discovery.duration_seconds)}),discovery.pages_completed?inventoryCopy('inventoryPages',{count:fmt(discovery.pages_completed)}):null,discovery.pages_completed&&discovery.can_resume?inventoryCopy('inventoryCheckpoint'):null].filter(Boolean).join(' · ');const pipelineText=`Pipeline: ${String(pipeline.status||'NOT_STARTED').replaceAll('_',' ')}${pipeline.run_id?` · execução #${pipeline.run_id}`:''}`;const connection=s.aws_connection_label||'Unassigned AWS connection';const discoveryTag=discovery.mode?`<span class="discovery-origin-tag" title="Origem do último inventário">Discovery: ${discovery.mode==='INTELLIGENT_TIERING_ARCHIVE_PROBE'?tierLabelMarkup('Pesquisa Intelligent-Tiering (HeadObject)'):escape(discoveryModeLabel(discovery.mode))}</span>`:'';const pipelineTag=`<span class="discovery-origin-tag" title="Estado do processamento; é independente do estado do inventário">${escape(pipelineText)}</span>`;const connectionTag=false?`<span class="discovery-origin-tag" title="Conexão AWS vinculada">AWS</span>`:`<span class="aws-connection-tag" title="Conexão AWS vinculada a esta origem">AWS Connections: ${escape(connection)}</span>`;const transferModeTag=false?'':sourceTransferModeTag(s);$('#source-context-tags').innerHTML=`${connectionTag}${transferModeTag}${discoveryTag}${pipelineTag}`;const prefixes=sourcePrefixList(s).filter(Boolean);const prefixList=prefixes.length?`<ul class="source-prefix-summary">${prefixes.map(prefix=>`<li><code>${escape(prefix)}</code></li>`).join('')}</ul>`:'<p class="hint">Esta origem inclui todos os prefixos do bucket.</p>';const conflicts=[...new Set((s.scope_conflicts||[]).map(x=>x.source_name))].join(', ');$('#source-summary').innerHTML=`<div id="source-message-banner" class="source-message-banner hidden" role="status"><span id="source-message-content" class="source-message-content"></span><small id="source-message-count" class="source-message-count"></small></div><div class="source-transfer-route" aria-label="Fluxo de transferência do bucket AWS S3 para o bucket OCI"><code>s3://${escape(s.s3_bucket)}</code><span class="hint">(${escape(s.aws_region)})</span><span class="source-transfer-arrow" aria-hidden="true"></span><code>oci://${escape(s.destination_bucket)}</code></div><div class="source-summary-layout"><section class="source-summary-scope"><p class="source-summary-prefix-title"><b>Prefixos S3</b></p>${prefixList}</section><div class="source-tier-distribution hint" role="group" aria-label="Percentual de arquivos por classe S3"></div><section class="source-summary-inventory"><div class="source-summary-inventory-details"><p class="hint">${escape(inventoryText)}</p><p class="hint">${escape(pipelineText)}</p><p><b>Objetos:</b> ${d.objects==null?String.fromCharCode(8212):fmt(d.objects)}</p><p><b>Tamanho:</b> ${d.bytes==null?String.fromCharCode(8212):bytes(d.bytes)}</p><p class="hint">${escape(by)}</p><div id="source-summary-exports" class="source-summary-exports"><a href="/api/sources/${sourceId}/inventory.csv">Exportar inventário CSV</a><a href="/api/sources/${sourceId}/report.csv">Exportar relatório consolidado CSV</a></div></div></section></div>`;if(d.retained_inventory_at!=null){const note=document.createElement('p');note.className='source-inventory-stale';note.setAttribute('role','status');note.textContent=(raijinLocale()==='en-US'?'Previous inventory values retained; they may be outdated. Last observed: ':'Valores anteriores do inventário preservados; podem estar desatualizados. Última observação: ')+new Date(d.retained_inventory_at).toLocaleString(raijinLocale());const details=document.querySelector('#source-summary .source-summary-inventory-details');details.insertBefore(note,details.querySelector('#source-summary-exports'))}resetSourceMessages();if(conflicts){const overlap=()=>t('migrationDiscovery.overlap',{names:conflicts});addSourceMessage(()=>escape(overlap()),overlap);}addSourceCostButton();$('#source-exports').innerHTML=''}
-const loadSummaryBeforeOperationalHint=loadSummary;
-loadSummary=async function(){
-  await loadSummaryBeforeOperationalHint();
-  for(const hint of document.querySelectorAll('#source-summary .source-summary-inventory-details p.hint')){
-    if(hint.textContent==='sem objetos')hint.textContent='Contagens por estado disponíveis no relatório detalhado.';
-  }
-};
+async function loadSummary(){
+  const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
+  if(!sourceId)return;
+  const raw=await readOperationalSourceSummary(sourceId);
+  if(String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return;
+  const summary=retainSourceInventoryValues(raw,sourceId,projectId);
+  const source=sources.find(item=>String(item.id)===sourceId);
+  if(!source)return;
+  const host=$('#source-summary'),tags=$('#source-context-tags'),discovery=summary.discovery||{};
+  const prefixes=sourcePrefixList(source).filter(Boolean);
+  const prefixList=prefixes.length?`<ul class="source-prefix-summary">${prefixes.map(prefix=>`<li><code>${escape(prefix)}</code></li>`).join('')}</ul>`:'<p class="hint">Esta origem inclui todos os prefixos do bucket.</p>';
+  host.innerHTML=`<div id="source-message-banner" class="source-message-banner hidden" role="status"><span id="source-message-content" class="source-message-content"></span><small id="source-message-count" class="source-message-count"></small></div>
+    <div class="source-transfer-route"><code>s3://${escape(source.s3_bucket)}</code><span class="hint">(${escape(source.aws_region)})</span><span class="source-transfer-arrow" aria-hidden="true"></span><code>oci://${escape(source.destination_bucket)}</code></div>
+    <div class="source-summary-layout">
+      <section class="source-summary-scope"><p class="source-summary-prefix-title"><b>Prefixos S3</b></p>${prefixList}</section>
+      <div class="source-tier-distribution hint" role="group"></div>
+      <section class="source-summary-inventory"><div class="source-summary-inventory-details">
+        ${source.pipeline_scheduled_restores?'<p class="hint source-method"></p>':''}
+        <p class="hint source-inventory-status"></p>
+        <p><b>Objetos:</b> <span class="source-object-total"></span></p>
+        <p><b>Tamanho:</b> <span class="source-byte-total"></span></p>
+        <p class="hint source-state-counts"></p>
+        ${summary.retained_inventory_at==null?'':'<p class="source-inventory-stale" role="status"></p>'}
+        <div id="source-summary-exports" class="source-summary-exports"><a href="/api/sources/${sourceId}/inventory.csv">Exportar inventário CSV</a><a href="/api/sources/${sourceId}/report.csv">Exportar relatório consolidado CSV</a></div>
+      </div></section>
+    </div>`;
+  host.querySelectorAll('code').forEach(node=>window.raijinExplicitLocale?.(node));
+  tags.replaceChildren();
+  const tag=className=>{
+    const node=document.createElement('span');
+    node.className=className;node.tabIndex=0;tags.append(node);
+    return node;
+  };
+  const account=tag('aws-connection-tag');
+  const origin=discovery.mode?tag('discovery-origin-tag source-tag-discovery'):null;
+  const observed=String(source.aws_bucket_region||'').trim();
+  const bucket=tag('bucket-region-tag'+(observed?'':' bucket-region-unverified'));
+  const method=source.pipeline_scheduled_restores?tag('discovery-origin-tag source-tag-continuous'):null;
+  const health=summary.discovery?.inventory_health||{};
+  const state=['INCOMPLETE','FAILED_REDISCOVERY','UPDATING','IN_PROGRESS','OLD','UNKNOWN'].includes(health.state)
+    ?(health.state==='OLD'&&(health.age_seconds==null||health.old_after_days==null)?'UNKNOWN':health.state):null;
+  const warning=state?tag('inventory-health-tag inventory-health-'+state.toLowerCase()):null;
+  const copy=(key,values)=>window.t('migrationSource.'+key,values);
+  const date=value=>new Date(value).toLocaleString(raijinLocale());
+  const render=()=>{
+    if(!account.isConnected||String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return;
+    account.textContent=copy('account',{name:source.aws_connection_label||copy('unassigned')});
+    account.dataset.popupText=copy('accountHint');
+    if(origin){
+      origin.innerHTML='Discovery: '+(discovery.mode==='INTELLIGENT_TIERING_ARCHIVE_PROBE'
+        ?tierLabelMarkup(copy('probe')):escape(window.uiText(discoveryModeLabel(discovery.mode))));
+      origin.dataset.popupText=copy('origin');
+    }
+    bucket.textContent=observed?copy('bucket',{region:observed}):copy('unknownRegion');
+    bucket.dataset.popupText=copy(observed?'regionHint':'unknownHint');
+    if(method){
+      method.textContent=copy('continuous',{retention:duration(Number(source.pipeline_restore_days||0)*86400)});
+      method.dataset.popupText=copy('methodHint');
+      host.querySelector('.source-method').textContent=method.textContent;
+    }
+    if(warning){
+      warning.textContent=copy(state,{days:fmt(Math.floor(Number(health.age_seconds)/86400))});
+      warning.dataset.popupText=[health.last_completed_at?copy('last',{date:date(health.last_completed_at)}):'',
+        copy(state+'Hint',{days:fmt(health.old_after_days)})].filter(Boolean).join(' ');
+    }
+    host.querySelector('.source-transfer-route').setAttribute('aria-label',copy('route'));
+    host.querySelector('.source-inventory-status').textContent=[
+      copy('inventoryStatus',{status:discovery.status||'CONFIGURED'})+(discovery.error?' — '+discovery.error:
+        discovery.completed_at?' '+copy('inventoryCompleted',{date:date(discovery.completed_at)}):''),
+      discovery.duration_seconds==null?null:copy(discovery.completed_at?'inventoryElapsed':'inventoryRunning',{duration:duration(discovery.duration_seconds)}),
+      discovery.pages_completed?copy('inventoryPages',{count:fmt(discovery.pages_completed)}):null,
+      discovery.pages_completed&&discovery.can_resume?copy('inventoryCheckpoint'):null
+    ].filter(Boolean).join(' · ');
+    host.querySelector('.source-object-total').textContent=summary.objects==null?'—':fmt(summary.objects);
+    host.querySelector('.source-byte-total').textContent=summary.bytes==null?'—':bytes(summary.bytes);
+    const counts=host.querySelector('.source-state-counts');
+    if(counts)counts.textContent=Object.entries(summary.object_states||{}).map(([k,v])=>k+': '+fmt(v)).join(' · ')||copy('stateReport');
+    const note=host.querySelector('.source-inventory-stale');
+    if(note)note.textContent=copy('retained',{date:date(summary.retained_inventory_at)});
+    renderSourceTierChart(summary);
+  };
+  host.querySelector('.source-summary-layout').localizeSummary=render;
+  render();
+  resetSourceMessages();
+  const conflicts=[...new Set((source.scope_conflicts||[]).map(x=>x.source_name))].join(', ');
+  if(conflicts){const overlap=()=>t('migrationDiscovery.overlap',{names:conflicts});addSourceMessage(()=>escape(overlap()),overlap)}
+  addSourceCostButton();
+  $('#source-exports').innerHTML='';
+}
+document.addEventListener('raijin:language-changed',()=>$('#source-summary .source-summary-layout')?.localizeSummary?.());
 function destinationReconciliationMarkup(validation,awsObjects,awsBytes){
   const copy=(key,values)=>escape(t('sourceReconciliation.'+key,values));
   const foundObjects=validation?.found_objects,foundBytes=validation?.found_bytes;
@@ -2740,11 +2826,6 @@ document.addEventListener('raijin:language-changed',()=>{
   if(!data?.node?.isConnected||data.sourceId!==String(selectedSource||'')||data.projectId!==String(window.raijinSelectedProjectId||''))return;
   data.node.outerHTML=destinationReconciliationMarkup(data.validation,data.awsObjects,data.awsBytes);
   data.node=$('#source-summary .destination-reconciliation');
-});
-const loadSummaryWithContinuousSourceConfiguration=loadSummary;loadSummary=async function(){await loadSummaryWithContinuousSourceConfiguration();if(!selectedSource)return;const source=sources.find(item=>String(item.id)===String(selectedSource)),continuous=Boolean(source?.pipeline_scheduled_restores),retention=duration(Number(source?.pipeline_restore_days||0)*86400),label=window.t('migrationSource.continuous',{retention});for(const node of [...document.querySelectorAll('#source-context-tags .discovery-origin-tag')]){if(node.textContent.startsWith('Pipeline:'))node.remove();else if(node.textContent.startsWith('Backend:'))node.classList.add('source-tag-backend');else if(node.textContent.startsWith('Discovery:'))node.classList.add('source-tag-discovery')}for(const node of [...document.querySelectorAll('#source-summary .hint')])if(node.textContent.startsWith('Pipeline:'))node.remove();if(continuous){$('#source-context-tags').insertAdjacentHTML('beforeend',`<span class="discovery-origin-tag source-tag-continuous" data-retention="${escape(retention)}" title="Pipeline atual; consulte todas as configurações em Configurar onda">${escape(label)}</span>`);$('#source-summary .source-summary-inventory-details').insertAdjacentHTML('afterbegin',`<p class="hint" data-retention="${escape(retention)}">${escape(label)}</p>`)}};
-document.addEventListener('raijin:language-changed',()=>{
-  for(const node of document.querySelectorAll('#source-summary [data-retention],#source-context-tags [data-retention]'))
-    node.textContent=window.t('migrationSource.continuous',{retention:node.dataset.retention});
 });
 function resetInventoryCursor(){inventoryOffset=0;inventoryCursor=null;inventoryCursorHistory=[];inventoryNextCursor=null;inventoryPage=0}
 let inventoryRequestController=null;
@@ -4019,11 +4100,11 @@ async function previewImportPipelineFile(){const target=$('#import-pipeline-wave
 $('#import-pipeline-wave-form').addEventListener('submit',async event=>{event.preventDefault();if(!selectedSource)return say('Selecione uma origem antes de iniciar o pipeline.',true);if(!importPipelineContent)return say('Selecione um arquivo de URIs S3.',true);const payload=importPipelinePayload();if(!payload.max_bytes)return say('Informe um tamanho alvo válido.',true);try{const preview=await api(`/api/sources/${selectedSource}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});$('#import-pipeline-wave-preview').innerHTML=prioritizedWaveImportPreviewMarkup(preview);if(preview.missing||preview.unavailable)return say('A lista deve coincidir integralmente com o discovery atual; nenhum pipeline foi iniciado.',true);if(!preview.objects)return say('Nenhum objeto elegível foi encontrado na lista.',true);if(!await ask(`Iniciar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Somente as primeiras waves serão materializadas agora; as demais serão criadas conforme a capacidade avançar.`))return;const d=await api(`/api/sources/${selectedSource}/waves/import-pipeline`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});say(`Pipeline por import #${d.pipeline_run_id} iniciado com ${fmt(d.objects)} objeto(s); ${fmt(d.waves)} wave(s) criada(s) no horizonte inicial.`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),loadPipelineHistory()])}catch(error){say(`Pipeline por import: ${error.message}`,true)}});
 $('#prefix-wave-form').addEventListener('submit',async e=>{e.preventDefault();await submitAutomaticWaveForm(true)});
 $('#dynamic-wave-form').addEventListener('submit',async e=>{e.preventDefault();if($('#wave-creation-method').value==='import-pipeline')submitSelectedWaveMethod();else await submitDynamicWaves()});
-async function refreshMigration({localizeOnly=false}={}){
+async function refreshMigration(){
   // The catalog and the operational panels must not wait on one another.
   // loadSources starts the selected source's independent readers itself; they
   // must not delay tasks/events on a slow source or a background tab restore.
-  await Promise.all([loadSources({waitForSource:false,loadSelected:true}),loadTasks(),localizeOnly?null:loadEvents()]);
+  await Promise.all([loadSources({waitForSource:false,loadSelected:true}),loadTasks(),loadEvents()]);
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#view-migrations')?.classList.contains('active'))refreshMigration().catch(e=>say(`Migrações: ${e.message}`,true))});
 async function refreshAll(){
@@ -4828,7 +4909,7 @@ function refreshLocalizedView(){
   if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();
   if($('#view-migrations').classList.contains('active')&&
      !document.querySelector('#discovery-modal:not(.hidden),#discovery-changes-modal:not(.hidden)'))
-    refreshMigration({localizeOnly:true});
+    renderSourceCombobox();
 }
 document.addEventListener('raijin:language-changed',refreshLocalizedView);
 function dynamicWaveMaxBytes(){const value=waveBytes('#dynamic-wave-size','#dynamic-wave-unit');return value>0&&value<=10*1024**4?value:0}
@@ -6500,42 +6581,6 @@ async function saveAwsConnectionRegion(event){
     const loadSummaryWithArrival=loadSummary;
     loadSummary=async function(){await loadSummaryWithArrival();const source=sources.find(item=>String(item.id)===String(selectedSource));sourceCompletionAvailable=source?.operational_status==='COMPLETED';ensureArrivalButton()};
   })();
-  const loadSummaryWithBucketRegionTag=loadSummary;
-  loadSummary=async function(){
-    await loadSummaryWithBucketRegionTag();
-    if(!selectedSource)return;
-    const source=sources.find(item=>String(item.id)===String(selectedSource));
-    const tags=$('#source-context-tags');
-    if(!source||!tags||tags.querySelector('.bucket-region-tag'))return;
-    const observed=String(source.aws_bucket_region||'').trim();
-    const label=observed?`Bucket: ${observed}`:'Bucket: não verificada';
-    const title=observed
-      ?'Região real retornada pelo S3 HeadBucket durante o pré-check da source.'
-      :'A região real do bucket ainda não foi observada. Execute o pré-check ou um discovery compatível.';
-    const tag=`<span class="bucket-region-tag${observed?'':' bucket-region-unverified'}" title="${escape(title)}">${escape(label)}</span>`;
-    const discovery=[...tags.querySelectorAll('.discovery-origin-tag')].find(node=>node.textContent.startsWith('Discovery:'));
-    if(discovery)discovery.insertAdjacentHTML('afterend',tag);else tags.insertAdjacentHTML('beforeend',tag);
-  };
-  const loadSummaryWithStorageTierPanel=loadSummary;
-  loadSummary=async function(){
-    const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
-    await loadSummaryWithStorageTierPanel();
-    if(!sourceId||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
-    // Presentation uses the response of this source-summary read.
-    const summary=sourceSummaryPresentation(sourceId,projectId);
-    $('#source-context-tags .source-transfer-mode-tag')?.remove();
-    renderSourceTierChart(summary);
-    const tags=$('#source-context-tags'),health=summary.discovery?.inventory_health||{};
-    tags?.querySelector('.inventory-health-tag')?.remove();
-    const ageDays=health.age_seconds==null?null:Math.floor(Number(health.age_seconds)/86400);
-    const labels={INCOMPLETE:'Inventário incompleto',FAILED_REDISCOVERY:'Re-discovery falhou',UPDATING:'Re-discovery em andamento',IN_PROGRESS:'Inventário parcial',OLD:`Inventário antigo · ${ageDays}d`,UNKNOWN:'Data do inventário desconhecida'};
-    const label=labels[health.state];
-    if(tags&&label){
-      const last=health.last_completed_at?`Último discovery completo: ${new Date(health.last_completed_at).toLocaleString(raijinLocale())}. `:'';
-      const detail=health.state==='OLD'?`Há pelo menos ${health.old_after_days} dias sem um discovery concluído. O inventário pode não refletir objetos novos ou alterados.`:health.state==='FAILED_REDISCOVERY'?'A última tentativa falhou; o inventário anterior continua disponível. Consulte a fila de discovery.':health.state==='INCOMPLETE'?'A primeira tentativa falhou antes de concluir o inventário. Consulte a fila de discovery.':health.state==='UPDATING'?'Uma nova leitura está em andamento; até concluí-la, o inventário anterior continua sendo a referência.':health.state==='IN_PROGRESS'?'A primeira leitura ainda não foi concluída.':'Não há data confiável de conclusão para este inventário.';
-      tags.insertAdjacentHTML('beforeend',`<span class="inventory-health-tag inventory-health-${health.state.toLowerCase()}" title="${escape(last+detail)}">${escape(label)}</span>`);
-    }
-  };
   const loadSummaryUncoalesced=loadSummary;
   let sourceSummaryFlight=null,sourceSummaryRetryTimer=null,sourceSummaryRetryKey=null,sourceSummaryFailures=0,sourceSummaryRetryDeferred=false;
   const clearSourceSummaryRetry=()=>{clearTimeout(sourceSummaryRetryTimer);sourceSummaryRetryTimer=null;sourceSummaryRetryDeferred=false};
@@ -6574,14 +6619,15 @@ async function saveAwsConnectionRegion(event){
     }
     clearSourceSummaryRetry();
     const entry={key,dirty:false,failed:false,controller:null,promise:null};let notice=null;
-    const showNotice=message=>{
+    const showNotice=keyName=>{
       if(sourceSummaryFlight!==entry||entry.controller?.signal.aborted||key!==JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource||'')]))return;
       const target=$('#source-summary');if(!target)return;
       if(!notice){notice=document.createElement('p');notice.className='hint source-summary-read-progress';notice.setAttribute('role','status');target.before(notice)}
-      notice.textContent=message;
+      notice.dataset.message=keyName;
+      notice.textContent=window.t('migrationSource.'+keyName);
     };
-    const slow=setTimeout(()=>showNotice('O resumo da source ainda está sendo carregado; os dados serão exibidos quando disponíveis.'),120000);
-    const pending=setTimeout(()=>showNotice('O carregamento do resumo da source continua pendente.'),300000);
+    const slow=setTimeout(()=>showNotice('slow'),120000);
+    const pending=setTimeout(()=>showNotice('pending'),300000);
     const read=loadSummaryUncoalesced();entry.controller=sourceSummaryController;
     entry.promise=Promise.resolve(read).then(value=>{if(sourceSummaryFlight===entry&&key===currentSourceSummaryKey()){sourceSummaryFailures=0;sourceSummaryRetryKey=null}return value}).catch(error=>{
       if(error.name==='AbortError')return false;
@@ -6601,6 +6647,10 @@ async function saveAwsConnectionRegion(event){
     });
     sourceSummaryFlight=entry;return entry.promise;
   };
+  document.addEventListener('raijin:language-changed',()=>{
+    const notice=document.querySelector('.source-summary-read-progress[data-message]');
+    if(notice)notice.textContent=window.t('migrationSource.'+notice.dataset.message);
+  });
   /* Keep every wave action in a stable visual slot.  The underlying action
      availability is unchanged; disabled controls deliberately retain their
      place so rows do not visually jump as a wave changes state. */

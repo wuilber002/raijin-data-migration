@@ -223,10 +223,11 @@ def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available
 def test_source_summary_marks_old_or_incomplete_inventory_without_blocking_work():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "summary.discovery?.inventory_health" in page
-    assert "Inventário incompleto" in page
-    assert "Inventário antigo · ${ageDays}d" in page
-    assert "Uma nova leitura está em andamento; até concluí-la, o inventário anterior continua sendo a referência." in page
-    assert "if(String(selectedSource||'')!==sourceId)return" in page
+    for state in ('INCOMPLETE','OLD','FAILED_REDISCOVERY','UPDATING','IN_PROGRESS','UNKNOWN'):
+        check_copy('migrationSource.'+state)
+        check_copy('migrationSource.'+state+'Hint')
+    check_copy('migrationSource.OLD', 'Inventário antigo · {{days}}d')
+    assert "if(String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return" in page
 
 
 def test_archive_probe_displays_price_only_when_regional_rate_is_available():
@@ -1241,7 +1242,7 @@ def test_source_summary_identifies_its_aws_connection_with_an_orange_tag():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "aws-connection-tag" in page
     assert "aws_connection_label" in page
-    assert "AWS Connections:" in page
+    check_copy('migrationSource.account', '{{name}}')
     assert "#fb923c" in page
 
 
@@ -1546,7 +1547,7 @@ def test_source_summary_shows_discovery_duration_and_checkpoint_progress():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "discovery.duration_seconds" in page
     assert "discovery.pages_completed" in page
-    assert "inventoryCopy('inventoryCheckpoint')" in page
+    assert "discovery.pages_completed&&discovery.can_resume?copy('inventoryCheckpoint')" in page
 
 
 def test_discovery_is_selected_in_a_minimal_modal_with_remote_and_inventory_file_paths():
@@ -1590,7 +1591,7 @@ def test_discovery_origin_is_visible_and_retired_lab_mode_is_not_exposed():
     assert 'id="retired-mode-banner"' not in page
     assert "syncRetiredModeBanner" not in page
     assert "discoveryModeLabel(discovery.mode)" in page
-    assert 'class="discovery-origin-tag"' in page
+    assert "discovery.mode?tag('discovery-origin-tag source-tag-discovery')" in page
     # Runtime selection is an administrative localhost API operation.  It
     # must never be available to a console operator as a settings control.
     assert 'id="configuração de execução-action"' not in page
@@ -1955,7 +1956,10 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "work.push(readMigration('source-summary',()=>loadSummary()))" in page
     assert "void sourceRefresh.then(()=>{" in page
     assert "if(!sourceEditorOpen()&&pending.deferred)" in page
-    assert "const sourceId=String(selectedSource||'');if(!sourceId)return;const raw=await readOperationalSourceSummary(sourceId);if(String(selectedSource||'')!==sourceId)return;const d=retainSourceInventoryValues" in page
+    summary=page[page.index('async function loadSummary(){'):page.index('function destinationReconciliationMarkup(')]
+    assert summary.index('await readOperationalSourceSummary(sourceId)') < summary.index(
+        "if(String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return"
+    ) < summary.index('retainSourceInventoryValues(raw,sourceId,projectId)')
 
 
 def test_project_summary_cards_fill_the_available_width_without_manual_gaps():
@@ -2001,10 +2005,10 @@ def test_project_summary_hides_duplicate_discovery_total_and_shows_delivery_perc
 def test_selected_source_shows_its_observed_s3_bucket_region_next_to_discovery_origin():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "bucket-region-tag" in page
-    assert "Bucket: ${observed}" in page
-    assert "Região real retornada pelo S3 HeadBucket" in page
-    assert "loadSummaryWithBucketRegionTag" in page
-    assert "discovery.insertAdjacentHTML('afterend',tag)" in page
+    check_copy('migrationSource.bucket', 'Bucket: {{region}}')
+    check_copy('migrationSource.regionHint', 'Região real retornada pelo S3 HeadBucket')
+    assert "bucket.dataset.popupText=copy(observed?'regionHint':'unknownHint')" in page
+    assert page.index("const origin=discovery.mode?tag(") < page.index("const bucket=tag('bucket-region-tag")
 
 
 def test_source_selector_uses_name_only_and_context_tags_are_in_the_heading():
@@ -2021,7 +2025,8 @@ def test_selected_source_reuses_tier_chart_instead_of_tags():
     assert "source-storage-tier" not in page
     assert "const tiers=summary.storage_class_sizes" in page
     assert "RaijinS3TierChart.metricSelector()" in page
-    assert "$('#source-context-tags .source-transfer-mode-tag')?.remove()" in page
+    summary=page[page.index('async function loadSummary(){'):page.index('function destinationReconciliationMarkup(')]
+    assert "sourceTransferModeTag(" not in summary and "renderSourceTierChart(summary)" in summary
 
 
 def test_deactivating_a_source_keeps_it_selected_and_visible_for_history():

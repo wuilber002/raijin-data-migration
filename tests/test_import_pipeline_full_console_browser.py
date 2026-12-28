@@ -1408,6 +1408,45 @@ def test_complete_page_project_summary_retries_to_real_endpoint(console):
     assert not errors
 
 
+def test_source_inventory_language_switch_retains_metric_and_snapshot(console):
+    p, requests, errors, _old, controls = console
+    p.evaluate("closeModal('#wave-configurations-modal')")
+    controls['source_summary']=dict(source_id=34,objects=1234,bytes=1024,object_states={},
+        discovery=dict(status='DISCOVERED',mode='REMOTE_LIST',pages_completed=1234,
+                       inventory_health=dict(state='OLD',age_seconds=32*86400,old_after_days=30,
+                                             last_completed_at='2026-11-01T16:00:00Z')),
+        storage_class_sizes=[dict(storage_class='STANDARD',objects=1234,bytes=1024)])
+    p.evaluate("""async()=>{
+        Object.assign(sources.find(s=>s.id==34),{aws_bucket_region:'sa-east-1',
+            pipeline_scheduled_restores:true,pipeline_restore_days:3});
+        apiReadCache.clear();await loadSummary();
+    }""")
+    tags=p.locator('#source-context-tags')
+    warning=tags.locator('.inventory-health-tag')
+    region=tags.locator('.bucket-region-tag')
+    metric=p.locator('#source-summary select')
+    metric.select_option('objects')
+    metric.focus()
+    start=len(requests)
+    for lang,old,method,label,count,hint in [
+            ('en','Old inventory · 32d','Remote API','Files','1,234','Last completed discovery:'),
+            ('pt','Inventário antigo · 32d','API remota','Arquivos','1.234','Último discovery completo:')]:
+        p.evaluate('lang=>setLanguage(lang)',lang)
+        assert warning.inner_text()==old
+        assert warning.get_attribute('data-popup-text').startswith(hint)
+        assert warning.get_attribute('tabindex')=='0'
+        assert method in tags.locator('.source-tag-discovery').text_content()
+        assert region.text_content()=='Bucket: sa-east-1'
+        assert 'HeadBucket' in region.get_attribute('data-popup-text')
+        assert metric.input_value()=='objects' and metric.evaluate('el=>el===document.activeElement')
+        assert metric.locator('option:checked').inner_text()==label
+        assert p.locator('.source-tier-distribution li').inner_text()==count
+        assert p.locator('.source-object-total').inner_text()==count
+        assert count in p.locator('.source-inventory-status').inner_text()
+    assert not [r for r in requests[start:] if r['path']=='/api/sources/34/summary']
+    assert not errors
+
+
 def test_complete_page_preserves_partial_source_totals_per_context(console):
     p, _requests, errors, _old, controls = console
     controls['source_summary'] = dict(source_id=34,objects=42,bytes=1024,object_states={},
