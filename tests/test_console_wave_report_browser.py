@@ -470,7 +470,7 @@ def test_real_report_renderers_preserve_timeline_summary_restore_and_evidence_wi
     content = page.locator('#wave-report-content').inner_text()
     assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 1
     for expected in ('Linha do tempo da wave', 'Pedido de restore', 'AWS accepted',
-            'Resumo operacional', 'Status geral: RESTORING', 'Tentativa #15', '#407',
+            'Tempo e execução', 'Status geral: RESTORING', 'Tentativa #15', '#407',
             'Restore accepted; awaiting availability', 'Histórico de erros', 'Baixar relatório JSON'):
         assert expected in content
     assert 'sample failure' not in content

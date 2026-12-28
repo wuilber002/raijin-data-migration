@@ -301,7 +301,23 @@ covered. Recheck generated states and error paths before closing each area.
     Validation: 54 metadata/report/catalog cases, two complete-console
     legacy/signed cases and six report contracts pass. JavaScript syntax
     and catalog key/interpolation checks are clean.
-28. Next: operational report summaries and remaining dynamic report sections,
+28. The operational report now has one timing-and-execution renderer,
+    matching the existing production view instead of maintaining a second,
+    unused summary with different columns. It formats persisted effective/
+    calendar durations, worker effort, totals and observed dates without
+    recalculating their meaning. Zero durations, absent effort and pending
+    restore timing keep their previous display rules.
+    Locale changes retain the table, expanded lane intervals and keyboard
+    focus. Field help, accessible descriptions and already-open standard
+    popups update in place; help owners opt into changes to data-help just
+    as text/rich-help owners already do. Cached/failed/incompatible updates
+    and late catalogs preserve the view without extra reads. Full-report
+    JSON and persisted segment data stay unchanged.
+    Validation: 58 timing/report/catalog cases, 83 help/menu/tier/flight-board
+    regressions, 28 base-metadata cases, six static report contracts and two
+    complete-console cases pass (177 total). JavaScript syntax and catalog
+    key/interpolation checks are clean.
+29. Next: remaining dynamic report sections,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -312,6 +328,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
 | Base wave-report metadata and object samples | Checked | test_wave_report_metadata_locale_browser.py covers both directions, retained nodes/focus/export, dates and zero durations, Batch/task counts, cached/pending/failed/incompatible refreshes, embedded and legacy samples, empty/interrupted states, context replacement, late/unavailable catalogs and long literal keys. Complete-console legacy/signed cases verify the task-decorator integration. Operational summary tables remain separate. |
 | Wave-report legacy inline failure evidence | Checked | test_wave_legacy_failure_locale_browser.py checks both locales, narrow/wide dialogs, literal provider messages, escaped content, exact IDs/hashes, count formatting, missing details, retained nodes/focus and report replacement. Complete-console legacy/signed cases verify compatibility and one report read. |
 | Wave-report signed failure pages | Checked | test_wave_failure_locale_browser.py covers both locales, narrow/wide views, in-flight reads, changed/incompatible references, known server errors, cancellation, cached navigation, individual evidence, exact large file sizes, standard button help and literal JSON/download identities. test_console_failure_pages_browser.py retains bounded-cache and stale-response regression coverage. Legacy inline evidence remains separate. |

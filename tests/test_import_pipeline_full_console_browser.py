@@ -1004,6 +1004,10 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
         restore_attempts:[{id:42,submission:'AWS_ACCEPTED',status:'Complete',
           succeeded:1233,expected:1234,failed:1,completion_evidence:'COMPLETE',manifest_key:'Salvar'}],
         restore_timing:{requested_at:'2026-12-04T03:00:00Z',restore_elapsed_seconds:0},
+        summary:{transfer_time_basis:'VIRTUAL_LANE',transfer_elapsed_seconds:3600,
+          worker_effort_seconds:7200,transferred_files:1233,transferred_bytes:50},
+        continuous_lane:{bytes_transferred:50,segments:[{worker_slot:1,
+          started_at:'2026-12-04T04:00:00Z',completed_at:'2026-12-04T05:00:00Z',bytes_transferred:50}]},
         integrity:{verified:0,failed:0,pending:1234},
         object_sample:{reference:'APPLIED_REPORT_SAMPLE',order:'OBJECT_ID_ASC',total:1234,
           limit:20,offset:0,items:[]},
@@ -1022,6 +1026,7 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
     history=page.locator('.wave-error-history > summary')
     history.click()
     page.evaluate('window.retainedLegacyEvidence=document.querySelector(".transfer-failure-evidence")')
+    page.evaluate("document.querySelector('.wave-report-operational-summary details').open=true")
     before=page.evaluate('JSON.stringify(legacyReportData)')
     for locale,count in [('en','1,234'),('pt','1.234')]:
         page.evaluate('(locale)=>setLanguage(locale)',locale)
@@ -1036,8 +1041,21 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
         assert page.evaluate("t('waveReportMetadata.submission')") in attempts.inner_text()
         assert attempts.locator('code').inner_text()=='Salvar'
         assert ('attempts: 1,234' if locale=='en' else 'tentativas: 1.234') in page.locator('.wave-report-metadata-tasks').inner_text()
+        timing=page.locator('.wave-report-operational-summary')
+        assert timing.count()==1
+        assert timing.locator('h3').inner_text()==page.evaluate("t('waveOperationalSummary.title')")
+        assert timing.locator('details').evaluate('(node)=>node.open')
+        assert timing.locator('tr').first.locator('td').first.inner_text()==page.evaluate('duration(3600)')
+        assert timing.locator('tr').nth(2).locator('td').first.inner_text()==page.evaluate('duration(7200)')
         assert page.evaluate('legacyReportReads')==1
         assert page.evaluate('JSON.stringify(legacyReportData)')==before
+    help_icon=page.locator('.wave-report-operational-summary .help').nth(2)
+    help_icon.focus()
+    for locale in ('en','pt'):
+        page.evaluate('(locale)=>setLanguage(locale)',locale)
+        assert help_icon.evaluate('(node)=>node===document.activeElement')
+        assert help_icon.get_attribute('data-help') in page.locator('#raijin-context-tooltip').inner_text().replace('\n',' ')
+        assert page.evaluate('legacyReportReads')==1
     assert not errors
 
 
