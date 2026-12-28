@@ -389,6 +389,41 @@ def test_wave_configuration_language_preserves_history_and_draft(console):
     assert not errors
 
 
+@pytest.mark.parametrize('detail,translated', [
+    ('Configuration changed; refresh before editing', 'A configuração mudou. Atualize a lista antes de editar.'),
+    ('Only continuous configurations with waves still to create can be edited',
+     'Somente configurações contínuas com waves ainda a criar podem ser editadas.'),
+    ('Wave configuration not found for this source', 'Configuração de wave não encontrada para esta source.'),
+])
+def test_wave_edit_conflict_switches_language_without_resubmitting(console, detail, translated):
+    page, requests, errors, _, _ = console
+    with m.SessionLocal() as session:
+        source = session.get(m.Source, 34)
+        files = list(session.scalars(select(m.ObjectRecord).where(
+            m.ObjectRecord.source_id == 34, m.ObjectRecord.object_key.like('next-%')).limit(3)))
+        _, configuration = imported(session, source, files, wave_name='Original')
+        config_id = configuration.id
+    page.evaluate('loadWaveConfigurations()')
+    page.locator(f'[data-config-edit="{config_id}"]').click()
+    field = page.locator('#wave-configuration-base-name')
+    field.fill('Customer draft')
+    writes = []
+    def reject(route):
+        writes.append(route.request.method)
+        route.fulfill(status=409, json={'detail': detail})
+    page.route(f'**/api/sources/34/wave-configurations/{config_id}', reject)
+    page.get_by_role('button', name='Salvar configuração', exact=True).click()
+    status = page.locator('#wave-configuration-save-status')
+    status.get_by_text(translated, exact=False).wait_for()
+    before = len(requests)
+    page.evaluate("setLanguage('en')")
+    assert detail in status.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert translated in status.inner_text()
+    assert field.input_value() == 'Customer draft'
+    assert writes == ['PUT'] and len(requests) == before and not errors
+
+
 def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
     page, requests, errors, _, _ = console
     with m.SessionLocal() as session:

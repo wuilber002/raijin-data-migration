@@ -4,6 +4,8 @@
   const inc=(key,fallback,values={})=>window.t?.('incrementalConfig.'+key,values)
     ??fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
   const ui=value=>window.uiText?.(value)??(window.raijinLocale?.()==='en-US'?window.t?.(value):null)??value;
+  // Backend errors can originate in English; resolve in either locale.
+  const errorText=value=>window.t?.(value)??ui(value);
   const readFallback={
     loading:"Carregando configurações…",
     more:"Carregando mais configurações…",
@@ -994,7 +996,7 @@
           return;
         }
         const message=()=>confirmed?ui('A gravação foi confirmada, mas a atualização da tela falhou. Atualize a lista para conferir.')
-          :inc('edit.failed','Não foi possível confirmar o salvamento: {{details}} Atualize a lista para conferir antes de tentar novamente.',{details:ui(error.message)});
+          :inc('edit.failed','Não foi possível confirmar o salvamento: {{details}} Atualize a lista para conferir antes de tentar novamente.',{details:errorText(error.message)});
         saveFeedback(message,'error');say(message(),true);
       }
     }
@@ -1047,8 +1049,8 @@
       if(current()) {
         const rejected=!confirmed&&[400,401,403,404,409,422,423,429].includes(error.status);
         reportRemoval(()=>confirmed?inc('removal.notRefreshed',"Configuração #{{id}} removida, mas não foi possível atualizar a lista. Clique em Atualizar lista.",{id})
-          :rejected?inc('removal.rejected',"Não foi possível remover a configuração #{{id}}. Nada foi removido por esta solicitação. {{details}}",{id,details:error.code==='SOURCE_CONFIGURATION_BUSY'?inc('removal.busyFinal',"A source continuou ocupada após 3 tentativas. Atualize a lista e tente novamente mais tarde."):error.message})
-          :inc('removal.ambiguous',"Não foi possível confirmar a remoção da configuração #{{id}}. Atualize a lista antes de tentar novamente. {{details}}",{id,details:error.message}),'error');
+          :rejected?inc('removal.rejected',"Não foi possível remover a configuração #{{id}}. Nada foi removido por esta solicitação. {{details}}",{id,details:error.code==='SOURCE_CONFIGURATION_BUSY'?inc('removal.busyFinal',"A source continuou ocupada após 3 tentativas. Atualize a lista e tente novamente mais tarde."):errorText(error.message)})
+          :inc('removal.ambiguous',"Não foi possível confirmar a remoção da configuração #{{id}}. Atualize a lista antes de tentar novamente. {{details}}",{id,details:errorText(error.message)}),'error');
       }
     } finally {saving=false;sync();}
   }

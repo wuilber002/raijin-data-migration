@@ -5,6 +5,27 @@ production markup and the browser fixtures for both directions, including
 open hints, partially entered values and API-backed updates. Do not translate
 customer data, IDs, storage classes, protocol codes or log contents.
 
+## Active tracking — 28 December 2026
+
+Internal task: UI-I18N-FULL-AUDIT. Continue in small independently tested
+branches; publish validated changes to main, not to the production VM.
+The matrix below is historical evidence, not a claim that every path is
+covered. Recheck generated states and error paths before closing each area.
+
+1. Wave configuration editing and removal: backend conflict details now
+   resolve the catalogs in both directions, not through the Portuguese-only
+   source-text shortcut. Nine exact messages covered by both catalogs.
+   Live Chromium tests cover stale revisions, exhausted work and missing
+   configurations; preserve the draft and never replay PUT/DELETE on language
+   change. Unrecognized server details and customer text remain literal.
+2. Next: remaining configuration creation/validation errors, source actions
+   and dynamic Migrations reports, then Status/Queue generated states and
+   maintenance/update substeps. Keep existing checked areas in regression.
+
+Operational acceptance on the VDI remains separate from synthetic browser
+verification. No reader promotion, production writes or backend behavior
+change is included in this localization release.
+
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |

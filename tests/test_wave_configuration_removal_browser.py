@@ -1,6 +1,7 @@
 """Real modal/controller/API helper; all fetches mocked, retry clock controlled."""
 from datetime import datetime, timedelta, timezone
 import os
+import json
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,34 @@ def begin(page, outcomes):
 
 def advance_retry(page, ms):
     page.clock.run_for(ms)
+
+
+@pytest.mark.parametrize('outcome,english,portuguese', [
+    ('revision', 'Configuration changed; refresh before removing',
+     'A configuração mudou. Atualize a lista antes de remover.'),
+    ('started', 'Only queued configurations that have never started can be removed',
+     'Somente configurações na fila que nunca foram iniciadas podem ser removidas.'),
+])
+def test_rejection_details_translate_live_without_repeating_delete(page, outcome, english, portuguese):
+    page.add_script_tag(content=Path('app/static/vendor/i18next-26.0.0.min.js').read_text())
+    resources = {lang: {'translation': json.loads(Path(f'app/static/locales/{lang}.json').read_text())}
+                 for lang in ('en-US', 'pt-BR')}
+    page.evaluate("""async resources=>{
+      await i18next.init({lng:'pt-BR',fallbackLng:'pt-BR',keySeparator:false,nsSeparator:false,resources});
+      window.t=(key,values)=>i18next.t(key,values);
+    }""", resources)
+    begin(page, [outcome])
+    status = page.locator('#wave-configuration-removal-status')
+    page.wait_for_function("document.querySelector('#wave-configuration-removal-status').dataset.state==='error'")
+    assert portuguese in status.inner_text()
+    calls = page.evaluate('calls.length')
+    for locale, text in [('en-US', english), ('pt-BR', portuguese)]:
+        page.evaluate("""async locale=>{
+          await i18next.changeLanguage(locale);
+          document.dispatchEvent(new Event('raijin:language-changed'));
+        }""", locale)
+        assert text in status.inner_text()
+    assert page.evaluate('deleteAttempts') == 1 and page.evaluate('calls.length') == calls
 
 
 def test_busy_is_three_attempts_with_increasing_wait_and_persistent_inline_failure(page):
