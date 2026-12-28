@@ -52,6 +52,28 @@ estado COMPLETED. Há confirmação explícita, proteção CSRF, lock transacion
 idempotência e evento `WAVE_RESTORE_MONITOR_DISMISSED`. VIEWER pode acompanhar,
 mas não remover. Falhas de rede não são apresentadas como remoção confirmada.
 
+## Compact completed-wave action
+
+Eligible completed waves use a 24 × 24 px eye-off icon beside the wave ID.
+The 16 px outline glyph inherits the panel palette, with cyan hover/focus
+feedback and a localized accessible name and standard Raijin button popup.
+The action is positioned outside the table-sizing flow: it adds no text line
+and does not change the existing row slots, data columns or pagination.
+The generic text-button padding rule excludes this icon action.
+
+Confirmation, OPERATOR/ADMIN access, the existing list-only POST and persisted
+acknowledgement remain unchanged. A pending removal disables the control and
+sets its busy state without replacing the icon with expanding text. Language
+changes do not submit another action or trigger an additional read.
+
+Browser layout checks compare the existing headers, counters, wave IDs,
+states, metrics, cells and pagination with and without an eligible action at
+390, 709 and 1440 px in both locales and for operator/viewer access. Keyboard
+help, cancel, pending acknowledgement and the complete production page have
+separate regression coverage. These tests do not remove production waves.
+Local validation for this change: 331 tests passed and two existing backend
+cases were skipped; JavaScript syntax and release checks also passed.
+
 Migração aditiva v22: adiciona `waves.restore_monitor_dismissed_at`, inicialmente
 nulo. Waves antigas, inclusive concluídas, começam visíveis. Nenhum inventário
 é percorrido pela migração. A instalação usa o fluxo normal de backup e

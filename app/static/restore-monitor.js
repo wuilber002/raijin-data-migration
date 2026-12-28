@@ -334,14 +334,18 @@
       const wave=items.find(item=>item.wave_id===id);
       if(wave?.status!=='COMPLETED'||!wave.can_dismiss)continue;
       const button=document.createElement('button');button.type='button';button.className='secondary restore-monitor-dismiss';
-      button.textContent=copy('remove');button.dataset.restoreMonitorDismiss=String(id);
+      button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.3A10.7 10.7 0 0 1 12 5c6 0 10 7 10 7a17.3 17.3 0 0 1-3.1 3.8M6.3 6.3A18.1 18.1 0 0 0 2 12s4 7 10 7a10.8 10.8 0 0 0 5.7-1.7"/></svg>';
+      button.dataset.restoreMonitorDismiss=String(id);
       button.setAttribute('aria-label',copy('removeWave',{id}));
+      button.setAttribute('aria-busy',String(removing===id));
       button.disabled=!canWrite()||Boolean(removing||confirming);button.dataset.requiredRole='OPERATOR';
-      if(removing===id)button.textContent=copy('removing');
       button.dataset.help=copy('removalHelp');
       const help=!canWrite()?'removalRole':removing?'removalBusy':confirming?'removalConfirming':'removalHelp';
-      window.RaijinButtonTooltips?.set(button,{title:button.textContent,description:copy(help)});
-      button.addEventListener('click',()=>void dismiss(id));link.parentElement.append(button);
+      window.RaijinButtonTooltips?.set(button,{title:copy(removing===id?'removing':'remove'),description:copy(help)});
+      // Keep the action out of table sizing; the existing ID retains its position.
+      const identity=document.createElement('span');identity.className='restore-monitor-wave-action';
+      link.replaceWith(identity);identity.append(link,button);
+      button.addEventListener('click',()=>void dismiss(id));
     }
     const viewport=panel.querySelector('.queue-table-wrap');
     if(viewport&&page){
@@ -486,6 +490,21 @@
   document.addEventListener('raijin:auth-ready',draw);
   restoreDeltas();if(deltaHistory.size)deltaTimer=setInterval(updateDeltaDisplay,1000);
   const style=document.createElement('style');
-  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{margin-bottom:0}.queue-delta-tooltip{position:fixed;z-index:1000;padding:.35rem .55rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:5px;font-size:.75rem;width:max-content;max-width:calc(100vw - 16px);white-space:normal;overflow-wrap:anywhere;pointer-events:none}.queue-delta-tooltip[hidden]{display:none}';
+  style.textContent=`
+    .restore-monitor-wave-action{position:relative;display:block;width:max-content;max-width:100%}
+    .restore-operation button.restore-monitor-dismiss{
+      position:absolute;inset-inline-start:calc(100% + 4px);top:50%;transform:translateY(-50%);
+      display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+      width:24px;min-width:24px;max-width:24px;height:24px;min-height:24px;max-height:24px;
+      margin:0;padding:0;border:1px solid #475569;border-radius:4px;background:#111e32;color:#93c5fd;
+      line-height:1;vertical-align:middle;white-space:nowrap;cursor:pointer
+    }
+    .restore-operation button.restore-monitor-dismiss svg{display:block;width:16px;height:16px;pointer-events:none}
+    .restore-operation button.restore-monitor-dismiss:not(:disabled):hover{border-color:#22d3ee;background:#152d42;color:#67e8f9}
+    .restore-operation button.restore-monitor-dismiss:focus-visible{outline:2px solid #67e8f9;outline-offset:2px}
+    .restore-operation button.restore-monitor-dismiss:disabled{opacity:.5;cursor:not-allowed}
+    .restore-monitor-navigation{margin-bottom:0}
+    .queue-delta-tooltip{position:fixed;z-index:1000;padding:.35rem .55rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:5px;font-size:.75rem;width:max-content;max-width:calc(100vw - 16px);white-space:normal;overflow-wrap:anywhere;pointer-events:none}
+    .queue-delta-tooltip[hidden]{display:none}`;
   document.head.append(style);
 })();

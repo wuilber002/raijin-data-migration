@@ -1621,6 +1621,45 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
     assert not errors
 
 
+@pytest.mark.parametrize('language',['en','pt'])
+def test_complete_monitor_compact_action_preserves_table_and_pagination(console,language):
+    from test_restore_monitor_dismiss_layout_browser import layout
+    page,_,errors,_,_=console
+    page.evaluate('(language)=>setLanguage(language)',language)
+    state={'eligible':False};reads=[];writes=[]
+    def monitor(route):
+        reads.append(route.request.url)
+        route.fulfill(json={'project_id':None,'page':1,'total_pages':1,'total_items':5,
+            'items':[{'wave_id':145+i,'wave_name':f'Stable wave {i}',
+                'status':'COMPLETED' if i==4 else 'TRANSFER_DRAINING',
+                'can_dismiss':state['eligible'] and i==4,
+                'total_files':100,'total_bytes':1000000,'restored_files':100,'restored_bytes':1000000,
+                'transferred_files':100 if i==4 else 50,'transferred_bytes':1000000 if i==4 else 500000}
+                for i in range(5)]})
+    page.route(re.compile(r'/api/restore-monitor(?:\?.*)?$'),monitor)
+    page.route(re.compile(r'/api/transfer-queue(?:\?.*)?$'),lambda route:route.fulfill(
+        json={'project_id':None,'waves':[],'continuous_lane':{}}))
+    page.route('**/api/waves/149/restore-monitor/dismiss**',lambda route:(writes.append(route.request.method),route.fulfill(json={'dismissed':True})))
+    page.evaluate("""()=>{document.querySelectorAll('.modal').forEach(node=>node.classList.add('hidden'));
+      showView('queue');}""")
+    page.locator('.restore-operation .queue-wave-link').filter(has_text='#149').wait_for()
+    page.wait_for_function("document.querySelector('.restore-operation').getAttribute('aria-busy')==='false'")
+    before=layout(page);state['eligible']=True
+    page.evaluate('raijinRefreshRestoreMonitor()')
+    button=page.locator('[data-restore-monitor-dismiss="149"]');button.wait_for()
+    after=layout(page)
+    assert len(before)==len(after)
+    for original,current in zip(before,after):assert current==pytest.approx(original,abs=.1)
+    assert button.bounding_box()['width']==24 and button.bounding_box()['height']==24
+    assert button.inner_text()=='' and button.locator('svg').count()==1
+    assert not button.get_attribute('title')
+    button.focus();button.press('Enter')
+    page.locator('#confirm-modal').wait_for(state='visible')
+    assert page.locator('#confirm-modal-message').inner_text()==page.evaluate("t('restoreMonitor.confirm',{id:149})")
+    page.evaluate('finishConfirmation(false)')
+    assert not writes and not errors
+
+
 def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     p,_,errors,_,_=console
     p.set_default_timeout(7000)
