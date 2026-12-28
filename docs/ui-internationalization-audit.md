@@ -350,7 +350,21 @@ covered. Recheck generated states and error paths before closing each area.
     11 existing bounded-pagination cases and two complete-console cases.
     JavaScript syntax and whitespace checks pass. Scope is synthetic browser
     validation, not VDI acceptance.
-31. Next: remaining report sections,
+31. Wave-report milestone timeline now uses bilingual headers, stage labels,
+    all seven authored states, exact current-server evidence templates and
+    timestamps. Unknown stage labels, states and provider messages remain
+    literal instead of passing through generic source-text translation.
+    Decimal counts are formatted with BigInt, retaining values beyond the
+    JavaScript safe-integer boundary. Locale changes repaint text in place;
+    rows, selected provider text, focus and JSON payload are retained.
+    A retained timeline still localizes after a failed report refresh and
+    has readable fallback text before or without catalog readiness. This
+    changes presentation only, not milestone data, state classes or reads.
+    Validation: 99 unique cases pass (69 locale/catalog cases, 21 report
+    browser cases, two complete-console cases and seven frontend contracts).
+    JavaScript syntax and whitespace checks pass. These are local synthetic
+    checks; operational VDI acceptance is still separate.
+32. Next: remaining report sections,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -410,6 +424,7 @@ change is included in this localization release.
 | Discovery and rediscovery submission | Checked | test_console_locale_audit_browser.py and test_import_pipeline_full_console_browser.py cover remote API, S3 manifest and CSV upload. Switch languages with the form open, after a CSV row error and while submitting. Keep file and reason, report confirmed submission separately from refresh failure. |
 | Rediscovery changes and revision review | Checked | test_console_locale_audit_browser.py and test_async_discovery_changes_browser.py cover loading, empty, failure and ready states, OCI validation, change types, dates, sizes, literal keys, focus, confirmation and context changes. The banner retains the review button; switching locales reuses both scoped reads. |
 | OCI destination reconciliation | Checked | test_async_source_project_browser.py and test_console_locale_audit_browser.py check the source-bound confirmation, in-flight and completed notifications, safe provider codes, missing vs zero counts and divergence vs failed or stale checks. Language changes do not repeat a validation. |
+| Wave-report milestone timeline | Checked | test_wave_report_timeline_locale_browser.py checks both directions at 390/1440 px, stage/state/header labels, exact decimal counts, dates, literal unknown provider evidence, retained nodes/focus/text selection, failed refresh and late/unavailable catalogs. test_console_wave_report_browser.py verifies report composition with one read. No VDI acceptance is implied. |
 | Wave timeline entry controls | Checked | test_flight_board_totals_browser.py covers separate Queue/source availability probes, keyboard help, loading, unavailable, empty and ready states. Language switching updates both buttons without another probe. |
 | Open wave timeline | Checked | test_console_flight_board_browser.py and test_flight_board_totals_browser.py switch languages during slow and published reads, with an overlay, on stale or failed refresh and after access denial. Keep the authorized snapshot, reading position and keyboard focus without a new request. |
 | Wave timeline progress and lane origins | Checked | test_flight_board_totals_browser.py covers all four supplied progress phases, retained work, the projected and overdue backlog, and localized segment counts with literal wave names. The server remains the authority for percentages. |

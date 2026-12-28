@@ -195,7 +195,9 @@ def test_wave_list_reuses_etag_and_skips_duplicate_decoration():
 def test_wave_report_renders_persisted_operational_timeline():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function renderWaveTimeline(reportData)" in page
-    assert "Somente marcos persistidos recebem data" in page
+    assert "waveTimelineCopy('hint')" in page
+    check_copy("waveTimelineUI.hint", "Somente marcos persistidos recebem data")
+    assert "registerWaveReportCopy(root,()=>painters.forEach(paint=>paint()))" in page
     assert "renderWaveTimeline(data);renderWaveReportOverall(data)" in page
 
 

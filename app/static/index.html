@@ -4102,24 +4102,129 @@ async function retryRestoreEvidence(waveId){
   await refreshWaveControl([loadWaves,loadTasks,loadHealth,loadEvents]);
 }
 function renderRestoreRequirement(reportData,{languageOnly=false}={}){const requirement=reportData.restore_requirement||{};const archiveObjects=Number(requirement.archive_objects||0),archiveBytes=Number(requirement.archive_bytes||0);const taskHeading=[...document.querySelectorAll('#wave-report-content h3')].find(heading=>heading.textContent.trim()==='Tarefas');const taskItems=taskHeading?.nextElementSibling?[...taskHeading.nextElementSibling.children]:[];if(!languageOnly&&!taskHeading?.nextElementSibling?.matches('.wave-report-metadata-tasks'))taskItems.forEach((item,index)=>{const task=(reportData.tasks||[])[index];if(!task)return;item.innerHTML=`#${task.id} ${escape(waveReportTaskLabel(task.kind,requirement.required))} <code>${escape(task.kind)}</code> — <b>${escape(task.state)}</b>, tentativas: ${task.attempts}${task.error?`<br><small class="error">${escape(task.error)}</small>`:''}`});const description=`<p data-restore-requirement class="${requirement.required?'':'hint'}">${escape(waveReportText(requirement.required?'required':'notRequired',{count:fmt(archiveObjects),size:bytes(archiveBytes)}))}</p>`;const previous=$('#wave-report-content [data-restore-requirement]');if(previous){previous.insertAdjacentHTML('afterend',description);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',description);if(!requirement.required){const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');if(failed?.kind==='SUBMIT_BATCH_RESTORE'){const detail=$('#wave-report-content .wave-report-overall .detail');if(detail)detail.textContent=`${waveReportText('prepare')}${failed.error?`: ${failed.error}`:''}`}}}
+const waveTimelineDefaults = {
+  title: "Wave timeline",
+  hint: "Only persisted milestones have timestamps. Pending does not mean failed. Steps without a restore show as not applicable. Historical milestones can remain after reprocessing; the overall status shows the current state.",
+  step: "Step",
+  state: "State",
+  time: "Time",
+  evidence: "Evidence",
+  DISCOVERY: "Inventory",
+  WAVE: "Wave created",
+  MANIFEST: "Batch manifest",
+  BATCH: "Batch job",
+  RESTORE: "Restore request",
+  AVAILABILITY: "Restore availability",
+  TRANSFER: "OCI delivery",
+  VALIDATION: "Integrity validation",
+  RECORDED: "Recorded",
+  IN_PROGRESS: "In progress",
+  PENDING: "Pending",
+  UNKNOWN: "No timestamp",
+  FAILED: "Failed",
+  NOT_REQUIRED: "Not applicable",
+  REAPPROVAL_REQUIRED: "Reapproval required",
+  discovery: "Last completed discovery before the wave was created.",
+  noDiscovery: "The date of the inventory generation used by this wave was not persisted.",
+  created: "The wave was recorded; this does not mean restore or copying started.",
+  noRestore: "No object in this wave requires an AWS restore.",
+  manifest: "The manifest key and ETag were persisted; the exact PutObject time is not recorded.",
+  noManifest: "No persisted manifest evidence yet.",
+  submissionFailed: "Submission failed; check the attempts and tasks.",
+  noJob: "No persisted AWS job ID.",
+  accepted: "Per-object acceptance confirmed by the Batch report.",
+  requested: "Requested; per-object acceptance is not confirmed yet.",
+  requestFailed: "The request failed; check the AWS evidence.",
+  awaiting: "Waiting for AWS confirmation.",
+  expired: "The restored copy expired before transfer; a new restore requires approval.",
+  certified: "Certification ended after AWS acceptance; availability was not tested.",
+  noAvailability: "No restored availability has been observed.",
+  noTransfer: "Certification ended before OCI transfer.",
+};
+const waveTimelineDetails = new Map([
+  ["Último discovery completo anterior à criação da wave.", "discovery"],
+  ["A data da geração de inventário usada por esta wave não está persistida.", "noDiscovery"],
+  ["A wave foi registrada; isso não significa que restore ou cópia começaram.", "created"],
+  ["Nenhum objeto desta wave exige restore AWS.", "noRestore"],
+  ["Chave e ETag do manifesto persistidos; o horário exato do PutObject não é registrado.", "manifest"],
+  ["Ainda não há evidência persistida de manifesto.", "noManifest"],
+  ["A submissão falhou; consulte as tentativas e tarefas.", "submissionFailed"],
+  ["Nenhum Job ID AWS persistido.", "noJob"],
+  ["Aceitação por objeto confirmada no relatório Batch.", "accepted"],
+  ["Solicitado; aceitação por objeto ainda não confirmada.", "requested"],
+  ["A solicitação falhou; consulte a evidência AWS.", "requestFailed"],
+  ["Aguardando confirmação da AWS.", "awaiting"],
+  ["A cópia restaurada expirou antes da transferência; um novo restore exige aprovação.", "expired"],
+  ["Certificação encerrada após a aceitação AWS; disponibilidade não foi testada.", "certified"],
+  ["Nenhuma disponibilidade restaurada foi observada.", "noAvailability"],
+  ["Certificação encerrada antes da transferência OCI.", "noTransfer"],
+]);
+const waveTimelineLabels = {
+  DISCOVERY: ["Inventário","Inventory"],
+  WAVE: ["Wave criada","Wave created"],
+  MANIFEST: ["Manifesto Batch","Batch manifest"],
+  BATCH: ["Job Batch","Batch job"],
+  RESTORE: ["Pedido de restore","Restore request"],
+  AVAILABILITY: ["Disponibilidade restaurada","Restore availability"],
+  TRANSFER: ["Entrega no OCI","OCI delivery"],
+  VALIDATION: ["Validação de integridade","Integrity validation"],
+};
+const waveTimelineStates=new Set(['RECORDED','IN_PROGRESS','PENDING','UNKNOWN','FAILED','NOT_REQUIRED','REAPPROVAL_REQUIRED']);
+function waveTimelineCopy(key,values={}){
+  return waveReportLocalized('waveTimelineUI.'+key,waveTimelineDefaults[key],values);
+}
 function waveTimelineDetail(stage){
-  // Stored timeline rows predate the locale catalogs. Recognize the exact
-  // Raijin templates without modifying historical payloads or provider text.
-  const raw=stage.detail||'';
+  // Only exact authored templates are translated; provider evidence remains literal.
+  const raw=String(stage.detail||'');
+  const count=value=>fmt(BigInt(value));
   let match;
   if(stage.code==='BATCH'&&(match=raw.match(/^Job AWS (\S+) persistido\.$/)))
-    return window.t('migrationWaveTimeline.batch',{job:match[1]});
+    return waveReportLocalized('migrationWaveTimeline.batch','AWS job {{job}} recorded.',{job:match[1]});
   if(stage.code==='AVAILABILITY'&&(match=raw.match(/^(\d+) de (\d+) objeto\(s\) observados disponíveis pelo HeadObject\.$/)))
-    return window.t('migrationWaveTimeline.availability',{available:fmt(Number(match[1])),requested:fmt(Number(match[2]))});
+    return waveReportLocalized('migrationWaveTimeline.availability','{{available}} of {{requested}} object(s) observed available via HeadObject.',{available:count(match[1]),requested:count(match[2])});
   if(stage.code==='TRANSFER'&&(match=raw.match(/^(\d+) copiado\(s\), (\d+) adotado\(s\), de (\d+) objeto\(s\)\.$/)))
-    return window.t('migrationWaveTimeline.transfer',{copied:fmt(Number(match[1])),adopted:fmt(Number(match[2])),total:fmt(Number(match[3]))});
+    return waveReportLocalized('migrationWaveTimeline.transfer','{{copied}} copied and {{adopted}} adopted out of {{total}} object(s).',{copied:count(match[1]),adopted:count(match[2]),total:count(match[3])});
   if(stage.code==='VALIDATION'&&(match=raw.match(/^(\d+) verificado\(s\), (\d+) com falha; auditoria explícita é separada da cópia normal\.$/)))
-    return window.t('migrationWaveTimeline.validation',{verified:fmt(Number(match[1])),failed:fmt(Number(match[2]))});
-  return window.uiText(raw);
+    return waveReportLocalized('migrationWaveTimeline.validation','{{verified}} verified, {{failed}} failed. Explicit audit is separate from normal copying.',{verified:count(match[1]),failed:count(match[2])});
+  const key=waveTimelineDetails.get(raw);
+  return key?waveTimelineCopy(key):raw;
 }
-function renderWaveTimeline(reportData){const stages=reportData.timeline||[];if(!stages.length)return;const previous=$('#wave-report-content .wave-timeline');const stateLabel={RECORDED:'Registrado',IN_PROGRESS:'Em andamento',PENDING:'Pendente',UNKNOWN:'Sem data',FAILED:'Falhou',NOT_REQUIRED:'Não se aplica',REAPPROVAL_REQUIRED:'Reaprovação'};const rows=stages.map((stage,index)=>`<tr><td>${index+1}. ${escape(window.uiText(stage.label))}</td><td><span class="wave-timeline-state wave-timeline-${escape(stage.state.toLowerCase())}">${escape(window.uiText(stateLabel[stage.state]||stage.state))}</span></td><td>${reportDate(stage.at)}</td><td>${escape(waveTimelineDetail(stage))}</td></tr>`).join('');(previous||$('#wave-report-content')).insertAdjacentHTML(previous?'afterend':'afterbegin',`<section class="wave-timeline"><h3>Linha do tempo da wave</h3><p class="hint">Somente marcos persistidos recebem data. “Pendente” não comprova falha; etapas sem restore aparecem como “Não se aplica”. Marcos históricos podem permanecer após reprocessamento; o status geral indica a situação atual.</p><div class="report-content"><table><thead><tr><th>Etapa</th><th>Situação</th><th>Data e hora</th><th>Evidência</th></tr></thead><tbody>${rows}</tbody></table></div></section>`);previous?.remove()}
+function renderWaveTimeline(reportData){
+  const stages=reportData.timeline||[];
+  if(!stages.length)return;
+  const root=document.createElement('section');root.className='wave-timeline';
+  const painters=[];
+  function dynamic(parent,tag,read){
+    const node=waveReportNode(parent,tag);
+    painters.push(()=>{const value=String(read());if(node.textContent!==value)node.textContent=value});
+    return node;
+  }
+  dynamic(root,'h3',()=>waveTimelineCopy('title'));
+  dynamic(root,'p',()=>waveTimelineCopy('hint')).className='hint';
+  const wrap=waveReportNode(root,'div');wrap.className='report-content';
+  wrap.style.overflowX='auto';
+  const table=waveReportNode(wrap,'table'),head=waveReportNode(waveReportNode(table,'thead'),'tr');
+  for(const key of ['step','state','time','evidence'])dynamic(head,'th',()=>waveTimelineCopy(key));
+  const body=waveReportNode(table,'tbody');
+  for(const [index,stage] of stages.entries()){
+    const row=waveReportNode(body,'tr');
+    dynamic(row,'td',()=>{
+      const own=waveTimelineLabels[stage.code];
+      const label=own?.includes(stage.label)?waveTimelineCopy(stage.code):String(stage.label??'');
+      return fmt(index+1)+'. '+label;
+    });
+    const state=dynamic(waveReportNode(row,'td'),'span',()=>waveTimelineStates.has(stage.state)?
+      waveTimelineCopy(stage.state):String(stage.state??''));
+    state.className='wave-timeline-state wave-timeline-'+String(stage.state).toLowerCase();
+    dynamic(row,'td',()=>reportDate(stage.at));
+    dynamic(row,'td',()=>waveTimelineDetail(stage)).style.overflowWrap='anywhere';
+  }
+  registerWaveReportCopy(root,()=>painters.forEach(paint=>paint()));
+  const previous=$('#wave-report-content .wave-timeline');
+  if(previous)previous.replaceWith(root);else $('#wave-report-content').prepend(root);
+}
 const waveReportTaskLabelBeforeRestoreRequirement=waveReportTaskLabel;waveReportTaskLabel=function(kind,restoreRequired=true){if(kind==='SUBMIT_BATCH_RESTORE'&&!restoreRequired)return waveReportText('prepare');return waveReportTaskLabelBeforeRestoreRequirement(kind)};
-const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);const signal=window.raijinWaveReportRead?.controller?.signal;document.addEventListener('raijin:language-changed',()=>{if(!$('#wave-report-modal').classList.contains('hidden')){renderWaveReportOverall(data);renderRestoreRequirement(data, {languageOnly:true});renderWaveTimeline(data)}},{signal});return data};
+const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);const signal=window.raijinWaveReportRead?.controller?.signal;document.addEventListener('raijin:language-changed',()=>{if(!$('#wave-report-modal').classList.contains('hidden')){renderWaveReportOverall(data);renderRestoreRequirement(data, {languageOnly:true})}},{signal});return data};
 function showQueuedRestore(waveId){return window.raijinQueuedRestore.open(waveId)}
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
