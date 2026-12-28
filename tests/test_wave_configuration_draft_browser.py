@@ -156,6 +156,55 @@ def test_continuous_import_uses_same_optional_name_as_dynamic_pipeline(page):
     assert page.evaluate('importPipelinePayload().wave_name') == 'Genesys'
 
 
+@pytest.mark.parametrize('method', ['automatic','prefix'])
+@pytest.mark.parametrize('warning', [False,True])
+def test_automatic_and_prefix_estimates_relocalize_cached_and_pending_results(page, method, warning):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate("""async({method,warning})=>{
+      window.fmt=value=>new Intl.NumberFormat(fixtureLocale).format(value);
+      document.querySelector('#wave-creation-method').value=method;
+      document.querySelector('#prefix-wave-prefix').value='Customer/<b>private</b>/';
+      window.previewResult={objects:12345,bytes:600,estimated_waves:warning?2345:12,
+        max_automatic_waves:1000,oversized_objects:warning?1234:0,
+        prefix:method==='prefix'?'Customer/<b>private</b>/':''};
+      window.draw=()=>method==='prefix'?previewPrefixWaves():previewAutomaticWaves();
+      await draw();
+    }""", {'method':method,'warning':warning})
+    target=page.locator(f'#{method}-wave-preview')
+    assert '12.345 objetos' in target.inner_text()
+    if warning:
+        assert '1.234 objeto(s)' in target.inner_text()
+        assert 'limite de segurança de 1.000' in target.inner_text()
+    assert target.locator('.warning').count()==int(warning)
+    assert target.locator('.error').count()==int(warning)
+    if method=='prefix':
+        assert target.locator('code').inner_text()=='Customer/<b>private</b>/'
+        assert target.locator('code b').count()==0
+    reads=page.evaluate('calls.length')
+    for locale,number in [('en-US','12,345 objects'),('pt-BR','12.345 objetos')]:
+        page.evaluate("locale=>{fixtureLocale=locale;document.dispatchEvent(new Event('raijin:language-changed'))}",locale)
+        assert number in target.inner_text()
+    assert page.evaluate('calls.length')==reads
+    page.evaluate("""()=>{
+      window.api=path=>{calls.push({path});return new Promise((resolve,reject)=>window.rejectEstimate=reject)};
+      window.pendingEstimate=draw();
+    }""")
+    page.wait_for_function('!!window.rejectEstimate')
+    reads=page.evaluate('calls.length')
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Calculating local estimate' in target.inner_text()
+    assert 'Previous estimate from' in target.inner_text()
+    assert '12,345 objects' in target.inner_text()
+    assert page.evaluate('calls.length')==reads
+    page.evaluate("rejectEstimate(Error('Private backend diagnostic'));pendingEstimate")
+    assert 'Could not calculate the estimate.' in target.inner_text()
+    page.evaluate("fixtureLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Não foi possível calcular a estimativa.' in target.inner_text()
+    assert '12.345 objetos' in target.inner_text()
+    assert 'Private backend diagnostic' not in target.inner_text()
+    assert page.evaluate('calls.length')==reads
+
+
 @pytest.mark.parametrize('history', [0, 1234])
 def test_dynamic_estimate_switches_locale_and_retains_data_after_failure(page, history):
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())

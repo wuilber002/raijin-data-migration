@@ -36,7 +36,14 @@ covered. Recheck generated states and error paths before closing each area.
    Chromium checks historical/model branches, failure retention, draft text,
    source isolation and no extra reads; the existing draft suite and catalog
    checks also pass. This does not cover all automatic/prefix preview markup.
-4. Next: remaining configuration creation/validation errors, source actions
+4. Automatic and prefix estimates: response totals, oversized-object warnings
+   and safety limits now use complete interpolated catalog messages. The
+   prefix is a separately escaped code value, never translated as UI text.
+   The cached response renderer follows the same draft retention logic as
+   dynamic previews. Four Chromium cases cover both selectors, with and
+   without warnings, locale switches during a pending refresh and after its
+   failure, formatted counts and a literal HTML-like prefix. No extra reads.
+5. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
