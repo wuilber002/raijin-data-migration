@@ -52,6 +52,29 @@ def postgres(monkeypatch):
         admin.dispose()
 
 
+def test_panel_watch_checks_live_contract_and_heartbeat_in_read_only_transaction(postgres):
+    from pathlib import Path
+    import runpy
+    scripts = Path(__file__).parents[1] / 'scripts'
+    summary = runpy.run_path(str(scripts / 'summarize-panel-wait.py'))
+    assert summary['CONTRACT_VERSION'] == rm.CONTRACT_VERSION
+    watch = (scripts / 'measure-panel-wait.sql').read_text()
+    sql = 'WITH panels' + watch.split('WITH panels', 1)[1].split('\\watch', 1)[0]
+    with postgres.begin() as connection:
+        control = rm.state(connection)
+        for family in summary['FAMILIES']:
+            rm._store(connection, control, 'ui/' + family, 0, control['version'], {})
+    with postgres.begin() as connection:
+        connection.execute(text('SET TRANSACTION READ ONLY'))
+        rows = connection.execute(text(sql)).mappings().all()
+        assert {row['family'] for row in rows} == set(summary['FAMILIES'])
+        assert len(rows) == 6
+        for row in rows:
+            assert len(row) == 14 and row['contract_version'] == rm.CONTRACT_VERSION
+            assert row['same_generation'] and row['heartbeat_age_s'] >= 0
+            assert not row['control_ready']  # Installing the test schema does not start Kei.
+
+
 def test_late_commit_below_bootstrap_cursor_is_not_lost(postgres):
     rm.start_bootstrap(postgres)
     delayed = postgres.connect()

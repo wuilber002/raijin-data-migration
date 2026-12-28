@@ -15,7 +15,9 @@ SELECT now() AS sampled_at, p.family, s.version AS content_version,
        j.attempts, j.error_code, c.generation, c.version AS control_version,
        (c.state = 'SHADOW' AND c.capture_enabled AND c.baseline_complete
         AND c.consecutive_failures = 0) AS control_ready,
-       (s.generation = c.generation) AS same_generation
+       (s.generation = c.generation) AS same_generation,
+       ceil(extract(epoch FROM now() - c.updated_at)) AS heartbeat_age_s,
+       s.contract_version
 FROM console_read_control c CROSS JOIN panels p
 LEFT JOIN console_read_snapshots s ON s.tenant_id = c.tenant_id
     AND s.scope_type = 'ui/' || p.family AND s.scope_id = 0

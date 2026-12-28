@@ -87,8 +87,11 @@ de leitura, ocupação dos Raijus e vazão. Não somar respostas WAITING
 transfer-queue, active-operations, discovery-queue, deep-audits e
 observability usando validate-panel. Não promover automaticamente.
 
-Na VM, na raiz da revisão instalada, coletar por pelo menos 10 minutos
-e encerrar com Ctrl+C. O arquivo é local e contém só metadados.
+Na VM, na pasta com a versão de 14 colunas do SQL, coletar por pelo menos
+10 minutos completos (normalmente 61 coletas com a inicial) e encerrar
+com Ctrl+C. O arquivo é local e contém só metadados. A consulta pode ser
+executada sem atualizar o Raijin, se a cópia do SQL for permitida na VDI.
+O resumo pode ser gerado fora da VM com o script da mesma revisão.
 
 ```sh
 amostras=$(mktemp /var/tmp/raijin-panel-wait.XXXXXXXX)
@@ -100,8 +103,12 @@ O P95 considera somente amostras com tarefa pendente; não é o P95 das
 requisições HTTP nem a duração individual de cada tarefa concluída.
 O resumo retorna código 3 se faltarem evidências: menos de 600 s ou 60
 coletas, intervalo acima de 20 s, painel ausente, snapshot sem geração
-compatível ou controle sem avanço confirmado em SHADOW. Coletas antigas
-de oito colunas ainda produzem estatísticas, mas não comprovam o controle.
+compatível, versão à frente do controle, contrato incompatível ou controle
+sem avanço confirmado em SHADOW. O heartbeat de cada coleta precisa ter
+idade entre 0 e 60 segundos e ser o mesmo nos seis painéis. Coletas antigas
+de oito ou doze colunas ainda produzem estatísticas, mas não comprovam
+atividade recente e compatibilidade do contrato. O limite de 60 s é o
+mesmo de HEARTBEAT_MISSING; não é o prazo para concluir uma tarefa.
 Versão estável de um painel com conteúdo idêntico não equivale a Kei parado.
 Código 0 indica cobertura, não aprovação: revisar atrasos, erros e impacto
 na operação. Amostras duplicadas ou inválidas interrompem a análise.

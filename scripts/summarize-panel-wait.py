@@ -6,6 +6,8 @@ import sys
 
 FAMILIES = ('operations', 'transfer-queue', 'active-operations',
             'discovery-queue', 'deep-audits', 'observability')
+# This standalone tool also runs outside the installed Raijin container.
+CONTRACT_VERSION = 2
 
 
 def summarize(lines):
@@ -15,11 +17,12 @@ def summarize(lines):
     previous = None
     start = None
     generation = first_version = last_version = None
+    heartbeat_ages = {}
     for line in lines:
         fields = [field.strip() for field in line.split('|')]
         if '|' not in line or fields[0] == 'sampled_at':
             continue
-        if len(fields) not in (8, 12):
+        if len(fields) not in (8, 12, 14):
             raise ValueError('Formato de amostra inesperado')
         stamp, family, version, _, requested, wait, attempts, error = fields[:8]
         when = datetime.fromisoformat(stamp)
@@ -52,7 +55,17 @@ def summarize(lines):
                 gaps.add('CONTROL_RESET')
             if fields[10] != 't' or fields[11] != 't':
                 gaps.add('CONTROL_OR_GENERATION')
+            if version and int(version) > value:
+                gaps.add('FUTURE_SNAPSHOT')
             last_version = value
+        if len(fields) != 14:
+            gaps.add('NO_HEARTBEAT_OR_CONTRACT')
+        else:
+            age = int(fields[12])
+            if heartbeat_ages.setdefault(when, age) != age or not 0 <= age <= 60:
+                gaps.add('HEARTBEAT')
+            if fields[13] != str(CONTRACT_VERSION):
+                gaps.add('SNAPSHOT_CONTRACT')
         panels[family].append((version, int(wait) if wait else None, bool(error or int(attempts or 0))))
     if not panels:
         raise ValueError('Nenhuma amostra encontrada')
@@ -65,6 +78,8 @@ def summarize(lines):
         gaps.add('NO_OBSERVED_PROGRESS')
     print(f'janela_s={duration:.1f} coletas={len(samples)} controle={first_version}->{last_version}',
           'lacunas=' + (','.join(sorted(gaps)) or '-'))
+    if heartbeat_ages:
+        print(f'heartbeat_max_s={max(heartbeat_ages.values())}')
     print('painel amostras versões sem_snapshot sem_tarefa p95_pendente_s max_pendente_s pendente_acima_30s erro_ou_retry')
     for family, rows in sorted(panels.items()):
         waits = sorted(w for _, w, _ in rows if w is not None)
