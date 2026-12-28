@@ -2,12 +2,55 @@
 
 from datetime import timedelta
 
-from sqlalchemy import select, text, update
+import pytest
+from sqlalchemy import event, select, text, update
 
 from app import console_membership_barrier as barrier, console_read_models as rm, console_read_panels as panels
 from test_console_read_models import engine
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
+from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_panel_membership_is_one_read_even_with_foreign_backlog(request, backend):
+    engine, _, project, source = request.getfixturevalue(backend)
+    with engine.begin() as connection:
+        tenant = rm.state(connection)['tenant_id']
+        other = project + 50
+        statements = []
+        def capture(_conn, _cur, sql, *_args):
+            statements.append(' '.join(sql.lower().split()))
+        event.listen(connection, 'before_cursor_execute', capture)
+        def check(family, scope, expected):
+            statements.clear()
+            assert barrier.panel_blocked(connection, tenant, family, scope) is expected
+            assert len(statements) == 1 and 'from objects' not in statements[0]
+            assert not statements[0].startswith('select id from sources')
+        for family in ('operations', 'deep-audits', 'transfer-queue', 'observability'):
+            check(family, 0, False)
+        connection.execute(barrier.pending.insert(), [
+            dict(tenant_id=tenant, entity_id=i, source_id=source+100, queued_at=rm.now())
+            for i in range(1, 1001)])
+        for family in ('operations', 'deep-audits', 'transfer-queue', 'observability'):
+            check(family, 0, family == 'transfer-queue')
+            check(family, project, False)
+        connection.execute(update(barrier.pending).where(barrier.pending.c.entity_id == 1)
+                           .values(previous_source_id=source))
+        for family in ('operations', 'deep-audits', 'transfer-queue'):
+            check(family, project, True)
+            check(family, other, False)
+        connection.execute(update(barrier.pending).where(barrier.pending.c.entity_id == 1)
+                           .values(previous_source_id=None, source_id=source))
+        check('observability', 0, True)
+        check('operations', project, True)
+        check('operations', other, False)
+        connection.execute(update(barrier.pending).where(barrier.pending.c.entity_id == 1)
+                           .values(source_id=None))
+        check('operations', other, True)
+        connection.execute(barrier.pending.delete())
+        connection.execute(update(barrier.checkpoint).values(ready=False))
+        check('deep-audits', project, True)
 
 
 def test_upgrade_enrollment_resumes_and_ack_is_transactional_and_scoped(engine):

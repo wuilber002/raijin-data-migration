@@ -6,7 +6,8 @@ Progress-only updates must not postpone a denominator indefinitely. The upgrade
 enrols existing outbox identities in bounded pages; it never scans objects.
 """
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, MetaData, String, Table, delete, select, text, update
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData, String,
+                        Table, case, column, delete, select, table, true, update)
 
 metadata = MetaData()
 pending = Table("console_membership_pending", metadata,
@@ -39,20 +40,29 @@ def panel_blocked(connection, tenant, family, identity):
         return blocked(connection, tenant, [identity])
     if family not in {"transfer-queue", "deep-audits", "operations", "observability"}:
         return False
-    if family == "transfer-queue" and not identity:
-        # Every pending denominator affects the global queue, even if its
-        # source has just been removed. No source list or per-source probes.
-        from app import console_capture_namespace
-        complete = ready_expression(tenant)
-        for owner in console_capture_namespace.for_tenant(connection, tenant):
-            complete = complete & ~select(pending.c.entity_id).where(
-                pending.c.tenant_id == owner).exists()
-        return not connection.scalar(select(complete))
-    query = "SELECT id FROM sources"
-    if identity:
-        query += " WHERE migration_project_id=:id"
-    identities = list(connection.execute(text(query), {"id": identity}).scalars())
-    return blocked(connection, tenant, identities)
+    from app import console_capture_namespace
+    sources = table('sources', column('id'), column('migration_project_id'))
+    complete = ready_expression(tenant)
+    for owner in console_capture_namespace.for_tenant(connection, tenant):
+        marks = select(pending.c.entity_id).where(pending.c.tenant_id == owner)
+        if family == "transfer-queue" and not identity:
+            # Even the removal of a source changes the global queue.
+            complete = complete & ~marks.exists()
+            continue
+        # Do not fetch all source IDs or issue two round trips per source.
+        # A correlated LIMIT keeps both index prefixes fixed even with a
+        # large pending backlog for another project. Unknown owners block all.
+        def probe(field):
+            return (marks.where(field == sources.c.id).correlate(sources)
+                    .order_by(pending.c.entity_id).limit(1).scalar_subquery().is_not(None))
+        affected = select(sources.c.id).where(
+            probe(pending.c.source_id) | probe(pending.c.previous_source_id))
+        if identity:
+            affected = affected.where(sources.c.migration_project_id == identity)
+        clear = ~marks.where(pending.c.source_id.is_(None)).exists() & ~affected.exists()
+        # In the usual empty case, do not even visit the source catalog.
+        complete = complete & case((marks.exists(), clear), else_=true())
+    return not connection.scalar(select(complete))
 
 
 def prepare(connection, tenant):
