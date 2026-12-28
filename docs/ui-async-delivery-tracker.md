@@ -24,9 +24,49 @@ PostgreSQL disponível. No bundle abaixo, faltam regras individuais: conferir
 os projetos 1–4 antes de alterar qualquer rota. Não houve promoção.
 
 Kei: o par measure-panel-wait.sql / summarize-panel-wait.py verifica
-cobertura, geração, prontidão e avanço do controle sem exigir alteração
-do conteúdo de cada painel. Consulta conferida no PostgreSQL 16 local,
-10 testes sintéticos de cobertura. Ainda falta a série sob carga real.
+cobertura, geração, prontidão, heartbeat, contrato e avanço do controle
+sem exigir alteração do conteúdo de cada painel. Em 721916fd, 16 testes
+passaram, inclusive a consulta de 14 colunas em transação somente leitura
+no PostgreSQL 16 local. Ainda falta a série sob carga real.
+
+### Redução de consultas e controle de regressões — 28/12
+
+- 492e7ce8 e 3d759adb: uma leitura para saúde e atraso, inclusive quando
+  ainda há duas filas após troca de geração. Passaram sete casos de captura
+  e 16 de relatórios, sessões, monitoramento e waves. 10a5d539: fontes
+  cobertas e configuração do piloto lidas juntas, com cache limitado à
+  transação e geração. Passaram 29 testes locais e a seleção PostgreSQL
+  incluindo os cenários de geração não executados em SQLite.
+- 2bb76494: construir Discovery Queue global passou de 214 para 2 comandos
+  em 102 sources e 20.200 jobs (3 comandos por projeto com sua validação).
+  Plano PostgreSQL com índices nos fatos e jobs; mesmos cinco resultados
+  globais e até 20 entradas de histórico por source. O trabalho no servidor
+  ainda depende da quantidade de sources, não há uma ida ao banco por item.
+- 56b06638: montar Active Operations por projeto com 20 tarefas e 20
+  discoveries passou de 46 para 5 comandos. Testes SQLite e PostgreSQL
+  com eventos de source e wave e mudança de proprietário antes da nova
+  publicação. A medição termina na montagem, não mede a drenagem de todos
+  os trabalhos do Kei. O ensaio inicial não esgotou as tarefas de todos
+  os painéis em 200 ciclos pequenos; não usar como evidência de vazão.
+
+Última repetição do teste abaixo, após as reduções. Máximos de SQL
+persistido agora verificados pelo teste no cenário sintético. Outros
+sete testes passaram em Chromium e HTTP, incluindo idiomas, mudança de
+projeto, aviso de defasagem e espera na reversão.
+
+| Painel | p95 legado → persistido (ms) | SQL persistido anterior → atual |
+| --- | ---: | ---: |
+| Operations | 41,04 → 23,72 | 13 → 11 |
+| Transfer Queue | 77,02 → 19,62 | 12 → 10 |
+| Active operations | 25,24 → 27,68 | 10 → 8 |
+| Discovery queue | 8,02 → 12,64 | 9 → 7 |
+| Deep audits | 17,86 → 11,47 | 12 → 10 |
+| Observability | 27,68 → 13,31 | 13 → 11 |
+
+O ganho no produtor não significa ganho na API. Discovery persistido
+continuou mais lento no caso pequeno e Active Operations oscilou entre
+rodadas. Não recomendar a troca desses leitores sem benefício real medido.
+Sem mudança de política, publicação externa ou implantação.
 
 ### Comparação dos leitores — 28/12, somente local
 
