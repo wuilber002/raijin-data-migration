@@ -61,6 +61,24 @@ def test_source_buttons_have_one_named_explanatory_tooltip_without_native_or_css
     assert tooltip.evaluate('el=>getComputedStyle(el).backgroundColor') == ('rgb(69, 10, 10)' if identity=='drain' else 'rgb(13, 21, 36)')
 
 
+def test_help_added_after_keyboard_focus_is_visible_without_stealing_focus_or_reviving_escape(page):
+    page.evaluate("""()=>{
+      const button=document.createElement('button');button.id='late-help';button.textContent='Download';
+      button.onclick=()=>calls.push('late-help');document.body.append(button);button.focus();
+    }""")
+    assert not page.locator('#raijin-button-tooltip').is_visible()
+    page.evaluate("RaijinButtonTooltips.set(document.querySelector('#late-help'),{title:'Download',description:'New report help.'})")
+    assert page.locator('#raijin-button-tooltip').is_visible()
+    assert page.locator('.raijin-button-tooltip-body').inner_text()=='New report help.'
+    assert page.locator('#late-help').evaluate('node=>node===document.activeElement')
+    page.keyboard.press('Escape')
+    page.evaluate("RaijinButtonTooltips.set(document.querySelector('#late-help'),{title:'Download',description:'Updated report help.'})")
+    assert not page.locator('#raijin-button-tooltip').is_visible()
+    page.locator('#objects').focus();page.locator('#late-help').focus()
+    assert page.locator('.raijin-button-tooltip-body').inner_text()=='Updated report help.'
+    assert page.evaluate('calls')==[]
+
+
 def test_focus_escape_aria_and_click_handlers_are_preserved(page):
     button = page.locator('#objects')
     button.evaluate("el=>el.setAttribute('aria-describedby','existing-description')")

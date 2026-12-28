@@ -184,7 +184,11 @@
       for (const [key,value] of Object.entries({tooltipTitle:title,tooltipDescription:description,tooltipTone:tone})) {
         if (button.dataset[key] !== String(value || '')) button.dataset[key] = String(value || '');
       }
-      normalize(button);
+      if (normalize(button) && button === document.activeElement && button !== dismissed && !waitForPointer) {
+        focused = button;
+        if (hovered !== button) hovered = null;
+        show(button);
+      }
     },
     refresh:scan,
     manages:button => normalize(button)

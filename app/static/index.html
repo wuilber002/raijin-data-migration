@@ -956,6 +956,7 @@
 <script src="/static/vendor/i18next-26.0.0.min.js"></script>
 <script src="/static/vendor/i18next-http-backend-3.0.2.min.js"></script>
 <script src="/static/i18n.js"></script>
+<script src="/static/aws-permission-report-locale.js"></script>
 <script src="/static/console-freshness.js"></script>
 <style>
   .help[data-freshness]{margin-inline:.35rem;font-weight:600;line-height:1}
@@ -9977,7 +9978,9 @@ async function saveAwsConnectionRegion(event){
       await runPermissionBatch(button,'group');
     });
     const openAwsPermissionReportWithBatchLocale=openAwsPermissionReport;
-    openAwsPermissionReport=report=>{openAwsPermissionReportWithBatchLocale(report);localizePermissionBatchControls();localizeRestoreCertificationControls()};
+    const formatAwsPermissionReportCsv=awsPermissionReportCsv;
+    awsPermissionReportCsv=report=>window.RaijinAwsPermissionReportLocale?.csv(report)??formatAwsPermissionReportCsv(report);
+    openAwsPermissionReport=report=>{openAwsPermissionReportWithBatchLocale(report);localizePermissionBatchControls();localizeRestoreCertificationControls();window.RaijinAwsPermissionReportLocale?.mount($('#project-aws-permissions-content'),report)};
     document.addEventListener('raijin:operation-change',event=>{
       const report=activePermissionModalReport,modal=$('#project-aws-permissions-modal'),change=event.detail||{};
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED')return;

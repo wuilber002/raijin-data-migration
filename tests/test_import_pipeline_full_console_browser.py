@@ -229,6 +229,64 @@ def test_complete_restore_certification_consent_is_live_and_submission_is_unique
     assert len(requests)==1 and not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+def test_complete_permission_tables_and_downloads_use_live_locale_without_rereads(console,initial,target):
+    import csv
+    import io
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    reads=[]
+    check={'scope':'SOURCE','scope_id':34,'probe_source_id':34,'permission':'s3:ListBucket',
+        'capability':'Discovery remoto (prefixo Salvar/)','resource':'s3://Salvar/Fechar',
+        'method':'REAL','status':'PASSED','validated_at':'2026-12-25T12:34:56Z',
+        'evidence':{'message':'Falhou','aws_code':'AccessDenied','http_status':200,'decision':'allowed'},
+        'probe_metadata':{'method':'REAL','may_cost':True,'effect':'READ'}}
+    payload={'project_id':2,'project_name':'Salvar','no_history':False,
+        'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z',
+        'counts':{'PASSED':1},'ready':True,
+        'connections':[{'connection_label':'Salvar','region':'us-east-1','control_bucket':'Fechar','checks':[]}],
+        'sources':[{'source_id':34,'source_name':'Fechar','region':'us-east-1','checks':[check]}]}
+    def report(route):
+        reads.append(route.request.url)
+        route.fulfill(json={'items':[]} if '/runs' in route.request.url else payload)
+    def probes(route):
+        reads.append(route.request.url);route.fulfill(json={'items':[]})
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',probes)
+    page.select_option('#migration-project-select','2')
+    page.locator('#migration-project-aws-permissions').click()
+    page.locator('#project-aws-permissions-content tbody tr').wait_for()
+    page.wait_for_function("!document.querySelector('#permission-report-history-more').disabled")
+    before=len(reads)
+    page.evaluate('(language)=>setLanguage(language)',target)
+    tables=page.locator('#project-aws-permissions-content table')
+    assert tables.nth(1).locator('th').all_text_contents()==page.evaluate(
+        "['capability','permission','resource','evidence','action','validatedAt'].map(key=>t('permissionReportTable.'+key))")
+    row=tables.nth(1).locator('tbody tr').first
+    assert row.locator('td').nth(3).inner_text()=='AWS: AccessDenied · HTTP 200 · IAM: allowed · Falhou'
+    assert row.locator('td').nth(2).inner_text()=='s3://Salvar/Fechar'
+    assert page.locator('h3[data-permission-source-index="0"]').inner_text()=='Fechar us-east-1'
+    csv_button=page.locator('#project-aws-permissions-download')
+    assert csv_button.inner_text()==page.evaluate("t('permissionReportTable.downloadCsv')")
+    # Keyboard activation also works while this fixture's unhealthy-worker alert ribbon is displayed.
+    with page.expect_download() as downloaded:
+        csv_button.focus();csv_button.press('Enter')
+    rows=list(csv.reader(io.StringIO(Path(downloaded.value.path()).read_text(encoding='utf-8-sig')),delimiter=';'))
+    assert len(rows)==2 and all(len(row)==12 for row in rows)
+    assert rows[0][0]==page.evaluate("t('permissionReportTable.scope')")
+    assert rows[1][1]=='Fechar · us-east-1' and rows[1][7]=='PASSED'
+    assert rows[1][3]==page.evaluate("t('permissionReportTable.discovery',{prefix:'Salvar/'})")
+    json_button=page.locator('#permission-report-download-json')
+    assert json_button.inner_text()==page.evaluate("t('permissionReportTable.downloadJson')")
+    with page.expect_download() as downloaded:
+        json_button.focus();json_button.press('Enter')
+    raw=json.loads(Path(downloaded.value.path()).read_text())
+    assert raw['sources'][0]['source_name']=='Fechar'
+    assert raw['sources'][0]['checks'][0]==check
+    assert len(reads)==before and not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")
