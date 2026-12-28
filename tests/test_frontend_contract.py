@@ -2401,12 +2401,15 @@ def test_wave_report_explains_restore_failures_and_supports_evidence_recovery():
     check_copy('migrationWaveReport.poll', 'Polling de disponibilidade')
     assert "wave-report-overall" in page
     assert "function renderRestoreDiagnosis" in page
-    assert "Processamento do restore" in page
+    assert "restoreDiagnosisCopy('title')" in page
+    check_copy('restoreDiagnosisUI.title', 'Processamento do restore')
     assert "restoreDiagnosisMessage" in page
     assert "reportData.polling?.state==='RUNNING')detail=waveReportText('polling')" in page
     check_copy('migrationWaveReport.polling', 'Polling de disponibilidade')
-    assert "Código AWS" in page
-    assert "Ação recomendada" in page
+    assert "['code','http','objects','reason','examples']" in page
+    assert "label(action,'b','action')" in page
+    check_copy('restoreDiagnosisUI.code', 'Código AWS')
+    check_copy('restoreDiagnosisUI.action', 'Ação recomendada:')
     assert "retry-restore-evidence" in page
     assert "confirmWaveControl('evidenceConfirm','evidenceAction')" in page
     check_copy('migrationWaveControl.evidenceConfirm', 'Esta ação não cria nem submete um novo restore')

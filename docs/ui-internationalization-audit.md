@@ -317,7 +317,25 @@ covered. Recheck generated states and error paths before closing each area.
     regressions, 28 base-metadata cases, six static report contracts and two
     complete-console cases pass (177 total). JavaScript syntax and catalog
     key/interpolation checks are clean.
-29. Next: remaining dynamic report sections,
+29. Restore-processing presentation now uses explicit bilingual labels and
+    recognizes the current server's accepted/already-restoring/failure
+    summaries and recommendations. Diagnostic counts and reason counts
+    reformat live, with the Batch attempt denominator retained separately
+    from the full wave inventory. Missing receipts remain warnings even
+    when availability has been checked; no acceptance/severity rule changed.
+    Provider codes/messages and file keys remain literal. Only Raijin's
+    own missing-detail/pending-receipt placeholders are localized. A shared
+    row decorator applies the same rules to paginated reasons without
+    changing pagination, queries or JSON. Recovery buttons retain focus,
+    permission visibility and their existing explicit action, without
+    replay during language switches. Cached data and catalog-readiness
+    cases keep the same report. Pagination controls, page notices and export
+    qualifiers still have a separate review pending.
+    Validation: 69 UI/report/reason/catalog cases, 14 backend-template
+    contracts, seven frontend contracts and two complete-console cases pass
+    (92 total). One optional PostgreSQL integration case was skipped because
+    an isolated local test URL is not configured. JavaScript syntax is clean.
+30. Next: reason-page navigation/export labels and remaining report sections,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -328,6 +346,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. Page-navigation controls and export qualifiers remain pending. |
 | Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
 | Base wave-report metadata and object samples | Checked | test_wave_report_metadata_locale_browser.py covers both directions, retained nodes/focus/export, dates and zero durations, Batch/task counts, cached/pending/failed/incompatible refreshes, embedded and legacy samples, empty/interrupted states, context replacement, late/unavailable catalogs and long literal keys. Complete-console legacy/signed cases verify the task-decorator integration. Operational summary tables remain separate. |
 | Wave-report legacy inline failure evidence | Checked | test_wave_legacy_failure_locale_browser.py checks both locales, narrow/wide dialogs, literal provider messages, escaped content, exact IDs/hashes, count formatting, missing details, retained nodes/focus and report replacement. Complete-console legacy/signed cases verify compatibility and one report read. |

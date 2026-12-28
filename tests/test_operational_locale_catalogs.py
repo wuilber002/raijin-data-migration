@@ -7,7 +7,7 @@ from pathlib import Path
 
 def test_operational_catalogs_have_matching_keys_and_interpolation():
     root = Path(__file__).resolve().parents[1] / 'app/static/locales'
-    prefixes = ('waveOperationalSummary.', 'waveReportMetadata.', 'waveFailureEvidence.', 'waveFailurePages.', 's3TierChart.', 'waveActionMenu.', 'migrationWaveControl.', 'waveReprocess.', 'operationalCard.', 'deepAuditProgress.', 'deepAuditQueue.', 'migrationImportFile.', 'migrationImportPreview.', 'migrationImportSubmission.', 'migrationSourcePrefixes.', 'migrationSourceControl.', 'migrationSourceProject.', 'activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
+    prefixes = ('restoreDiagnosisUI.', 'waveOperationalSummary.', 'waveReportMetadata.', 'waveFailureEvidence.', 'waveFailurePages.', 's3TierChart.', 'waveActionMenu.', 'migrationWaveControl.', 'waveReprocess.', 'operationalCard.', 'deepAuditProgress.', 'deepAuditQueue.', 'migrationImportFile.', 'migrationImportPreview.', 'migrationImportSubmission.', 'migrationSourcePrefixes.', 'migrationSourceControl.', 'migrationSourceProject.', 'activeOperations.', 'backupSettings.', 'maintenanceUI.', 'incrementalConfig.',
                 'expressPrep.', 'expressDispatch.', 'awsAuth.', 'regionalMaintenance.', 'pipelinePrefix.', 'expressImport.',
                 'notificationCenter.', 'notice.', 'ticker.', 'topAlerts.', 'updateCancel.', 'updateFlow.', 'queuedRestore.', 'transferLane.',
                 'diagnosticsPage.', 'awsRegionCatalog.', 'migrationCost.', 'awsPricing.', 'awsConnectionAction.',

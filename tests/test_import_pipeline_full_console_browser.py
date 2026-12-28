@@ -1004,6 +1004,11 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
         restore_attempts:[{id:42,submission:'AWS_ACCEPTED',status:'Complete',
           succeeded:1233,expected:1234,failed:1,completion_evidence:'COMPLETE',manifest_key:'Salvar'}],
         restore_timing:{requested_at:'2026-12-04T03:00:00Z',restore_elapsed_seconds:0},
+        restore_diagnosis:{effective_accepted:1233,unexpected_failed:0,pending_evidence:1,
+          action_required:true,summary:'1 object(s) reported PENDING_EVIDENCE',
+          recommended_action:'Review the AWS reason below, correct the cause, then reprocess only this wave.',
+          pending_availability:'AVAILABLE',can_retry_evidence:true,reasons:[
+            {code:'PENDING_EVIDENCE',count:1,http_status:null,message:'No detail returned by AWS',sample_keys:['Salvar']}]},
         summary:{transfer_time_basis:'VIRTUAL_LANE',transfer_elapsed_seconds:3600,
           worker_effort_seconds:7200,transferred_files:1233,transferred_bytes:50},
         continuous_lane:{bytes_transferred:50,segments:[{worker_slot:1,
@@ -1047,6 +1052,12 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
         assert timing.locator('details').evaluate('(node)=>node.open')
         assert timing.locator('tr').first.locator('td').first.inner_text()==page.evaluate('duration(3600)')
         assert timing.locator('tr').nth(2).locator('td').first.inner_text()==page.evaluate('duration(7200)')
+        diagnosis=page.locator('.restore-diagnosis')
+        assert 'warning' in diagnosis.get_attribute('class').split()
+        assert diagnosis.locator('h3').inner_text()==page.evaluate("t('migrationWaveReport.pendingReceipt')")
+        assert diagnosis.locator('tbody code').last.inner_text()=='Salvar'
+        assert diagnosis.locator('button').inner_text()==page.evaluate("t('restoreDiagnosisUI.reload')")
+        assert ('1,233 / 1,234' if locale=='en' else '1.233 / 1.234') in diagnosis.inner_text()
         assert page.evaluate('legacyReportReads')==1
         assert page.evaluate('JSON.stringify(legacyReportData)')==before
     help_icon=page.locator('.wave-report-operational-summary .help').nth(2)

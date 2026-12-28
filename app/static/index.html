@@ -3943,41 +3943,137 @@ function renderWaveReportSummary(reportData){
   if(previous)previous.replaceWith(section);else content.prepend(section);
   registerWaveReportCopy(section,()=>{for(const paint of paints)paint();});
 }
-function restoreDiagnosisMessage(value){if(!value||window.raijinLocale?.()==='en-US')return value;const exact={'All object restore requests were accepted by AWS':'Todas as solicitações de restore dos objetos foram aceitas pela AWS','Continue availability polling.':'Continue o polling de disponibilidade.','Continue availability polling; do not submit another restore job.':'Continue o polling de disponibilidade; não envie outro job de restore.','Review the AWS reason below, correct the cause, then reprocess only this wave.':'Revise o motivo informado pela AWS abaixo, corrija a causa e reprocesse somente esta wave.'};if(exact[value])return exact[value];let match=value.match(/^(\d+) object\(s\) reported (.+)$/);if(match)return `${match[1]} objeto(s) apresentaram ${match[2]}`;match=value.match(/^(\d+) object\(s\) were already being restored; AWS returned RestoreAlreadyInProgress and no duplicate restore is required$/);if(match)return `${match[1]} objeto(s) já estavam em restore; a AWS retornou RestoreAlreadyInProgress e não é necessário solicitar outro restore`;return value}
+function restoreDiagnosisMessage(value){
+  if(!value||typeof value!=='string')return value;
+  const exact={
+    'All object restore requests were accepted by AWS':'acceptedAll',
+    'Continue availability polling.':'continue',
+    'Continue availability polling; do not submit another restore job.':'continueExisting',
+    'Review the AWS reason below, correct the cause, then reprocess only this wave.':'review',
+  };
+  if(exact[value])return restoreDiagnosisCopy(exact[value]);
+  let match=value.match(/^(\d+) object\(s\) reported (.+)$/);
+  if(match)return restoreDiagnosisCopy('reported',{count:BigInt(match[1]).toLocaleString(window.raijinLocale?.()||'pt-BR'),code:match[2]});
+  match=value.match(/^(\d+) object\(s\) were already being restored; AWS returned RestoreAlreadyInProgress and no duplicate restore is required$/);
+  if(match)return restoreDiagnosisCopy('already',{count:BigInt(match[1]).toLocaleString(window.raijinLocale?.()||'pt-BR')});
+  return value;
+}
+const restoreDiagnosisDefaults={
+  title:'Restore processing',status:'Status:',effective:'Effective result:',action:'Recommended action:',
+  code:'AWS code',http:'HTTP',objects:'Objects',reason:'Reason',examples:'Examples',
+  reload:'Reload AWS evidence',reloadHelp:'Reload evidence for the existing AWS job without requesting another restore.',
+  acceptedAll:'All object restore requests were accepted by AWS',
+  continue:'Continue availability polling.',
+  continueExisting:'Continue availability polling; do not submit another restore job.',
+  review:'Review the AWS reason below, correct the cause, then reprocess only this wave.',
+  reported:'{{count}} object(s) reported {{code}}',
+  already:'{{count}} object(s) were already being restored; AWS returned RestoreAlreadyInProgress and no duplicate restore is required',
+  noDetail:'No detail returned by AWS',
+};
+const restoreDiagnosisReportDefaults={
+  diagnosisCounts:'{{accepted}} / {{total}} accepted or already restoring · {{failed}} need action · {{pending}} without evidence.',
+  pendingReceipt:'Warning: missing individual Batch receipt',
+  partialEvidenceVerified:'S3 reported the affected files available at the last check. Do not request another restore. The missing Batch receipt remains recorded for audit.',
+  partialEvidenceOngoing:'S3 reported a restore in progress. Wait for the next availability check. Do not resubmit.',
+  partialEvidenceArchived:'S3 reported archived files with no active restore observed. Review each file below before approving an individual restore. Do not resubmit the wave.',
+  partialEvidenceAction:'Check availability on the existing job. Do not submit a new restore just because a Batch receipt is missing.',
+  pendingReason:'No individual result in the Batch report. See the independent S3 check below.',
+};
+function restoreDiagnosisTranslate(key,fallback,values={}){
+  const translated=window.t?.(key,values);
+  return translated&&translated!==key?translated:fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+}
+function restoreDiagnosisCopy(key,values={}){
+  return restoreDiagnosisTranslate('restoreDiagnosisUI.'+key,restoreDiagnosisDefaults[key],values);
+}
+function restoreDiagnosisReportCopy(key,values={}){
+  return restoreDiagnosisTranslate('migrationWaveReport.'+key,restoreDiagnosisReportDefaults[key],values);
+}
+function restoreDiagnosisNode(parent,tag,text){
+  const node=document.createElement(tag);window.raijinExplicitLocale?.(node);
+  if(text!==undefined&&text!==null)node.textContent=String(text);
+  parent.append(node);return node;
+}
+const restoreDiagnosisViews=new WeakMap(),restoreReasonViews=new WeakMap();
+// The pager can replace rows independently; keep their provider evidence literal.
+window.raijinDecorateRestoreReasonRow=(row,reason)=>{
+  for(const node of row.querySelectorAll('td,code')){
+    window.raijinExplicitLocale?.(node);
+    if(node.tagName==='CODE')node.dataset.i18nLiteral='';
+  }
+  row.dataset.restoreReasonLocale='';
+  const localize=()=>{
+    const count=fmt(reason.count);
+    const message=reason.code==='PENDING_EVIDENCE'?restoreDiagnosisReportCopy('pendingReason')
+      :reason.message==='No detail returned by AWS'?restoreDiagnosisCopy('noDetail'):String(reason.message??'');
+    if(row.cells[2].textContent!==count)row.cells[2].textContent=count;
+    if(row.cells[3].textContent!==message)row.cells[3].textContent=message;
+  };
+  restoreReasonViews.set(row,localize);localize();
+};
+function localizeRestoreDiagnosisViews(){
+  for(const node of document.querySelectorAll('.restore-diagnosis'))restoreDiagnosisViews.get(node)?.();
+  for(const row of document.querySelectorAll('[data-restore-reason-locale]'))restoreReasonViews.get(row)?.();
+}
+document.addEventListener('raijin:language-changed',localizeRestoreDiagnosisViews);
+window.raijinI18nReady?.then(localizeRestoreDiagnosisViews,()=>{});
 function renderRestoreDiagnosis(reportData){
+  const content=$('#wave-report-content'),previous=content.querySelector(':scope > .restore-diagnosis');
   const diagnosis=reportData.restore_diagnosis;
-  if(!diagnosis)return;
+  if(!diagnosis){previous?.remove();return;}
   const expected=reportData.restore_attempts?.[0]?.expected;
   const pending=diagnosis.pending_evidence>0&&!diagnosis.unexpected_failed;
   const severity=pending?'warning':diagnosis.action_required||diagnosis.unexpected_failed?'error':'accepted';
   const advice={AVAILABLE:'partialEvidenceVerified',IN_PROGRESS:'partialEvidenceOngoing',ARCHIVED:'partialEvidenceArchived'};
-  const reasons=(diagnosis.reasons||[]).map(reason=>
-    `<tr><td><code>${escape(reason.code)}</code></td><td>${escape(reason.http_status||'—')}</td>
-      <td>${fmt(reason.count)}</td><td>${escape(reason.message)}</td>
-      <td>${(reason.sample_keys||[]).map(key=>`<code>${escape(key)}</code>`).join('<br>')||'—'}</td></tr>`).join('');
-  const recovery=diagnosis.can_retry_evidence?`<div class="modal-actions"><button type="button" onclick="retryRestoreEvidence(${reportData.wave_id})">${escape(window.t('Recarregar evidência AWS'))}</button></div>`:'';
-  const card=`<section class="restore-diagnosis ${severity}"><div class="restore-advice"></div>
-    ${reasons?`<table><thead><tr><th>Código AWS</th><th>HTTP</th><th>Objetos</th><th>Motivo</th><th>Exemplos</th></tr></thead><tbody>${reasons}</tbody></table>`:''}
-    ${recovery}</section>`;
-  $('#wave-report-content').insertAdjacentHTML('afterbegin',card);
-  const node=$('#wave-report-content .restore-diagnosis');
-  function localize(){
-    const recommendation=pending?waveReportText(advice[diagnosis.pending_availability]||'partialEvidenceAction')
-      :restoreDiagnosisMessage(diagnosis.recommended_action);
-    const counts=waveReportText('diagnosisCounts',{accepted:fmt(diagnosis.effective_accepted),
-      total:fmt(expected||reportData.objects),failed:fmt(diagnosis.unexpected_failed),pending:fmt(diagnosis.pending_evidence)});
-    node.querySelector('.restore-advice').innerHTML=`
-      <h3>${escape(pending?waveReportText('pendingReceipt'):window.t('Processamento do restore'))}</h3>
-      <p><b>${escape(window.t('Status:'))}</b> ${escape(restoreDiagnosisMessage(diagnosis.summary))}</p>
-      <p><b>${escape(window.t('Resultado efetivo:'))}</b> ${escape(counts)}</p>
-      <p><b>${escape(window.t('Ação recomendada:'))}</b> ${escape(recommendation)}</p>`;
-    node.querySelectorAll('tbody tr').forEach(row=>{
-      if(row.cells[0]?.textContent==='PENDING_EVIDENCE')row.cells[3].textContent=waveReportText('pendingReason');
-    });
+  const node=document.createElement('section');node.className='restore-diagnosis '+severity;
+  Object.assign(node.style,{minWidth:'0',maxWidth:'100%',overflowX:'auto',overflowWrap:'anywhere'});
+  const paints=[];
+  const dynamic=(parent,tag,render)=>{
+    const child=restoreDiagnosisNode(parent,tag);
+    paints.push(()=>{child.textContent=render()??'';});return child;
+  };
+  const label=(parent,tag,key)=>dynamic(parent,tag,()=>restoreDiagnosisCopy(key));
+  const help=restoreDiagnosisNode(node,'div');help.className='restore-advice';
+  dynamic(help,'h3',()=>pending?restoreDiagnosisReportCopy('pendingReceipt'):restoreDiagnosisCopy('title'));
+  const status=restoreDiagnosisNode(help,'p');label(status,'b','status');status.append(' ');
+  dynamic(status,'span',()=>restoreDiagnosisMessage(diagnosis.summary));
+  const effective=restoreDiagnosisNode(help,'p');label(effective,'b','effective');effective.append(' ');
+  dynamic(effective,'span',()=>restoreDiagnosisReportCopy('diagnosisCounts',{
+    accepted:fmt(diagnosis.effective_accepted),total:fmt(expected||reportData.objects),
+    failed:fmt(diagnosis.unexpected_failed),pending:fmt(diagnosis.pending_evidence),
+  }));
+  const action=restoreDiagnosisNode(help,'p');label(action,'b','action');action.append(' ');
+  dynamic(action,'span',()=>pending?restoreDiagnosisReportCopy(advice[diagnosis.pending_availability]||'partialEvidenceAction')
+    :restoreDiagnosisMessage(diagnosis.recommended_action));
+  if(diagnosis.reasons?.length){
+    const table=restoreDiagnosisNode(node,'table'),header=table.createTHead().insertRow(),body=table.createTBody();
+    for(const key of ['code','http','objects','reason','examples'])label(header,'th',key);
+    for(const reason of diagnosis.reasons){
+      const row=body.insertRow(),code=restoreDiagnosisNode(row,'td');
+      restoreDiagnosisNode(code,'code',reason.code);
+      restoreDiagnosisNode(row,'td',reason.http_status||'—');
+      restoreDiagnosisNode(row,'td');restoreDiagnosisNode(row,'td');
+      const samples=restoreDiagnosisNode(row,'td');
+      for(const [index,key] of (reason.sample_keys||[]).entries()){
+        if(index)restoreDiagnosisNode(samples,'br');
+        restoreDiagnosisNode(samples,'code',key);
+      }
+      if(!samples.childNodes.length)samples.textContent='—';
+      window.raijinDecorateRestoreReasonRow(row,reason);
+    }
   }
+  if(diagnosis.can_retry_evidence){
+    const controls=restoreDiagnosisNode(node,'div');controls.className='modal-actions';
+    const button=label(controls,'button','reload');button.type='button';
+    button.addEventListener('click',()=>retryRestoreEvidence(reportData.wave_id));
+    paints.push(()=>window.RaijinButtonTooltips?.set(button,{
+      title:restoreDiagnosisCopy('reload'),description:restoreDiagnosisCopy('reloadHelp'),
+    }));
+  }
+  const localize=()=>{for(const paint of paints)paint();};
   localize();
-  const signal=window.raijinWaveReportRead?.controller?.signal;
-  document.addEventListener('raijin:language-changed',localize,{signal});
+  if(previous)previous.replaceWith(node);else content.prepend(node);
+  restoreDiagnosisViews.set(node,localize);
 }
 function waveReportText(key,values){return window.t('migrationWaveReport.'+key,values)}
 function waveReportTaskLabel(kind){return {SUBMIT_BATCH_RESTORE:waveReportText('submit'),POLL_RESTORE:waveReportText('poll'),TRANSFER_CONTINUOUS:waveReportText('transfer'),VERIFY_WAVE:waveReportText('verify')}[kind]||kind}

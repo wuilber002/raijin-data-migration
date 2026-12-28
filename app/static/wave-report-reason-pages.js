@@ -27,7 +27,9 @@
         const code = document.createElement('code'); code.textContent = key; samples.append(code);
       }
       if (!samples.childNodes.length) samples.textContent = '—';
-      row.append(samples); fragment.append(row);
+      row.append(samples);
+      window.raijinDecorateRestoreReasonRow?.(row,reason);
+      fragment.append(row);
     }
     return fragment;
   }
