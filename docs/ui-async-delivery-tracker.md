@@ -11,9 +11,9 @@ etapas originais, 1–3 e 5–7 têm evidência local; 4 e 8 seguem abertas.
 | A. Reconciliar inventário e implementação | Local | 150 rotas, 34 áreas. Após 49c37076: leitura de prontidão d22bb5d2, preparo das waves por turnos 6227652f, progresso por source d6ce49a2 e avisos de leitura 9728ca42. Não reaplicar protótipos antigos. |
 | B. Estabilidade do Kei | Parcial | Amostrar espera e versão por painel, falhas, publicação, ocupação e entregas durante carga real. Comparar janelas equivalentes. |
 | C. Transfer Queue | Em validação | Equivalência do domínio e de todas as páginas do monitor, escopos herdados, reversão e carga. Sem promoção automática. |
-| D. Demais leitores | Pendente | Medir observability, discovery-queue, active-operations e deep-audits individualmente. Manter o caminho atual quando não houver ganho comprovado. |
-| E. Source #24 e fontes grandes | Pendente | Cabeçalhos, totais, histórico e timeline: verificar custo, concorrência, exatidão e mudanças de contexto, inclusive páginas vazias. |
-| F. Consultas síncronas residuais | Pendente | Rever prévias, custos, relatórios e encerramento por custo medido; não trocar HTTP longo por trabalho duplicado. |
+| D. Demais leitores | Equivalência local | Medir observability, discovery-queue, active-operations e deep-audits individualmente. Manter o caminho atual quando não houver ganho comprovado. |
+| E. Source #24 e fontes grandes | Validada em cenário sintético | Medir cabeçalhos, totais, histórico e timeline na VDI. Confirmar exatidão e mudanças de contexto, inclusive páginas vazias. |
+| F. Consultas síncronas residuais | Redução local | Medir prévias, custos, relatórios e encerramento por rota. Ainda há leituras explícitas de inventário e histórico; não confundir menos consultas com execução assíncrona. |
 | G. Aceite VDI | Pendente | Executar o roteiro de aceite, comparar bundles e obter decisão do operador. Sem implantação ou alteração de rotas nesta retomada local. |
 
 Validação local: o comando de comparação rejeita recibos incompletos ou
@@ -27,6 +27,35 @@ Kei: o par measure-panel-wait.sql / summarize-panel-wait.py verifica
 cobertura, geração, prontidão e avanço do controle sem exigir alteração
 do conteúdo de cada painel. Consulta conferida no PostgreSQL 16 local,
 10 testes sintéticos de cobertura. Ainda falta a série sob carga real.
+
+### Evidência local — 28/12
+
+- PostgreSQL 16 isolado, dados sintéticos. As referências dos seis painéis
+  coincidiram sem promover. Testes de exclusão mútua de Operations e Queue
+  aprovados. Houve timeouts em DDL e no catálogo com carga de gravação
+  concorrente; os casos passaram isoladamente. Não assumir que isto comprova
+  estabilidade em produção. O cluster de teste teve fsync desativado para
+  reduzir a espera de DDL; seus tempos não são uma referência operacional.
+- #24: em 165.227 objetos, o agregado automático visitou 15.228 linhas
+  (607 blocos contra 3.258), mesmos totais e wave vazia preservada. Sem
+  consulta ao inventário na leitura publicada, no histórico ou ao desativar
+  o leitor entre cabeçalhos e totais. O worker real incorporou 1.000 entregas
+  adicionais (+256.000 bytes) no cenário de 1.003 objetos; 35 SQL no par
+  waves + histórico antes e depois. Testes em test_ui_async_load_postgres.py.
+- Kei: a6fb1fd3 evita inspecionar colunas por página global. O caminho
+  restrito mantém seus filtros. Timeline: a5ee22a4 valida o replay de três
+  tipos de checkpoint sem forjar uma migração de dados privados. Upgrade
+  SQLite/PostgreSQL e consultas dos extremos por índice aprovados.
+- Custos: 1401fa34 compartilha contagem e preços apenas no mesmo relatório,
+  uma vez por source. Encerramento: 5a94b111 reaproveita totais de entrega,
+  mantendo auditorias, validação OCI e o agregado separado por classe.
+  52 testes de custos e 7 de encerramento/agrupamento passaram. Cinco
+  cenários Chromium aprovados: seleção, edição, encerramento, duas abas
+  autenticadas e backup em espera. Seleções parciais, não a suíte completa.
+
+Próxima decisão: coletar a referência na VDI antes de pedir publicação.
+Não ativar leitores, não repetir cálculos integrais na VM sem autorização.
+Ver o roteiro de aceite operacional abaixo.
 
 Referência parcial: bundle 20261227T223918Z-d5605f50d02c (8ca7e216).
 O comparador encontrou leituras globais entre 22:33:16 e 22:39:19 UTC,
