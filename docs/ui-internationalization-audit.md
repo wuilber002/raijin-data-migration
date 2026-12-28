@@ -38,5 +38,6 @@ customer data, IDs, storage classes, protocol codes or log contents.
 | AWS connection rates and API limits | Checked | test_async_aws_limits.py and test_console_locale_audit_browser.py cover localized fields and hints, unmodified connection names, changed checkboxes, draft rates, empty vs zero values and rejected submissions without replay. |
 | AWS connection list and actions | Checked | test_console_locale_audit_browser.py and test_aws_auth_blocker_browser.py cover keyboard hints, account labels, localized counts, pre-check errors and archive/delete confirmation without repeating requests. |
 | AWS local configuration | Checked | Switch languages with expanded historical metadata and a failed refresh. Preserve focus, secret status and literal identifiers without querying AWS or Vault. |
-| AWS connection administration | In review | Check secrets, creation and permission template tabs. |
+| AWS connection permission templates | Checked | test_async_aws_templates.py covers the DUMMY confirmation, regional and placeholder warnings, and failed refresh with a retained policy. A locale change preserves JSON and download eligibility. |
+| AWS connection administration | In review | Check Secrets, creation and the settings refresh on locale changes. |
 | Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths. |

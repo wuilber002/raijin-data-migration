@@ -1847,6 +1847,34 @@ async function viewAwsConnectionConfiguration(id){
   }
 }
 let awsTemplateSession=null;
+const awsTemplateText=(key,values)=>t('awsTemplate.'+key,values);
+function localizeAwsTemplate(){
+  const state=awsTemplateSession;
+  if(!state)return;
+  const title=$('#aws-connection-permission-template-title');
+  title.textContent=t('Templates de permissões AWS')+(state.label?' — '+state.label:'');
+  $('#aws-connection-permission-template-json').setAttribute('aria-label',t('Template de permissões AWS'));
+  $('#aws-connection-permission-template-download').textContent=t('Baixar JSON');
+  const note=$('#aws-connection-permission-template-note');
+  if(state.phase!=='ready'){
+    const previous=state.received?' '+awsTemplateText('previous',{
+      time:state.received.toLocaleString(raijinLocale())
+    }):'';
+    note.textContent=(state.phase==='loading'?awsTemplateText('loading'):
+      awsTemplateText('unavailable')+(state.reason?' '+awsTemplateText(state.reason):''))+previous;
+    return;
+  }
+  const warnings={
+    'Sources sem perfil regional ativo: cadastre e revalide antes de considerar a política completa.':'profile',
+    'Bucket de controle fictício: configure uma região antes de aplicar a política.':'control'
+  };
+  note.textContent=[awsTemplateText(state.role),
+    awsTemplateText('sources',{count:state.count.toLocaleString(raijinLocale())}),
+    awsTemplateText(state.count?'generated':'dummy'),
+    ...state.warnings.map(warning=>Object.hasOwn(warnings,warning)?awsTemplateText(warnings[warning]):warning)
+  ].join(' · ');
+}
+document.addEventListener('raijin:language-changed',localizeAwsTemplate);
 async function openAwsConnectionPermissionTemplates(id){
   if(awsTemplateSession?.id===id)return;
   awsTemplateSession?.controller.abort();
@@ -1854,14 +1882,14 @@ async function openAwsConnectionPermissionTemplates(id){
   const state={id,controller,dummyApproved:false,reading:false};
   awsTemplateSession=state;
   const title=$('#aws-connection-permission-template-title');
-  title.textContent='Templates de permissões AWS';
+  window.raijinExplicitLocale?.(title);
   const download=$('#aws-connection-permission-template-download');
   const output=$('#aws-connection-permission-template-json');
   const note=$('#aws-connection-permission-template-note');
   note.setAttribute('role','status');
   controller.signal.addEventListener('abort',()=>{
     download.disabled=true;download.onclick=null;output.value='';note.textContent='';
-    title.textContent='Templates de permissões AWS';awsTemplateSession=null;
+    title.textContent=t('Templates de permissões AWS');awsTemplateSession=null;
   },{once:true});
   modal.addEventListener('raijin:modal-closed',()=>controller.abort(),{once:true,signal:controller.signal});
   if(modal.classList.contains('hidden'))openModal('#aws-connection-permission-template-modal');
@@ -1881,8 +1909,8 @@ async function loadAwsConnectionPermissionTemplate(role){
   migration.classList.toggle('secondary',role!=='MIGRATION');
   batch.classList.toggle('secondary',role!=='BATCH_OPERATION');
   for(const button of [migration,batch])button.setAttribute('aria-disabled','true');
-  const preserved=previous?' Versão anterior de '+state.received+'; download indisponível.':'';
-  note.textContent='Carregando template…'+preserved;
+  state.phase='loading';
+  localizeAwsTemplate();
   const done=RaijinPanelReads.progress(note,signal);
   try{
     const d=await RaijinPanelReads.fetchLong(`/api/aws-connections/${id}/permission-template?role=${encodeURIComponent(role)}`,{signal});
@@ -1890,18 +1918,22 @@ async function loadAwsConnectionPermissionTemplate(role){
     if(signal.aborted)return;
     if(d?.connection_id!==id||d.role!==role||typeof d.using_dummy_sources!=='boolean'
         ||!Number.isSafeInteger(d.source_count)||d.source_count<0||d.using_dummy_sources!==(d.source_count===0)
-        ||!Array.isArray(d.policy?.Statement)||!d.policy.Statement.length)throw new Error('Resposta incompatível.');
+        ||!Array.isArray(d.policy?.Statement)||!d.policy.Statement.length){
+      state.phase='error';state.reason='invalid';localizeAwsTemplate();return;
+    }
     if(d.using_dummy_sources&&!state.dummyApproved){
-      const show=await ask('Esta conexão ainda não possui sources ativas. O template usará 3 buckets e prefixos DUMMY, que precisam ser substituídos manualmente antes de aplicar a política.\n\nDeseja exibir o template agora ou prefere criar as sources primeiro?',{confirmLabel:'Exibir template com exemplos'});
+      const show=await confirmLocalizedAction(()=>({
+        message:awsTemplateText('confirm'),confirmLabel:awsTemplateText('show')
+      }),false);
       if(signal.aborted)return;
       if(!show){closeAwsConnectionPermissionTemplateModal();return}
       state.dummyApproved=true;
     }
     const json=JSON.stringify(d.policy,null,2);
-    $('#aws-connection-permission-template-title').textContent=`Templates de permissões AWS — ${d.connection_label}`;
-    note.textContent=[role==='MIGRATION'?'Role migration':'Role Batch Operations',`${d.source_count} source(s) ativa(s).`,d.note,...(d.warnings||[])].join(' · ');
+    Object.assign(state,{phase:'ready',role,label:d.connection_label,count:d.source_count,
+      warnings:Array.isArray(d.warnings)?d.warnings:[],received:new Date()});
+    localizeAwsTemplate();
     output.value=json;
-    state.role=role;state.received=new Date().toLocaleString();
     download.onclick=()=>{
       if(signal.aborted||download.disabled)return;
       const url=URL.createObjectURL(new Blob([json],{type:'application/json'})),link=document.createElement('a');
@@ -1911,7 +1943,11 @@ async function loadAwsConnectionPermissionTemplate(role){
     };
     download.disabled=false;
   }catch(error){
-    if(!signal.aborted)note.textContent=`Template de permissões AWS indisponível: ${error.message}`+preserved;
+    if(!signal.aborted){
+      state.phase='error';
+      state.reason=error.message?.startsWith('Unable to generate the '+role+' template for AWS connection')?'secret':null;
+      localizeAwsTemplate();
+    }
   }finally{
     done();
     if(!signal.aborted){

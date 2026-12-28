@@ -49,10 +49,15 @@ def test_template_releases_vault_wait_and_rechecks_identity(monkeypatch, change)
 @pytest.fixture
 def template(page):
     html = Path('app/static/index.html').read_text()
-    page.set_content(next(line for line in html.splitlines() if 'id="aws-connection-permission-template-modal"' in line))
+    page.set_content(next(line for line in html.splitlines() if 'id="aws-connection-permission-template-modal"' in line)
+                     + '<p id="confirm-modal-message"></p><button id="confirm-modal-submit"></button>')
     page.evaluate("""()=>{
       window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
-      window.ask=()=>new Promise(resolve=>window.approve=resolve);
+      window.ask=(message,{confirmLabel})=>new Promise(resolve=>{
+        $('#confirm-modal-message').textContent=message;
+        $('#confirm-modal-submit').textContent=confirmLabel;
+        window.approve=resolve;
+      });
       window.download=$('#aws-connection-permission-template-download');
       window.output=$('#aws-connection-permission-template-json');
       window.reply=id=>({connection_id:id,connection_label:'test'+id,role:'MIGRATION',source_count:1,
@@ -61,6 +66,8 @@ def template(page):
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     for prefix in ['const modalStack=[];', 'function closeAwsConnectionPermissionTemplateModal()']:
         page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
+    start = html.index('async function confirmLocalizedAction(')
+    page.add_script_tag(content=html[start:html.index('\n}', start)+2])
     page.add_script_tag(content=html[html.index('let awsTemplateSession='):html.index('async function precheckAwsConnection(')])
     return page
 
@@ -97,9 +104,39 @@ def test_failed_refresh_preserves_only_same_role_without_download(template):
     template.click('#aws-connection-template-migration')
     template.wait_for_function('calls.length===2')
     template.evaluate("calls[1].reject(new Error('test failure'))")
-    template.wait_for_function("$('#aws-connection-permission-template-note').textContent.includes('test failure')")
+    template.wait_for_function("$('#aws-connection-permission-template-note').textContent.includes('indisponível')")
     assert template.evaluate("download.disabled && !download.onclick && output.value.includes('Example1')")
     assert 'Versão anterior de' in template.inner_text('#aws-connection-permission-template-note')
+    template.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Previous version from' in template.inner_text('#aws-connection-permission-template-note')
+    assert template.evaluate("download.disabled && !download.onclick && calls.length===2")
+
+
+@browser
+def test_template_switch_keeps_dummy_confirmation_and_policy(template):
+    note = template.locator('#aws-connection-permission-template-note')
+    template.evaluate('()=>{void openAwsConnectionPermissionTemplates(1)}')
+    template.wait_for_function('calls.length===1')
+    template.evaluate("""calls[0].resolve({...reply(1),using_dummy_sources:true,source_count:0,
+      warnings:['Bucket de controle fictício: configure uma região antes de aplicar a política.',
+      'Sources sem perfil regional ativo: cadastre e revalide antes de considerar a política completa.']})""")
+    template.wait_for_function("typeof approve==='function'")
+    assert 'Exibir template com exemplos' in template.inner_text('#confirm-modal-submit')
+    template.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Replace all DUMMY' in template.inner_text('#confirm-modal-message')
+    assert 'Show template with examples' in template.inner_text('#confirm-modal-submit')
+    assert template.evaluate("download.disabled && !output.value")
+    template.evaluate("approve(true)")
+    template.wait_for_function('!download.disabled')
+    assert 'Placeholder control bucket' in note.inner_text()
+    assert 'no active regional profile' in note.inner_text()
+    assert 'Replace every DUMMY' in note.inner_text()
+    policy = template.evaluate("output.value")
+    template.evaluate("raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Bucket de controle fictício' in note.inner_text()
+    assert 'Substitua todos os valores DUMMY' in note.inner_text()
+    assert template.evaluate("output.value") == policy
+    assert template.evaluate("calls.length===1 && !download.disabled")
 
 
 @browser
