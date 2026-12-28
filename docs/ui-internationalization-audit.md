@@ -421,7 +421,20 @@ covered. Recheck generated states and error paths before closing each area.
     contracts remain outside this scoped run; no tests are disabled in code.
     JavaScript syntax, release metadata and whitespace checks pass.
     No VM/cloud/production write is included in this verification.
-35. Next: remaining restore-monitor generated summaries and notices,
+35. Revisited the three previously excluded wave-list source-text contracts.
+    All failures were obsolete assertions around measured-read callbacks:
+    the guarded heads/totals reads now include onMeasuredRead, and unchanged
+    rows still acknowledge measurement before returning without decoration.
+    Assertions now tolerate line wrapping but explicitly require the current
+    callbacks, cancellation/visibility guards, conditional-cache behavior and
+    measured unchanged-row return. No application behavior changed and no
+    test was disabled. The full frontend-contract file passes without the
+    earlier exclusions. Current browser regressions exercise stale source/
+    page ownership, large-inventory safety and retained menu/focus behavior.
+    Validation: 262 cases pass (218 frontend contracts, 16 memory-safety
+    browser cases and 28 action-menu locale cases), without deselecting any
+    case from these files. This is not a full-repository CI claim.
+36. Next: remaining restore-monitor generated summaries and notices,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.

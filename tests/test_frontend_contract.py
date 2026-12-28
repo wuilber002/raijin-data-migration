@@ -178,7 +178,8 @@ def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     load = page.split('async function loadWaves(){', 1)[1].split('const path=', 1)[0]
     assert load.index('cancelWaveListRead();') < load.index("if(!$('#view-migrations').classList.contains('active'))return false;") < load.index('const controller=new AbortController()')
     assert page.index('src="/static/console-pipeline-history.js"') < page.index('<script>refreshAll().catch(')
-    assert "rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true,visible:current})" in page
+    compact = re.sub(r"\s+", "", page)
+    assert "rows=awaitwindow.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true,visible:current,onMeasuredRead:mark=>{totalsDisplayed=mark}})" in compact
     assert "!$('#view-migrations').classList.contains('active')" in page
 
 
@@ -186,7 +187,7 @@ def test_wave_list_reuses_etag_and_skips_duplicate_decoration():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert r"\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))" in page
     assert "renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey&&waveRenderedRows" in page
-    assert "rows.length===waveRenderedRows.length&&rows.every((row,i)=>row===waveRenderedRows[i]))return false" in page
+    assert "rows.length===waveRenderedRows.length&&rows.every((row,i)=>row===waveRenderedRows[i])){totalsDisplayed?.();return false}" in page
     assert "waveRenderedRows=rows;waveRenderedKey=renderKey" in page
     assert "if(!changed||!selectedSource)return changed" in page
     assert page.count("if(!changed)return changed") >= 2
@@ -2847,7 +2848,9 @@ def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
 
 def test_wave_list_shows_persisted_heads_before_expensive_progress_aggregation():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "fetchLong(`${path}/heads?limit=${pageSize}&page=${target.number}`,{signal:controller.signal,visible:current})" in page
+    compact = re.sub(r"\s+", "", page)
+    assert "fetchLong(`${path}/heads?limit=${pageSize}&page=${target.number}`,{signal:controller.signal,visible:current,onMeasuredRead:mark=>{headsDisplayed=mark}})" in compact
+    assert "headsDisplayed?.(panel.sourceWavePage?.rows)" in page
     assert "Ondas identificadas. Carregando totais e progresso" in page
     assert "const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED')" in page
 
