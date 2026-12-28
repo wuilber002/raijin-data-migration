@@ -1594,9 +1594,21 @@ async function runOciIamPreflight(validate=true){
     if(iamProbe===controller)iamProbe=null;
   }
 }
-async function copyAwsSecretTemplate(){try{await navigator.clipboard.writeText($('#aws-secret-json-template').textContent.trim());say('Modelo JSON copiado para a área de transferência.')}catch(e){say('Não foi possível copiar o modelo JSON. Selecione e copie o conteúdo manualmente.',true)}}
+const awsSecretText=(key,values)=>t('awsSecret.'+key,values);
+async function copyAwsSecretTemplate(){
+  try{
+    await navigator.clipboard.writeText($('#aws-secret-json-template').textContent.trim());
+    say(()=>t('Modelo JSON copiado para a área de transferência.'));
+  }catch(e){
+    say(()=>t('Não foi possível copiar o modelo JSON. Selecione e copie o conteúdo manualmente.'),true);
+  }
+}
 function updateAwsConnectionRegistrationState(){const select=$('#aws-connection-secret');const enabled=Boolean(select.value&&!select.selectedOptions[0]?.disabled);$('#aws-connection-register').disabled=!enabled}
-function awsSecretValidationReason(reason){const tr=text=>window.uiText?.(text)||text,raw=String(reason||'');const exact={
+function awsSecretValidationReason(reason){
+  const tr=t,raw=String(reason||'');
+  if(raw==='Expected schema_version 2')return awsSecretText('v2');
+  if(raw==='v2 Secret contains unsupported field names')return awsSecretText('unsupported');
+  const exact={
   'Secret content is not valid JSON':'O conteúdo do Secret não é JSON válido.',
   'Secret content must be UTF-8 encoded JSON':'O conteúdo do Secret deve ser JSON codificado em UTF-8.',
   'Expected schema_version 1':'É esperado schema_version 1.',
@@ -1616,12 +1628,107 @@ function awsSecretValidationReason(reason){const tr=text=>window.uiText?.(text)|
   'private_endpoint.s3_endpoint_url must be an HTTPS origin without credentials, path, query or fragment':'private_endpoint.s3_endpoint_url deve ser uma origem HTTPS sem credenciais, caminho, query ou fragmento.',
   'private_endpoint.s3control_endpoint_url must be an HTTPS origin without credentials, path, query or fragment':'private_endpoint.s3control_endpoint_url deve ser uma origem HTTPS sem credenciais, caminho, query ou fragmento.',
   'Secret content does not match the supported AWS connection schema':'O conteúdo do Secret não corresponde ao schema de conexão AWS suportado.'
-};if(exact[raw])return tr(exact[raw]);for(const [prefix,label] of [['Missing or empty field(s): ','Campos obrigatórios ausentes ou vazios: '],['Placeholder value(s) must be replaced: ','Valores de exemplo devem ser substituídos: ']]){if(raw.startsWith(prefix))return `${tr(label)}${raw.slice(prefix.length)}`}if(/^\w+( \([^)]*\))?$/.test(raw))return `${tr('Não foi possível ler o Secret no OCI: ')}${raw}`;return tr('O conteúdo do Secret não corresponde ao schema de conexão AWS suportado.')}
-function renderAwsSecretRejections(){const panel=$('#aws-secret-rejections');if(!panel)return;const rejected=awsSecrets.filter(secret=>!secret.valid);panel.classList.toggle('hidden',!rejected.length);if(!rejected.length){panel.innerHTML='';return}const tr=text=>window.uiText?.(text)||text;panel.innerHTML=`<summary>${tr('Secrets não aceitos')} (${rejected.length})</summary><p class="hint">${tr('Os valores dos Secrets não são exibidos. Os motivos abaixo se limitam ao schema ou à leitura no OCI.')}</p><table><thead><tr><th>${tr('Secret OCI')}</th><th>${tr('Compartment')}</th><th>${tr('Motivo')}</th></tr></thead><tbody>${rejected.map(secret=>`<tr><td>${escape(secret.name)}</td><td><code>${escape(secret.compartment_id||'—')}</code></td><td>${escape(awsSecretValidationReason(secret.validation_error))}</td></tr>`).join('')}</tbody></table>`}
-function renderAwsSecrets(){const select=$('#aws-connection-secret');const current=select.value;const valid=awsSecrets.filter(s=>s.valid);const activeBySecret=new Map(awsConnections.filter(c=>!c.archived_at).map(c=>[c.secret_ocid,c]));const archivedBySecret=new Map(awsConnections.filter(c=>c.archived_at).map(c=>[c.secret_ocid,c]));const available=valid.filter(s=>!activeBySecret.has(s.ocid));const prompt=available.length?'Atualize e selecione um Secret':'Nenhum Secret compatível disponível para cadastro';select.innerHTML=`<option value="">${prompt}</option>`+valid.map(s=>{const active=activeBySecret.get(s.ocid),archived=archivedBySecret.get(s.ocid);const suffix=active?` — Secret já cadastrado na conexão ativa ${active.label}`:archived?` — reutilizar; conexão anterior ${archived.label} está arquivada`:'';return `<option value="${escape(s.ocid)}"${active?' disabled':''}>${escape(s.name)} (${escape(s.aws_account_id)})${escape(suffix)}</option>`}).join('');if(available.some(s=>s.ocid===current))select.value=current;renderAwsSecretRejections();updateAwsConnectionRegistrationState()}
-let awsSecretsLoaded=false;
-async function loadAwsSecrets({signal=null,silent=false}={}){const target=$('#aws-secret-cache-status'),done=window.RaijinPanelReads?.progress?.(target,signal)||(()=>{});let reading=true;try{const d=window.RaijinPanelReads?.catalogueRead?await window.RaijinPanelReads.catalogueRead('aws-secrets','/api/aws-secrets',signal):await api('/api/aws-secrets',signal?{signal,readTimeoutMs:0}:{readTimeoutMs:0});reading=false;if(signal?.aborted)return false;if(!d||!Array.isArray(d.secrets)||d.secrets.some(s=>!s||typeof s.ocid!=='string'||!s.ocid||typeof s.valid!=='boolean'))throw new TypeError('Resposta de Secrets OCI inválida.');if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('aws-secrets');awsSecrets=d.secrets;awsSecretsLoaded=true;renderAwsSecrets();const valid=awsSecrets.filter(s=>s.valid),available=valid.filter(s=>!awsConnections.some(c=>!c.archived_at&&c.secret_ocid===s.ocid));target.textContent=d.refreshed_at?`${available.length} Secret(s) compatível(is) disponível(is) de ${valid.length} compatível(is) e ${awsSecrets.length} lido(s).`:awsSecrets.length?`${awsSecrets.length} Secret(s) em cache; data de atualização indisponível.`:'Nenhum Secret descoberto. Atualize a lista.';return true}catch(e){if(signal?.aborted||e.name==='AbortError')return false;if(consoleRoleDenied(e)){if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('aws-secrets');return false}if(!signal&&reading)window.RaijinPanelReads?.retryCatalogue?.('aws-secrets',e,()=>Boolean(target?.closest('#settings-topic-modal:not(.hidden),#view-settings.active')),()=>loadAwsSecrets({silent:true}));target.textContent=awsSecretsLoaded?'Inventário de Secrets indisponível; dados anteriores preservados.':'Inventário de Secrets indisponível.';if(!silent)say(`Secrets OCI: ${e.message}`,true);return false}finally{done()}}
-async function refreshAwsSecrets(){if(!await ask('Ler todos os Secrets OCI aos quais a VM tem acesso nos compartments configurados e validar o schema JSON? O conteúdo não será exibido nem persistido.'))return;try{$('#aws-secret-cache-status').textContent='Lendo e validando Secrets OCI…';const d=await api('/api/aws-secrets/refresh',{method:'POST'});window.RaijinPanelReads?.cancelCatalogueRead?.('aws-secrets');await loadAwsSecrets();say(`${d.compatible} Secret(s) AWS compatível(is) encontrado(s).`)}catch(e){window.RaijinPanelReads?.cancelCatalogueRead?.('aws-secrets');say(`Descoberta de Secrets: ${e.message}`,true);await loadAwsSecrets()}}
+};if(Object.hasOwn(exact,raw))return tr(exact[raw]);for(const [prefix,label] of [['Missing or empty field(s): ','Campos obrigatórios ausentes ou vazios: '],['Placeholder value(s) must be replaced: ','Valores de exemplo devem ser substituídos: ']]){if(raw.startsWith(prefix))return `${tr(label)}${raw.slice(prefix.length)}`}if(/^\w+( \([^)]*\))?$/.test(raw))return `${tr('Não foi possível ler o Secret no OCI: ')}${raw}`;return tr('O conteúdo do Secret não corresponde ao schema de conexão AWS suportado.')}
+function renderAwsSecretRejections(){
+  const panel=$('#aws-secret-rejections');
+  if(!panel)return;
+  const rejected=awsSecrets.filter(secret=>!secret.valid);
+  panel.classList.toggle('hidden',!rejected.length);
+  if(!rejected.length){panel.innerHTML='';return}
+  const focused=panel.querySelector('summary:focus');
+  panel.innerHTML=`<summary>${t('Secrets não aceitos')} (${rejected.length.toLocaleString(raijinLocale())})</summary>
+    <p class="hint">${t('Os valores dos Secrets não são exibidos. Os motivos abaixo se limitam ao schema ou à leitura no OCI.')}</p>
+    <table><thead><tr><th>${t('Secret OCI')}</th><th>${t('Compartment')}</th><th>${t('Motivo')}</th></tr></thead>
+    <tbody>${rejected.map(secret=>`<tr><td>${escape(secret.name)}</td><td><code>${escape(secret.compartment_id||'—')}</code></td>
+      <td>${escape(awsSecretValidationReason(secret.validation_error))}</td></tr>`).join('')}</tbody></table>`;
+  for(const cell of panel.querySelectorAll('tbody td:first-child,code'))window.raijinExplicitLocale?.(cell);
+  if(focused)panel.querySelector('summary').focus({preventScroll:true});
+}
+function renderAwsSecrets(){
+  const select=$('#aws-connection-secret');
+  if(!select)return;
+  const current=select.value;
+  const valid=awsSecrets.filter(s=>s.valid);
+  const activeBySecret=new Map(awsConnections.filter(c=>!c.archived_at).map(c=>[c.secret_ocid,c]));
+  const archivedBySecret=new Map(awsConnections.filter(c=>c.archived_at).map(c=>[c.secret_ocid,c]));
+  const available=valid.filter(s=>!activeBySecret.has(s.ocid));
+  const prompt=available.length?t('Atualize e selecione um Secret'):awsSecretText('none');
+  select.replaceChildren(new Option(prompt,''));
+  for(const secret of valid){
+    const active=activeBySecret.get(secret.ocid),archived=archivedBySecret.get(secret.ocid);
+    const suffix=active||archived?' — '+awsSecretText(active?'active':'archived',{name:(active||archived).label}):'';
+    const option=new Option(`${secret.name} (${secret.aws_account_id})${suffix}`,secret.ocid);
+    option.disabled=Boolean(active);
+    window.raijinExplicitLocale?.(option);
+    select.add(option);
+  }
+  if(available.some(s=>s.ocid===current))select.value=current;
+  renderAwsSecretRejections();
+  updateAwsConnectionRegistrationState();
+  renderAwsSecretStatus();
+}
+let awsSecretsLoaded=false,awsSecretStatus=null;
+function renderAwsSecretStatus(){
+  const target=$('#aws-secret-cache-status');
+  if(!awsSecretStatus||!target)return;
+  const valid=awsSecrets.filter(s=>s.valid);
+  const available=valid.filter(s=>!awsConnections.some(c=>!c.archived_at&&c.secret_ocid===s.ocid));
+  const locale=raijinLocale();
+  target.textContent=awsSecretText(awsSecretStatus,{
+    available:available.length.toLocaleString(locale),valid:valid.length.toLocaleString(locale),
+    total:awsSecrets.length.toLocaleString(locale)
+  });
+}
+document.addEventListener('raijin:language-changed',()=>{
+  if(awsSecretsLoaded)renderAwsSecrets();
+  else if(awsSecretStatus)renderAwsSecretStatus();
+});
+async function loadAwsSecrets({signal=null,silent=false}={}){
+  const target=$('#aws-secret-cache-status'),done=window.RaijinPanelReads?.progress?.(target,signal)||(()=>{});
+  let reading=true;
+  try{
+    const d=window.RaijinPanelReads?.catalogueRead
+      ?await window.RaijinPanelReads.catalogueRead('aws-secrets','/api/aws-secrets',signal)
+      :await api('/api/aws-secrets',signal?{signal,readTimeoutMs:0}:{readTimeoutMs:0});
+    reading=false;
+    if(signal?.aborted)return false;
+    if(!d||!Array.isArray(d.secrets)||d.secrets.some(s=>!s||typeof s.ocid!=='string'||!s.ocid||typeof s.valid!=='boolean'))
+      throw new TypeError('Invalid Secret inventory');
+    if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('aws-secrets');
+    awsSecrets=d.secrets;
+    awsSecretsLoaded=true;
+    awsSecretStatus=d.refreshed_at?'available':awsSecrets.length?'cached':'empty';
+    renderAwsSecrets();
+    return true;
+  }catch(e){
+    if(signal?.aborted||e.name==='AbortError')return false;
+    if(consoleRoleDenied(e)){
+      if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('aws-secrets');
+      return false;
+    }
+    if(!signal&&reading)window.RaijinPanelReads?.retryCatalogue?.('aws-secrets',e,
+      ()=>Boolean(target?.closest('#settings-topic-modal:not(.hidden),#view-settings.active')),
+      ()=>loadAwsSecrets({silent:true}));
+    awsSecretStatus=awsSecretsLoaded?'retained':'failed';
+    renderAwsSecretStatus();
+    if(!silent)say(()=>awsSecretText('failed'),true);
+    return false;
+  }finally{done()}
+}
+async function refreshAwsSecrets(){
+  if(!await confirmLocalizedAction(()=>({message:awsSecretText('confirm'),confirmLabel:t('Confirmar')}),false))return;
+  try{
+    awsSecretStatus='reading';renderAwsSecretStatus();
+    const d=await api('/api/aws-secrets/refresh',{method:'POST'});
+    window.RaijinPanelReads?.cancelCatalogueRead?.('aws-secrets');
+    await loadAwsSecrets();
+    say(()=>awsSecretText('refreshed',{count:d.compatible.toLocaleString(raijinLocale())}));
+  }catch(e){
+    window.RaijinPanelReads?.cancelCatalogueRead?.('aws-secrets');
+    say(()=>awsSecretText('refreshFailed'),true);
+    await loadAwsSecrets();
+  }
+}
 function renderAwsConnectionOptions(){const select=$('#aws-connection');if(!select)return;const current=select.value;const active=awsConnections.filter(c=>!c.archived_at);select.innerHTML=active.length?'<option value="">Selecione uma conexão AWS</option>'+active.map(c=>`<option value="${c.id}">${escape(c.label)} — ${escape(c.aws_account_id)} (${escape((c.regions||[]).filter(r=>r.active).map(r=>r.aws_region).join(', ')||'sem região ativa')})</option>`).join(''):'<option value="" selected disabled>Nenhuma conexão AWS cadastrada</option>';if(active.some(c=>String(c.id)===current))select.value=current}
 window.raijinSourceEditorLayout=function(edit){
   const modal=document.getElementById('source-modal'),submit=document.getElementById('source-submit');
@@ -3687,7 +3794,28 @@ document.addEventListener('raijin:project-changed',()=>applyProjectSourceContext
 $('#prefix-input').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();addSourcePrefix()}});
 renderSourcePrefixes();
 $('#aws-connection-secret').addEventListener('change',updateAwsConnectionRegistrationState);
-$('#aws-connection-form').addEventListener('submit',async e=>{e.preventDefault();if($('#aws-connection-register').disabled)return;try{const secret=$('#aws-connection-secret').value;const d=await api('/api/aws-connections',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({secret_ocid:secret})});e.target.reset();await loadAwsConnections();say(`Conexão AWS “${d.label}” cadastrada. Configure as roles e pelo menos uma região ativa.`)}catch(err){say(err.message,true)}});
+$('#aws-connection-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if($('#aws-connection-register').disabled)return;
+  try{
+    const secret=$('#aws-connection-secret').value;
+    const d=await api('/api/aws-connections',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({secret_ocid:secret})});
+    e.target.reset();
+    await loadAwsConnections();
+    say(()=>awsSecretText('registered',{name:d.label}));
+  }catch(err){
+    const reasons=new Map([
+      ['Refresh OCI Secrets and choose a compatible AWS connection Secret','refreshFirst'],
+      ['This Secret is already registered as an active AWS connection','duplicate'],
+      ['AWS connection label already exists','exists'],
+      ['AWS connection Secret must use schema v2','v2']
+    ]);
+    const key=reasons.get(err.message)||(err.message?.startsWith('AWS connection Secret is no longer compatible:')
+      ?'incompatible':'registerFailed');
+    say(()=>awsSecretText(key),true);
+  }
+});
 $('#discovery-form').addEventListener('submit',submitDiscovery);
 function openDiscoveryModal(){if(!selectedSource)return say('Selecione uma origem antes de iniciar o discovery.',true);$('#discovery-mode-remote').checked=true;$('#inventory-file').value='';$('#inventory-manifest-uri').value='';updateDiscoveryModal();openModal('#discovery-modal')}
 function closeDiscoveryModal(){closeModal('#discovery-modal')}
@@ -4334,7 +4462,7 @@ window.visualViewport?.addEventListener('resize',scheduleSourceComboboxPosition)
 window.visualViewport?.addEventListener('scroll',scheduleSourceComboboxPosition);
 if(window.ResizeObserver){const sourceComboboxResizeObserver=new ResizeObserver(scheduleSourceComboboxPosition);for(const element of [$('#source-select-trigger'),$('.app-banner'),$('#operational-statusbar')])if(element)sourceComboboxResizeObserver.observe(element)}
 startBannerClock();
-document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();if($('#view-migrations').classList.contains('active'))refreshMigration({localizeOnly:true});if($('#view-settings').classList.contains('active')){loadSettings();if(true&&true){loadOciBuckets();loadAwsConnections();loadAwsSecrets()}}});
+document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();if($('#view-migrations').classList.contains('active'))refreshMigration({localizeOnly:true});});
 function dynamicWaveMaxBytes(){const value=waveBytes('#dynamic-wave-size','#dynamic-wave-unit');return value>0&&value<=10*1024**4?value:0}
 function updateDynamicWaveSizeUnit(){
   const unit=$('#dynamic-wave-unit').value,input=$('#dynamic-wave-size'),previous=input.dataset.unit||'TB';

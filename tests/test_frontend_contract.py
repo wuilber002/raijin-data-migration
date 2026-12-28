@@ -1139,8 +1139,9 @@ def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal()
 def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_reused():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "activeBySecret" in page
-    assert "Secret já cadastrado na conexão ativa" in page
-    assert "reutilizar; conexão anterior" in page
+    catalog = (ROOT / "app/static/locales/pt-BR.json").read_text(encoding="utf-8")
+    assert "Secret já cadastrado na conexão ativa" in catalog
+    assert "reutilizar; conexão anterior" in catalog
     assert "id=\"aws-connection-register\"" in page
 
 

@@ -363,11 +363,18 @@ def test_manual_catalogue_render_error_is_not_retried_as_network_failure():
         browser.close()
 
 
+def install_secret_reads(page, shell):
+    from console_freshness_browser import install_freshness
+    install_freshness(page)
+    start=shell.index('async function confirmLocalizedAction(')
+    page.add_script_tag(content=shell[start:shell.index('\n}', start)+2])
+    page.add_script_tag(content="const awsSecretText=(key,values)=>t('awsSecret.'+key,values);\n"+
+                        shell[shell.index('let awsSecretsLoaded='):shell.index('function renderAwsConnectionOptions(')])
+
+
 def test_secret_catalog_refresh_discards_inflight_old_data_and_preserves_new():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    load=next(line for line in shell.splitlines() if line.startswith('async function loadAwsSecrets('))
-    refresh=next(line for line in shell.splitlines() if line.startswith('async function refreshAwsSecrets('))
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
         page.set_content('<div id="view-settings" class="active"><span id="aws-secret-cache-status"></span></div>')
@@ -377,7 +384,7 @@ def test_secret_catalog_refresh_discards_inflight_old_data_and_preserves_new():
             return new Promise(resolve=>calls.at(-1).resolve=resolve)};
           window.renderAwsSecrets=()=>{};window.say=()=>{};window.ask=async()=>true;window.consoleRoleDenied=()=>false;}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
-        page.add_script_tag(content='let awsSecretsLoaded=false;\n'+load+'\n'+refresh)
+        install_secret_reads(page, shell)
         page.evaluate('()=>{window.oldRead=loadAwsSecrets()}')
         page.wait_for_function('calls.length===1')
         page.evaluate('()=>{window.refresh=refreshAwsSecrets()}')
@@ -395,14 +402,14 @@ def test_secret_catalog_refresh_discards_inflight_old_data_and_preserves_new():
 def test_invalid_secret_catalog_does_not_erase_known_data():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    load=next(line for line in shell.splitlines() if line.startswith('async function loadAwsSecrets('))
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
         page.set_content('<div id="view-settings" class="active"><span id="aws-secret-cache-status"></span></div>')
         page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.awsSecrets=[{ocid:'old',valid:true}];window.awsConnections=[];
           window.api=async()=>({});window.renderAwsSecrets=()=>{};window.say=()=>{};window.consoleRoleDenied=()=>false;}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
-        page.add_script_tag(content='let awsSecretsLoaded=true;\n'+load)
+        install_secret_reads(page, shell)
+        page.evaluate('awsSecretsLoaded=true')
         assert page.evaluate('loadAwsSecrets()') is False
         assert page.evaluate('awsSecrets[0].ocid')=='old'
         assert 'dados anteriores preservados' in page.locator('#aws-secret-cache-status').inner_text()

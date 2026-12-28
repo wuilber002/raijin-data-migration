@@ -42,6 +42,69 @@ def shell(browser):
     assert not errors
 
 
+def test_aws_secret_locale_keeps_selection_rejections_and_cached_data(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.awsConnections=[{secret_ocid:'a',label:'Salvar'},{secret_ocid:'b',label:'Excluir',archived_at:'2026'}];
+      window.awsSecrets=[];window.calls=[];window.consoleRoleDenied=()=>false;
+      window.say=message=>window.notice=message;
+      window.api=async path=>{
+        calls.push(path);
+        if(calls.length>1)throw Error('failed');
+        return {refreshed_at:'2026',secrets:[
+          {valid:true,ocid:'a',name:'test1',aws_account_id:'123'},
+          {valid:true,ocid:'b',name:'test2',aws_account_id:'456'},
+          {valid:false,ocid:'c',name:'Salvar',validation_error:'Expected schema_version 2'},
+          {valid:false,ocid:'d',name:'test4',validation_error:'Missing or empty field(s): aws_account_id'},
+          {valid:false,ocid:'e',name:'test5',validation_error:'v2 Secret contains unsupported field names'}]};
+      };
+      document.querySelectorAll('.view').forEach(node=>node.classList.remove('active'));
+      $('#view-settings').classList.add('active');
+      document.body.append($('#aws-connection-form'),$('#aws-secret-rejections'),$('#aws-secret-cache-status'));
+    }""")
+    page.add_script_tag(content=html[html.index('const awsSecretText='):html.index('function renderAwsConnectionOptions(')])
+    page.add_script_tag(content=next(line for line in html.splitlines() if
+                                    line.startswith("document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard')")))
+    assert page.evaluate('loadAwsSecrets()')
+    page.select_option('#aws-connection-secret','b')
+    panel=page.locator('#aws-secret-rejections')
+    panel.locator('summary').click()
+    page.evaluate("setLanguage('en')")
+    assert panel.locator('summary:focus').count()==1
+    assert 'schema_version 2 is required' in panel.inner_text()
+    assert 'Missing or empty required field(s): aws_account_id' in panel.inner_text()
+    assert 'unsupported field names' in panel.inner_text()
+    assert panel.locator('tbody td').first.inner_text()=='Salvar'
+    assert 'previous connection Excluir is archived' in page.locator('#aws-connection-secret').inner_text()
+    assert page.locator('#aws-connection-secret option[value=a]').is_disabled()
+    assert '1 available' in page.inner_text('#aws-secret-cache-status')
+    assert page.evaluate('calls.length')==1
+    assert not page.evaluate('loadAwsSecrets()')
+    assert 'previous data retained' in page.inner_text('#aws-secret-cache-status')
+    page.evaluate("setLanguage('pt')")
+    assert 'dados anteriores preservados' in page.inner_text('#aws-secret-cache-status')
+    assert 'É esperado schema_version 2' in panel.inner_text()
+    assert page.locator('#aws-connection-secret').input_value()=='b'
+    assert page.locator('#aws-connection-register').is_enabled()
+    assert page.evaluate('calls.length')==2
+    page.add_script_tag(content=html[html.index("$('#aws-connection-secret').addEventListener('change'"):
+                                     html.index("$('#discovery-form').addEventListener('submit'")])
+    page.evaluate("""()=>{
+      window.api=async (path,opts)=>{
+        calls.push([path,JSON.parse(opts.body)]);
+        throw Error('This Secret is already registered as an active AWS connection');
+      };
+      $('#aws-connection-form').requestSubmit();
+    }""")
+    assert 'já foi cadastrado' in page.evaluate('notice()')
+    page.evaluate("setLanguage('en')")
+    assert 'already registered' in page.evaluate('notice()')
+    assert page.evaluate('calls.slice(2)')==[['/api/aws-connections',{'secret_ocid':'b'}]]
+    assert page.locator('#aws-connection-secret').input_value()=='b'
+
+
 def test_aws_connection_actions_and_confirmations_follow_language_without_replay(shell):
     page=shell
     html=(STATIC/'index.html').read_text()
