@@ -4,7 +4,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from scripts.compare_ui_reads import GLOBAL_PANELS, compare, global_evidence, load, project_impact
+from scripts.compare_ui_reads import GLOBAL_PANELS, compare, compare_bundles, global_evidence, load, project_impact
 
 
 def impact_bundle(tmp_path, *, more=False, truncated=False, monitor='UNSET'):
@@ -161,6 +161,39 @@ def test_control_distinguishes_repeated_timestamp_from_new_cancellation(tmp_path
     assert second['control']['distinct_cancellation_timestamps_seen'] == (1 if same else 2)
     with pytest.raises(ValueError, match='chronological'):
         global_reports(paths[::-1], 10)
+
+
+def test_compare_uses_longer_slice_only_for_the_six_global_routes(tmp_path):
+    paths = []
+    for offset in (0, 10):
+        end = datetime(2026, 12, 20, tzinfo=timezone.utc) + timedelta(minutes=offset)
+        def point(age):
+            return dict(at=(end-timedelta(seconds=age)).isoformat(), method='GET',
+                        path='/api/transfer-queue', reader_scope='GLOBAL',
+                        reader_mode='LEGACY', elapsed_ms=100+offset, status_code=200)
+        full = [point(601)] + [point(i*30) for i in range(20, 0, -1)] + [point(30)]
+        recent = full[-4:] + [dict(point(30), reader_scope='PROJECT')]*20
+        recent += [dict(point(30), path='/api/flight-board')]*20
+        paths.append(tmp_path/f'{offset}.zip')
+        with ZipFile(paths[-1], 'w') as archive:
+            archive.writestr('api-latency.json', json.dumps(dict(
+                captured_at=end.isoformat(), samples=recent, global_panel_samples=full)))
+    report = compare_bundles(iter(paths), 10)
+    assert all(not w['spans_window'] for w in report['windows'])
+    assert all(w['spans_window'] for w in report['global_windows'])
+    board, queue, project = report['routes']
+    assert queue['coverage'] == 'global_windows' and queue['delta_p95_ms'] == 10
+    assert queue['samples'][0]['ok'] == 20
+    for row in board, project:
+        assert row['coverage'] == 'windows' and row['delta_p95_ms'] is None
+        assert row['samples'][0]['ok'] == 20
+
+
+def test_compare_legacy_bundle_keeps_its_only_global_slice(tmp_path):
+    bundle(tmp_path, 0)
+    result = compare_bundles([tmp_path/'0.zip'], 10)
+    assert result['windows'] == result['global_windows']
+    assert result['routes'][0]['samples'][0]['ok'] == 20
 
 
 def test_latency_windows_distinguish_non_200_and_ignore_private_paths(tmp_path):

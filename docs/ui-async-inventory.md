@@ -133,6 +133,10 @@ python3 scripts/compare_ui_reads.py anterior.zip posterior.zip --minutes 10
 Com um único ZIP, informa apenas a referência. Lê somente api-latency.json,
 sem extrair arquivos nem acessar a VM. Compara a janela final de cada captura,
 não o período solicitado para os logs. P95 apenas de HTTP 200, em milissegundos;
+o campo `coverage` de cada rota identifica a janela usada. `global_windows`
+representa os seis painéis em escopo global, usando a série dedicada quando
+presente. `windows` permanece a amostra geral para projetos, sources, timeline
+e escopos desconhecidos. As séries se sobrepõem e não devem ser somadas.
 202, 304 e erros são contados separadamente. O delta (posterior menos anterior)
 é nulo com escopo desconhecido, menos de 20 sucessos de um lado, ausência da
 rota, amostra que não alcança o início da janela ou períodos sobrepostos.

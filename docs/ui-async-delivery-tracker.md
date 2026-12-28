@@ -57,13 +57,16 @@ Próxima decisão: coletar a referência na VDI antes de pedir publicação.
 Não ativar leitores, não repetir cálculos integrais na VM sem autorização.
 Ver o roteiro de aceite operacional abaixo.
 
-Referência parcial: bundle 20261227T223918Z-d5605f50d02c (8ca7e216).
-O comparador encontrou leituras globais entre 22:33:16 e 22:39:19 UTC,
-sem HTTP 202 ou erros nos seis painéis. Operations persistida: 41 respostas
-200, p95 27,91 ms. Legado: transfer-queue 13/969,66 ms, observability
-157/311,92 ms, active-operations 160/17,51 ms, discovery-queue 13/14,27 ms,
-deep-audits 161/10,41 ms (respostas 200/p95). Faltam cobertura integral de
-10 minutos e amostras da #24. Não inferir ganho ou equivalência.
+Referência corrigida: bundle 20261227T223918Z-d5605f50d02c (8ca7e216).
+A série dedicada dos seis painéis globais cobre 22:29:19–22:39:19 UTC,
+sem HTTP 202 ou erros classificados nesses escopos. Operations persistida:
+68 respostas 200, p95 29,04 ms. Legado: transfer-queue 21/1.123,55 ms,
+observability 213/303,22 ms, active-operations 217/17,51 ms,
+discovery-queue 21/12,39 ms, deep-audits 217/10,43 ms (respostas 200/p95).
+A amostra geral só começa às 22:33:16; não há referência da #24. A primeira
+leitura usou essa amostra curta para todos os painéis. Agora a comparação
+normal e --global-panels concordam (45 testes com o Express). A fila
+merece a primeira comparação; estes valores não provam ganho da candidata.
 
 Na captura: SHADOW, baseline completa, versão 4074040, zero falhas
 consecutivas e último erro LOCK_NOT_AVAILABLE às 18:42:24 UTC. Seis

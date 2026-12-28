@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 GLOBAL_PANELS = ('operations', 'transfer-queue', 'active-operations',
                  'discovery-queue', 'deep-audits', 'observability')
-ROUTES = {'/api/' + family for family in GLOBAL_PANELS} | {
+GLOBAL_PATHS = {'/api/' + family for family in GLOBAL_PANELS}
+ROUTES = GLOBAL_PATHS | {
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/sources/:id/waves',
     '/api/sources/:id/pipeline-history', '/api/sources/:id/waves/preview',
@@ -133,6 +134,24 @@ def stats(samples):
                 errors=sum(code >= 400 for code, _, _ in samples),
                 p95_ms=ok[math.ceil(.95 * len(ok))-1] if ok else None,
                 modes=modes)
+
+
+def compare_bundles(paths, minutes):
+    """Use the longer global slice without extending unrelated route coverage."""
+    paths = tuple(paths)
+    recent = compare([load(path, minutes) for path in paths])
+    globals_only = compare([load(path, minutes, global_panels=True) for path in paths])
+    def is_global(row):
+        return row['scope'] == 'GLOBAL' and row['route'] in GLOBAL_PATHS
+
+    # The two slices overlap. Never add or deduplicate individual requests:
+    # even identical timestamps and durations can be distinct reads.
+    recent['global_windows'] = globals_only['windows']
+    recent['routes'] = sorted(
+        [dict(row, coverage='windows') for row in recent['routes'] if not is_global(row)]
+        + [dict(row, coverage='global_windows') for row in globals_only['routes'] if is_global(row)],
+        key=lambda row: (row['route'], row['scope']))
+    return recent
 
 
 def compare(windows):
@@ -371,7 +390,7 @@ if __name__ == '__main__':
     try:
         paths = [path for path in (args.before, args.after) if path]
         report = (global_reports(paths, args.minutes) if args.global_panels
-                  else compare([load(path, args.minutes) for path in paths]))
+                  else compare_bundles(paths, args.minutes))
     except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         parser.error('Bundle inválido ou sem amostras utilizáveis para este relatório.')
     print(json.dumps(report, indent=2, ensure_ascii=False))
