@@ -1888,7 +1888,37 @@ async function editCostPricing(id){
 }
 let collectedPublicPricing=[];
 function unitRateMoney(value,currency){if(value===null||value===undefined)return '—';const number=Number(value);if(!Number.isFinite(number))return '—';const digits=number!==0&&Math.abs(number)<0.01?8:4;return new Intl.NumberFormat(raijinLocale(),{style:'currency',currency:currency||'USD',minimumFractionDigits:Math.min(2,digits),maximumFractionDigits:digits}).format(number)}
-function renderCollectedPublicPricing(region){const data=collectedPublicPricing.find(item=>item.aws_region===region),target=$('#public-pricing-content');$('#public-pricing-collected-at').textContent=data?.fetched_at?`(coletado em ${new Date(data.fetched_at).toLocaleString(raijinLocale())})`:'';if(!data){target.innerHTML='<p class="warning">Nenhuma região ativa foi selecionada.</p>';return}if(!data.fetched_at){target.innerHTML='<p class="warning">A lista pública ainda não foi coletada para esta região.</p>';return}const rows=Object.entries(costRateLabels).filter(([key])=>key.startsWith('aws_')).map(([key,label])=>{const rate=data.display_rates?.[key],unit=data.rate_units?.[key]||'',detail=rate===0?'<small class="hint">Tarifa pública confirmada como zero</small>':'';return `<tr><td>${tierLabelMarkup(label)}</td><td>${unitRateMoney(rate,data.currency)}${unit?` <small class="hint">${escape(unit)}</small>`:''}${detail?`<br>${detail}`:''}</td></tr>`}).join('');target.innerHTML=`<table><thead><tr><th>Tarifa</th><th>Valor público</th></thead><tbody>${rows}</tbody></table>${data.source_url?`<p class="hint">Fonte: <code>${escape(data.source_url)}</code></p>`:''}`}
+const priceText=(key,values)=>window.t('awsPricing.'+key,values);
+const priceStamp=value=>new Date(value).toLocaleString(raijinLocale());
+function priceError(error){
+  if(error?.message==='Lista pública de preços inválida.')return priceText('invalid');
+  if(error?.message==='No active source region is available for public pricing refresh')return priceText('unavailable');
+  const failure=/^Public AWS pricing refresh failed for ([a-z0-9-]+): (\w+)$/.exec(error?.message);
+  if(failure)return priceText('regionError',{region:failure[1],code:failure[2]});
+  if(error instanceof TypeError||error?.message==='offline')return priceText('offline');
+  return Number.isInteger(error?.status)?priceText('http',{status:error.status}):priceText('failed');
+}
+const priceNotices=new WeakMap();
+function priceNotice(node,key,received,error){
+  priceNotices.set(node,{key,received,error});
+  const message=key?priceText(key,error?{detail:priceError(error)}:{}):'';
+  node.textContent=received&&message?priceText('last',{message,date:priceStamp(received)}):message;
+}
+function renderCollectedPublicPricing(region){
+  const data=collectedPublicPricing.find(item=>item.aws_region===region),target=$('#public-pricing-content');
+  $('#public-pricing-collected-at').textContent=data?.fetched_at?priceText('collected',{date:priceStamp(data.fetched_at)}):'';
+  if(!data?.fetched_at){
+    target.textContent=priceText(data?'pending':collectedPublicPricing.length?'none':'empty');
+    return;
+  }
+  const rows=Object.entries(costRateLabels).filter(([key])=>key.startsWith('aws_')).map(([key,label])=>{
+    const rate=data.display_rates?.[key],unit=data.rate_units?.[key];
+    const unitKey='migrationCost.unit.'+unit,unitLabel=unit?t(unitKey):'';
+    const detail=rate===0?`<br><small class="hint">${escape(priceText('zero'))}</small>`:'';
+    return `<tr><td>${tierLabelMarkup(t(label))}</td><td>${unitRateMoney(rate,data.currency)}${unit?` <small class="hint">${escape(unitLabel===unitKey?unit:unitLabel)}</small>`:''}${detail}</td></tr>`;
+  }).join('');
+  target.innerHTML=`<table><thead><tr><th>${escape(priceText('rate'))}</th><th>${escape(priceText('value'))}</th></tr></thead><tbody>${rows}</tbody></table>${data.source_url?`<p class="hint">${escape(priceText('source'))} <code>${escape(data.source_url)}</code></p>`:''}`;
+}
 let priceDialog=null,outboundWrite=null,pricesReceived='',priceRevision=0;
 function sharedSettingsRead(path,priority){
   let active=null;
@@ -1934,9 +1964,10 @@ async function showCollectedPublicPricing(){
   const note=$('#public-pricing-read-status'),toggle=$('#public-pricing-include-outbound');
   const outbound=$('#public-pricing-outbound-status');
   toggle.disabled=true;toggle.indeterminate=true;
-  outbound.textContent='Verificando opção de saída AWS…';
-  const previous=pricesReceived?' Última leitura: '+pricesReceived+'.':'';
-  note.textContent='Carregando tarifas…'+previous;
+  priceNotice(outbound,'outboundCheck');
+  priceNotice(note,'loading',pricesReceived);
+  select.setAttribute('aria-label',priceText('region'));
+  if(pricesReceived)renderCollectedPublicPricing(select.value);
   select.disabled=!collectedPublicPricing.length;
   openModal('#public-pricing-modal');
   const revision=priceRevision;
@@ -1948,15 +1979,11 @@ async function showCollectedPublicPricing(){
     select.disabled=!rows.length;
     select.replaceChildren(...rows.map(row=>new Option(row.aws_region,row.aws_region)));
     if(rows.some(row=>row.aws_region===region))select.value=region;
-    if(rows.length)renderCollectedPublicPricing(select.value);
-    else{
-      $('#public-pricing-collected-at').textContent='';
-      $('#public-pricing-content').textContent='Ainda não há regiões elegíveis para coleta.';
-    }
-    pricesReceived=new Date().toLocaleString();
-    note.textContent='';
+    renderCollectedPublicPricing(select.value);
+    pricesReceived=new Date();
+    priceNotice(note,'');
   }).catch(error=>{
-    if(!signal.aborted&&revision===priceRevision)note.textContent='Tarifas indisponíveis: '+error.message+previous;
+    if(!signal.aborted&&revision===priceRevision)priceNotice(note,'error',pricesReceived,error);
   }).finally(done);
   const finish=RaijinPanelReads.progress(outbound,signal);
   try{
@@ -1968,9 +1995,9 @@ async function showCollectedPublicPricing(){
     if(typeof settings?.cost_include_aws_transfer_out!=='boolean')throw new Error('Opção ausente.');
     toggle.checked=settings.cost_include_aws_transfer_out;
     toggle.disabled=toggle.indeterminate=false;
-    outbound.textContent='';
+    priceNotice(outbound,'');
   }catch(error){
-    if(!signal.aborted)outbound.textContent='Opção de saída AWS indisponível.';
+    if(!signal.aborted)priceNotice(outbound,'outboundError');
   }finally{finish()}
   await prices;
 }
@@ -1986,11 +2013,11 @@ async function saveGlobalOutboundCostOption(enabled){
     if(typeof result?.include_aws_transfer_out!=='boolean')throw new Error('Resposta inválida.');
     toggle.checked=result.include_aws_transfer_out;
     toggle.disabled=false;
-    say(`Outbound AWS ${toggle.checked?'incluído':'excluído'} das estimativas globais.`);
+    say(()=>priceText(result.include_aws_transfer_out?'outboundSaved':'outboundExcluded'));
   }catch(error){
     if(!owner.signal.aborted){
       toggle.indeterminate=true;
-      $('#public-pricing-outbound-status').textContent='Gravação não confirmada. Reabra para conferir.';
+      priceNotice($('#public-pricing-outbound-status'),'uncertain');
     }
   }finally{readRuntimeSettings.invalidate();outboundWrite=null}
 }
@@ -3936,7 +3963,47 @@ renderObservability=data=>{renderObservabilityWithRepeatedFailures(data);const c
 function renderObservability(data){const en=window.raijinLocale?.()==='en-US',risks=data.restore_expiry?.waves||[],failed=Number(data.tasks.failed||0),retrying=Number(data.tasks.retrying||0),expiryRisk=Number(data.restore_expiry?.at_risk||0),multipart=Number(data.transfers.active_multipart_checkpoints||0),stalled=Number(data.transfers.stalled||0),failures=Number(data.events.failures_last_24h||0),status=(value,bad='error')=>value>0?bad:'success',card=(indicator,title,value,unit,detail,help,cardStatus='neutral')=>`<div class="metric observability-metric" data-card-kind="observability" data-card-status="${cardStatus}"><span class="with-help">${escape(title)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><button type="button" class="observability-open" onclick="showObservabilityDetails('${indicator}')" aria-label="Abrir evidências de ${escape(title)}"><span class="observability-number">${escape(String(value))}</span>${unit?`<span class="observability-unit">${escape(unit)}</span>`:''}</button><small class="observability-secondary">${detail?escape(detail):'Clique no valor para ver detalhes'}</small></div>`;const items=[card('failed_tasks',en?'Failed tasks':'Tarefas com falha',fmt(failed),'','',en?'Require operator review before retrying.':'Exigem revisão do operador antes de nova tentativa.',status(failed)),card('retrying_tasks',en?'Tasks awaiting retry':'Tarefas aguardando retry',fmt(retrying),'','',en?'Transient failures scheduled for another attempt.':'Falhas transitórias agendadas para nova tentativa.',status(retrying,'warning')),card('restore_expiry',en?'Restore expiry risk':'Risco de expiração do restore',fmt(expiryRisk),'','',risks.length?risks.map(r=>`${r.source_name}/${r.wave_name}: ${r.severity}`).join(' · '):en?'No temporary restored copy is expected to expire before its transfer finishes.':'Nenhuma cópia temporária restaurada está prevista para expirar antes do fim da cópia.',status(expiryRisk)),card('multipart_checkpoints',en?'Multipart checkpoints':'Checkpoints multipart',fmt(multipart),'','',en?'Incomplete large-object uploads that resume from accepted OCI parts.':'Uploads grandes incompletos que retomam das partes já aceitas no OCI.',multipart>0?'info':'neutral'),card('stalled_transfers',en?'Stalled transfers':'Transferências sem progresso',fmt(stalled),'','',en?'Objects marked TRANSFERRING with no progress for more than ten minutes.':'Objetos TRANSFERRING sem progresso há mais de dez minutos.',status(stalled)),card('failures_24h',en?'Failures in 24 hours':'Falhas em 24 horas',fmt(failures),'','',en?'Persistent operational failure events in the last 24 hours.':'Eventos persistentes de falha operacional nas últimas 24 horas.',status(failures))];const target=$('#observability');target.classList.add('observability-grid');target.innerHTML=items.join('')}
 function localizeServiceSummary(){const services=$('#services');if(!services)return;if(window.raijinLocale?.()==='en-US')services.innerHTML=services.innerHTML.replaceAll('Último backup lógico:','Latest logical backup:').replaceAll('Nenhum backup lógico encontrado ainda.','No logical backup found yet.').replaceAll('Estado gerado em','Status generated at').replaceAll('Estado dos serviços indisponível:','Service status unavailable:');else services.innerHTML=services.innerHTML.replaceAll('Latest logical backup:','Último backup lógico:').replaceAll('No logical backup found yet.','Nenhum backup lógico encontrado ainda.').replaceAll('Status generated at','Estado gerado em').replaceAll('Service status unavailable:','Estado dos serviços indisponível:')}
 function startBannerClock(){const target=$('#banner-clock');let stop=()=>{};const start=()=>{stop();stop=window.OperationalShell.startClock(target,{locale:window.raijinLocale?.()||'pt-BR'})};start();document.addEventListener('raijin:language-changed',start)}
-function formatPricingRefresh(item){if(item.error)return `<span class="warning">${escape(item.aws_region)}: última atualização falhou — ${escape(item.error)}</span>`;if(!item.fetched_at)return `${escape(item.aws_region)}: ainda não coletada.`;return `${escape(item.aws_region)}: ${Object.keys(item.rates||{}).length} tarifa(s) mapeada(s), atualizada em ${new Date(item.fetched_at).toLocaleString(raijinLocale())}.`}
+function formatPricingRefresh(item){
+  const region=item.aws_region,date=item.fetched_at?priceStamp(item.fetched_at):null;
+  if(item.error){
+    const code=/^(\w+):/.exec(item.error)?.[1]||'—';
+    const previous=date?' '+priceText('previous',{date}):'';
+    return `<span class="warning">${escape(priceText('rowFailed',{region,code})+previous)}</span>`;
+  }
+  if(!date)return escape(priceText('notCollected',{region}));
+  const count=Object.keys(item.rates||{}).length;
+  return escape(priceText(count===1?'rowOne':'rowMany',{region,date,total:count.toLocaleString(raijinLocale())}));
+}
+let priceStatusRows=null,priceStatusReceived=null,priceStatusError=null;
+function drawPricingStatus(){
+  const target=$('#global-pricing-status');
+  if(!target)return;
+  if(priceStatusRows)target.innerHTML=priceStatusRows.length?priceStatusRows.map(formatPricingRefresh).join('<br>'):escape(priceText('noConnection'));
+  if(priceStatusError){
+    const note=document.createElement('p');note.setAttribute('role','status');
+    priceNotice(note,'statusError',priceStatusReceived,priceStatusError);
+    if(!priceStatusRows)target.replaceChildren(note);
+    else target.append(note);
+  }
+}
+function pricingHints(){
+  const buttons=document.querySelectorAll('#global-pricing-settings button');
+  buttons.forEach((button,i)=>window.RaijinButtonTooltips?.set(button,{
+    title:button.textContent,description:priceText(i?'viewHint':'updateHint')
+  }));
+}
+document.addEventListener('raijin:language-changed',()=>{
+  drawPricingStatus();
+  pricingHints();
+  if(!priceDialog)return;
+  const region=$('#public-pricing-region');
+  region.setAttribute('aria-label',priceText('region'));
+  if(pricesReceived)renderCollectedPublicPricing(region.value);
+  for(const node of [$('#public-pricing-read-status'),$('#public-pricing-outbound-status')]){
+    const status=priceNotices.get(node);
+    if(status)priceNotice(node,status.key,status.received,status.error);
+  }
+});
 let priceStatusRead=null;
 $('#settings-topic-modal')?.addEventListener('raijin:modal-closed',()=>{
   priceStatusRead?.abort();
@@ -3946,29 +4013,25 @@ async function loadGlobalAwsPricing(){
   const target=$('#global-pricing-status');
   if(!target||!costEstimationEnabled||priceStatusRead)return;
   if(!target.closest('#settings-topic-modal:not(.hidden),#view-settings.active'))return;
+  pricingHints();
   const controller=new AbortController(),{signal}=controller;
   priceStatusRead=controller;
   const done=RaijinPanelReads.progress(target,signal);
   try{
     const items=await readPublicPrices(signal);
     if(signal.aborted)return;
-    target.innerHTML=items.length?items.map(formatPricingRefresh).join('<br>'):'Nenhuma conexão AWS ativa para coletar preços.';
-    target.dataset.received=new Date().toLocaleString();
+    priceStatusRows=items;priceStatusReceived=new Date();priceStatusError=null;
+    drawPricingStatus();
   }catch(error){
     if(signal.aborted)return;
-    const message='Lista pública de preços: '+error.message;
-    if(!target.dataset.received)target.textContent=message;
-    else{
-      target.querySelector('[role=status]')?.remove();
-      const note=document.createElement('p');note.setAttribute('role','status');
-      note.textContent=message+' Última leitura: '+target.dataset.received+'.';target.append(note);
-    }
+    priceStatusError=error;
+    drawPricingStatus();
   }finally{done();if(priceStatusRead===controller)priceStatusRead=null}
 }
 async function refreshGlobalAwsPricing(){
   const button=$('#global-pricing-settings button');
   if(!costEstimationEnabled||button.disabled)return;
-  if(!await ask('Atualizar agora a lista pública regional de preços do Amazon S3? A operação acessa apenas a Price List pública da AWS e não usa credenciais.'))return;
+  if(!await confirmLocalizedAction(()=>({message:priceText('ask'),confirmLabel:priceText('confirm')}),false))return;
   if(button.disabled)return;
   button.disabled=true;
   try{
@@ -3977,10 +4040,11 @@ async function refreshGlobalAwsPricing(){
     priceStatusRead=null;
     readPriceRows.invalidate();
     priceRevision++;
-    if(priceDialog)$('#public-pricing-read-status').textContent='Lista atualizada. Reabra para consultar os novos valores.';
-    say(`Lista pública AWS atualizada para ${d.refreshed} região(ões).`);
+    if(priceDialog)priceNotice($('#public-pricing-read-status'),'changed');
+    if(!Number.isSafeInteger(d?.refreshed)||d.refreshed<0)throw new Error('Lista pública de preços inválida.');
+    say(()=>priceText(d.refreshed===1?'updatedOne':'updatedMany',{total:d.refreshed.toLocaleString(raijinLocale())}));
     await loadGlobalAwsPricing();
-  }catch(e){say(`Lista pública de preços: ${e.message}`,true)}
+  }catch(e){say(()=>priceText('statusError',{detail:priceError(e)}),true)}
   finally{button.disabled=false}
 }
 function syncAwsPricingActions(){

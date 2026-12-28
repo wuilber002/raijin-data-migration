@@ -16,6 +16,7 @@ def prices(page):
     page.evaluate("""()=>{
       window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
       window.costRateLabels={aws_one:'First',aws_two:'Second'};
+      window.tierLabelMarkup=window.escape=String;
       window.costEstimationEnabled=true;
       window.prices=[{aws_region:'east',rates:{},display_rates:{aws_one:0},currency:'USD',
          fetched_at:'2026-12-18T00:00:00Z'},{aws_region:'west'}];
@@ -24,6 +25,7 @@ def prices(page):
       window.get=path=>calls.find(c=>c.path===path);
     }""")
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=html[html.index('async function confirmLocalizedAction('):html.index('function openAwsSecretTemplateModal(')])
     for prefix in ['const modalStack=[];', 'function closePublicPricingModal()']:
         page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
     page.add_script_tag(content=html[html.index('let collectedPublicPricing='):html.index('async function saveCostPricing(')])
@@ -48,7 +50,7 @@ def test_modal_shared_prices_independent_settings_and_retained_region(prices):
     p.wait_for_function('calls.length===2')
     p.evaluate("get('/api/settings').resolve({cost_include_aws_transfer_out:false})")
     p.evaluate("get('/api/global-aws-pricing').reject(new Error('offline'))")
-    p.wait_for_function("$('#public-pricing-read-status').textContent.includes('offline')")
+    p.wait_for_function("$('#public-pricing-read-status').textContent.includes('Confira sua conexão')")
     assert p.evaluate("!toggle.disabled && !toggle.checked && $('#public-pricing-region').value==='west'")
     assert 'Última leitura' in p.inner_text('#public-pricing-read-status')
 

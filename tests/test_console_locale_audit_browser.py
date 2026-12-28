@@ -42,6 +42,68 @@ def shell(browser):
     assert not errors
 
 
+def test_aws_price_list_preserves_region_and_reformats_previous_read(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.openModal=selector=>$(selector).classList.remove('hidden');
+      window.closeModal=selector=>$(selector).classList.add('hidden');
+      window.calls=[];
+      window.old=false;
+      window.api=async (path,options={})=>{
+        calls.push([path,options.method||'GET']);
+        if(path==='/api/settings')return {cost_include_aws_transfer_out:true};
+        if(options.method==='PUT')throw Error('offline');
+        if(old)throw Error('offline');
+        return [{aws_region:'us-east-1'},{aws_region:'sa-east-1',rates:{aws_s3_get_usd_per_1000:0},
+          display_rates:{aws_s3_get_usd_per_1000:0},rate_units:{aws_s3_get_usd_per_1000:'USD/1,000 requests'},
+          fetched_at:'2026-12-17T12:00:00Z',source_url:'https://example.org/pt-BR',currency:'USD'}];
+      };
+      window.RaijinPanelReads={fetchLong:api,progress:()=>()=>{}};
+      $('#global-pricing-settings').classList.remove('hidden');
+      $('#settings-topic-modal').append($('#global-pricing-settings'));
+      openModal('#settings-topic-modal');
+    }""")
+    page.add_script_tag(path=str(STATIC/'button-tooltips.js'))
+    page.add_script_tag(content=html[html.index('let confirmationResolver='):html.index('function openAwsSecretTemplateModal(')])
+    page.add_script_tag(content=html[html.index('const costRateLabels='):html.index('function costInput(')])
+    page.add_script_tag(content=html[html.index('let collectedPublicPricing='):html.index('async function saveCostPricing(')])
+    page.add_script_tag(content=html[html.index('function formatPricingRefresh('):html.index('function syncAwsPricingActions(')])
+    page.evaluate("setLanguage('en')")
+    page.evaluate("costEstimationEnabled=true;Promise.all([loadGlobalAwsPricing(),showCollectedPublicPricing()])")
+    status=page.locator('#global-pricing-status')
+    region=page.locator('#public-pricing-region')
+    rates=page.locator('#public-pricing-content')
+    assert '1 rate mapped' in status.inner_text()
+    assert 'not been collected' in rates.inner_text()
+    region.select_option('sa-east-1')
+    region.focus()
+    assert 'Public rate confirmed as zero' in rates.inner_text()
+    assert 'USD/1,000 requests' in rates.inner_text()
+    assert 'valor por' not in rates.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert '1 tarifa mapeada' in status.inner_text()
+    assert region.input_value()=='sa-east-1' and region.evaluate('el=>el===document.activeElement')
+    assert 'Tarifa pública confirmada como zero' in rates.inner_text()
+    assert 'USD/1.000 requisições' in rates.inner_text()
+    assert 'https://example.org/pt-BR' in rates.inner_text()
+    assert page.evaluate('calls.length')==2
+    page.evaluate("old=true;Promise.all([saveGlobalOutboundCostOption(false),loadGlobalAwsPricing()])")
+    page.evaluate("setLanguage('en')")
+    assert 'Last read' in status.inner_text() and '1 rate mapped' in status.inner_text()
+    assert 'Could not confirm' in page.locator('#public-pricing-outbound-status').inner_text()
+    assert page.locator('#public-pricing-include-outbound').is_disabled()
+    page.evaluate("void refreshGlobalAwsPricing()")
+    confirm=page.locator('#confirm-modal-message')
+    assert 'Refresh regional Amazon S3 prices' in confirm.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert 'Atualizar agora a lista pública' in confirm.inner_text()
+    assert page.locator('#confirm-modal-submit').inner_text()=='Atualizar preços'
+    page.evaluate('finishConfirmation(false)')
+    assert page.evaluate('calls.map(call=>call[1])')==['GET','GET','PUT','GET']
+
+
 def test_cost_estimate_feedback_switches_without_discarding_values_or_retrying(shell):
     page = shell
     source = (STATIC/'index.html').read_text()
