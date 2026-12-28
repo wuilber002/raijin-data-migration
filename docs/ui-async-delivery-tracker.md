@@ -161,6 +161,20 @@ coincidiu nos seis painéis, inclusive após reversão.
   cenários Chromium aprovados: seleção, edição, encerramento, duas abas
   autenticadas e backup em espera. Seleções parciais, não a suíte completa.
 
+### Fechamento local da medição da source — 28/12
+
+- 4373065a: a coleta opcional separa HTTP 200, 304 e respostas sem
+  evidência do status final. O relatório mantém o percentil descritivo
+  e exige cobertura temporal das respostas com corpo para comparação.
+- 7e33645d: histórico, timeline e waves registram também a confirmação
+  do painel. A página com totais incorporados informa os estados exibidos
+  sem nomes, IDs ou conteúdo. Uma leitura cancelada antes de atualizar
+  o painel não comprova a exibição. O relógio não mede pintura da tela.
+- Passaram 30 casos do relatório e duas seleções Chromium (25 e 76 casos,
+  com sobreposição). Nenhuma promoção. A coleta antiga não contém esses
+  campos; não é necessário instalar a candidata para obter a referência.
+  Ver [coleta na aba](ui-async-inventory.md) e roteiro abaixo.
+
 Próxima decisão: coletar a referência na VDI antes de pedir publicação.
 Não ativar leitores, não repetir cálculos integrais na VM sem autorização.
 Ver o roteiro de aceite operacional abaixo.
