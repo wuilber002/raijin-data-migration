@@ -9858,6 +9858,24 @@ def restore_timing(session: Session, wave_id: int) -> dict:
                             latest_expiry_at, expired_objects, requested_objects, available_objects)
 
 
+def _grouped_restore_columns(now):
+    """Restore metrics for a wave aggregate that also includes non-restore files."""
+    requested = ObjectRecord.restore_requested_at.is_not(None)
+    return (
+        func.min(ObjectRecord.restore_requested_at),
+        func.min(ObjectRecord.restored_at).filter(requested),
+        func.max(ObjectRecord.restored_at).filter(requested),
+        func.min(ObjectRecord.restore_expires_at).filter(requested),
+        func.max(ObjectRecord.restore_expires_at).filter(requested),
+        func.count(ObjectRecord.id).filter(
+            requested, ObjectRecord.restore_expires_at <= now,
+            ObjectRecord.state.notin_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
+        ),
+        func.count(ObjectRecord.restore_requested_at),
+        func.count(ObjectRecord.restored_at).filter(requested),
+    )
+
+
 def _restore_metrics(requested_at=None, first_available_at=None, last_available_at=None,
                      earliest_expiry_at=None, latest_expiry_at=None, expired_objects=0,
                      requested_objects=0, available_objects=0):
@@ -10280,7 +10298,6 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue dashboard is a read model. Do not load every object in every
     # active wave merely to render a handful of totals; a 10 TB wave may have
     # millions of rows. In-flight object detail is bounded by the Raiju pool.
-    requested = ObjectRecord.restore_requested_at.is_not(None)
     object_totals = projection.object_totals(wave_ids) if projection else {
         int(wave_id): {
             "total_files": int(total_files or 0),
@@ -10317,17 +10334,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
                 func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
                 func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, ObjectRecord.size_bytes), else_=0)), 0),
                 func.coalesce(func.sum(ObjectRecord.transfer_elapsed_seconds), 0),
-                func.min(ObjectRecord.restore_requested_at),
-                func.min(ObjectRecord.restored_at).filter(requested),
-                func.max(ObjectRecord.restored_at).filter(requested),
-                func.min(ObjectRecord.restore_expires_at).filter(requested),
-                func.max(ObjectRecord.restore_expires_at).filter(requested),
-                func.count(ObjectRecord.id).filter(
-                    requested, ObjectRecord.restore_expires_at <= now,
-                    ObjectRecord.state.notin_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
-                ),
-                func.count(ObjectRecord.restore_requested_at),
-                func.count(ObjectRecord.restored_at).filter(requested),
+                *_grouped_restore_columns(now),
             ).where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     } if wave_ids else {}
@@ -17834,6 +17841,31 @@ def source_report_wave_reference(wave, session):
         planned_restore_at=wave.planned_restore_at,planned_transfer_start_at=wave.planned_transfer_start_at)
 
 
+def _legacy_report_batches(session, waves):
+    """Bound SQL parameters and group inventory and service independently."""
+    now = utcnow()
+    delivered = ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED])
+    for start in range(0, len(waves), 100):
+        batch = waves[start:start + 100]
+        ids = [wave.id for wave in batch]
+        totals = {wave_id: (count, size, copied, copied_size, failed, _restore_metrics(*timing))
+                  for wave_id, count, size, copied, copied_size, failed, *timing in session.execute(
+            select(ObjectRecord.wave_id, func.count(ObjectRecord.id),
+                   func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                   func.count(ObjectRecord.id).filter(delivered),
+                   func.coalesce(func.sum(ObjectRecord.size_bytes).filter(delivered), 0),
+                   func.count(ObjectRecord.id).filter(ObjectRecord.state == ObjectState.FAILED),
+                   *_grouped_restore_columns(now))
+            .where(ObjectRecord.wave_id.in_(ids)).group_by(ObjectRecord.wave_id))}
+        service = {wave_id: (first, last) for wave_id, first, last in session.execute(
+            select(TransferLaneSegment.wave_id, func.min(TransferLaneSegment.started_at),
+                   func.max(TransferLaneSegment.completed_at))
+            .where(TransferLaneSegment.wave_id.in_(ids), TransferLaneSegment.bytes_transferred > 0)
+            .group_by(TransferLaneSegment.wave_id))}
+        for wave in batch:
+            yield wave, totals.get(wave.id) or (0, 0, 0, 0, 0, _restore_metrics()), service.get(wave.id, (None, None))
+
+
 @app.get("/api/sources/{source_id}/report")
 def source_report(source_id: int, session: Session = Depends(get_session),
                   after: str | None = None, limit: int = 20) -> dict:
@@ -17848,35 +17880,13 @@ def source_report(source_id: int, session: Session = Depends(get_session),
     if after is not None:
         raise HTTPException(409,detail='Leitura paginada ainda não promovida para esta source.')
     source = source_or_404(session, source_id)
-    waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
+    waves = session.execute(select(Wave.id, Wave.name, Wave.status, Wave.predicted_transfer_seconds,
+                                   Wave.planned_restore_at, Wave.planned_transfer_start_at)
+                            .where(Wave.source_id == source.id).order_by(Wave.id)).all()
     items = []
-    for wave in waves:
-        if projection is not None:
-            totals = projection.totals("wave", wave.id, all_revisions=True)
-            total, bytes_total = totals["objects"], totals["bytes"]
-            transferred, transferred_bytes, failed = totals["transferred_objects"], totals["transferred_bytes"], totals["failed_objects"]
-        else:
-            total, bytes_total, transferred, transferred_bytes, failed = session.execute(select(
-                func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
-                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-            ).where(ObjectRecord.wave_id == wave.id)).one()
-        timing = restore_timing(session, wave.id)
-        if projection is not None:
-            from app import console_read_facts
-            transfer_started_at = console_read_facts.edge(projection.connection, projection.tenant,
-                "transfer_lane_segments", "wave", wave.id, "started_at")
-            transfer_completed_at = console_read_facts.edge(projection.connection, projection.tenant,
-                "transfer_lane_segments", "wave", wave.id, "completed_at", last=True)
-        else:
-            transfer_started_at, transfer_completed_at = session.execute(select(
-                func.min(TransferLaneSegment.started_at),
-                func.max(TransferLaneSegment.completed_at),
-            ).where(
-                TransferLaneSegment.wave_id == wave.id,
-                TransferLaneSegment.bytes_transferred > 0,
-            )).one()
+    for wave, totals, service in _legacy_report_batches(session, waves):
+        total, bytes_total, transferred, transferred_bytes, failed, timing = totals
+        transfer_started_at, transfer_completed_at = service
         transfer_calendar_elapsed_seconds = (
             max(0, int((utc_timestamp(transfer_completed_at) - utc_timestamp(
                 transfer_started_at

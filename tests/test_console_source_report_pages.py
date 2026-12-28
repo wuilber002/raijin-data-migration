@@ -33,6 +33,43 @@ def test_wave_byte_totals_accept_sparse_zero_but_refuse_invalid_sizes():
     assert pages._totals(view, 1)['bytes'] == 0
 
 
+def test_legacy_report_batches_match_independent_wave_queries(root, monkeypatch):
+    engine, factory, _, source = root
+    now = datetime(2026, 12, 27, tzinfo=timezone.utc)
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    with factory.begin() as session:
+        waves = [main.Wave(source_id=source, name=f'report-{i}', max_bytes=1000,
+                           restore_days=3, restore_tier='STANDARD', status='TRANSFER_DRAINING')
+                 for i in range(101)]
+        session.add_all(waves)
+        session.flush()
+        for index, state in enumerate(('FAILED', 'TRANSFERRED', 'VERIFIED', 'RESTORED')):
+            session.add(main.ObjectRecord(source_id=source, wave_id=waves[0].id,
+                object_key=f'legacy-{index}', size_bytes=index+1, state=state,
+                restore_requested_at=now-timedelta(days=4) if index < 3 else None,
+                restored_at=now-timedelta(days=3-index), restore_expires_at=now))
+        session.add(main.ObjectRecord(source_id=source, wave_id=waves[-1].id,
+            object_key='tail', size_bytes=17, state='TRANSFERRED'))
+        session.flush()
+        expected = [main.source_report_wave_reference(wave, session) for wave in waves]
+    statements = []
+    def capture(_conn, _cursor, sql, *_):
+        statements.append(' '.join(sql.lower().split()))
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with factory() as session:
+            actual = main.source_report(source, session)['waves']
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    assert jsonable_encoder(actual) == jsonable_encoder(expected)
+    assert actual[0]['restore']['expired_objects'] == 1
+    assert actual[0]['restore']['available_objects'] == 3
+    assert actual[1]['objects'] == 0 and actual[-1]['transferred_bytes'] == 17
+    for table in ('objects', 'transfer_lane_segments'):
+        reads = [sql for sql in statements if f'from {table} ' in sql]
+        assert len(reads) == 2 and all('group by' in sql for sql in reads)
+
+
 @pytest.fixture
 def report(root):
     engine,factory,project,source=root
