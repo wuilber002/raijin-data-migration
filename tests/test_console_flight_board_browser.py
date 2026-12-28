@@ -605,6 +605,8 @@ def test_capture_header_guard_recovers_on_published_data_only(page):
     samples = page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
     assert [(s['panel'], s['outcome'], s.get('mode')) for s in samples] == [
         ('flight-board', 'error', None), ('flight-board', 'ok', 'PERSISTED')]
+    assert 'displayMs' not in samples[0]
+    assert samples[1]['displayMs'] >= samples[1]['totalMs']
 
 
 @pytest.mark.parametrize('denied', [False, True])

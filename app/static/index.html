@@ -3144,7 +3144,9 @@ async function loadWaves(){
   let largeInventory=!Number.isSafeInteger(inventoryCount)||inventoryCount<0||inventoryCount>=1_000_000;
   const doneHeads=window.RaijinPanelReads.progress(panel,controller.signal);
   try{
-    const page=await window.RaijinPanelReads.fetchLong(`${path}/heads?limit=${pageSize}&page=${target.number}`,{signal:controller.signal,visible:current});
+    let headsDisplayed;
+    const page=await window.RaijinPanelReads.fetchLong(`${path}/heads?limit=${pageSize}&page=${target.number}`,
+      {signal:controller.signal,visible:current,onMeasuredRead:mark=>{headsDisplayed=mark}});
     if(!current())return false;
     if(!Array.isArray(page)||page.length>pageSize||page.some(row=>!Number.isSafeInteger(row?.id)||row.id<1)||new Set(page.map(row=>row.id)).size!==page.length)throw Error('Página de waves inválida.');
     const heads=[...page].sort((a,b)=>b.id-a.id);
@@ -3163,6 +3165,7 @@ async function loadWaves(){
       panel.dataset.headsKey=renderKey;
       panel.dataset.fullReadKey=renderKey;
       updatePager(number,pages);
+      headsDisplayed?.(panel.sourceWavePage?.rows);
       if(waveListRequestController===controller)waveListRequestController=null;
       return changed;
     }
@@ -3194,6 +3197,7 @@ async function loadWaves(){
       if(restore)restore();
     }
     updatePager(number,pages);
+    headsDisplayed?.();
     panel.dataset.headsKey=renderKey;
     if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}
   }catch(error){
@@ -3219,7 +3223,9 @@ async function loadWaves(){
   const pendingTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves continua pendente; os dados serão exibidos quando disponíveis.'),300000);
   const publishedOnly=window.RaijinWaveReadModes?.get(sourceId)===true;
   const totalsPath=publishedOnly?`${path}?published_only=true&limit=${pageSize}&after_id=${after}`:`${path}?automatic_totals=true`;
-  try{rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true,visible:current})}
+  let totalsDisplayed;
+  try{rows=await window.RaijinPanelReads.fetchLong(totalsPath,
+    {signal:controller.signal,managedRead:true,visible:current,onMeasuredRead:mark=>{totalsDisplayed=mark}})}
   catch(error){
     if(error.name==='AbortError'||controller.signal.aborted)return;
     if(!headsSnapshot||error.status!==409)throw error;
@@ -3265,11 +3271,13 @@ async function loadWaves(){
       return stoppedWave(head,row)??{...row,name:head.name};
     });
     if(panel.dataset.fullReadKey===renderKey&&renderKey===waveRenderedKey&&
-       JSON.stringify(rows)===JSON.stringify(waveRenderedRows))return false;
+       JSON.stringify(rows)===JSON.stringify(waveRenderedRows)){totalsDisplayed?.();return false}
   }
   if(renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey&&waveRenderedRows
-      &&rows.length===waveRenderedRows.length&&rows.every((row,i)=>row===waveRenderedRows[i]))return false;
-  return renderTotals(rows,publishedOnly);
+      &&rows.length===waveRenderedRows.length&&rows.every((row,i)=>row===waveRenderedRows[i])){totalsDisplayed?.();return false}
+  const changed=renderTotals(rows,publishedOnly);
+  totalsDisplayed?.();
+  return changed;
   function renderTotals(rows,publishedOnly,pending=false){
   // Only the displayed counters may use old evidence. Keep actions, state
   // and downstream consumers on the current rows, scoped to this page.

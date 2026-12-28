@@ -7,6 +7,7 @@ PANELS = ('waves/heads', 'waves', 'pipeline-history', 'flight-board')
 MODES = ('LEGACY', 'PERSISTED', 'OPERATIONAL', 'PROJECTED_ON_DEMAND')
 OUTCOMES = ('ok', 'error', 'cancelled', 'totals_skipped')
 TIMES = ('queueMs', 'requestMs', 'backoffMs', 'totalMs')
+WAVE_STATES = ('CURRENT', 'STALE', 'PENDING', 'HISTORICAL', 'UNAVAILABLE', 'UNKNOWN')
 
 
 def count(value):
@@ -48,6 +49,17 @@ def summarize(data):
             if (not measured or row['outcome'] != 'ok' or count(row.get('status')) not in (200, 304)
                     or not total <= count(row.get('endMs')) <= duration):
                 raise ValueError('invalid response metadata')
+        if 'displayMs' in row:
+            display = count(row['displayMs'])
+            if (not measured or row['outcome'] != 'ok' or not total <= display <= duration
+                    or row.get('endMs', total) + display - total > duration + 1):
+                raise ValueError('invalid presentation time')
+        if 'waveStates' in row:
+            states = row['waveStates']
+            if (row['panel'] != 'waves/heads' or 'displayMs' not in row
+                    or not isinstance(states, dict) or set(states).difference(WAVE_STATES)
+                    or sum(map(count, states.values())) > 100):
+                raise ValueError('invalid wave state counts')
         if (waits > attempts or (row['outcome'] == 'ok' and waits == attempts)
                 or queue + request + backoff > total + 1
                 or (measured and total > duration)):
@@ -72,13 +84,21 @@ def summarize(data):
                 times = [0, *sorted(r['endMs'] for r in fresh), duration]
                 gap = max(b-a for a, b in zip(times, times[1:]))
             covered = eligible and len(fresh) >= 20 and gap <= 60000
+            displayed = sum('displayMs' in r for r in fresh)
             modes[mode] = dict(ok=len(ok), p95_ms=percentiles(ok) if eligible else None,
                                http200=len(fresh), revalidated304=cached,
+                               displayed200=displayed,
+                               p95_display_200_ms=percentiles(fresh, ('displayMs',))['displayMs']
+                               if covered and displayed == len(fresh) else None,
                                unknown_status=len(ok)-len(fresh)-cached,
                                max_gap_200_ms=gap, p95_200_ms=percentiles(fresh) if covered else None)
         panels[panel] = dict(pending=active, attempts=sum(r['attempts'] for r in rows),
                              waits=sum(r['waits'] for r in rows), by_mode=modes,
                              outcomes={key: sum(r['outcome'] == key for r in rows) for key in OUTCOMES})
+        if panel == 'waves/heads':
+            pages = [r['waveStates'] for r in rows if 'waveStates' in r]
+            panels[panel].update(embedded_pages=len(pages), empty_pages=pages.count({}),
+                                 wave_observations={s: sum(p.get(s, 0) for p in pages) for s in WAVE_STATES})
     return dict(durationMs=duration, started=started, discarded=discarded, panels=panels)
 
 

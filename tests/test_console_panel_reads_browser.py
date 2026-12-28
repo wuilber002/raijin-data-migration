@@ -2054,6 +2054,34 @@ def test_readiness_project_change_discards_late_response(page):
     assert page.locator('.service').count()==0
 
 
+def test_source_timings_count_only_presented_panels_in_same_capture(page):
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.t=0;performance.now=()=>t;
+      window.api=async()=>{t+=10;return {value:'private'}};
+      window.reader=RaijinPanelReads.create({path:'/api/sources/24/pipeline-history',
+        asyncPreparation:true,target:'#test-panel',
+        prepare:data=>new Promise(resolve=>window.show=()=>{t+=15;resolve(data)}),
+        render:data=>{t+=2;$('#test-panel').textContent=data.value}});
+      RaijinPanelReads.sourceTimings.start(24);
+      window.first=reader.load();
+    }""")
+    page.wait_for_function('!!window.show')
+    page.evaluate('show();first')
+    page.evaluate('window.show=null;window.second=reader.load();void 0')
+    page.wait_for_function('!!window.show')
+    page.evaluate("""()=>{
+      window.report=RaijinPanelReads.sourceTimings.stop();
+      RaijinPanelReads.sourceTimings.start(24);
+      show();
+    }""")
+    page.evaluate('second')
+    first,second=page.evaluate('report.samples')
+    assert (first['totalMs'],first['displayMs'])==(10,27)
+    assert 'displayMs' not in second
+    assert page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')==[]
+
+
 def test_source_timings_mode_is_allowlisted_and_bound_to_current_response(page):
     page.route('http://raijin.test/',lambda route:route.fulfill(content_type='text/html',body='<div></div>'))
     page.goto('http://raijin.test/')

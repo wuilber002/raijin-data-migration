@@ -41,6 +41,22 @@ def test_200_percentiles_require_spread_and_ignore_revalidations():
     assert report()['p95_200_ms'] is None
 
 
+def test_presentation_requires_complete_coverage_and_counts_visible_wave_states():
+    data = capture()
+    for n, row in enumerate(data['samples']):
+        row.update(panel='waves/heads', status=200, endMs=n*30000+5000,
+                   displayMs=row['totalMs']+17, waveStates={'STALE':1, 'CURRENT':4})
+    data['samples'][0]['waveStates'] = {}
+    panel = summarize(data)['panels']['waves/heads']
+    assert (panel['embedded_pages'], panel['empty_pages']) == (20, 1)
+    assert panel['wave_observations']['STALE'] == 19
+    assert panel['by_mode']['PERSISTED']['p95_display_200_ms'] == 1041
+    row.pop('displayMs')
+    row.pop('waveStates')
+    mode = summarize(data)['panels']['waves/heads']['by_mode']['PERSISTED']
+    assert mode['displayed200'] == 19 and mode['p95_display_200_ms'] is None
+
+
 @pytest.mark.parametrize('kind', ['short', 'old', 'pending', 'overflow', 'few', 'unknown'])
 def test_insufficient_coverage(kind):
     data = capture(200 if kind == 'overflow' else 20)
@@ -70,6 +86,10 @@ def test_reject_inconsistent_capture(bad):
 
 
 @pytest.mark.parametrize('bad', [dict(status=200), dict(status=200, endMs=5),
+                                 dict(displayMs=10), dict(displayMs=1100, waveStates={}),
+                                 dict(panel='waves/heads', displayMs=1200, waveStates={'private':1}),
+                                 dict(panel='waves/heads', displayMs=1200, waveStates={'CURRENT':101}),
+                                 dict(status=200, endMs=599999, displayMs=2000),
                                  dict(endMs=1007), dict(status=202, endMs=1100),
                                  dict(mode='private'), dict(queueMs=-1), dict(totalMs=5),
                                  dict(panel='/private'), dict(waits=3), dict(outcome='secret')])

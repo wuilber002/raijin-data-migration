@@ -200,14 +200,30 @@
       if(--run.pending[panel]===0)delete run.pending[panel];
       enter('other');
       if(run.samples.length===200){run.samples.shift();run.discarded++}
-      run.samples.push({panel,outcome:aborted?'cancelled':outcome,attempts,waits,
+      const sample={panel,outcome:aborted?'cancelled':outcome,attempts,waits,
         ...(!aborted&&outcome==='ok'&&mode?{mode}:{}),
         ...(!aborted&&outcome==='ok'&&status?{status,endMs:Math.round(since-run.since)}:{}),
         queueMs:Math.round(elapsed.queue),requestMs:Math.round(elapsed.request),
-        backoffMs:Math.round(elapsed.backoff),totalMs:Math.round(since-start)});
+        backoffMs:Math.round(elapsed.backoff),totalMs:Math.round(since-start)};
+      run.samples.push(sample);
+      if(sample.outcome!=='ok')return;
+      return rows=>{
+        if(capture!==run||sample.displayMs!==undefined||document.hidden)return;
+        sample.displayMs=Math.round(performance.now()-start);
+        // Count normalized states, not raw server claims or wave identities.
+        if(panel==='waves/heads'&&Array.isArray(rows)&&rows.length<=100){
+          const counts={};
+          for(const {statistics} of rows){
+            const state=['CURRENT','STALE','PENDING','HISTORICAL','UNAVAILABLE'].includes(statistics)
+              ?statistics:'UNKNOWN';
+            counts[state]=(counts[state]??0)+1;
+          }
+          sample.waveStates=counts;
+        }
+      };
     }};
   }
-  const fetchLongInternal = async (path, {signal, priority=1, managedRead=false, globalRead=false, coordinated=true, visible=null, visibilityTarget=null}, read) => {
+  const fetchLongInternal = async (path, {signal, priority=1, managedRead=false, globalRead=false, coordinated=true, visible=null, visibilityTarget=null, onMeasuredRead}, read) => {
     if(!signal || !Number.isSafeInteger(priority) || priority<0 || priority>3 || typeof coordinated!=='boolean'
         || (visible!==null&&typeof visible!=='function'))
       throw new TypeError('Invalid managed read');
@@ -263,7 +279,8 @@
       throw error;
     }finally{
       window.clearTimeout(retryTimer);release?.();
-      measurement?.finish(signal.aborted);
+      const displayed=measurement?.finish(signal.aborted);
+      if(displayed)onMeasuredRead?.(displayed);
     }
   };
   const fetchLong = (path, options) => fetchLongInternal(path, options, (...args)=>api(...args));
@@ -435,11 +452,13 @@
             pendingTimer = window.setTimeout(() => note(() => progressText('preparationWaiting')), 300000);
           }
           reading = true;
+          let displayed;
           const response = await Promise.race([
             // A panel can change scope without a navigation event. Check at
             // dispatch, including after admission and every WAITING backoff.
             asyncPreparation ? fetchLongInternal(path,
-              {signal:request.controller.signal,priority,managedRead,globalRead,coordinated},
+              {signal:request.controller.signal,priority,managedRead,globalRead,coordinated,
+                onMeasuredRead:mark=>{displayed=mark}},
               (url,options)=>{
                 if(active!==request || contextKey()!==key || !visible()){
                   request.controller.abort();
@@ -489,6 +508,7 @@
           // Even a no-op response confirms the panel again. This is the
           // browser receipt time, not the projection's computation time.
           rendered = {node, signature, key, received};
+          displayed?.();
           failures = 0; retryAt = 0; failedContext = null;
           await Promise.race([after?.(data), interrupted]);
           return true;

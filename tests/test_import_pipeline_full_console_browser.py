@@ -588,6 +588,9 @@ def test_wave_heads_and_history_share_one_independent_read_per_source(console):
     samples=page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
     assert sorted(row['panel'] for row in samples)==['pipeline-history','waves/heads']
     assert all(row['attempts']==1 and row['outcome']=='ok' for row in samples)
+    assert all(row['displayMs'] >= row['totalMs'] for row in samples)
+    heads=next(row for row in samples if row['panel']=='waves/heads')
+    assert sum(heads['waveStates'].values()) == page.evaluate("$('#waves').sourceWavePage.rows.length")
     assert not errors
 
 

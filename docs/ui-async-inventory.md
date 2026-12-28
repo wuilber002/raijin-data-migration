@@ -250,6 +250,15 @@ as leituras encerradas podem não representar as mais demoradas.
   A ausência de totais pode ser normal quando a source é grande e não há
   leitura persistida habilitada. Não force um cálculo para gerar amostras.
   Compare a mesma source, navegação e carga; registre a revisão separadamente.
+- `displayMs` vai do início da leitura à atualização ou confirmação do painel
+  no navegador. Não inclui a pintura pelo navegador nem tarefas posteriores.
+  Ausente se não houve confirmação na mesma captura. Para respostas 200,
+  confira `displayed200`: o p95 de exibição exige confirmação de todas elas,
+  além da cobertura temporal exigida para o p95 de leitura.
+- Em `waves/heads`, `waveStates` conta os estados exibidos depois da validação
+  dos totais incorporados. `{}` indica página vazia. Ausência indica que a
+  coleta não comprovou o uso desse protocolo. Uma página atualizada várias
+  vezes gera várias observações das mesmas waves. Não some como waves únicas.
 
 Salve somente o JSON retornado (objeto sem aspas externas) em um arquivo
 local. Fora da VM, execute:
