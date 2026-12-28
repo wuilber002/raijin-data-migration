@@ -214,7 +214,19 @@ covered. Recheck generated states and error paths before closing each area.
     keyboard/mouse help, catalog readiness and narrow/wide viewports.
     Validation: 77 focused menu/cost/retry/template/catalog tests, 217
     locale/control regressions and the two related static contracts pass.
-22. Next: remaining configuration creation/validation errors, source actions
+22. Configuration editing now keeps failure notifications live in both
+    languages, matching the inline error. The real notification renderer
+    previously retained the language in which an interpolated error was
+    created. Save feedback now passes its existing renderer without changing
+    request handling, authorization, payloads or retry policy.
+    Browser coverage checks both directions during saving, prolonged waits,
+    invalid-name validation, rejection, success, pending/slow list refresh
+    and refresh failure after a confirmed save. Drafts, focused invalid
+    fields and disabled controls are retained, with exactly one write and
+    no locale-triggered reads. Technical details remain literal.
+    Validation: 95 locale/draft/history/catalog cases and 10 existing save
+    feedback cases pass; first-party JavaScript syntax is clean.
+23. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -224,6 +236,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| Wave configuration edit feedback | Checked | test_wave_edit_locale_browser.py covers EN/PT switches in eight save/refresh outcomes with the real notification renderer, retained drafts/focus/locks and unchanged request counts. Creation methods and other lifecycle controls remain separately scoped. |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |

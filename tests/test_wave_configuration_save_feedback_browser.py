@@ -26,7 +26,9 @@ def page():
           window.$=selector=>document.querySelector(selector);window.fmt=String;window.bytes=value=>value+' B';
           window.raijinLocale=()=> 'pt-BR';window.syncSourceDependentControls=()=>{};window.loadSummary=async()=>{};
           window.addSourceCostButton=()=>{};
-          window.showWaveCreationMethod=()=>{};window.say=(value,error)=>notes.push({value,error});window.ask=async()=>true;
+          window.showWaveCreationMethod=()=>{};
+          window.say=(value,error)=>notes.push({value:typeof value==='function'?value():value,error});
+          window.ask=async()=>true;
           window.escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
           window.openModal=id=>document.querySelector(id).classList.remove('hidden');
           window.closeModal=id=>document.querySelector(id).classList.add('hidden');

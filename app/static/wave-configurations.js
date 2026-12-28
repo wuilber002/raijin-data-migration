@@ -1010,7 +1010,7 @@
         }
         const message=()=>confirmed?ui('A gravação foi confirmada, mas a atualização da tela falhou. Atualize a lista para conferir.')
           :inc('edit.failed','Não foi possível confirmar o salvamento: {{details}} Atualize a lista para conferir antes de tentar novamente.',{details:errorText(error.message)});
-        saveFeedback(message,'error');say(message(),true);
+        saveFeedback(message,'error');say(message,true);
       }
     }
     finally {
