@@ -1306,6 +1306,7 @@ async function api(path, options={}){
         try{const body=JSON.parse(d);d=body.detail??body;code=body.code||''}catch{}
         if(consoleAuthenticationRequired(code))throw Object.assign(new Error('Authentication required'),{status:r.status,code});
         const error=new Error(apiErrorMessage(d));error.code=code||r.headers?.get?.('X-Raijin-Error-Code')||'';error.status=r.status;
+        if(r.status===409&&Array.isArray(d?.blockers)&&/^\/api\/pipeline-runs\/\d+\/recover$/.test(path))error.blockers=d.blockers;
         if(error.code==='EXPRESS_RESTORE_FORBIDDEN')error.message=t('waveReprocess.expressRestoreForbidden');
         if(error.code==='EXPRESS_BATCH_OWNED')error.message=t('waveReprocess.expressBatchOwned');
         if(error.code==='EXPRESS_WAVE_HELD')error.message=t('waveReprocess.expressWaveHeld');
@@ -3568,11 +3569,61 @@ function flightBoardWaveProgressLabel(wave,start,end){const progress=wave.work_p
 function flightBoardAxis(start,end){const tr=text=>window.uiText?.(text)||text;const marks=[0,.25,.5,.75,1],format=new Intl.DateTimeFormat(raijinLocale(),{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});return `<div class="flight-board-axis"><div class="flight-board-axis-title">${tr("Referência de tempo")}</div><div class="flight-board-axis-track">${marks.map((mark,index)=>`<span class="flight-board-tick ${index===0?'first':index===marks.length-1?'last':''}" style="left:${mark*100}%"><span class="flight-board-tick-label">${format.format(new Date(start+(end-start)*mark))}</span></span>`).join('')}</div></div>`}
 function pipelineHistoryStatus(status){return `<span class="queue-state">${escape(status||'—')}</span>`}
 function loadPipelineHistory(){return window.raijinRefreshPipelineHistory?.()||Promise.resolve(false)}
-let recoveryPreview=null;
-for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{
+let recoveryPreview=null,releaseApproval=null;
+window.pipelineHistoryActionPending=()=>Boolean(recoveryPreview||releaseApproval);
+for(const event of ['raijin:source-changed','raijin:project-changed','raijin:view-changed'])document.addEventListener(event,()=>{
   recoveryPreview?.controller.abort();recoveryPreview=null;
+  releaseApproval=null;
 });
 const pipelineHistoryCopy=(key,values)=>t(`migrationPipelineHistory.${key}`,values);
+// Legacy preview and conflict responses use the same English blocker strings.
+// Preserve identifiers and raw state codes, never interpolate arbitrary markup.
+const pipelineHistoryReasons=[
+  [/^Only import-driven continuous pipelines can be reassimilated$/, 'importOnly'],
+  [/^The pipeline is already terminal$/, 'terminal'],
+  [/^The source is deactivated$/, 'inactive'],
+  [/^The source transfer lane is drained$/, 'sourceDrained'],
+  [/^The project transfer lane is drained$/, 'projectDrained'],
+  [/^The global transfer lane is drained$/, 'globalDrained'],
+  [/^Another active pipeline already owns this source \(run #(?<run>\d+)\)$/, 'owned'],
+  [/^The pipeline has no persisted waves or imported object list$/, 'missingList'],
+  [/^Wave #(?<wave>\d+) is (?<status>[A-Z_]+), not an unsubmitted failed\/paused wave$/, 'ineligible'],
+  [/^Wave #(?<wave>\d+) has AWS Batch acceptance evidence$/, 'accepted'],
+  [/^Wave #(?<wave>\d+) has transfer-queue history$/, 'history'],
+  [/^Wave #(?<wave>\d+) still has active task #(?<task>\d+)$/, 'taskActive'],
+  [/^Wave #(?<wave>\d+) task #(?<task>\d+) has an ambiguous execution outcome$/, 'ambiguous'],
+  [/^Wave #(?<wave>\d+) has no assigned objects$/, 'empty'],
+  [/^Wave #(?<wave>\d+) has objects past the unsubmitted state$/, 'submitted'],
+  [/^The imported list references a wave outside this pipeline$/, 'otherWave'],
+  [/^The imported list contains duplicate object identities$/, 'duplicate'],
+  [/^Wave membership differs from the persisted import list$/, 'mismatch'],
+  [/^Additional unassigned import items are no longer available$/, 'moreUnavailable'],
+  [/^Unassigned import item #(?<item>\d+) is no longer available$/, 'unavailable'],
+  [/^Pipeline run not found$/, 'missingRun'],
+  [/^No isolated restore validation is active$/, 'noValidation'],
+  [/^Wait for per-object AWS Batch acceptance evidence for the validation wave$/, 'pending'],
+  [/^Resolve pipeline failures before releasing later restores$/, 'failures'],
+  [/^Explicit confirmation is required$/, 'confirm'],
+  [/^Explicit recovery confirmation is required$/, 'confirmRecover'],
+];
+function pipelineHistoryReason(value){
+  for(const [pattern,key] of pipelineHistoryReasons){
+    const match=pattern.exec(value);
+    if(match)return pipelineHistoryCopy('reason.'+key,match.groups);
+  }
+  return null;
+}
+function pipelineHistoryFailure(error){
+  if(error.code==='EXPRESS_BATCH_OWNED')return t('waveReprocess.expressBatchOwned');
+  if(error.code==='PREVIEW_MISMATCH')return pipelineHistoryCopy('previewMismatch');
+  const fallback=pipelineHistoryCopy('other',{status:error.status?' (HTTP '+error.status+')':''});
+  if(error.blockers?.length)return error.blockers.map(value=>pipelineHistoryReason(value)||fallback).join(' · ');
+  return pipelineHistoryReason(error.message)||fallback;
+}
+async function refreshAfterPipelineAction(current){
+  try{await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}
+  catch{if(current())say(()=>pipelineHistoryCopy('refreshFailed'),'warning')}
+}
 async function recoverImportPipeline(runId){
   if(recoveryPreview)return;
   const controller=new AbortController(),{signal}=controller;
@@ -3582,22 +3633,36 @@ async function recoverImportPipeline(runId){
     const preview=await RaijinPanelReads.fetchLong(`/api/pipeline-runs/${runId}/recovery-preview`,{signal,managedRead:true});
     done();
     if(signal.aborted)return;
-    if(String(preview.original_run_id)!==String(runId))throw Error(pipelineHistoryCopy('previewMismatch'));
-    if(preview.already_recovered)return say(pipelineHistoryCopy('alreadyRecovered',{id:preview.successor_run_id}));
-    if(!preview.recoverable)return say(pipelineHistoryCopy('blocked',{details:(preview.blockers||[]).join(' · ')}),true);
-    if(!await ask(pipelineHistoryCopy('confirmRecovery',{objects:fmt(preview.objects),waves:fmt(preview.waves)}),{confirmLabel:pipelineHistoryCopy('recover')}))return;
+    if(String(preview.original_run_id)!==String(runId))throw Object.assign(new Error(),{code:'PREVIEW_MISMATCH'});
+    if(preview.already_recovered)return say(()=>pipelineHistoryCopy('alreadyRecovered',{id:preview.successor_run_id}));
+    if(!preview.recoverable)return say(()=>pipelineHistoryCopy('blocked',{details:pipelineHistoryFailure(preview)}),true);
+    if(!await confirmLocalizedAction(()=>({
+      message:pipelineHistoryCopy('confirmRecovery',{objects:fmt(preview.objects),waves:fmt(preview.waves)}),
+      confirmLabel:pipelineHistoryCopy('recover')
+    }),false))return;
     if(signal.aborted)return;
     const result=await api(`/api/pipeline-runs/${runId}/recover`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
     if(signal.aborted)return;
-    say(pipelineHistoryCopy('recoverySuccess',{id:result.successor_run_id}));
-    await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){if(!signal.aborted)say(pipelineHistoryCopy('recoveryError',{details:error.message}),true)}
+    say(()=>pipelineHistoryCopy('recoverySuccess',{id:result.successor_run_id}));
+    await refreshAfterPipelineAction(()=>!signal.aborted);
+  }catch(error){if(!signal.aborted)say(()=>pipelineHistoryCopy('recoveryError',{details:pipelineHistoryFailure(error)}),true)}
   finally{done();if(recoveryPreview===request)recoveryPreview=null}
 }
 async function releasePipelineRestoreValidation(runId,waveId){
-  const confirmed=await ask(pipelineHistoryCopy('confirmRelease',{id:waveId}),{confirmLabel:pipelineHistoryCopy('release'),danger:true});
-  if(!confirmed)return;
-  try{await api(`/api/pipeline-runs/${runId}/restore-validation/release`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});say(pipelineHistoryCopy('released',{id:runId}));await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(pipelineHistoryCopy('releaseError',{details:error.message}),true)}
+  if(releaseApproval)return;
+  const request=releaseApproval={};
+  const current=()=>releaseApproval===request;
+  try{
+    const confirmed=await confirmLocalizedAction(()=>({
+      message:pipelineHistoryCopy('confirmRelease',{id:waveId}),confirmLabel:pipelineHistoryCopy('release')
+    }),true);
+    if(!confirmed||!current())return;
+    await api(`/api/pipeline-runs/${runId}/restore-validation/release`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
+    if(!current())return;
+    say(()=>pipelineHistoryCopy('released',{id:runId}));
+    await refreshAfterPipelineAction(current);
+  }catch(error){if(current())say(()=>pipelineHistoryCopy('releaseError',{details:pipelineHistoryFailure(error)}),true)}
+  finally{if(current())releaseApproval=null}
 }
 const loadWavesWithPipelineHistory=loadWaves;loadWaves=async function(){
   const paging=$('#waves').wavePaging?.target;
@@ -4713,6 +4778,7 @@ window.visualViewport?.addEventListener('scroll',scheduleSourceComboboxPosition)
 if(window.ResizeObserver){const sourceComboboxResizeObserver=new ResizeObserver(scheduleSourceComboboxPosition);for(const element of [$('#source-select-trigger'),$('.app-banner'),$('#operational-statusbar')])if(element)sourceComboboxResizeObserver.observe(element)}
 startBannerClock();
 function refreshLocalizedView(){
+  if(window.pipelineHistoryActionPending?.())return;
   if(document.querySelector('#flight-board-modal:not(.hidden)'))return;
   if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();
   if($('#view-migrations').classList.contains('active')&&

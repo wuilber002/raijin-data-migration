@@ -1,6 +1,7 @@
 """Source audit previews must authorize only the original selection."""
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -46,7 +47,7 @@ def actions(page):
     page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const modalStack=')))
     page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith("document.addEventListener('keydown'") and 'closeAuditModal()' in line))
     page.add_script_tag(content="let auditWaveId=null,auditReachedEnd=false;"+shell[shell.index('let auditPreview='):shell.index('function renderDeepAudits(')])
-    page.add_script_tag(content=shell[shell.index('let recoveryPreview='):shell.index('async function releasePipelineRestoreValidation(')])
+    page.add_script_tag(content=shell[shell.index('let recoveryPreview='):shell.index('const loadWavesWithPipelineHistory=')])
     return page
 
 
@@ -79,6 +80,101 @@ def test_wave_preview_pending_then_one_explicit_post(actions):
     page.evaluate("calls[2].resolve({message:'ok'})")
     page.evaluate('post')
     assert page.evaluate('messages')==['ok']
+
+
+def install_pipeline_confirmation(page):
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<p id="confirm-modal-message"></p><button id="confirm-modal-submit"></button>');
+      window.ask=(message,options)=>new Promise(resolve=>{
+        $('#confirm-modal-message').textContent=message;
+        $('#confirm-modal-submit').textContent=options.confirmLabel;
+        window.confirmAction=resolve;
+      });
+      window.fmt=value=>value.toLocaleString(locale);
+      window.switchLanguage=value=>{locale=value;document.dispatchEvent(new Event('raijin:language-changed'))};
+      window.say=(message,severity)=>messages.push({message,severity});
+      window.notice=index=>messages[index].message();
+    }""")
+
+
+@pytest.mark.parametrize('release', [True, False])
+def test_pipeline_confirmation_switches_languages_without_replaying_actions(actions, release):
+    page=actions
+    install_pipeline_confirmation(page)
+    page.evaluate("""release=>{
+      const action=release?()=>releasePipelineRestoreValidation(8,99):()=>recoverImportPipeline(8);
+      window.done=action();action();
+    }""", release)
+    if not release:
+        page.wait_for_function('calls.length===1')
+        page.evaluate('calls[0].resolve({original_run_id:8,recoverable:true,objects:2048,waves:3})')
+    page.wait_for_function('typeof confirmAction==="function"')
+    message=page.locator('#confirm-modal-message')
+    assert ('wave #99' if release else '2.048') in message.inner_text()
+    page.focus('#confirm-modal-submit')
+    page.evaluate("switchLanguage('en-US')")
+    assert ('potentially billable' if release else 'Recover 2,048') in message.inner_text()
+    assert page.locator('#confirm-modal-submit:focus').inner_text()==('Release next waves' if release else 'Recover pipeline')
+    assert page.evaluate('calls.length')==(0 if release else 1)
+    page.evaluate('confirmAction(true)')
+    page.wait_for_function("calls.at(-1)?.options.method==='POST'")
+    page.evaluate("""()=>{
+      switchLanguage('pt-BR');
+      window.loadEvents=async()=>{throw Error('refresh')};
+      calls.at(-1).resolve({successor_run_id:44});
+    }""")
+    page.evaluate('done')
+    assert ('Pipeline #8 liberado' if release else 'execução #44') in page.evaluate('notice(0)')
+    assert page.evaluate('messages[1].severity')=='warning'
+    page.evaluate("switchLanguage('en-US')")
+    assert ('Pipeline #8 was released' if release else 'run #44') in page.evaluate('notice(0)')
+    assert 'without repeating' in page.evaluate('notice(1)')
+    assert page.evaluate("calls.filter(call=>call.options.method==='POST').length")==1
+
+
+def test_release_is_not_confirmed_after_source_change(actions):
+    install_pipeline_confirmation(actions)
+    actions.evaluate("""()=>{
+      window.done=releasePipelineRestoreValidation(8,99);
+      document.dispatchEvent(new Event('raijin:source-changed'));confirmAction(true);
+    }""")
+    actions.evaluate('done')
+    assert actions.evaluate('calls.length')==0
+
+
+def test_recovery_uses_translated_blockers_and_preserves_ids(actions):
+    install_pipeline_confirmation(actions)
+    actions.evaluate("()=>{window.done=recoverImportPipeline(8)}")
+    actions.wait_for_function('calls.length===1')
+    actions.evaluate("""()=>{
+      calls[0].resolve({original_run_id:8,recoverable:false,blockers:[
+        'The project transfer lane is drained','Wave #41 still has active task #872',
+        'Another active pipeline already owns this source (run #7)']});
+    }""")
+    actions.evaluate('done')
+    assert 'A tarefa #872 da wave #41' in actions.evaluate('notice(0)')
+    assert 'execução #7' in actions.evaluate('notice(0)')
+    actions.evaluate("switchLanguage('en-US')")
+    assert 'Wave #41 still has active task #872' in actions.evaluate('notice(0)')
+    assert actions.evaluate('calls.length')==1
+
+
+def test_every_pipeline_assessment_blocker_has_a_localized_message(actions):
+    source=Path('app/main.py').read_text()
+    end=source.index('@app.get("/api/pipeline-runs/{run_id}/recovery-preview")')
+    assessment=source[source.rindex('blockers: list[str]',0,end):end]
+    reasons=re.findall(r'blockers\.append\(f?"([^"]+)"\)',assessment)
+    assert len(reasons)==assessment.count('blockers.append(')>=20
+    examples=[re.sub(r'\{[^}]+\}','72',reason.replace('{wave.status}','PAUSED')) for reason in reasons]
+    for language in ['pt-BR','en-US']:
+        translated=actions.evaluate("""([language,examples])=>{
+          locale=language;return examples.map(pipelineHistoryReason)
+        }""",[language,examples])
+        for original,message in zip(examples,translated):
+            assert message and 'migrationPipelineHistory.' not in message and '{{' not in message, original
+            assert message.count('#72')==original.count('#72')
+            if language=='pt-BR':
+                assert message!=original
 
 
 def test_recovery_context_change_during_confirmation(actions):

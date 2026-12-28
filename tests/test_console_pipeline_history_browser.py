@@ -54,12 +54,29 @@ def test_history_locale_switch_preserves_page_focus_and_tooltip_without_a_read(p
     page.locator('[data-pipeline-previous]').focus()
     page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'Page 2' in page.get_by_role('navigation', name='Pipeline history pages').inner_text()
-    assert 'Stale history' in page.locator('#pipeline-history').inner_text()
+    assert 'Outdated data; previous version retained.' in page.locator('#pipeline-history').inner_text()
+    assert 'Persistent record' in page.locator('#pipeline-history p.hint').inner_text()
+    assert page.locator('[data-pipeline-flight-board]').inner_text() == 'View board'
+    assert page.locator('thead th').all_text_contents()[5:] == ['Strategy', 'Created', 'Completed', 'Actions']
     assert page.locator('[data-pipeline-validation-run-id]').get_attribute('data-help').startswith('After reviewing')
     assert page.get_by_role('button', name='Previous pipelines').evaluate('node=>node===document.activeElement')
     assert page.evaluate('calls.length') == 2
     page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'Página 2' in page.get_by_role('navigation', name='Páginas do histórico de pipelines').inner_text()
+    assert page.locator('[data-pipeline-flight-board]').inner_text() == 'Ver bordo'
+    assert page.locator('thead th').all_text_contents()[5:] == ['Estratégia', 'Criada', 'Concluída', 'Ações']
+    assert page.evaluate('calls.length') == 2
+
+
+def test_invalid_history_page_changes_language_without_a_new_read(page):
+    install(page)
+    page.evaluate("value={source_id:300,items:[]};raijinRefreshPipelineHistory()")
+    note=page.locator('[data-panel-read-error]')
+    assert page.evaluate("t('migrationPipelineHistory.invalidPage')") in note.inner_text()
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Invalid pipeline history page.' in note.inner_text()
+    assert 'Information unavailable.' in note.inner_text()
+    assert page.evaluate('calls.length') == 1
 
 
 def test_history_publication_during_read_gets_one_fresh_page(page):

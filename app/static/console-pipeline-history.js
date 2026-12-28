@@ -8,6 +8,7 @@
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''),
     String(selectedSource || '')]);
   const copy = (key, values) => window.t(`migrationPipelineHistory.${key}`, values);
+  const invalid = key => Object.assign(new Error(copy(key)), {historyKey:key});
   let localizePage=null, emptyNotice=null;
   const setNotice=key=>{
     const node=target.firstChild instanceof Text?target.firstChild:document.createTextNode('');
@@ -62,6 +63,7 @@
   const reader = RaijinPanelReads.create({
     path: () => `/api/sources/${encodeURIComponent(selectedSource)}/pipeline-history?limit=20&operational=true${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,
     target: '#pipeline-history', contextKey: context, visible, asyncPreparation: true, managedRead: true, autoRetry: false,
+    errorMessage: error => error.historyKey ? copy(error.historyKey) : error.message,
     onResume: () => load({background:true}),
     onError: (error,{reading}={}) => {
       // A failed refresh supersedes the previous partial page's polling
@@ -108,20 +110,20 @@
               // A refresh may legitimately repeat the next page, but not
               // point back to this page or any of its ancestors.
               ||tokens.some((token,index)=>index<=desiredPage&&token===data.next_cursor))))
-        throw new Error(copy('invalidPage'));
+        throw invalid('invalidPage');
       const runs=data.items;
       if (!Array.isArray(runs) || runs.some(run => !run || !Number.isSafeInteger(run.id) || run.id < 1)
           || new Set(runs.map(run => run.id)).size !== runs.length)
-        throw new Error(copy('invalidResponse'));
+        throw invalid('invalidResponse');
       if(runs.some(run=>{
         if(data.partial && run.waves==null && run.completed_waves==null)return false;
         return !Number.isSafeInteger(run.waves)||run.waves<0||!Number.isSafeInteger(run.completed_waves)
           ||run.completed_waves<0||run.completed_waves>run.waves;
-      }))throw new Error(copy('invalidCounts'));
+      }))throw invalid('invalidCounts');
       if(data.partial_counts!=null&&(!data.partial||!['CURRENT','UNAVAILABLE'].includes(data.partial_counts)
           ||data.partial_counts==='CURRENT'&&runs.some(run=>run.waves==null)
           ||data.partial_counts==='UNAVAILABLE'&&runs.some(run=>run.waves!=null||run.completed_waves!=null)))
-        throw new Error(copy('invalidCounts'));
+        throw invalid('invalidCounts');
       return {...data,requestedCursor:cursor,requestedPage:desiredPage};
     },
     render: data => {
@@ -145,6 +147,10 @@
       };
       const bindKey=(node,key,values,attribute)=>bind(node,()=>copy(key,values?.()),attribute);
       draft.innerHTML = runs.length ? `<p class="hint">Registro persistente da criação e administração do pipeline dinâmico desta origem. Cada execução preserva suas waves, parâmetros e linha do tempo mesmo após a migração ser concluída.</p><table><thead><tr><th>Execução</th><th>Status</th><th>Waves</th><th>Planejamento</th><th>Restore</th><th>Estratégia</th><th>Criada</th><th>Concluída</th><th></th></tr></thead><tbody>${runs.map(run => `<tr data-pipeline-run-id="${run.id}"><td>${window.RaijinPriorityBadge?.wave(run)||''}#${run.id} <small>${escape(run.planner_version)}</small>${run.recovered_from_run_id ? `<br><small data-pipeline-recovered-from></small>` : ''}${run.successor_run_id ? `<br><small data-pipeline-successor></small>` : ''}</td><td>${pipelineHistoryStatus(run.status)}${run.restore_validation_wave_id ? `<br><small></small>` : ''}</td><td></td><td></td><td></td><td></td><td></td><td></td><td><button class="secondary" type="button" data-pipeline-flight-board="${run.id}">Ver bordo</button></td></tr>`).join('')}</tbody></table>` : '';
+      for(const node of draft.querySelectorAll('p.hint,thead th,[data-pipeline-flight-board]')){
+        const key=node.textContent||'Ações';
+        bind(node,()=>window.t(key));
+      }
       const rows = draft.querySelectorAll('tbody tr');
       runs.forEach((run, index) => {
         const row=rows[index],cells=row.cells;
@@ -235,6 +241,7 @@
   for (const name of ['raijin:source-changed', 'raijin:project-changed'])
     document.addEventListener(name, changed);
   document.addEventListener('raijin:language-changed',()=>{
+    reader.localizeNotices();
     localizePage?.();
     if(emptyNotice?.node.isConnected)emptyNotice.node.nodeValue=copy(emptyNotice.key);
   });
