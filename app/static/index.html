@@ -531,7 +531,7 @@
   <main id="view-queue" class="view">
   <section class="card raikou-domain raikou-shin-domain"><div class="activity-toolbar"><div class="activity-heading"><h2>Atividade de migração</h2><span class="raikou-role-tag raikou-shin" title="Responsável: Raikō::Shin (Controller)">Raikō::Shin <small>Controller</small></span></div><div class="activity-actions"><button class="secondary" onclick="loadHealth()">Atualizar agora</button><label class="toggle-box activity-auto-refresh-toggle"><input id="activity-auto-refresh" data-required-role="ADMIN" type="checkbox" onchange="saveActivityRefreshSettings()"><span class="activity-auto-refresh-label">Atualização automática</span></label><label class="field"><span>Intervalo</span><select id="activity-refresh-seconds" data-required-role="ADMIN" onchange="saveActivityRefreshSettings()"><option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option><option value="60">1m</option><option value="300">5m</option></select></label></div></div><div id="activity" class="grid activity-grid">Carregando atividade…</div></section>
   <section class="card"><h2>Operações em andamento <span class="help" tabindex="0" data-help="Snapshot local das tarefas e pesquisas em execução. O tempo da tarefa é contado desde seu registro; o tempo da pesquisa de subtier começa no processamento. Nenhuma consulta AWS ou OCI é feita para montar este painel.">i</span></h2><div id="active-operations" aria-live="polite" class="hint">Carregando operações…</div></section>
-  <section class="card"><div class="row"><h2><span class="with-help">Restores e transferência contínua <span class="help" tabindex="0" data-help="Restore e transferência são operações independentes: várias waves podem restaurar arquivos ao mesmo tempo, enquanto a lane contínua distribui os arquivos já disponíveis entre os Raijus. Esta tela mostra os dois fluxos lado a lado.">i</span></span></h2><button id="flight-board-button" class="secondary" type="button" onclick="showFlightBoard()" disabled title="Verificando a linha do tempo global.">Waves timeline</button></div><div id="transfer-queue" class="hint">Carregando operação de restores e transferência…</div></section>
+  <section class="card"><div class="row"><h2><span class="with-help">Restores e transferência contínua <span class="help" tabindex="0" data-help="Restore e transferência são operações independentes: várias waves podem restaurar arquivos ao mesmo tempo, enquanto a lane contínua distribui os arquivos já disponíveis entre os Raijus. Esta tela mostra os dois fluxos lado a lado.">i</span></span></h2><button id="flight-board-button" class="secondary" type="button" onclick="showFlightBoard()" disabled>Linha do tempo das waves</button></div><div id="transfer-queue" class="hint">Carregando operação de restores e transferência…</div></section>
   <section class="card raikou-domain raikou-ko-domain"><div class="role-section-heading"><h2><span class="with-help">Fila de discovery <span class="help" tabindex="0" data-help="Trabalhos duráveis de discovery remoto S3. A linha ativa informa o último checkpoint já persistido: páginas e objetos antes dele estão seguros; após uma interrupção, no máximo nove páginas ainda não confirmadas podem ser relidas.">i</span></span></h2><span class="raikou-role-tag raikou-ko" title="Responsável: Raikō::Kō (Discovery)">Raikō::Kō <small>Discovery</small></span></div><form id="discovery-queue-lookup" style="display:flex;align-items:center;gap:.5rem;margin:.5rem 0 1rem"><label for="discovery-queue-job-id">Localizar job #</label><input id="discovery-queue-job-id" type="number" min="1" step="1" inputmode="numeric" style="width:100px" required><button type="submit" class="secondary">Pesquisar</button></form><div id="discovery-queue" class="hint">Carregando fila de discovery…</div></section>
   <section class="card raikou-domain raikou-kai-domain"><div class="role-section-heading"><h2><span class="with-help">Auditorias profundas <span class="help" tabindex="0" data-help="Acompanhamento das auditorias explicitamente autorizadas. Cada auditoria relê os objetos no OCI e compara o SHA-256 linear com a evidência calculada no S3 durante a transferência.">i</span></span></h2><div class="deep-audit-actions"><span id="deep-audit-controls"></span><span class="raikou-role-tag raikou-kai" title="Responsável: Raikō::Kai (Audit)">Raikō::Kai <small>Audit</small></span></div></div><div id="deep-audits" class="hint">Carregando auditorias…</div></section>
   <section class="card raikou-domain raikou-shin-domain"><div class="role-section-heading"><h2>Fila e atividades recentes</h2><span class="raikou-role-tag raikou-shin" title="Responsável: Raikō::Shin (Controller)">Raikō::Shin <small>Controller</small></span></div><div id="daily-queue" class="hint">Carregando…</div><div id="daily-events" class="hint">Carregando…</div><p><button onclick="showView('migrations')">Abrir Migrações</button></p></section>
@@ -2744,7 +2744,6 @@ const loadSummaryWithContinuousSourceConfiguration=loadSummary;loadSummary=async
 document.addEventListener('raijin:language-changed',()=>{
   for(const node of document.querySelectorAll('#source-summary [data-retention],#source-context-tags [data-retention]'))
     node.textContent=window.t('migrationSource.continuous',{retention:node.dataset.retention});
-  const timeline=$('#source-waves-timeline');if(timeline)timeline.textContent=window.t('migrationSource.timeline');
 });
 function resetInventoryCursor(){inventoryOffset=0;inventoryCursor=null;inventoryCursorHistory=[];inventoryNextCursor=null;inventoryPage=0}
 let inventoryRequestController=null;
@@ -3498,6 +3497,22 @@ function showQueuedRestore(waveId){return window.raijinQueuedRestore.open(waveId
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
 let flightBoardAvailabilityPending=null;
+function setTimelineControl(button,state){
+  if(!button)return;
+  button.dataset.timelineState=state;
+  const title=t('migrationSource.timeline'),description=t('timelineControl.'+state);
+  if(button.textContent!==title)button.textContent=title;
+  window.RaijinButtonTooltips?.set(button,{title,description});
+}
+function localizeTimelineControls(){
+  const global=document.getElementById('flight-board-button');
+  setTimelineControl(global,global?.dataset.timelineState||'globalLoading');
+  const source=document.getElementById('source-waves-timeline');
+  setTimelineControl(source,source?.dataset.timelineState||'sourceLoading');
+}
+document.addEventListener('raijin:language-changed',localizeTimelineControls);
+document.addEventListener('DOMContentLoaded',localizeTimelineControls,{once:true});
+window.raijinI18nReady?.then(localizeTimelineControls);
 async function readFlightBoardAvailability(sourceId,signal,button,onStart){
   // The controls coalesce in-flight reads and explicitly schedule any newer
   // invalidation. Avoid the generic five-second result cache for that retry.
@@ -3525,7 +3540,7 @@ async function loadFlightBoardAvailability(){
   if(context&&flightBoardAvailabilityPending?.context===context){flightBoardAvailabilityPending.dirty=true;return flightBoardAvailabilityPending.promise}
   const sequence=++flightBoardAvailabilitySequence;
   button.classList.remove('hidden');
-  if(context!==flightBoardAvailabilityContext){button.disabled=true;button.title='Verificando a linha do tempo global.'}
+  if(context!==flightBoardAvailabilityContext){button.disabled=true;setTimelineControl(button,'globalLoading')}
   let succeeded=false;
   const promise=(async()=>{try{
     const d=await readFlightBoardAvailability(null,new AbortController().signal,button,()=>{
@@ -3533,11 +3548,11 @@ async function loadFlightBoardAvailability(){
     });
     if(sequence!==flightBoardAvailabilitySequence)return;
     succeeded=true;flightBoardAvailabilityContext=context;button.disabled=!d.available;
-    button.title=d.available?'Exibir a linha do tempo global das waves.':'Não há waves dinâmicas para exibir.';
+    setTimelineControl(button,d.available?'globalAvailable':'globalEmpty');
   }catch(e){
     if(sequence!==flightBoardAvailabilitySequence)return;
     if(context!==flightBoardAvailabilityContext)button.disabled=true;
-    button.title='Não foi possível verificar a linha do tempo global.';
+    setTimelineControl(button,'globalError');
   }finally{if(flightBoardAvailabilityPending?.sequence===sequence){const dirty=flightBoardAvailabilityPending.dirty;flightBoardAvailabilityPending=null;if(succeeded&&dirty)queueMicrotask(()=>{if(!document.hidden)loadFlightBoardAvailability()})}}})();
   flightBoardAvailabilityPending={context,sequence,promise,dirty:false};
   return promise;
@@ -4678,7 +4693,6 @@ function installOperationalHelp(){[
   ['#source-discovery-action','Abre o discovery da source. Para inventários grandes, prefira S3 Inventory; o discovery remoto usa chamadas paginadas ListObjectsV2, checkpoint e fila durável. Após o primeiro inventário, re-discovery exige justificativa e preserva a evidência anterior.'],
   ['button[onclick="validateDestination()"]','Reconcilia o inventário atual com o bucket OCI por chave, tamanho e metadados de proveniência. Não relê o payload nem consulta a AWS. Execute ao concluir uma source ou antes de preparar nova transferência para arquivos modificados.'],
   ['#waves-queue-all','Adiciona à fila todas as waves planejadas da source, sem iniciar múltiplas transferências simultâneas. O worker de governança trata restore e disponibilidade; os workers de transferência processam a wave ativa em paralelo por arquivo.'],
-  ['#flight-board-button','Exibe a linha do tempo persistida do pipeline dinâmico: planejamento, fila, restore e transferência de cada wave. Ela permanece consultável no histórico de bordo após o término da source.'],
   ['button[onclick="recoverTasks()"]','Recupera apenas tarefas cujo lease expirou, normalmente após interrupção de worker ou VM. A recuperação preserva checkpoints de discovery e multipart; revise tarefas com falha antes de reprocessá-las.'],
   ['button[onclick="refreshAwsSecrets()"]','Lista somente Secrets OCI que a identidade da VM consegue ler e valida localmente o schema suportado. O conteúdo sensível nunca é enviado ao navegador ou persistido no PostgreSQL.'],
   ['button[onclick="runReadiness()"]','Executa pré-check sem listar objetos, restaurar arquivos ou gravar dados. Valida Secrets, STS/AssumeRole e permissões essenciais antes de uma operação real.'],
@@ -5143,7 +5157,6 @@ async function saveAwsConnectionRegion(event){
   const timeline=document.createElement('button');timeline.id='source-waves-timeline';timeline.type='button';timeline.className='secondary';timeline.textContent=window.t('migrationSource.timeline');timeline.disabled=true;
   timeline.onclick=async()=>{if(!selectedSource)return;await showFlightBoard(Number(selectedSource))};
   validate.insertAdjacentElement('afterend',timeline);
-  const queueButton=document.querySelector('#flight-board-button');if(queueButton)queueButton.textContent='Waves timeline';
   let sequence=0,knownContext=null,pending=null;
   const refresh=async()=>{
     const sourceId=Number(selectedSource||0);
@@ -5151,7 +5164,7 @@ async function saveAwsConnectionRegion(event){
     pending?.controller.abort();
     const current=++sequence;timeline.classList.toggle('hidden',!sourceId);
     if(!sourceId){knownContext=null;pending=null;timeline.disabled=true;return}
-    if(sourceId!==knownContext){knownContext=null;timeline.disabled=true;timeline.title='Verificando a linha do tempo desta source.'}
+    if(sourceId!==knownContext){knownContext=null;timeline.disabled=true;setTimelineControl(timeline,'sourceLoading')}
     const controller=new AbortController();
     let succeeded=false;
     const promise=(async()=>{try{
@@ -5160,8 +5173,8 @@ async function saveAwsConnectionRegion(event){
       });
       if(current!==sequence||sourceId!==Number(selectedSource||0))return;
       succeeded=true;knownContext=sourceId;timeline.disabled=!availability.available;
-      timeline.title=availability.available?'Exibir a linha do tempo das waves de pipeline desta origem.':'Nenhuma wave de pipeline disponível para esta origem.';
-    }catch(_){if(current!==sequence||sourceId!==Number(selectedSource||0))return;if(sourceId!==knownContext)timeline.disabled=true;timeline.title='Não foi possível verificar a linha do tempo desta source.'}
+      setTimelineControl(timeline,availability.available?'sourceAvailable':'sourceEmpty');
+    }catch(_){if(current!==sequence||sourceId!==Number(selectedSource||0))return;if(sourceId!==knownContext)timeline.disabled=true;setTimelineControl(timeline,'sourceError')}
     finally{if(pending?.sequence===current){const dirty=pending.dirty;pending=null;if(succeeded&&dirty)queueMicrotask(()=>{if(!document.hidden&&sourceId===Number(selectedSource||0))refresh()})}}})();
     pending={sourceId,sequence:current,promise,dirty:false,controller};return promise;
   };

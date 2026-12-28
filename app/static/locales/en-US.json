@@ -1,4 +1,12 @@
 {
+  "timelineControl.globalLoading": "Checking the global wave timeline.",
+  "timelineControl.globalAvailable": "View the global timeline of wave planning, queueing, restores and transfers.",
+  "timelineControl.globalEmpty": "There are no dynamic waves to display.",
+  "timelineControl.globalError": "Could not check the global wave timeline.",
+  "timelineControl.sourceLoading": "Checking the wave timeline for this source.",
+  "timelineControl.sourceAvailable": "View the timeline of pipeline waves for this source.",
+  "timelineControl.sourceEmpty": "No pipeline waves are available for this source.",
+  "timelineControl.sourceError": "Could not check the wave timeline for this source.",
   "migrationSourceControl.beforeValidation": "Run discovery before validating the OCI destination.",
   "migrationSourceControl.listError": "Could not list the OCI destination: {{code}}. No discrepancy was confirmed.",
   "migrationSourceControl.provenanceError": "Could not read OCI provenance metadata: {{code}}. No discrepancy was confirmed.",

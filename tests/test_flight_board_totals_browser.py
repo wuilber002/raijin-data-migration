@@ -136,7 +136,9 @@ def availability_page(browser):
     page=browser.new_page()
     page.set_content('<button id="flight-board-button"></button>')
     page.add_script_tag(path='app/static/console-panel-reads.js')
-    page.add_script_tag(content="window.$=s=>document.querySelector(s);window.t=key=>key;window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));")
+    install_freshness(page)
+    page.add_script_tag(path='app/static/button-tooltips.js')
+    page.add_script_tag(content="window.$=s=>document.querySelector(s);window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));")
     start=shell.index('let flightBoardAvailabilitySequence=')
     page.add_script_tag(content=shell[start:shell.index('function flightBoardDate(',start)])
     return page
@@ -201,7 +203,7 @@ def test_queue_availability_remains_global_across_source_changes(browser):
     assert page.locator('#flight-board-button').is_disabled()
     page.evaluate('requests[1].resolve({available:true})')
     page.wait_for_function("!document.querySelector('#flight-board-button').disabled")
-    assert 'global' in page.locator('#flight-board-button').get_attribute('title')
+    assert 'global' in page.locator('#flight-board-button').get_attribute('data-tooltip-description')
     page.close()
 
 
@@ -213,7 +215,7 @@ def test_availability_coalesces_global_reads_and_recovers_only_after_success(bro
     page.wait_for_function('requests.length===2')
     assert not page.locator('#flight-board-button').is_disabled()
     page.evaluate('loadFlightBoardAvailability();requests[1].reject(new Error("failed"))')
-    page.wait_for_function("document.querySelector('#flight-board-button').title.includes('Não foi possível')")
+    page.wait_for_function("document.querySelector('#flight-board-button').dataset.tooltipDescription.includes('Não foi possível')")
     page.wait_for_timeout(20)
     assert page.evaluate('requests.length')==2
     assert not page.locator('#flight-board-button').is_disabled()
@@ -250,7 +252,7 @@ def test_availability_rejects_wrong_scope_and_invalid_state_without_losing_last_
     for index,data in enumerate([dict(available=False,source_id=3),{},dict(available='false')],1):
         page.evaluate('data=>{loadFlightBoardAvailability();requests.at(-1).resolve(data)}',data)
         page.wait_for_function('flightBoardAvailabilityPending===null')
-        assert 'Não foi possível' in button.get_attribute('title')
+        assert 'Não foi possível' in button.get_attribute('data-tooltip-description')
         assert not button.is_disabled()
         assert page.evaluate('requests.length')==index+1
     page.close()
@@ -263,6 +265,38 @@ def test_availability_does_not_start_followup_while_tab_is_hidden(browser):
     page.wait_for_function("!document.querySelector('#flight-board-button').disabled")
     page.wait_for_timeout(20)
     assert page.evaluate('requests.length')==1
+    page.close()
+
+
+def test_timeline_hints_follow_language_without_new_probes(browser):
+    shell=Path('app/static/index.html').read_text()
+    page=availability_page(browser)
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<button id="source-validate-destination"></button>');
+      window.selectedSource=15;void loadFlightBoardAvailability();
+    }""")
+    marker="const validate=document.querySelector('#source-validate-destination')"
+    start=shell.rfind('<script>',0,shell.index(marker))+len('<script>')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.wait_for_function('requests.length===2')
+    source=page.locator('#source-waves-timeline')
+    queue=page.locator('#flight-board-button')
+    assert 'Verificando' in source.get_attribute('data-tooltip-description')
+    page.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Checking the global' in queue.get_attribute('data-tooltip-description')
+    page.evaluate('requests[0].resolve({available:false});requests[1].resolve({available:true,source_id:15})')
+    page.wait_for_function("!$('#source-waves-timeline').disabled")
+    source.focus()
+    popup=page.locator('#raijin-button-tooltip')
+    assert 'pipeline waves for this source' in popup.inner_text()
+    assert 'no dynamic waves' in queue.get_attribute('data-tooltip-description')
+    page.evaluate("raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'waves de pipeline desta source' in popup.inner_text()
+    assert 'Não há waves' in queue.get_attribute('data-tooltip-description')
+    assert queue.is_disabled() and not source.is_disabled()
+    # Empty title suppresses inherited browser hints in the shared tooltip component.
+    assert source.get_attribute('title')==queue.get_attribute('title')==''
+    assert page.evaluate('requests.length')==2
     page.close()
 
 

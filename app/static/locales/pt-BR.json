@@ -1,4 +1,12 @@
 {
+  "timelineControl.globalLoading": "Verificando a linha do tempo global das waves.",
+  "timelineControl.globalAvailable": "Veja a linha do tempo global de planejamento, fila, restore e transferência das waves.",
+  "timelineControl.globalEmpty": "Não há waves dinâmicas para exibir.",
+  "timelineControl.globalError": "Não foi possível verificar a linha do tempo global das waves.",
+  "timelineControl.sourceLoading": "Verificando a linha do tempo das waves desta source.",
+  "timelineControl.sourceAvailable": "Exiba a linha do tempo das waves de pipeline desta source.",
+  "timelineControl.sourceEmpty": "Nenhuma wave de pipeline disponível para esta source.",
+  "timelineControl.sourceError": "Não foi possível verificar a linha do tempo das waves desta source.",
   "migrationSourceControl.beforeValidation": "Execute o discovery antes de validar o destino OCI.",
   "migrationSourceControl.listError": "Não foi possível listar o destino OCI: {{code}}. Nenhuma divergência foi confirmada.",
   "migrationSourceControl.provenanceError": "Não foi possível ler os metadados de proveniência no OCI: {{code}}. Nenhuma divergência foi confirmada.",
