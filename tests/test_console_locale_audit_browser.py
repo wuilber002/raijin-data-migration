@@ -2250,6 +2250,110 @@ def test_migrations_shell_filters_and_reports(shell):
 
 
 @pytest.fixture
+def source_project_selector(shell):
+    page=shell
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.editingSource='17';window.raijinSelectedProjectId='10';window.calls=[];window.waitTimers={};
+      $('#source-modal').classList.remove('hidden');
+      window.RaijinPanelReads={fetchLong:(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}))};
+      const timer=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>[120000,300000].includes(ms)
+        ?(waitTimers[ms]=fn,timer(()=>{},3600000)):timer(fn,ms,...args);
+    }""")
+    html=(STATIC/'index.html').read_text()
+    start=html.index('let editingSourceProjectMoveEligible=')
+    page.add_script_tag(content=html[start:html.index('async function startEditSource()',start)])
+    page.evaluate("window.readProjects=populateSourceMigrationProjectSelector({id:17,migration_project_id:10,migration_project_name:'Salvar'});void 0")
+    return page
+
+
+@pytest.mark.parametrize('reason', [
+    'A source sem projeto deve ser associada pelo fluxo de adoção',
+    'Há discovery ativo ou aguardando na fila',
+    'A source já possui waves; a associação ao projeto é somente leitura',
+    'A source já possui itens na fila de transferência',
+    'A source já possui execução de pipeline',
+    'Discovery preservado; ainda não há waves, transfers ou pipeline',
+    'Discovery com falha preservado; ainda não há waves, transfers ou pipeline',
+    'Ainda não há waves, transfers ou pipeline; a source pode trocar de projeto',
+    'Salvar',
+])
+def test_source_project_reasons_and_literal_names_switch_without_extra_reads(source_project_selector, reason):
+    page=source_project_selector
+    keys={"A source sem projeto deve ser associada pelo fluxo de adoção":"adoption","Há discovery ativo ou aguardando na fila":"discovery","A source já possui waves; a associação ao projeto é somente leitura":"waves","A source já possui itens na fila de transferência":"queue","A source já possui execução de pipeline":"pipeline","Discovery preservado; ainda não há waves, transfers ou pipeline":"discovered","Discovery com falha preservado; ainda não há waves, transfers ou pipeline":"discoveryFailed","Ainda não há waves, transfers ou pipeline; a source pode trocar de projeto":"eligible"}
+    page.evaluate("reason=>calls[0].resolve({source_id:17,migration_project_id:10,eligible:false,reason})",reason)
+    page.evaluate('readProjects')
+    before=page.evaluate('calls.length')
+    for locale in ('en','pt'):
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        hint=page.locator('#source-migration-project-help')
+        expected=page.evaluate("key=>t('migrationSourceProject.reason.'+key)",keys[reason]) if reason in keys else reason
+        assert hint.inner_text()==expected
+        assert hint.get_attribute('title') is None
+        assert hint.get_attribute('data-popup-text') == page.evaluate("t('migrationSourceProject.readonly')")
+        assert page.locator('#source-migration-project option').inner_text()=='Salvar'
+        if reason=='Salvar':
+            assert hint.inner_text()=='Salvar'
+    assert page.evaluate('calls.length')==before==1
+    assert page.locator('#source-migration-project').is_disabled()
+
+
+@pytest.mark.parametrize('failure', ['identity','projects','network'])
+def test_source_project_selector_failure_is_localized_without_retry(source_project_selector, failure):
+    page=source_project_selector
+    if failure=='projects':
+        page.evaluate("calls[0].resolve({source_id:17,migration_project_id:10,eligible:true,reason:'ok'})")
+        page.wait_for_function('calls.length===2')
+        page.evaluate('calls[1].resolve({invalid:true})')
+    elif failure=='identity':
+        page.evaluate("calls[0].resolve({source_id:18,migration_project_id:10,eligible:true,reason:'wrong'})")
+    else:
+        page.evaluate("calls[0].reject(Error('Private network detail'))")
+    page.evaluate('readProjects')
+    for locale in ('en','pt'):
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        expected=page.evaluate("""failure=>t('migrationSourceProject.failed',
+          {details:failure==='network'?'Private network detail':t('migrationSourceProject.'+
+            (failure==='identity'?'invalidEligibility':'invalidProjects'))})""",failure)
+        assert page.locator('#source-migration-project-help').inner_text()==expected
+    assert page.evaluate('calls.length')==(2 if failure=='projects' else 1)
+    assert page.locator('#source-migration-project').is_disabled()
+
+
+def test_source_project_selector_retains_selection_and_names_through_loading(source_project_selector):
+    page=source_project_selector
+    hint=page.locator('#source-migration-project-help')
+    page.evaluate('waitTimers[120000]()')
+    page.evaluate("setLanguage('en')")
+    assert 'longer than usual' in hint.inner_text()
+    page.evaluate('waitTimers[300000]()')
+    assert 'still pending' in hint.inner_text()
+    page.evaluate("calls[0].resolve({source_id:17,migration_project_id:10,eligible:true,reason:'Discovery preservado; ainda não há waves, transfers ou pipeline'})")
+    page.wait_for_function('calls.length===2')
+    assert hint.inner_text()=='Loading available projects…'
+    page.evaluate("setLanguage('pt')")
+    assert hint.inner_text()=='Carregando projetos disponíveis…'
+    page.evaluate("""calls[1].resolve([{id:10,name:'Salvar',status:'ARCHIVED'},
+      {id:20,name:'Fechar (projeto atual)',status:'ACTIVE'},{id:30,name:'Archived',status:'ARCHIVED'}]);readProjects""")
+    select=page.locator('#source-migration-project')
+    select.select_option('20')
+    for locale,label in [('en','Salvar (current project)'),('pt','Salvar (projeto atual)')]:
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        assert select.input_value()=='20'
+        assert select.locator('option[value="10"]').inner_text()==label
+        assert select.locator('option[value="20"]').inner_text()=='Fechar (projeto atual)'
+        assert select.locator('option[value="20"]').get_attribute('data-project-name')=='Fechar (projeto atual)'
+        assert select.locator('option[value="30"]').count()==0
+    assert page.evaluate('calls.length')==2
+    assert select.is_enabled()
+    page.evaluate("editingSource='18';document.dispatchEvent(new Event('raijin:source-changed'))")
+    before=select.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert select.inner_text()==before
+
+
+@pytest.fixture
 def source_save(shell):
     page=shell
     page.evaluate("""()=>{
@@ -2278,6 +2382,23 @@ def source_save(shell):
                    "$('#source-form').addEventListener('submit'"):
         page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
     return page
+
+
+def test_source_move_uses_literal_project_name_without_stripping_customer_suffix(source_save):
+    page=source_save
+    page.evaluate("""()=>{
+      editingSource='17';editingSourceProjectId='10';editingSourceProjectMoveEligible=true;
+      $('#source-migration-project').innerHTML='<option value="20" data-project-name="Fechar (projeto atual)">Display label</option>';
+      window.movedNames=[];window.sayProjectMoveComplete=(id,name)=>movedNames.push({id,name});
+      $('#source-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+    }""")
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls[0].path')=='/api/sources/17/move-project'
+    page.evaluate('calls[0].resolve({source_id:17,moved:true,migration_project_id:20})')
+    page.wait_for_function('movedNames.length===1')
+    assert page.evaluate('movedNames')==[{'id':20,'name':'Fechar (projeto atual)'}]
+    page.evaluate("setLanguage('en')")
+    assert page.evaluate('calls.length')==1
 
 
 @pytest.mark.parametrize('detail,key', [
