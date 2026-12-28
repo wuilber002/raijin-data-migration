@@ -3779,6 +3779,18 @@ function renderRestoreObservations(content,data,signal){
   signal.addEventListener('abort',()=>{if(node.isConnected)localize()},{once:true});
   content.prepend(node);
 }
+const restoreEvidenceResumeDefaults={
+  "action": "Resume restore monitoring",
+  "confirm": "Check the existing AWS job for attempt #{{id}} and verify object availability? No new restore will be requested.",
+  "queued": "Monitoring queued for the existing job. Reopen the report to see the result.",
+  "alreadyQueued": "Monitoring is already queued or running. Reopen the report to check its status.",
+  "unavailable": "Could not confirm that monitoring resumed. Reopen the wave report before trying again.",
+  busy: 'Waiting for confirmation or the monitoring request result.',
+  inactive: 'Reopen the wave report before resuming monitoring. This report read is no longer active.',
+};
+function restoreEvidenceResumeCopy(key,values={}){
+  return waveReportLocalized('restoreEvidenceResume.'+key,restoreEvidenceResumeDefaults[key],values);
+}
 function addRestoreEvidenceResume(content,data,isCurrent,signal){
   const attempt=data.restore_attempts?.[0];
   if(!['ADMIN','OPERATOR'].includes(window.raijinConsoleRole)||data.polling?.state!=='FAILED'||
@@ -3786,30 +3798,40 @@ function addRestoreEvidenceResume(content,data,isCurrent,signal){
      data.restore_reapproval?.required||!attempt?.job_id||
      !['Complete','Completed'].includes(attempt.status)||!Number.isSafeInteger(attempt.id)||
      !attempt.failure_summary?.includes('reported PENDING_EVIDENCE;'))return;
-  const button=document.createElement('button'),note=document.createElement('span');
-  button.type='button';button.className='secondary';
-  button.dataset.restoreEvidenceResume='';
-  note.setAttribute('role','status');
-  let message=null;
-  function localize(){button.textContent=window.t('restoreEvidenceResume.action');note.textContent=message?window.t(message):'';}
-  localize();
-  document.addEventListener('raijin:language-changed',localize,{signal});
-  button.onclick=async()=>{
-    if(button.disabled||!isCurrent())return;
-    button.disabled=true;
+  const actions=document.createElement('p');
+  actions.className='restore-evidence-resume';
+  const button=waveReportNode(actions,'button');
+  button.type='button';button.className='secondary';button.dataset.restoreEvidenceResume='';
+  actions.append(' ');
+  const note=waveReportNode(actions,'span');note.setAttribute('role','status');
+  let message=null,busy=false;
+  function localize(){
+    const label=restoreEvidenceResumeCopy('action');
+    if(button.textContent!==label)button.textContent=label;
+    const value=message?restoreEvidenceResumeCopy(message):'';
+    if(note.textContent!==value)note.textContent=value;
+    const inactive=signal.aborted||!isCurrent();
+    button.disabled=busy||button.dataset.queued==='true'||inactive;
+    window.RaijinButtonTooltips?.set(button,{title:label,
+      description:restoreEvidenceResumeCopy(inactive?'inactive':busy?'busy':message||'confirm',{id:attempt.id})});
+  }
+  button.addEventListener('click',async()=>{
+    if(button.disabled||busy||!isCurrent()||signal.aborted)return;
+    busy=true;localize();
     try{
-      if(!await ask(window.t('restoreEvidenceResume.confirm',{id:attempt.id}),{confirmLabel:window.t('restoreEvidenceResume.action')})||!isCurrent())return;
-      await api(`/api/waves/${data.wave_id}/restore-attempts/${attempt.id}/resume-poll`,{method:'POST'});
-      button.dataset.queued='true';
-      message='restoreEvidenceResume.queued';
+      if(!await confirmLocalizedAction(()=>({
+        message:restoreEvidenceResumeCopy('confirm',{id:attempt.id}),confirmLabel:restoreEvidenceResumeCopy('action'),
+      }),false)||!isCurrent()||signal.aborted)return;
+      await api('/api/waves/'+data.wave_id+'/restore-attempts/'+attempt.id+'/resume-poll',{method:'POST'});
+      button.dataset.queued='true';message='queued';
     }catch(error){
       if(error.code==='RESTORE_POLL_ALREADY_QUEUED')button.dataset.queued='true';
-      message=error.code==='RESTORE_POLL_ALREADY_QUEUED'?'restoreEvidenceResume.alreadyQueued':'restoreEvidenceResume.unavailable';
-    }finally{
-      if(isCurrent()){localize();button.disabled=button.dataset.queued==='true';}
-    }
-  };
-  const actions=document.createElement('p');actions.append(button,' ',note);content.prepend(actions);
+      message=error.code==='RESTORE_POLL_ALREADY_QUEUED'?'alreadyQueued':'unavailable';
+    }finally{busy=false;if(actions.isConnected)localize()}
+  });
+  registerWaveReportCopy(actions,localize);
+  signal.addEventListener('abort',()=>{if(actions.isConnected)localize()},{once:true});
+  content.prepend(actions);
 }
 async function report(id){
   id=Number(id);

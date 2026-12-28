@@ -1,4 +1,6 @@
 {
+  "restoreEvidenceResume.busy": "Aguardando confirmação ou resultado da solicitação de acompanhamento.",
+  "restoreEvidenceResume.inactive": "Reabra o relatório da wave antes de retomar o acompanhamento. Esta leitura do relatório não está mais ativa.",
   "restoreObservation.inactive": "Reabra o relatório antes de aprovar um restore. Esta leitura do relatório não está mais ativa.",
   "restoreObservation.busy": "Aguardando confirmação ou resultado da aprovação.",
   "waveReportStatusUI.failureRecorded": "Falha registrada em",

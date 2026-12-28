@@ -405,7 +405,23 @@ covered. Recheck generated states and error paths before closing each area.
     no tests are disabled in code. Open keyboard help is checked at 390 px.
     JavaScript syntax and whitespace checks pass. No AWS/OCI call, VM update
     or production write is performed by this verification.
-34. Next: remaining restore-monitor generated summaries and notices,
+34. Resume-monitoring recovery now has retained bilingual controls, a live
+    confirmation, standard button help and localized queued/already-queued/
+    uncertain-result notices. Busy state survives a locale change and the
+    queued flag still prevents repeat dispatch. Stale retained reports stay
+    read-only and explain that they must be reopened. The existing role,
+    failed-polling, wave-state, completed-job, safe attempt-ID and missing
+    receipt guards are unchanged. The exact resume-poll POST remains an
+    explicit operator action; no restore request or language-driven retry
+    is introduced. Readable fallback labels cover late/unavailable catalogs.
+    Validation: 329 unique local cases pass (36 recovery-action locale
+    cases, 22 observation cases, 28 metadata cases, five catalog checks,
+    21 report browser cases, two complete-console cases and 215 frontend
+    contracts). The three previously recorded wave-list source-text
+    contracts remain outside this scoped run; no tests are disabled in code.
+    JavaScript syntax, release metadata and whitespace checks pass.
+    No VM/cloud/production write is included in this verification.
+35. Next: remaining restore-monitor generated summaries and notices,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -418,6 +434,7 @@ change is included in this localization release.
 | --- | --- | --- |
 | Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. test_restore_reason_pagination_locale_browser.py covers live page-navigation controls, first-page export qualifiers, loading/error states and known server messages without extra reads or changed cursors. test_console_report_reason_pages_browser.py retains bounded navigation, cancellation and exact download contracts. |
 | Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
+| Resume restore monitoring recovery action | Checked | test_restore_monitoring_resume_locale_browser.py covers both locale directions, live confirmation and keyboard help at 390 px, pending/cancelled/queued/already-queued/failed POST, context invalidation, cached failed refresh, delayed/unavailable catalogs, both allowed roles/job statuses and all three eligible wave states. Negative eligibility cases retain the existing guards. Tests use local synthetic replies, never AWS jobs. |
 | Independent S3 observations and single-file recovery approval | Checked | test_restore_observation_locale_browser.py covers both languages, ADMIN/OPERATOR/VIEWER visibility, all known state/recovery labels, literal file keys and unknown states, timestamps, retained nodes/focus/selection, live confirmation, cancellation, pending/successful/rejected POST, invalidated context, failed refresh and delayed/unavailable catalogs. The request contract and authorization gate are unchanged; no AWS operation is performed by these synthetic tests. |
 | Wave-report overall status and restore requirements | Checked | test_wave_report_status_locale_browser.py covers both directions for 21 status/evidence combinations, latest failed-task selection, matched/mismatched and creation timestamps, STANDARD preparation, restore counts/bytes, raw provider errors and selection, retained nodes/focus/export, failed refresh and delayed/unavailable catalogs. Severity and operational rules are unchanged; VDI acceptance is separate. |
 | Base wave-report metadata and object samples | Checked | test_wave_report_metadata_locale_browser.py covers both directions, retained nodes/focus/export, dates and zero durations, Batch/task counts, cached/pending/failed/incompatible refreshes, embedded and legacy samples, empty/interrupted states, context replacement, late/unavailable catalogs and long literal keys. Complete-console legacy/signed cases verify the task-decorator integration. Operational summary tables remain separate. |
