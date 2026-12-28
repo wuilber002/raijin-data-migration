@@ -149,9 +149,16 @@ def test_timeline_read_is_bounded_readonly_and_never_aggregates_original_history
     assert 'failure_summary' not in attempts[0] and 'manifest_key' not in attempts[0]
 
 
-def test_timeline_upgrade_requests_only_metadata_replay_and_never_resets_twice(model):
+def test_timeline_upgrade_requests_only_metadata_replay_and_never_resets_twice(session):
+    # Seed the old metadata checkpoints only. Bootstrapping a current worker
+    # first would create private post-v55 capacity data without its receipts.
+    model = session.bind
     migrations.migrate(model,main.Base.metadata)
     with model.begin() as connection:
+        tenant = rm.state(connection)['tenant_id']
+        connection.execute(insert(facts.checkpoint), [
+            dict(tenant_id=tenant, entity_type=kind, cursor_id=17, done=True)
+            for kind in timeline.KINDS])
         connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=55'))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.ledger,facts.facts)}
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
@@ -162,6 +169,10 @@ def test_timeline_upgrade_requests_only_metadata_replay_and_never_resets_twice(m
         assert migrations.migrate(model,main.Base.metadata)==migrations.PRODUCTION_SCHEMA_VERSION
         with model.begin() as connection:
             assert not timeline.ready(connection,rm.state(connection))
+            assert sorted(connection.execute(select(facts.checkpoint.c.entity_type,
+                facts.checkpoint.c.cursor_id, facts.checkpoint.c.done).where(
+                facts.checkpoint.c.tenant_id==tenant, facts.checkpoint.c.entity_type.in_(timeline.KINDS)))
+                ) == sorted((kind, 0, False) for kind in timeline.KINDS)
             connection.execute(update(facts.checkpoint).where(facts.checkpoint.c.entity_type=='events').values(cursor_id=2))
         assert migrations.migrate(model,main.Base.metadata)==migrations.PRODUCTION_SCHEMA_VERSION
     finally:event.remove(model,'before_cursor_execute',record)
