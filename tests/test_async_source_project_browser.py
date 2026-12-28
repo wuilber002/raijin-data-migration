@@ -33,15 +33,15 @@ def test_oci_validation_confirmation_stays_localized_and_bound_to_the_source():
           window.say=message=>messages.push(message);
           window.api=async(path,options)=>{
             calls.push({path,method:options.method});
-            return {status:'VALID',expected:5,adopted:2};
+            return {source_id:3,status:'VALID',expected:5,adopted:2};
           };
           window.loadSources=window.loadSummary=window.loadEvents=async()=>{};
         }""",catalogs)
         start=shell.index('async function confirmLocalizedAction(')
         page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
         page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const sourceControlCopy=')))
-        start=shell.index('async function validateDestination(')
-        page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
+        start=shell.index('function validationCount(')
+        page.add_script_tag(content=shell[start:shell.index('const loadSummaryWithCompletion=',start)])
         page.evaluate('window.active=validateDestination();undefined')
         assert 'não acessa a AWS' in page.locator('#confirm-modal-message').inner_text()
         page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
@@ -51,7 +51,10 @@ def test_oci_validation_confirmation_stays_localized_and_bound_to_the_source():
         page.evaluate('window.active=validateDestination();undefined')
         page.evaluate('answer(true);active')
         assert page.evaluate('calls')==[{'path':'/api/sources/3/validate-destination','method':'POST'}]
-        assert 'including 2 preexisting object(s)' in page.evaluate('messages.at(-1)')
+        assert 'including 2 preexisting object(s)' in page.evaluate('messages.at(-1)()')
+        page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'incluindo 2' in page.evaluate('messages.at(-1)()')
+        assert page.evaluate('calls.length')==1
         browser.close()
 
 

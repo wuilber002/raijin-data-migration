@@ -200,6 +200,52 @@ def test_rediscovery_review_switches_without_query_or_approval_replay(shell):
     assert page.evaluate('calls')==['/api/sources/17/discovery-changes?limit=100','/api/sources/17/summary?operational=true']
 
 
+def test_oci_validation_outcomes_and_stale_counts_switch_in_place(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.selectedSource='17';window.raijinSelectedProjectId='8';
+      window.validation={status:'FAILED',missing:1234,size_mismatches:0,metadata_mismatches:null,extras:1};
+      window.sources=[{id:17,destination_validation:validation}];
+      window.loadSummary=async()=>resetSourceMessages();
+      window.calls=[];window.notices=[];window.say=message=>notices.push(message);
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.confirmLocalizedAction=async()=>true;
+      document.body.insertAdjacentHTML('beforeend','<div id="source-message-banner"><span id="source-message-content"></span><small id="source-message-count"></small></div>');
+    }""")
+    for prefix in ('const fmt =','const sourceControlCopy='):
+        page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
+    page.add_script_tag(content=html[html.index('let sourceMessageRotationTimer='):html.index('// The release contract is selected')])
+    page.add_script_tag(content=html[html.index('function validationCount('):html.index('async function queuePlannedWave(')])
+    banner=page.locator('#source-message-content')
+    page.evaluate('loadSummary()')
+    assert 'validação OCI falhou' in banner.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'Current differences are unknown' in banner.inner_text()
+    assert '1,234' not in banner.inner_text()
+    page.evaluate("validation.status='STALE';loadSummary()")
+    assert 'out of date' in banner.inner_text()
+    assert 'mismatch' not in banner.inner_text()
+    page.evaluate("validation.status='DIFFERENT';loadSummary()")
+    assert '1,234 missing' in banner.inner_text()
+    assert '0 size mismatch' in banner.inner_text()
+    assert '— Raijin provenance' in banner.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert '1.234 ausente' in banner.inner_text()
+    assert banner.get_attribute('data-popup-text')==banner.inner_text()
+    assert banner.get_attribute('title') is None
+    page.evaluate('()=>{window.pending=validateDestination()}')
+    page.evaluate("setLanguage('en')")
+    assert 'Validating OCI destination' in page.evaluate('notices.at(-1)()')
+    page.evaluate("calls[0].reject(Error('OCI destination provenance read failed: ServiceError (403 Denied)'));pending")
+    assert 'provenance metadata' in page.evaluate('notices.at(-1)()')
+    page.evaluate("setLanguage('pt')")
+    assert 'metadados de proveniência' in page.evaluate('notices.at(-1)()')
+    assert '403 Denied' in page.evaluate('notices.at(-1)()')
+    assert page.evaluate('calls.map(c=>c.path)')==['/api/sources/17/validate-destination']
+
+
 def test_aws_secret_locale_keeps_selection_rejections_and_cached_data(shell):
     page=shell
     html=(STATIC/'index.html').read_text()
