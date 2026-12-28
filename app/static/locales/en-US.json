@@ -1,4 +1,6 @@
 {
+  "waveReportStatusUI.failureRecorded": "Failure recorded at",
+  "waveReportStatusUI.taskCreated": "Task created at",
   "waveTimelineUI.title": "Wave timeline",
   "waveTimelineUI.hint": "Only persisted milestones have timestamps. Pending does not mean failed. Steps without a restore show as not applicable. Historical milestones can remain after reprocessing; the overall status shows the current state.",
   "waveTimelineUI.step": "Step",

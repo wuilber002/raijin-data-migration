@@ -1287,8 +1287,11 @@ def test_wave_release_policy_and_report_operational_summary_are_visible():
     assert 'id="import-pipeline-transfer-release-policy"' not in page
     assert "transfer_release_policy:$('#dynamic-transfer-release-policy').value" in page
     assert "/transfer-strategy" not in page
-    assert "Resumo operacional" in page
-    assert "Média entre disponibilizações" in page
+    assert "function renderWaveReportSummary(reportData)" in page
+    assert "section.className='wave-report-operational-summary'" in page
+    check_copy("waveOperationalSummary.title", "Tempo e execução")
+    check_copy("waveOperationalSummary.restoreDuration", "Tempo total de restore")
+    check_copy("waveOperationalSummary.effort", "Trabalho acumulado dos Raijus")
 
 
 def test_dynamic_pipeline_exposes_selectable_release_and_source_priority():
@@ -1330,7 +1333,8 @@ def test_aws_connection_regional_and_safe_configuration_controls_are_available()
     assert "Sincronizar região AWS" not in page
     assert "data-config-redacted" in page
     assert "Campos ocultos" in (ROOT / "app/static/locales/pt-BR.json").read_text(encoding="utf-8")
-    assert "Tentativas de restore" in page
+    assert "label(content,'h3','attempts')" in page
+    check_copy("waveReportMetadata.attempts", "Tentativas de restore")
 
 
 def test_aws_connection_configuration_opens_in_a_dismissible_modal():
@@ -1452,9 +1456,12 @@ def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
     assert "const visible=[pause,resume,reprocess].filter(Boolean)" in page
     assert "menuItems=[cost,report,copyRetry,manifest,audit,remove,queue].filter(Boolean)" in page
     assert "details.classList.add('wave-more')" in page
-    assert "RaijinActionMenu.create(menuItems.map(control=>({name:names.get(control),control})), 'Mais ações da wave')" in page
-    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?" in page
-    assert "Selecionar e desbloquear somente cópias com falha, sem novo restore." in page
+    assert "const entries=menuItems.map(control=>({name:names.get(control),control}))" in page
+    assert "RaijinActionMenu.create(entries,waveMenuCopy('more'))" in page
+    assert "RaijinActionMenu.update(previousMenu,entries,waveMenuCopy('more'))" in page
+    assert "window.RaijinButtonTooltips?.set(item,{title:name,description" in page
+    check_copy("waveActionMenu.more", "Mais ações da wave")
+    check_copy("waveActionMenu.help.copyRetry", "Selecionar e desbloquear somente cópias com falha, sem novo restore.")
 
 
 def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags():
@@ -2338,7 +2345,8 @@ def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list()
     assert "dynamic-wave-size" in page
     assert "max_bytes:maxBytes" in handler
     assert "/waves/dynamic-preview" not in handler
-    assert "O inventário da origem registra" in handler
+    assert "copy('inventoryCount',{count:fmt(count)})" in handler
+    check_copy("incrementalConfig.creation.inventoryCount", "O inventário da origem registra")
     watcher = page[page.index("async function watchInitialDynamicPipelineWave"):start]
     assert "/pipeline-history" not in watcher
     assert "RaijinPanelReads.fetchLong" in watcher
@@ -2406,7 +2414,8 @@ def test_wave_report_explains_restore_failures_and_supports_evidence_recovery():
     assert "restoreDiagnosisCopy('title')" in page
     check_copy('restoreDiagnosisUI.title', 'Processamento do restore')
     assert "restoreDiagnosisMessage" in page
-    assert "reportData.polling?.state==='RUNNING')detail=waveReportText('polling')" in page
+    assert "reportData.polling?.state==='RUNNING')detail=()=>waveReportText('polling')" in page
+    assert "PREPARE_STANDARD:waveReportText('prepare')" in page
     check_copy('migrationWaveReport.polling', 'Polling de disponibilidade')
     assert "['code','http','objects','reason','examples']" in page
     assert "label(action,'b','action')" in page

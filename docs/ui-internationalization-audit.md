@@ -364,7 +364,29 @@ covered. Recheck generated states and error paths before closing each area.
     browser cases, two complete-console cases and seven frontend contracts).
     JavaScript syntax and whitespace checks pass. These are local synthetic
     checks; operational VDI acceptance is still separate.
-32. Next: remaining report sections,
+32. Wave-report overall status and restore-requirement notices now localize
+    through the retained report registry rather than replacing their DOM
+    nodes or relying on a request-scoped language listener. Status severity
+    and decision precedence are unchanged. The latest failed task's literal
+    error is a separate text node; selected evidence survives language
+    changes. Matching failure/creation timestamps stay inside a retained
+    time element, including STANDARD preparation failures. PREPARE_STANDARD
+    uses the existing no-restore preparation label. Task-list presentation
+    is owned only by the base metadata renderer, avoiding a second legacy
+    writer. Known labels have readable fallbacks if catalogs are delayed
+    or unavailable. No restore, permission or retry policy is changed.
+    Four old frontend contracts also now check consolidated Timing and
+    execution, restore-attempt, wave-menu and creation-notice catalog labels
+    rather than removed literal markup; these already failed on the parent
+    revision. The current polling assertion follows the retained callback.
+    Validation: 158 combined locale/catalog/pagination cases, 21 report
+    browser cases, two complete-console cases and 215 frontend contracts
+    pass (396 unique cases). Three unrelated wave-list source-text
+    contracts remain outside this scoped run: obsolete-source response
+    handling, ETag decoration reuse, and persisted-head admission syntax.
+    No test is disabled in code. These are not a claim of full CI success.
+    JavaScript syntax and whitespace checks pass; no deployment is included.
+33. Next: remaining restore-monitor generated summaries and notices,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -377,6 +399,7 @@ change is included in this localization release.
 | --- | --- | --- |
 | Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. test_restore_reason_pagination_locale_browser.py covers live page-navigation controls, first-page export qualifiers, loading/error states and known server messages without extra reads or changed cursors. test_console_report_reason_pages_browser.py retains bounded navigation, cancellation and exact download contracts. |
 | Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
+| Wave-report overall status and restore requirements | Checked | test_wave_report_status_locale_browser.py covers both directions for 21 status/evidence combinations, latest failed-task selection, matched/mismatched and creation timestamps, STANDARD preparation, restore counts/bytes, raw provider errors and selection, retained nodes/focus/export, failed refresh and delayed/unavailable catalogs. Severity and operational rules are unchanged; VDI acceptance is separate. |
 | Base wave-report metadata and object samples | Checked | test_wave_report_metadata_locale_browser.py covers both directions, retained nodes/focus/export, dates and zero durations, Batch/task counts, cached/pending/failed/incompatible refreshes, embedded and legacy samples, empty/interrupted states, context replacement, late/unavailable catalogs and long literal keys. Complete-console legacy/signed cases verify the task-decorator integration. Operational summary tables remain separate. |
 | Wave-report legacy inline failure evidence | Checked | test_wave_legacy_failure_locale_browser.py checks both locales, narrow/wide dialogs, literal provider messages, escaped content, exact IDs/hashes, count formatting, missing details, retained nodes/focus and report replacement. Complete-console legacy/signed cases verify compatibility and one report read. |
 | Wave-report signed failure pages | Checked | test_wave_failure_locale_browser.py covers both locales, narrow/wide views, in-flight reads, changed/incompatible references, known server errors, cancellation, cached navigation, individual evidence, exact large file sizes, standard button help and literal JSON/download identities. test_console_failure_pages_browser.py retains bounded-cache and stale-response regression coverage. Legacy inline evidence remains separate. |

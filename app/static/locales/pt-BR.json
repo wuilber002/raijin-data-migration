@@ -1,4 +1,6 @@
 {
+  "waveReportStatusUI.failureRecorded": "Falha registrada em",
+  "waveReportStatusUI.taskCreated": "Tarefa criada em",
   "waveTimelineUI.title": "Linha do tempo da wave",
   "waveTimelineUI.hint": "Somente marcos persistidos recebem data. “Pendente” não comprova falha; etapas sem restore aparecem como “Não se aplica”. Marcos históricos podem permanecer após reprocessamento; o status geral indica a situação atual.",
   "waveTimelineUI.step": "Etapa",

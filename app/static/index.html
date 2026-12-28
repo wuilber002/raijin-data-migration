@@ -4076,18 +4076,86 @@ function renderRestoreDiagnosis(reportData){
   if(previous)previous.replaceWith(node);else content.prepend(node);
   restoreDiagnosisViews.set(node,localize);
 }
-function waveReportText(key,values){return window.t('migrationWaveReport.'+key,values)}
-function waveReportTaskLabel(kind){return {SUBMIT_BATCH_RESTORE:waveReportText('submit'),POLL_RESTORE:waveReportText('poll'),TRANSFER_CONTINUOUS:waveReportText('transfer'),VERIFY_WAVE:waveReportText('verify')}[kind]||kind}
-function renderWaveReportOverall(reportData){const errorStates=new Set(['FAILED','RESTORE_REQUEST_FAILED','RESTORE_REAPPROVAL_REQUIRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED']),successStates=new Set(['VERIFIED','COMPLETED','RESTORE_PERMISSION_VALIDATED']),warningStates=new Set(['PAUSED','RESTORE_SCHEDULED','READY_FOR_RESTORE','RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','TRANSFERRING','VERIFICATION_QUEUED']);let severity=successStates.has(reportData.status)?'success':warningStates.has(reportData.status)?'warning':'';let stamp='';let detail=waveReportText('noFailure');if(reportData.restore_reapproval?.required){severity='error';detail=waveReportText('approval')}else if(errorStates.has(reportData.status)){severity='error';const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');const attempt=(reportData.restore_attempts||[])[0];if(failed){
+const waveReportStatusDefaults={
+  required: "AWS restore is required for {{count}} archived object(s), totaling {{size}}.",
+  notRequired: "AWS restore is not required. This wave has no archived objects. SUBMIT_BATCH_RESTORE only prepares the transfer; it creates no Batch job, manifest, or AWS restore request.",
+  noFailure: "No active failure identified.",
+  approval: "The restored copy became unavailable before transfer. Reprocessing requires explicit approval for a potentially billable new AWS restore.",
+  intervention: "This wave requires operator action. See the details below.",
+  permission: "AWS accepted the restore requests in the per-object Batch report. The test ended without availability polling or transfer.",
+  success: "Processing completed successfully.",
+  paused: "Processing paused by the operator.",
+  polling: "Availability polling in progress.",
+  transferring: "S3-to-OCI transfer in progress.",
+  inProgress: "Processing or waiting for the next step.",
+  attempt: "Restore attempt{{number}}: {{detail}}",
+  submit: "AWS restore request",
+  poll: "Availability polling",
+  transfer: "Continuous S3-to-OCI transfer",
+  verify: "Integrity verification",
+  prepare: "Transfer preparation (no AWS restore)",
+  overall: "Overall status: {{state}}",
+};
+function waveReportText(key,values={}){
+  return waveReportLocalized('migrationWaveReport.'+key,waveReportStatusDefaults[key]||key,values);
+}
+function waveReportTaskLabel(kind){
+  const labels={SUBMIT_BATCH_RESTORE:waveReportText('submit'),PREPARE_STANDARD:waveReportText('prepare'),
+    POLL_RESTORE:waveReportText('poll'),TRANSFER_CONTINUOUS:waveReportText('transfer'),
+    VERIFY_WAVE:waveReportText('verify')};
+  return Object.hasOwn(labels,kind)?labels[kind]:kind;
+}
+function renderWaveReportOverall(reportData){
+  const errorStates=new Set(['FAILED','RESTORE_REQUEST_FAILED','RESTORE_REAPPROVAL_REQUIRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED']);
+  const successStates=new Set(['VERIFIED','COMPLETED','RESTORE_PERMISSION_VALIDATED']);
+  const warningStates=new Set(['PAUSED','RESTORE_SCHEDULED','READY_FOR_RESTORE','RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','TRANSFERRING','VERIFICATION_QUEUED']);
+  let severity=successStates.has(reportData.status)?'success':warningStates.has(reportData.status)?'warning':'';
+  let detail=()=>waveReportText('noFailure'),failed=null;
+  if(reportData.restore_reapproval?.required){
+    severity='error';detail=()=>waveReportText('approval');
+  }else if(errorStates.has(reportData.status)){
+    severity='error';
+    failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');
+    const attempt=(reportData.restore_attempts||[])[0];
+    if(!failed)detail=()=>reportData.restore_diagnosis?.action_required?
+      waveReportText('attempt',{number:attempt?' #'+attempt.id:'',detail:restoreDiagnosisMessage(reportData.restore_diagnosis.summary)}):
+      waveReportText('intervention');
+  }else if(reportData.status==='RESTORE_PERMISSION_VALIDATED')detail=()=>waveReportText('permission');
+  else if(reportData.status==='VERIFIED'||reportData.status==='COMPLETED')detail=()=>waveReportText('success');
+  else if(reportData.status==='PAUSED')detail=()=>waveReportText('paused');
+  else if(reportData.polling?.state==='RUNNING')detail=()=>waveReportText('polling');
+  else if(reportData.status==='TRANSFERRING')detail=()=>waveReportText('transferring');
+  else if(warningStates.has(reportData.status))detail=()=>waveReportText('inProgress');
+  const root=document.createElement('section');root.className='wave-report-overall '+severity;
+  root.setAttribute('role','status');
+  const paints=[];
+  function dynamic(parent,tag,read){
+    const node=waveReportNode(parent,tag);
+    paints.push(()=>{const value=String(read());if(node.textContent!==value)node.textContent=value});
+    return node;
+  }
+  dynamic(root,'strong',()=>waveReportText('overall',{state:reportData.status}));
+  const body=waveReportNode(root,'span');body.className='detail';body.style.overflowWrap='anywhere';
+  if(failed){
     const evidence=reportData.failure_time;
-    if(evidence?.task_id===failed.id){
-      const at=evidence.failed_at||evidence.created_at;
-      const english=raijinLocale()==='en-US';
-      const label=evidence.failed_at?(english?'Failure recorded':'Falha registrada em'):(english?'Task created':'Tarefa criada em');
-      if(at&&Number.isFinite(Date.parse(at)))stamp=`<b>${label} <time datetime="${escape(at)}">${escape(reportDate(at))}</time></b><br>`;
+    const at=evidence?.task_id===failed.id?(evidence.failed_at||evidence.created_at):null;
+    if(at&&Number.isFinite(Date.parse(at))){
+      const stamp=waveReportNode(body,'b');
+      dynamic(stamp,'span',()=>waveReportLocalized(
+        'waveReportStatusUI.'+(evidence.failed_at?'failureRecorded':'taskCreated'),
+        evidence.failed_at?'Failure recorded at':'Task created at'));
+      stamp.append(' ');
+      dynamic(stamp,'time',()=>reportDate(at)).dateTime=at;
+      body.append(document.createElement('br'));
     }
-    detail=`${waveReportTaskLabel(failed.kind,reportData.restore_requirement?.required)}${failed.error?`: ${failed.error}`:''}`;
-  }else if(reportData.restore_diagnosis?.action_required)detail=waveReportText('attempt',{number:attempt?' #'+attempt.id:'',detail:restoreDiagnosisMessage(reportData.restore_diagnosis.summary)});else detail=waveReportText('intervention')}else if(reportData.status==='RESTORE_PERMISSION_VALIDATED')detail=waveReportText('permission');else if(reportData.status==='VERIFIED'||reportData.status==='COMPLETED')detail=waveReportText('success');else if(reportData.status==='PAUSED')detail=waveReportText('paused');else if(reportData.polling?.state==='RUNNING')detail=waveReportText('polling');else if(reportData.status==='TRANSFERRING')detail=waveReportText('transferring');else if(warningStates.has(reportData.status))detail=waveReportText('inProgress');const banner=`<section class="wave-report-overall ${severity}" role="status"><strong>${escape(waveReportText('overall',{state:reportData.status}))}</strong><span class="detail">${stamp}${escape(detail)}</span></section>`;const previous=$('#wave-report-content .wave-report-overall');if(previous){previous.insertAdjacentHTML('afterend',banner);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',banner)}
+    dynamic(body,'span',()=>!reportData.restore_requirement?.required&&failed.kind==='SUBMIT_BATCH_RESTORE'?
+      waveReportText('prepare'):waveReportTaskLabel(failed.kind,reportData.restore_requirement?.required));
+    if(failed.error)waveReportNode(body,'span',': '+failed.error);
+  }else dynamic(body,'span',detail);
+  registerWaveReportCopy(root,()=>paints.forEach(paint=>paint()));
+  const previous=$('#wave-report-content .wave-report-overall');
+  if(previous)previous.replaceWith(root);else $('#wave-report-content').prepend(root);
+}
 async function retryRestoreEvidence(waveId){
   const source=selectedSource,project=window.raijinSelectedProjectId;
   if(!await confirmWaveControl('evidenceConfirm','evidenceAction')
@@ -4101,7 +4169,20 @@ async function retryRestoreEvidence(waveId){
   }catch(error){say(()=>waveControlError(error),true);return}
   await refreshWaveControl([loadWaves,loadTasks,loadHealth,loadEvents]);
 }
-function renderRestoreRequirement(reportData,{languageOnly=false}={}){const requirement=reportData.restore_requirement||{};const archiveObjects=Number(requirement.archive_objects||0),archiveBytes=Number(requirement.archive_bytes||0);const taskHeading=[...document.querySelectorAll('#wave-report-content h3')].find(heading=>heading.textContent.trim()==='Tarefas');const taskItems=taskHeading?.nextElementSibling?[...taskHeading.nextElementSibling.children]:[];if(!languageOnly&&!taskHeading?.nextElementSibling?.matches('.wave-report-metadata-tasks'))taskItems.forEach((item,index)=>{const task=(reportData.tasks||[])[index];if(!task)return;item.innerHTML=`#${task.id} ${escape(waveReportTaskLabel(task.kind,requirement.required))} <code>${escape(task.kind)}</code> — <b>${escape(task.state)}</b>, tentativas: ${task.attempts}${task.error?`<br><small class="error">${escape(task.error)}</small>`:''}`});const description=`<p data-restore-requirement class="${requirement.required?'':'hint'}">${escape(waveReportText(requirement.required?'required':'notRequired',{count:fmt(archiveObjects),size:bytes(archiveBytes)}))}</p>`;const previous=$('#wave-report-content [data-restore-requirement]');if(previous){previous.insertAdjacentHTML('afterend',description);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',description);if(!requirement.required){const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');if(failed?.kind==='SUBMIT_BATCH_RESTORE'){const detail=$('#wave-report-content .wave-report-overall .detail');if(detail)detail.textContent=`${waveReportText('prepare')}${failed.error?`: ${failed.error}`:''}`}}}
+function renderRestoreRequirement(reportData){
+  const requirement=reportData.restore_requirement||{};
+  const root=document.createElement('p');root.dataset.restoreRequirement='';
+  root.className=requirement.required?'':'hint';
+  registerWaveReportCopy(root,()=>{
+    const value=waveReportText(requirement.required?'required':'notRequired',{
+      count:fmt(requirement.archive_objects||0),size:bytes(requirement.archive_bytes||0),
+    });
+    if(root.textContent!==value)root.textContent=value;
+    window.raijinExplicitLocale?.(root);
+  });
+  const previous=$('#wave-report-content [data-restore-requirement]');
+  if(previous)previous.replaceWith(root);else $('#wave-report-content').prepend(root);
+}
 const waveTimelineDefaults = {
   title: "Wave timeline",
   hint: "Only persisted milestones have timestamps. Pending does not mean failed. Steps without a restore show as not applicable. Historical milestones can remain after reprocessing; the overall status shows the current state.",
@@ -4224,7 +4305,7 @@ function renderWaveTimeline(reportData){
   if(previous)previous.replaceWith(root);else $('#wave-report-content').prepend(root);
 }
 const waveReportTaskLabelBeforeRestoreRequirement=waveReportTaskLabel;waveReportTaskLabel=function(kind,restoreRequired=true){if(kind==='SUBMIT_BATCH_RESTORE'&&!restoreRequired)return waveReportText('prepare');return waveReportTaskLabelBeforeRestoreRequirement(kind)};
-const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);const signal=window.raijinWaveReportRead?.controller?.signal;document.addEventListener('raijin:language-changed',()=>{if(!$('#wave-report-modal').classList.contains('hidden')){renderWaveReportOverall(data);renderRestoreRequirement(data, {languageOnly:true})}},{signal});return data};
+const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);return data};
 function showQueuedRestore(waveId){return window.raijinQueuedRestore.open(waveId)}
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
