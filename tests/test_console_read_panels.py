@@ -389,7 +389,8 @@ def test_panel_wait_cli(monkeypatch, capsys, family, scope, default):
         seen.append((family, scope, kwargs['wait_seconds']))
         if kwargs['wait_seconds']:
             kwargs['on_wait']('Aguarde uma vaga.')
-        return dict(matches=True, promoted=kwargs['promote'])
+        return dict(family=family, scope_id=scope, version=1, matches=True,
+                    promoted=kwargs['promote'], monitor_waves_checked=0)
     monkeypatch.setattr(panels, 'configure_reader', compare)
     for action, extra in [('validate-panel', []), ('validate-panel', ['--wait-seconds','0']),
                           ('validate-panel', ['--wait-seconds','121']), ('promote-panel', ['--wait-seconds','5']),
@@ -405,6 +406,37 @@ def test_panel_wait_cli(monkeypatch, capsys, family, scope, default):
             assert json.loads(output.out)['promoted'] == (action == 'promote-panel')
             assert ('Aguarde uma vaga.' in output.err) == bool(seen[-1][2])
     assert seen == [(family, scope, n) for n in (default, 0, 5, 0)]
+
+
+@pytest.mark.parametrize('family', panels.GLOBAL_OPERATIONAL_PANELS)
+def test_operational_validation_exit_status_matches_receipt(monkeypatch, capsys, family):
+    import runpy
+    import sys
+    cli = runpy.run_path('scripts/console-read-models.py')['main']
+    scope = 0 if family == 'observability' else 7
+    monkeypatch.setattr(sys, 'argv', ['console-read-models.py', 'validate-panel',
+                        '--panel', family, '--scope-id', str(scope), '--confirm'])
+    receipt = dict(family=family, scope_id=scope, version=123, matches=True, promoted=False)
+    if family == 'transfer-queue':
+        receipt['monitor_waves_checked'] = 0
+    seen = []
+
+    def check(engine, name, identity, **options):
+        seen.append((name, identity, options['promote'], options['demote']))
+        return result
+
+    monkeypatch.setattr(panels, 'configure_reader', check)
+    cases = [({}, 0), ({'matches': False}, 3), ({'matches': 1}, 3), ({'scope_id': 99}, 3),
+             ({'family': 'wrong'}, 3), ({'version': None}, 3), ({'promoted': True}, 3)]
+    if family == 'transfer-queue':
+        cases.extend([({'monitor_waves_checked': count}, 3) for count in (None, False, -1)])
+    for fields, expected in cases:
+        result = {**receipt, **fields}
+        assert cli() == expected
+        output = capsys.readouterr()
+        assert json.loads(output.out) == result
+        assert ('Do not promote' in output.err) == bool(expected)
+    assert seen == [(family, scope, False, False)] * len(cases)
 
 
 @pytest.mark.parametrize('family', ['operations', 'transfer-queue'])

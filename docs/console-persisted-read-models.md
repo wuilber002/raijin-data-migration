@@ -124,6 +124,11 @@ admission and publication barriers for up to 120 seconds. Each attempt releases
 its transaction, locks and maintenance admission before waiting. A mismatch,
 failed publication, or active maintenance is not retried.
 Exigir matches=true, promoted=false e, na fila, conferir monitor_waves_checked.
+Para os seis painéis operacionais, validate-panel preserva o JSON em stdout e
+retorna código 3 se a comparação indicar divergência ou não comprovar painel,
+escopo, versão, ausência de promoção e, para transfer-queue, o número de waves
+verificadas. Zero waves só é representativo de um escopo realmente vazio.
+Um código 0 não autoriza promoção nem comprova desempenho ou estabilidade.
 Se houver atraso, divergência, falta de vaga ou timeout, não promover.
 Repetir por projeto que herdaria a configuração antes de autorizar o global.
 

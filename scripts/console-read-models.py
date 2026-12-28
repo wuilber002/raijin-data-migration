@@ -18,6 +18,17 @@ from app import console_current_report_inputs as wave_report_inputs
 from app.main import engine
 
 
+def operational_validation_passed(result, panel, scope):
+    """Do not report a successful check for a mismatch or an incomplete receipt."""
+    if not (isinstance(result, dict) and result.get('family') == panel
+            and type(result.get('scope_id')) is int and result['scope_id'] == scope
+            and result.get('matches') is True and result.get('promoted') is False
+            and type(result.get('version')) is int and result['version'] > 0):
+        return False
+    checked = result.get('monitor_waves_checked')
+    return panel != 'transfer-queue' or (type(checked) is int and checked >= 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("status", "start-bootstrap", "expand-bootstrap", "tick", "suspend", "resume",
@@ -356,6 +367,10 @@ def main():
             with engine.connect() as connection:
                 result = models.status_report(connection)
         print(json.dumps(result, default=str))
+        if (options.action == 'validate-panel' and options.panel in models.panels.GLOBAL_OPERATIONAL_PANELS
+                and not operational_validation_passed(result, options.panel, options.scope_id)):
+            print('Panel comparison failed or returned incomplete evidence. Do not promote.', file=sys.stderr)
+            return 3
         if (options.action in archive_work|failure_actions|report_work or report_panel or text_work) and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
             return 2 if result['state']=='ADMISSION_REQUIRED'else 3
         return 0
