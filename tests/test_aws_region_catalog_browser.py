@@ -180,12 +180,22 @@ def test_region_route_health_is_displayed_and_tested_manually():
           window.api=async(path,options={})=>{calls.push({path,method:options.method});return options.method==='POST'?{}:regions};
         }''')
         page.add_script_tag(content=script)
+        page.add_script_tag(content=Path('app/static/regional-maintenance.js').read_text())
+        page.add_style_tag(content=Path('app/static/button-tooltips.css').read_text())
+        page.add_script_tag(content=Path('app/static/button-tooltips.js').read_text())
         page.evaluate("regions[0].route_health.S3.observed_at='2026-12-24T10:00:00Z';awsConnectionProfileId=2;renderAwsConnectionRegions()")
         assert 'S3: TLS indisponível (TimeoutError)' in page.locator('#aws-connection-regions').inner_text()
         assert 'STS: TLS acessível' in page.locator('#aws-connection-regions').inner_text()
         assert 'não confirma autenticação' in page.locator('#aws-connection-regions').inner_text()
+        route=page.get_by_role('button',name='Testar rota')
+        route.focus()
+        tooltip=page.locator('#raijin-button-tooltip')
+        tooltip.wait_for(state='visible')
+        assert 'Não verifica credenciais' in tooltip.inner_text()
         page.evaluate("setLanguage('en')")
         panel=page.locator('#aws-connection-regions')
+        assert 'does not check credentials' in tooltip.inner_text()
+        assert 'control bucket' in panel.get_by_role('button',name='Edit').get_attribute('data-tooltip-description')
         assert 'S3: TLS unavailable (TimeoutError)' in panel.inner_text()
         assert 'STS: TLS reachable' in panel.inner_text()
         assert panel.locator('time').evaluate('el=>el.innerText===new Date(el.dateTime).toLocaleString("en-US")')
@@ -193,6 +203,17 @@ def test_region_route_health_is_displayed_and_tested_manually():
         assert page.evaluate('calls.length')==1
         page.get_by_role('button',name='Testar rota').click()
         page.wait_for_function("calls.some(c=>c.method==='POST'&&c.path==='/api/aws-connections/2/regions/7/test-route')")
+        page.evaluate("""()=>{
+          window.say=message=>window.notice=message;
+          window.api=async(path,options)=>{calls.push({path,method:options.method});
+            throw Error('Configuração alterada durante o teste; resultados descartados.')};
+        }""")
+        page.get_by_role('button',name='Testar rota').click()
+        page.wait_for_function("typeof notice==='function'")
+        assert 'resultados descartados' in page.evaluate('notice()')
+        page.evaluate("setLanguage('en')")
+        assert 'Results were discarded' in page.evaluate('notice()')
+        assert page.evaluate("calls.filter(item=>item.method==='POST').length")==2
         browser.close()
 
 
@@ -476,22 +497,35 @@ def test_profile_roles_failure_does_not_block_region_list():
     script=source[start:source.index('</script>',start)]
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True);page=browser.new_page()
-        page.set_content('''<div id="aws-connection-profile-modal" class="hidden"><h2 id="aws-connection-profile-title"></h2>
+        setup_console(page, '''<div id="aws-connection-profile-modal" class="hidden"><h2 id="aws-connection-profile-title"></h2>
           <button form="aws-connection-roles-form">Salvar</button><form id="aws-connection-roles-form"></form>
           <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form></div>''')
         page.evaluate('''()=>{
-          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';window.escape=String;
-          window.awsConnections=[{id:2,label:'Teste'}];window.api=path=>path.endsWith('/roles')
-            ?Promise.reject(Error('falha real')):Promise.resolve([{id:3,aws_region:'sa-east-1',control_bucket:'control',active:true}]);
+          window.$=s=>document.querySelector(s);window.escape=String;
+          window.awsConnections=[{id:2,label:'Teste'}];window.calls=[];window.api=path=>{calls.push(path);return path.endsWith('/roles')
+            ?Promise.reject(Error('falha real')):Promise.resolve([{id:3,aws_region:'sa-east-1',control_bucket:'control',active:true}]);};
           window.RaijinAwsRegionCatalog={load:async()=>{},get:()=>({regions:[]})};
           window.openModal=s=>$(s).classList.remove('hidden');window.say=()=>{};
         }''')
+        page.add_script_tag(content=Path('app/static/regional-maintenance.js').read_text())
         page.add_script_tag(content=script)
         page.evaluate('openAwsConnectionProfiles(2)')
         assert 'Roles indisponíveis' in page.locator('#aws-connection-roles-form').inner_text()
         assert 'sa-east-1' in page.locator('#aws-connection-regions').inner_text()
         assert page.get_by_role('button',name='Salvar').is_disabled()
         assert page.get_by_role('button',name='Editar').is_enabled()
+        bucket=page.locator('#aws-profile-control-bucket')
+        bucket.fill('bucket-teste')
+        page.evaluate("setLanguage('en')")
+        alert=page.get_by_role('alert')
+        assert 'Roles unavailable: Unexpected response' in alert.inner_text()
+        assert 'falha real' not in alert.inner_text()
+        assert bucket.input_value()=='bucket-teste'
+        assert page.get_by_role('button',name='Edit').is_enabled()
+        page.evaluate("setLanguage('pt')")
+        assert 'Roles indisponíveis: Resposta inesperada' in alert.inner_text()
+        assert bucket.input_value()=='bucket-teste'
+        assert page.evaluate('calls.length')==2
         browser.close()
 
 
@@ -560,6 +594,9 @@ def test_catalog_appears_in_real_aws_settings_modal_with_local_responses():
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
+        page.set_default_timeout(6000)
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
         def respond(route):
             path = urlparse(route.request.url).path
             if path == '/':
@@ -567,13 +604,19 @@ def test_catalog_appears_in_real_aws_settings_modal_with_local_responses():
             elif path.startswith('/static/'):
                 name = path.removeprefix('/static/')
                 target = root / name
-                if '/' in name or not target.is_file():
+                if not target.resolve().is_relative_to(root.resolve()) or not target.is_file():
                     route.fulfill(status=404, body='')
-                else:
+                elif name.endswith('.json'):
+                    route.fulfill(content_type='application/json', body=target.read_text())
+                elif name.endswith(('.js', '.css')):
                     kind = 'text/css' if name.endswith('.css') else 'application/javascript'
                     route.fulfill(content_type=kind, body=target.read_text())
+                else:
+                    route.fulfill(status=404, body='')
             elif path == '/api/auth/me':
                 route.fulfill(json={'enabled':False})
+            elif path in ('/api/sources', '/api/migration-projects'):
+                route.fulfill(json=[])
             elif path == '/api/aws-connections/region-catalog':
                 route.fulfill(json={'regions':[{'code':'us-east-1','name':'Norte'}],
                                     'last_success_at':'2026-12-11T12:00:00Z'})
@@ -595,6 +638,8 @@ def test_catalog_appears_in_real_aws_settings_modal_with_local_responses():
                 route.fulfill(json={})
         page.route('https://raijin.test/**', respond)
         page.goto('https://raijin.test/', wait_until='domcontentloaded')
+        page.evaluate("raijinI18nReady")
+        page.evaluate("setLanguage('pt')")
         page.wait_for_function("window.raijinConsoleRole === 'ADMIN'")
         page.evaluate("openSettingsSection('settings-aws')")
         modal = page.locator('#settings-topic-modal')
@@ -603,6 +648,7 @@ def test_catalog_appears_in_real_aws_settings_modal_with_local_responses():
         assert modal.get_by_text('1 região(ões)', exact=False).is_visible()
         modal.get_by_role('button', name='Roles e perfis regionais').click()
         profile = page.locator('#aws-connection-profile-modal')
+        assert not errors
         profile.wait_for(state='visible')
         profile.locator('#aws-profile-region option[value="us-east-1"]').wait_for(state='attached')
         assert profile.locator('#aws-profile-region option[value="us-east-1"]').count() == 1
@@ -611,9 +657,19 @@ def test_catalog_appears_in_real_aws_settings_modal_with_local_responses():
         assert 'cobrança de saída' in profile.locator('#aws-profile-access-note').inner_text()
         profile.locator('#aws-profile-region').select_option('us-east-1')
         profile.locator('#aws-profile-control-bucket').fill('control-bucket')
+        page.evaluate("setLanguage('en')")
+        assert profile.get_by_role('button',name='Add region').is_visible()
+        assert profile.locator('#aws-profile-region').input_value() == 'us-east-1'
+        assert profile.locator('#aws-profile-control-bucket').input_value() == 'control-bucket'
+        assert profile.locator('#aws-profile-access').input_value() == 'PUBLIC'
+        assert profile.locator('#aws-role-migration').input_value().endswith('/migration')
+        assert not submitted
+        page.evaluate("setLanguage('pt')")
         with page.expect_response(lambda response: response.url.endswith('/api/aws-connections/2/regions')
                                   and response.request.method == 'POST'):
             profile.get_by_role('button', name='Adicionar região').click()
         assert submitted[0]['aws_region'] == 'us-east-1'
         assert submitted[0]['access_mode'] == 'PUBLIC' and submitted[0]['s3_endpoint_url'] is None
+        assert len(submitted) == 1
+        assert not errors
         browser.close()

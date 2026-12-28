@@ -4377,6 +4377,28 @@ loadActivityRefreshSettings();
 let awsConnectionProfileId=0;
 let awsConnectionRegionReadSequence=0;
 let awsConnectionProfileOpenSequence=0,awsConnectionProfileController=null,awsConnectionRegionEditSequence=0;
+function awsProfileError(key,error){
+  const detail=window.RaijinRegionalMaintenance?.errorText(error)??window.t('regionalMaintenance.unknown');
+  return window.t('regionalMaintenance.'+key,{detail});
+}
+const awsProfileFailures=new WeakMap();
+function awsProfileReadFailure(target,key,error){
+  const message=document.createElement('p');
+  message.className='warning';
+  message.setAttribute('role','alert');
+  message.dataset.profileError=key;
+  awsProfileFailures.set(message,error);
+  message.textContent=awsProfileError(key,error);
+  target.replaceChildren(message);
+}
+function awsRegionActionHints(){
+  if(!window.RaijinButtonTooltips)return;
+  for(const button of document.querySelectorAll('#aws-connection-regions [data-region-edit],#aws-connection-regions [data-region-test-active]')){
+    const edit=button.hasAttribute('data-region-edit');
+    window.RaijinButtonTooltips.set(button,{title:window.t(edit?'Editar':'Testar rota'),
+      description:window.t(edit?'regionalMaintenance.editHint':'regionalMaintenance.routeHint')});
+  }
+}
 async function openAwsConnectionProfiles(id){
   const connection=awsConnections.find(item=>item.id===id);
   if(!connection){say('Perfis AWS: conexão não encontrada.',true);return}
@@ -4404,7 +4426,7 @@ async function openAwsConnectionProfiles(id){
       rolesForm.innerHTML=`<h3>Roles da conexão</h3><label class="aws-connection-profile-role"><span>Batch Operations role ARN</span><input id="aws-role-batch" type="text" value="${escape(roles.batch_operations_role_arn||'')}" required></label><label class="aws-connection-profile-role"><span>Migration role ARN</span><input id="aws-role-migration" type="text" value="${escape(roles.migration_role_arn||'')}" required></label>`;
       rolesForm.onsubmit=saveAwsConnectionRoles;
       document.querySelectorAll('[form="aws-connection-roles-form"]').forEach(button=>button.disabled=false);
-    }catch(error){if(current())rolesForm.textContent=`Roles indisponíveis: ${error.message}`}
+    }catch(error){if(current())awsProfileReadFailure(rolesForm,'rolesRead',error)}
     finally{done()}
   })();
   const regionsTask=(async()=>{
@@ -4412,7 +4434,7 @@ async function openAwsConnectionProfiles(id){
     try{
       const catalog=window.RaijinAwsRegionCatalog?.load({signal:controller.signal});
       const listed=renderAwsConnectionRegions({signal:controller.signal,renderForm:false}).catch(error=>{
-        if(current())regions.textContent=`Regiões indisponíveis: ${error.message}`;
+        if(current())awsProfileReadFailure(regions,'regionsRead',error);
         throw error;
       });
       const sequence=awsConnectionRegionReadSequence;
@@ -4423,12 +4445,12 @@ async function openAwsConnectionProfiles(id){
         regions.querySelectorAll('[data-region-edit]').forEach(button=>button.disabled=false);
         regions.querySelectorAll('[data-region-test-active="1"]').forEach(button=>button.disabled=false);
       }
-    }catch(error){if(current())regionForm.textContent=`Opções regionais indisponíveis: ${error.message}`}
+    }catch(error){if(current())awsProfileReadFailure(regionForm,'optionsRead',error)}
     finally{finish()}
   })();
   await Promise.all([rolesTask,regionsTask]);
 }
-async function saveAwsConnectionRoles(event){event.preventDefault();const id=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,signal=awsConnectionProfileController?.signal;const current=()=>!signal?.aborted&&id===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence;try{await api(`/api/aws-connections/${id}/roles`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({migration_role_arn:$('#aws-role-migration').value.trim(),batch_operations_role_arn:$('#aws-role-batch').value.trim()})});if(!current())return;say('Roles da conexão atualizadas.');await loadAwsConnections()}catch(error){if(current())say(`Roles AWS: ${error.message}`,true)}}
+async function saveAwsConnectionRoles(event){event.preventDefault();const id=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,signal=awsConnectionProfileController?.signal;const current=()=>!signal?.aborted&&id===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence;try{await api(`/api/aws-connections/${id}/roles`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({migration_role_arn:$('#aws-role-migration').value.trim(),batch_operations_role_arn:$('#aws-role-batch').value.trim()})});if(!current())return;say('Roles da conexão atualizadas.');await loadAwsConnections()}catch(error){if(current())say(()=>awsProfileError('rolesSave',error),true)}}
 function awsRouteHealthLabel(item){
   const labels={AVAILABLE:'TLS acessível',UNAVAILABLE:'TLS indisponível',UNKNOWN:'Não verificada'};
   const status=`<span>${escape(labels[item?.status]||labels.UNKNOWN)}</span>`;
@@ -4439,9 +4461,12 @@ function awsRouteHealthLabel(item){
 document.addEventListener('raijin:language-changed',()=>{
   for(const stamp of document.querySelectorAll('#aws-connection-regions time[datetime]'))
     stamp.textContent=new Date(stamp.dateTime).toLocaleString(raijinLocale());
+  for(const message of document.querySelectorAll('#aws-connection-profile-modal [data-profile-error]'))
+    message.textContent=awsProfileError(message.dataset.profileError,awsProfileFailures.get(message));
+  awsRegionActionHints();
 });
-async function renderAwsConnectionRegions({signal=null,renderForm=true}={}){const id=awsConnectionProfileId,sequence=++awsConnectionRegionReadSequence,target=$('#aws-connection-regions'),done=window.RaijinPanelReads?.progress?.(target,signal)||(()=>{});try{const read=()=>signal&&window.RaijinPanelReads?.fetchLong?window.RaijinPanelReads.fetchLong(`/api/aws-connections/${id}/regions`,{signal,managedRead:true}):api(`/api/aws-connections/${id}/regions`,signal?{signal,readTimeoutMs:0}:{readTimeoutMs:0});const regions=await (signal&&window.RaijinPanelReads?.retryTransient?window.RaijinPanelReads.retryTransient(read,signal):read());if(signal?.aborted||id!==awsConnectionProfileId||sequence!==awsConnectionRegionReadSequence)return;target.innerHTML=`<div class="aws-connection-profile-regions-header"><h3>Regiões configuradas</h3></div><p class="hint">O teste verifica TCP/TLS por serviço; não confirma autenticação nem acesso aos buckets. Resultados expiram após cinco minutos.</p>${regions.length?`<table><thead><tr><th>Região</th><th>Bucket de controle</th><th>Endpoint S3</th><th>Saúde S3 / STS</th><th>Ativa</th><th></th></tr></thead><tbody>${regions.map(region=>`<tr><td>${escape(region.aws_region)}</td><td>${escape(region.control_bucket)}</td><td>${escape(region.s3_endpoint_url||'Público regional')}</td><td>S3: ${awsRouteHealthLabel(region.route_health?.S3)}<br>STS: ${awsRouteHealthLabel(region.route_health?.STS)}</td><td>${region.active?'Sim':'Não'}</td><td><button type="button" class="secondary" data-region-edit ${renderForm?'':'disabled'} onclick="editAwsConnectionRegion(${region.id})">Editar</button> <button type="button" class="secondary" data-region-test-active="${region.active?'1':'0'}" ${region.active&&renderForm?'':'disabled'} onclick="testAwsRegionRoute(${region.id},this)">Testar rota</button></td></tr>`).join('')}</tbody></table>`:'<p class="warning">Nenhuma região configurada.</p>'}`;if(renderForm)renderAwsConnectionRegionForm()}finally{done()}}
-async function testAwsRegionRoute(regionId,button){const connectionId=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,signal=awsConnectionProfileController?.signal;const current=()=>!signal?.aborted&&connectionId===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence;button.disabled=true;try{await api(`/api/aws-connections/${connectionId}/regions/${regionId}/test-route`,{method:'POST'});if(current()){await renderAwsConnectionRegions({signal});if(current())say('Teste TCP/TLS concluído; consulte os resultados de S3 e STS.')}}catch(error){if(current())say(`Teste da rota: ${error.message}`,true)}finally{if(button.isConnected&&current())button.disabled=false}}
+async function renderAwsConnectionRegions({signal=null,renderForm=true}={}){const id=awsConnectionProfileId,sequence=++awsConnectionRegionReadSequence,target=$('#aws-connection-regions'),done=window.RaijinPanelReads?.progress?.(target,signal)||(()=>{});try{const read=()=>signal&&window.RaijinPanelReads?.fetchLong?window.RaijinPanelReads.fetchLong(`/api/aws-connections/${id}/regions`,{signal,managedRead:true}):api(`/api/aws-connections/${id}/regions`,signal?{signal,readTimeoutMs:0}:{readTimeoutMs:0});const regions=await (signal&&window.RaijinPanelReads?.retryTransient?window.RaijinPanelReads.retryTransient(read,signal):read());if(signal?.aborted||id!==awsConnectionProfileId||sequence!==awsConnectionRegionReadSequence)return;target.innerHTML=`<div class="aws-connection-profile-regions-header"><h3>Regiões configuradas</h3></div><p class="hint">O teste verifica TCP/TLS por serviço; não confirma autenticação nem acesso aos buckets. Resultados expiram após cinco minutos.</p>${regions.length?`<table><thead><tr><th>Região</th><th>Bucket de controle</th><th>Endpoint S3</th><th>Saúde S3 / STS</th><th>Ativa</th><th></th></tr></thead><tbody>${regions.map(region=>`<tr><td>${escape(region.aws_region)}</td><td>${escape(region.control_bucket)}</td><td>${escape(region.s3_endpoint_url||'Público regional')}</td><td>S3: ${awsRouteHealthLabel(region.route_health?.S3)}<br>STS: ${awsRouteHealthLabel(region.route_health?.STS)}</td><td>${region.active?'Sim':'Não'}</td><td><button type="button" class="secondary" data-region-edit ${renderForm?'':'disabled'} onclick="editAwsConnectionRegion(${region.id})">Editar</button> <button type="button" class="secondary" data-region-test-active="${region.active?'1':'0'}" ${region.active&&renderForm?'':'disabled'} onclick="testAwsRegionRoute(${region.id},this)">Testar rota</button></td></tr>`).join('')}</tbody></table>`:'<p class="warning">Nenhuma região configurada.</p>'}`;awsRegionActionHints();if(renderForm)renderAwsConnectionRegionForm()}finally{done()}}
+async function testAwsRegionRoute(regionId,button){const connectionId=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,signal=awsConnectionProfileController?.signal;const current=()=>!signal?.aborted&&connectionId===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence;button.disabled=true;try{await api(`/api/aws-connections/${connectionId}/regions/${regionId}/test-route`,{method:'POST'});if(current()){await renderAwsConnectionRegions({signal});if(current())say('Teste TCP/TLS concluído; consulte os resultados de S3 e STS.')}}catch(error){if(current())say(()=>awsProfileError('routeTest',error),true)}finally{if(button.isConnected&&current())button.disabled=false}}
 function renderAwsConnectionRegionForm(region=null){
   const p=region||{},title=region?'Editar região':'Adicionar região';
   const catalog=window.RaijinAwsRegionCatalog?.get()?.regions||[];
@@ -4464,7 +4489,7 @@ function renderAwsConnectionRegionForm(region=null){
   $('#aws-profile-addressing').value=p.s3_addressing_style||'auto';
   $('#aws-connection-region-form').onsubmit=saveAwsConnectionRegion;
 }
-async function editAwsConnectionRegion(regionId){const connectionId=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,edit=++awsConnectionRegionEditSequence,signal=awsConnectionProfileController?.signal;const current=()=>!signal?.aborted&&connectionId===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence&&edit===awsConnectionRegionEditSequence;const target=$('#aws-connection-region-form'),done=window.RaijinPanelReads?.progress?.(target,signal)||(()=>{});try{const read=()=>signal&&window.RaijinPanelReads?.fetchLong?window.RaijinPanelReads.fetchLong(`/api/aws-connections/${connectionId}/regions`,{signal,managedRead:true}):api(`/api/aws-connections/${connectionId}/regions`,{readTimeoutMs:0});const regions=await (signal&&window.RaijinPanelReads?.retryTransient?window.RaijinPanelReads.retryTransient(read,signal):read());if(!current())return;const region=regions.find(item=>item.id===regionId);if(!region)throw new Error('Perfil regional não encontrado.');renderAwsConnectionRegionForm(region)}catch(error){if(current())say(`Perfil regional: ${error.message}`,true)}finally{done()}}
+async function editAwsConnectionRegion(regionId){const connectionId=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,edit=++awsConnectionRegionEditSequence,signal=awsConnectionProfileController?.signal;const current=()=>!signal?.aborted&&connectionId===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence&&edit===awsConnectionRegionEditSequence;const target=$('#aws-connection-region-form'),done=window.RaijinPanelReads?.progress?.(target,signal)||(()=>{});try{const read=()=>signal&&window.RaijinPanelReads?.fetchLong?window.RaijinPanelReads.fetchLong(`/api/aws-connections/${connectionId}/regions`,{signal,managedRead:true}):api(`/api/aws-connections/${connectionId}/regions`,{readTimeoutMs:0});const regions=await (signal&&window.RaijinPanelReads?.retryTransient?window.RaijinPanelReads.retryTransient(read,signal):read());if(!current())return;const region=regions.find(item=>item.id===regionId);if(!region)throw new Error('Perfil regional não encontrado.');renderAwsConnectionRegionForm(region)}catch(error){if(current())say(()=>awsProfileError('profileError',error),true)}finally{done()}}
 async function saveAwsConnectionRegion(event){
   const ui=text=>window.uiText?.(text)??text;
   const tr=(key,values)=>window.t('regionalMaintenance.'+key,values);

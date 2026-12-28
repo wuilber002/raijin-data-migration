@@ -11,6 +11,14 @@
     'raikou-kei':'Consolida estatísticas e projeções usadas pela console.',
     'raiju':'Transfere objetos da AWS para o OCI Object Storage.'};
   const knownErrors = new Set([
+    "Conexão ou perfil regional indisponível.",
+    "Não foi possível preparar o teste TLS regional.",
+    "Configuração alterada durante o teste; resultados descartados.",
+    "Outro teste de rota mais recente já foi concluído; atualize os resultados.",
+    "Validações regionais ocupadas; tente novamente.",
+    "Prazo do teste de rota excedido; tente novamente.",
+    "migration_role_arn must be a role ARN for aws_account_id",
+    "batch_operations_role_arn must be a role ARN for aws_account_id",
     "control_bucket is not a valid S3 bucket name",
     "This AWS region is already configured for the connection",
     "AWS connection region not found",
