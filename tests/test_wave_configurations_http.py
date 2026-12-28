@@ -152,6 +152,7 @@ def test_deferred_list_never_authorizes_edit_after_generation_finishes(configura
     assert listing.status_code == 200
     queued = next(item for item in listing.json()['items'] if item['id'] == ids['queued'])
     assert queued['can_edit'] is None
+    assert queued['edit_check_on_save'] is True
     with m.SessionLocal() as session:
         config = session.get(m.WaveCreationConfiguration, ids['queued'])
         run = session.get(m.DynamicPipelineRun, config.pipeline_run_id)

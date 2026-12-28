@@ -349,6 +349,7 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
                        m.incremental_pipeline.lifecycle(incremental)
                        if config.mode == m.incremental_pipeline.MODE else "GENERATED"),
             "queued_behind_run_id": queued_behind, "can_edit": editable,
+            **({"edit_check_on_save": True} if editable is None else {}),
             "source_blocked_by_run_id":pool_blocker,
             "scheduling_policy":"EXPRESS_IMPORT" if express else "SOURCE_IMPORT_POOL" if run and m.import_pipeline_run(run) else "SOURCE_FIFO",
             "can_delete": not express and queued and not source.archived_at,

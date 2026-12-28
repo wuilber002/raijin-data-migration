@@ -764,13 +764,26 @@
     if(item.generation_completed_at)lines.push(ui('Última wave já criada'));
     return lines.map(line=>escape(line)).join('<br>');
   }
+  function deferredEdit(item) {
+    return item?.can_edit===null && item.edit_check_on_save===true
+      && ['dynamic','import-pipeline'].includes(item.mode) && item.scheduling_policy!=='EXPRESS_IMPORT';
+  }
+  function editAction(item) {
+    if(item.mode==='incremental')return incrementalActions(item);
+    if(!canWrite())return 'Somente consulta';
+    if(item.can_edit===true||deferredEdit(item)){
+      const label=deferredEdit(item)?inc('edit.draft','Prepare changes'):ui('Editar');
+      return `<button type="button" class="secondary" data-config-edit="${item.id}">${escape(label)}</button>`;
+    }
+    return item.can_edit===null?'<span role="status">Edição não verificada</span>':'Somente consulta';
+  }
   function render() {
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
       <td>${window.RaijinPriorityBadge?.configuration(item)||''}<b>#${item.id} · ${escape(ui(modes[item.mode]||item.mode))}</b><br>${escape(inc('history.created','Cadastro: {{date}}',{date:date(item.created_at)}))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
       <td>${configurationStatus(item)}${importActions(item)}</td>
       <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>
-      <td>${item.mode==='incremental'?incrementalActions(item):item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:item.can_edit===null&&canWrite()?'<span role="status">Edição não verificada</span>':'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
+      <td>${editAction(item)} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : `<p>${escape(ui('Nenhuma configuração cadastrada para esta source.'))}</p>`;
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
     for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete],[data-incremental]'))button.disabled=!listTrusted||saving||Boolean(creationRequests)||!canWrite();
@@ -903,7 +916,7 @@
     el('wave-configurations-refresh').disabled=true;
     try {
       const cursor=append&&nextBefore?`&before_id=${nextBefore}&before_incremental=${nextIncremental}`:'';
-      const path=`/api/sources/${source}/wave-configurations?persisted_only=true&incremental_first=true${cursor}`;
+      const path=`/api/sources/${source}/wave-configurations?persisted_only=true&incremental_first=true&defer_editability=true${cursor}`;
       const options={signal:controller.signal,managedRead:true,visible,visibilityTarget:document.querySelector(modalId)};
       const read=()=>RaijinPanelReads.fetchLong(path,options);
       const data=!postMutation&&RaijinPanelReads.retryTransient
@@ -953,10 +966,12 @@
   function renderEditContext(item) {
     el('wave-configuration-editor-title').textContent=inc('edit.title','Editar configuração #{{id}}',{id:item.id});
     el('wave-configuration-edit-context').textContent=inc('edit.context','{{mode}} · A seleção, o prefixo, a classe S3 e o arquivo importado não podem ser alterados. As mudanças valem apenas para as próximas waves.',{mode:ui(modes[item.mode]||item.mode)});
+    if(deferredEdit(item))el('wave-configuration-edit-context').append(' ',inc('edit.onSave',
+      'When you save, Raijin checks whether there are still waves to create. If not, no changes are saved.'));
   }
   function editConfiguration(id) {
     const item=rows.find(row=>row.id===id);
-    if(!listTrusted||!item?.can_edit||!sameSource()||!canWrite()||saving||creationRequests)return;
+    if(!listTrusted||!item||(!item.can_edit&&!deferredEdit(item))||!sameSource()||!canWrite()||saving||creationRequests)return;
     editing=item;
     el('wave-configuration-save-status').classList.add('hidden');
     const p=item.parameters, factor={MB:1024**2,GB:1024**3,TB:1024**4}[p.size_unit]||1024**4;

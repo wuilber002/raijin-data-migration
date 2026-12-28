@@ -161,6 +161,29 @@ coincidiu nos seis painéis, inclusive após reversão.
   cenários Chromium aprovados: seleção, edição, encerramento, duas abas
   autenticadas e backup em espera. Seleções parciais, não a suíte completa.
 
+### Primeira coleta depois da atualização — 28/12, 6a654e6a
+
+Bundle 20261228T110441Z-a32f363162cb, schema 174. A série da API começa às
+11:00:49 UTC, manutenção liberada às 11:01:26, captura às 11:04:42. Sem
+janela para aceite de dez minutos. Nos seis painéis globais: 50 HTTP 200,
+11 esperas 202, nenhum erro. Operations persistida, demais legados. Os
+quatro projetos e o monitor herdam a Queue. Não promover por esta coleta.
+
+- HTTP_ACTIVITY deduplicado por processo e requisição: source #24,
+  cabeçalhos 21,85 ms, histórico 14,47 ms, configurações 167,43 ms.
+  Uma abertura, sem tempo de apresentação; timeline apenas global.
+- Source #34 (7.654.322 objetos): início de configurações 11:03:15.466,
+  sem fim no recorte de logs. PostgreSQL às 11:04:42: SELECT da API de
+  86,56 s e do Shin de 104,81 s, ambos de 809 bytes, sem bloqueadores
+  registrados. Mesmo comprimento da consulta de elegibilidade com lista
+  de prefixos compilada localmente, sem comprovação do SQL na VM.
+  Três novas consultas do modal receberam 202. Corrigir a leitura da
+  lista não altera a seleção efetiva de arquivos no controlador.
+- No processo novo, 14 timeouts da agregação de estatísticas de wave
+  pelo Kei até o fim dos logs (11:04:33 UTC). Contar apenas os erros do
+  processo principal, não as cópias dos workers paralelos. Captura em
+  SHADOW, zero falhas consecutivas do controle não excluem essas perdas.
+
 ### Fechamento local da medição da source — 28/12
 
 - 4373065a: a coleta opcional separa HTTP 200, 304 e respostas sem

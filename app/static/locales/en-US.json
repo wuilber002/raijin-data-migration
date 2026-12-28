@@ -3447,6 +3447,8 @@
   "Source is deactivated": "Source is deactivated",
   "Editability has not been checked": "Editability has not been checked",
   "All waves have already been created": "All waves have already been created",
+  "incrementalConfig.edit.draft": "Prepare changes",
+  "incrementalConfig.edit.onSave": "When you save, Raijin checks whether there are still waves to create. If not, no changes are saved.",
   "incrementalConfig.edit.context": "{{mode}} · The selection, prefix, S3 storage class, and imported file cannot be changed. Changes apply only to future waves.",
   "incrementalConfig.edit.invalidName": "Enter a name of up to 64 characters with at least one letter or number, or leave it blank.",
   "Manter pipeline ativo para novos arquivos": "Keep the pipeline active for new files",

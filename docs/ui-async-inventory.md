@@ -7,12 +7,14 @@ rotas tenham projeção persistida. O plano e os resultados de testes estão em
 
 ## Configurações de wave — revisão local
 
-O modal envia `persisted_only=true` na lista. A página carrega os pipelines
+O modal envia `persisted_only=true&defer_editability=true` na lista. A página carrega os pipelines
 em lote e agrupa as contagens de waves por pipeline ou configuração. Não
-reconstrói totais de inventário na lista. A verificação de edição de pipelines
-abertos ainda pode consultar a existência de objetos elegíveis. O parâmetro
-opcional `defer_editability=true` só vale com totais persistidos e um retorno
-nulo não concede permissão para editar. Clientes antigos mantêm o padrão.
+reconstrói totais nem consulta a existência de objetos elegíveis na lista.
+O servidor só oferece preparo de alterações quando retorna `can_edit=null`
+e `edit_check_on_save=true` para um pipeline contínuo aberto. O formulário
+é um rascunho local, não uma autorização: o PUT continua a validar acesso,
+source, revisão e existência de arquivos elegíveis sob bloqueio. A consulta
+explícita ao salvar ainda pode ser cara. Clientes antigos mantêm o padrão.
 
 Quando faltam totais, o modal solicita um POST por vez a `data-totals` com
 `managed_read=true`, sujeito a autenticação, CSRF e manutenção. Só o 429

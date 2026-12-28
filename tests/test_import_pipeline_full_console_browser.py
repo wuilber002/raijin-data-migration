@@ -937,7 +937,7 @@ def test_wave_edit_conflict_switches_language_without_resubmitting(console, deta
     assert writes == ['PUT'] and len(requests) == before and not errors
 
 
-def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
+def test_edit_wave_base_name_translates_and_persists_through_real_api(console, monkeypatch):
     page, requests, errors, _, _ = console
     with m.SessionLocal() as session:
         source = session.get(m.Source, 34)
@@ -945,8 +945,15 @@ def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
             m.ObjectRecord.source_id == 34, m.ObjectRecord.object_key.like('next-%')).limit(3)))
         _, configuration = imported(session, source, files, wave_name='Original', description='Original note')
         config_id = configuration.id
-    page.evaluate('loadWaveConfigurations()')
-    page.locator(f'[data-config-edit="{config_id}"]').click()
+    with monkeypatch.context() as read:
+        def unexpected_probe(*args):
+            pytest.fail("Opening the list or preparing edits must not probe inventory")
+        read.setattr(m.wave_configurations, 'remaining', unexpected_probe)
+        page.evaluate('loadWaveConfigurations()')
+        action = page.locator(f'[data-config-edit="{config_id}"]')
+        assert action.inner_text() == 'Preparar alterações'
+        action.click()
+        assert 'Ao salvar' in page.locator('#wave-configuration-edit-context').inner_text()
     field = page.get_by_role('textbox', name='Nome base da wave', exact=True)
     assert field.input_value() == 'original'
     description = page.locator('#wave-configuration-description')
@@ -960,6 +967,7 @@ def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
     field.fill('---')
     page.evaluate("setLanguage('en')")
     page.get_by_role('heading', name=f'Edit configuration #{config_id}').wait_for()
+    assert 'When you save' in page.locator('#wave-configuration-edit-context').inner_text()
     field = page.get_by_role('textbox', name='Wave base name', exact=True)
     assert field.input_value() == '---' and field.get_attribute('placeholder') == 'Optional'
     help_icon.hover()
