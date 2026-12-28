@@ -240,7 +240,22 @@ covered. Recheck generated states and error paths before closing each area.
     Validation: 32 focused locale cases, 14 incremental/catalog regressions,
     six complete-console cases and five static contracts pass. JavaScript
     syntax and catalog key/interpolation parity are clean.
-24. Next: remaining configuration creation/validation errors, source actions
+24. Shared S3 tier charts and wave progress tables now localize retained
+    data in place. Metric options, accessible labels, titles, unavailable
+    states, unknown-tier labels, counts, byte units and percentages resolve
+    through both catalogs. Locale changes preserve the selected metric,
+    chart slices, table cells and focused icons without dispatching a
+    metric-change event or reading report/inventory data.
+    Live rich-help popups now observe their opted-in content attribute,
+    keeping an already-open keyboard tooltip aligned with its icon. The
+    restore-monitor dialog retains its existing tier table during locale
+    changes; real report responses still replace it with current data.
+    Tests distinguish the complete wave report from the scoped tier panel;
+    other report sections remain under review.
+    Validation: 98 tier/report/help/menu/catalog cases, two complete-console
+    source/restore cases and three static contracts pass. JavaScript syntax
+    and catalog interpolation checks are clean.
+25. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -250,6 +265,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| S3 tier chart and wave/restore tier progress | Checked | test_wave_tier_locale_browser.py checks all three metrics, both locales, narrow/wide reports, empty/missing totals, literal tier names, live keyboard help, stable chart/table/select nodes and no new reads. Complete-console restore/source checks exercise integration; other report sections remain separately scoped. |
 | Incremental configuration outcomes and queued receipts | Checked | test_incremental_configuration_locale_browser.py checks creation/discovery/scope outcomes, both locale directions, known and unknown failures, incomplete receipts, P0 refresh warnings, literal pipeline IDs and stable manual-retry identities. Broader creation flows retain their separate evidence below. |
 | Wave configuration edit feedback | Checked | test_wave_edit_locale_browser.py covers EN/PT switches in eight save/refresh outcomes with the real notification renderer, retained drafts/focus/locks and unchanged request counts. Creation methods and other lifecycle controls remain separately scoped. |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |

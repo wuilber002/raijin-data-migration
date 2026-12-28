@@ -2,6 +2,14 @@
   'use strict';
   const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
   const point = angle => [100 + 100*Math.sin(angle), 100 - 100*Math.cos(angle)].join(' ');
+  const presentations = new WeakMap();
+  const copy = (key,fallback) => window.t?.('s3TierChart.'+key) ?? fallback;
+
+  function localizeSelector(select) {
+    select.setAttribute('aria-label',copy('metric','Tier metric'));
+    const labels = {percent:copy('percentage','Percentage'),objects:copy('files','Files'),bytes:copy('size','Size')};
+    for (const option of select.options) option.textContent = labels[option.value];
+  }
 
   // Percentages represent shares of files. Bytes and counts use their own totals.
   function render(host, tiers, {metric='percent',selector} = {}) {
@@ -28,7 +36,10 @@
       const name = tier.storage_class, n = tier[field];
       const item = document.createElement('li');
       item.innerHTML = window.raijinStorageTierIcon(name);
-      item.append(format(n));
+      const value = document.createElement('span');
+      window.raijinExplicitLocale?.(value);
+      value.textContent = format(n);
+      item.append(value);
       legend.append(item);
       const icon = item.firstElementChild;
       if (!n) continue;
@@ -54,15 +65,29 @@
       }
     }
     host.replaceChildren(root);
+    // Reformat retained values without replacing focused legend or selector nodes.
+    presentations.set(root,() => {
+      root.querySelectorAll('li > span').forEach((value,index) => {
+        value.textContent = format(tiers[index][field]);
+      });
+    });
   }
   function metricSelector() {
     const select = document.createElement('select');
-    const en = raijinLocale() === 'en-US';
-    select.setAttribute('aria-label',en ? 'Tier metric' : 'Medida por tier');
-    select.add(new Option(en ? 'Percentage' : 'Porcentagem','percent'));
-    select.add(new Option(en ? 'Files' : 'Arquivos','objects'));
-    select.add(new Option(en ? 'Size' : 'Tamanho','bytes'));
+    select.dataset.s3TierMetric = '';
+    for (const value of ['percent','objects','bytes']) {
+      const option = new Option('',value);
+      window.raijinExplicitLocale?.(option);
+      select.add(option);
+    }
+    localizeSelector(select);
     return select;
   }
+  function localize() {
+    for (const select of document.querySelectorAll('[data-s3-tier-metric]')) localizeSelector(select);
+    for (const root of document.querySelectorAll('.s3-tier-chart')) presentations.get(root)?.();
+  }
+  document.addEventListener('raijin:language-changed',localize);
+  window.raijinI18nReady?.then(localize,() => {});
   window.RaijinS3TierChart = {render,metricSelector};
 })();

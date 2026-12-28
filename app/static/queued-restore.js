@@ -163,12 +163,14 @@
     },
     render: data => { reportData = data; renderReport(data); },
   });
-  function renderReport(data) {
+  function renderReport(data,{languageOnly=false}={}) {
     markPriority(data);
     const target = $('#queued-restore-report');
     const earlier = target.querySelector('details');
     const expanded = earlier?.open;
     const focused = earlier?.querySelector('summary') === document.activeElement;
+    const retainedTiers = languageOnly ? target.querySelector(':scope > .wave-tiers') : null;
+    const focusedTier = retainedTiers?.contains(document.activeElement) ? document.activeElement : null;
     const t = data.restore_timing || {};
     const attempts = data.restore_attempts.map(a => `<li><b>${escape(copy('attempt',{id:fmt(a.id)}))}</b>
       · ${label('awsSubmission')}: <b>${escape(a.submission || '—')}</b>
@@ -201,11 +203,13 @@
       <div id="restore-report-polling"></div>
       ${data.polling?.error && failed(data.polling.state) ? '<p class="error"><b>'+label('pollError')+':</b> '+escape(data.polling.error)+'</p>' : ''}
       ${attempts ? '<details id="queued-restore-attempts"><summary>'+escape(copy('attemptHistory',{count:fmt(data.restore_attempts.length)}))+'</summary><ul>'+attempts+'</ul></details>' : ''}`;
-    window.raijinRestoreTierProgress(target,data);
+    if (retainedTiers) target.prepend(retainedTiers);
+    else window.raijinRestoreTierProgress(target,data);
     polling('#restore-report-polling',data.polling);
     const details = target.querySelector('details');
     if (details && expanded) details.open = true;
     if (focused) details?.querySelector('summary').focus({preventScroll:true});
+    focusedTier?.focus({preventScroll:true});
   }
   function notice(selector,key) {
     const target = $(selector);
@@ -225,7 +229,7 @@
     sourceButton.textContent = copy(opening ? 'opening' : 'goToSource');
     if (liveData !== undefined || selected) renderLive(liveData);
     else identity(null);
-    if (reportData !== undefined) renderReport(reportData);
+    if (reportData !== undefined) renderReport(reportData,{languageOnly:true});
     $(modal).querySelectorAll('[data-restore-notice]').forEach(node => {
       node.textContent = copy(node.dataset.restoreNotice);
     });

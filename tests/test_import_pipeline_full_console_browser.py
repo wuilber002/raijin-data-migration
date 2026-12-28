@@ -926,6 +926,16 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     assert bars.locator('tbody tr').count()==3
     assert 'Restore concluído (observado pelo Raijin): Ainda não confirmado' in modal.inner_text()
     assert page.evaluate('detailReadCount')==reads
+    icon=bars.locator('.s3-tier-icon').first
+    icon.focus()
+    page.evaluate("window.retainedRestoreTiers=document.querySelector('#queued-restore-report .wave-tiers')")
+    for locale,label in [('en','Files:'),('pt','Arquivos:')]:
+        page.evaluate('(locale)=>setLanguage(locale)',locale)
+        assert bars.evaluate('(node)=>node===retainedRestoreTiers')
+        assert icon.evaluate('(node)=>node===document.activeElement')
+        assert label in icon.get_attribute('data-rich-help')
+        assert label in page.locator('#raijin-context-tooltip').inner_text()
+        assert page.evaluate('detailReadCount')==reads
     for width in (1080,390):
         page.set_viewport_size({'width':width,'height':850})
         assert bars.evaluate('el=>el.querySelector("table").offsetWidth<=el.clientWidth+1')

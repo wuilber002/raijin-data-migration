@@ -1,8 +1,10 @@
 (() => {
   'use strict';
-  const t = (pt,en) => window.raijinLocale?.() === 'en-US' ? en : pt;
+  const presentations = new WeakMap();
+  const copy = (key,fallback) => window.t?.('s3TierChart.'+key) ?? fallback;
   function node(parent,tag,text) {
     const el = document.createElement(tag);
+    window.raijinExplicitLocale?.(el);
     if (text !== undefined) el.textContent = text;
     parent.append(el);
     return el;
@@ -22,11 +24,19 @@
     root.className = 'wave-tiers';
     content.prepend(root);
     const header = node(root,'div');
-    node(header,'h3',t('Distribuição por tier S3','S3 tier distribution'));
+    const title = node(header,'h3');
+    const localizeTitle = () => {title.textContent = copy('distribution','S3 tier distribution');};
+    localizeTitle();
     const tiers = data.storage_tiers;
     if (!validTiers(data)) {
-      node(root,'p',data.objects === 0 ? t('Wave sem arquivos.','No files in this wave.') :
-        t('Esta versão do relatório não contém totais por tier.','No tier totals in this report version.'));
+      const note = node(root,'p');
+      const localize = () => {
+        localizeTitle();
+        note.textContent = data.objects === 0 ? copy('empty','No files in this wave.') :
+          copy('missingTotals','No tier totals in this report version.');
+      };
+      presentations.set(root,localize);
+      localize();
       return;
     }
     const select = RaijinS3TierChart.metricSelector();
@@ -38,52 +48,82 @@
       drawTable(select.value);
     }
     select.onchange = draw;
+    presentations.set(root,() => {localizeTitle();drawTable(select.value);});
     draw();
   }
   window.raijinRestoreTierProgress = (content,data) => {
     const root = document.createElement('section');
     root.className = 'wave-tiers';
     content.prepend(root);
-    if (validTiers(data)) progressTable(root,data.storage_tiers,{showTotals:true})('percent');
-    else node(root,'p',window.t(data.objects === 0 ? 'queuedRestore.emptyTiers' : 'queuedRestore.missingTiers'));
+    if (validTiers(data)) {
+      const draw = progressTable(root,data.storage_tiers,{showTotals:true});
+      presentations.set(root,() => draw('percent'));
+    } else {
+      const note = node(root,'p');
+      presentations.set(root,() => {note.textContent = window.t(data.objects === 0 ? 'queuedRestore.emptyTiers' : 'queuedRestore.missingTiers');});
+    }
+    presentations.get(root)();
   };
   function progressTable(root,tiers,{showTotals=false}={}) {
     const table = node(root,'table'), head = table.createTHead().insertRow();
-    node(head,'th',window.t('queuedRestore.tier'));
+    const tierTitle = node(head,'th');
+    let fileTitle,sizeTitle;
     if (showTotals) {
       table.className = 'restore-tier-totals';
-      node(head,'th',window.t('Arquivos'));
-      node(head,'th',window.t('Tamanho'));
+      fileTitle = node(head,'th');
+      sizeTitle = node(head,'th');
     }
     const progress = node(head,'th'), body = table.createTBody();
     const percent = n => n.toLocaleString(raijinLocale(),{style:'percent',maximumFractionDigits:2});
+    const rows = tiers.map(tier => {
+      const row = body.insertRow(),heading = node(row,'th');
+      heading.scope = 'row';
+      const icon = tier.storage_class !== 'UNKNOWN' && window.raijinStorageTierIcon?.(tier.storage_class,tier);
+      if (icon) {
+        heading.innerHTML = icon;
+        heading.querySelector('.s3-tier-icon').dataset.livePopup = '';
+      }
+      const files = showTotals ? node(row,'td') : null;
+      const sizeCell = showTotals ? node(row,'td') : null;
+      const cell = row.insertCell(),track = node(cell,'div'),fill = node(track,'div'),value = node(cell,'span');
+      fill.style.background = window.raijinStorageTierColor(tier.storage_class);
+      return {tier,heading,files,sizeCell,fill,value,icon:heading.querySelector('.s3-tier-icon')};
+    });
     return metric => {
       const size = metric === 'bytes', share = metric === 'percent';
       const field = size ? 'bytes' : 'objects', format = size ? bytes : fmt;
+      tierTitle.textContent = window.t('queuedRestore.tier');
+      if (showTotals) {
+        fileTitle.textContent = copy('files','Files');
+        sizeTitle.textContent = copy('size','Size');
+      }
       progress.textContent = share ? window.t('queuedRestore.tierProgress') :
-        t('Transferido / total','Transferred / total');
-      body.replaceChildren();
-      tiers.forEach(tier => {
+        copy('transferredTotal','Transferred / total');
+      rows.forEach(({tier,heading,files,sizeCell,fill,value,icon}) => {
         const n = tier[field], done = tier['transferred_'+field], ratio = n ? done/n : 0;
-        const label = tier.storage_class === 'UNKNOWN' ? t('Não informado','Unknown') : tier.storage_class;
-        const icon = tier.storage_class !== 'UNKNOWN' && window.raijinStorageTierIcon?.(tier.storage_class, tier);
-        const row = body.insertRow();
-        const heading = node(row,'th',label);
-        heading.scope = 'row';
+        const label = tier.storage_class === 'UNKNOWN' ? copy('unknown','Unknown') : tier.storage_class;
         if (icon) {
-          heading.innerHTML = icon;
           heading.setAttribute('aria-label',label);
-        }
+          // Keep the existing keyboard/popup owner while refreshing its help.
+          const template = document.createElement('template');
+          template.innerHTML = window.raijinStorageTierIcon(tier.storage_class,tier);
+          for (const attr of ['aria-label','aria-description','data-rich-help'])
+            icon.setAttribute(attr,template.content.firstElementChild.getAttribute(attr));
+        } else heading.textContent = label;
         if (showTotals) {
-          node(row,'td',fmt(tier.objects));
-          node(row,'td',Number.isSafeInteger(tier.bytes) && tier.bytes >= 0 ? bytes(tier.bytes) : '—');
+          files.textContent = fmt(tier.objects);
+          sizeCell.textContent = Number.isSafeInteger(tier.bytes) && tier.bytes >= 0 ? bytes(tier.bytes) : '—';
         }
-        const cell = row.insertCell(), track = node(cell,'div'), fill = node(track,'div');
-        fill.style.width = ratio*100+'%'; fill.style.background = window.raijinStorageTierColor(tier.storage_class);
-        node(cell,'span',share ? percent(ratio) : format(done)+' / '+format(n));
+        fill.style.width = ratio*100+'%';
+        value.textContent = share ? percent(ratio) : format(done)+' / '+format(n);
       });
     };
   }
+  function localize() {
+    for (const root of document.querySelectorAll('.wave-tiers')) presentations.get(root)?.();
+  }
+  document.addEventListener('raijin:language-changed',localize);
+  window.raijinI18nReady?.then(localize,() => {});
   // Merge only the presentation, never the signed evidence or report JSON.
   window.raijinFailureSummary = items => {
     const groups = new Map();
