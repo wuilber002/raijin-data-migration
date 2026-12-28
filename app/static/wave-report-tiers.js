@@ -44,12 +44,17 @@
     const root = document.createElement('section');
     root.className = 'wave-tiers';
     content.prepend(root);
-    if (validTiers(data)) progressTable(root,data.storage_tiers)('percent');
+    if (validTiers(data)) progressTable(root,data.storage_tiers,{showTotals:true})('percent');
     else node(root,'p',window.t(data.objects === 0 ? 'queuedRestore.emptyTiers' : 'queuedRestore.missingTiers'));
   };
-  function progressTable(root,tiers) {
+  function progressTable(root,tiers,{showTotals=false}={}) {
     const table = node(root,'table'), head = table.createTHead().insertRow();
     node(head,'th',window.t('queuedRestore.tier'));
+    if (showTotals) {
+      table.className = 'restore-tier-totals';
+      node(head,'th',window.t('Arquivos'));
+      node(head,'th',window.t('Tamanho'));
+    }
     const progress = node(head,'th'), body = table.createTBody();
     const percent = n => n.toLocaleString(raijinLocale(),{style:'percent',maximumFractionDigits:2});
     return metric => {
@@ -68,6 +73,10 @@
         if (icon) {
           heading.innerHTML = icon;
           heading.setAttribute('aria-label',label);
+        }
+        if (showTotals) {
+          node(row,'td',fmt(tier.objects));
+          node(row,'td',Number.isSafeInteger(tier.bytes) && tier.bytes >= 0 ? bytes(tier.bytes) : '—');
         }
         const cell = row.insertCell(), track = node(cell,'div'), fill = node(track,'div');
         fill.style.width = ratio*100+'%'; fill.style.background = window.raijinStorageTierColor(tier.storage_class);

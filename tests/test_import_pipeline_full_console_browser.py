@@ -858,9 +858,9 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     assert 'PARTIAL RESTORE: 1,000 / 2,000 AVAILABLE' in modal.inner_text()
     assert '1,000 request(s)' in modal.inner_text() and 'Preparing the report…' in modal.inner_text()
     page.evaluate("""()=>resolveRestoreReport({wave_id:118,objects:2000,storage_tiers:[
-      {storage_class:'GLACIER',objects:500,transferred_objects:500},
-      {storage_class:'DEEP_ARCHIVE',objects:1000,transferred_objects:500},
-      {storage_class:'STANDARD',objects:500,transferred_objects:0}],restore_attempts:[
+      {storage_class:'GLACIER',objects:500,bytes:573*1024**3,transferred_objects:500},
+      {storage_class:'DEEP_ARCHIVE',objects:1000,bytes:1.75*1024**4,transferred_objects:500},
+      {storage_class:'STANDARD',objects:500,bytes:234*1024**2,transferred_objects:0}],restore_attempts:[
       {id:12,submission:'ACCEPTED',succeeded:1000,expected:2000,failed:0}],
       restore_requirement:{required:true,archive_objects:2000},
       restore_timing:{requested_at:'2026-12-25T00:00:00Z',requested_objects:2000,available_objects:1000,
@@ -870,7 +870,9 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     summary.focus()
     assert '1,000/2,000 accepted' in modal.inner_text()
     bars=modal.locator('.wave-tiers')
-    assert 'Files transferred within tier' in bars.inner_text()
+    assert bars.locator('thead th').all_text_contents()==['S3 tier','Files','Size','Files transferred within tier']
+    assert bars.locator('tbody td:nth-child(2)').all_text_contents()==['500','1,000','500']
+    assert bars.locator('tbody td:nth-child(3)').all_text_contents()==['573 GB','1.75 TB','234 MB']
     assert bars.locator('td span').all_text_contents()==['100%','50%','0%']
     assert bars.locator('td>div>div').evaluate_all("els=>els.map(el=>el.style.width)")==['100%','50%','0%']
     assert 'Restore completed (observed by Raijin): Not yet confirmed' in modal.inner_text()
@@ -880,9 +882,23 @@ def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
     assert summary.evaluate("el=>el===document.activeElement && el.parentElement.open")
     assert '1.000/2.000 aceitos' in modal.inner_text()
     assert 'Arquivos transferidos no tier' in bars.inner_text()
+    assert bars.locator('thead th').all_text_contents()[1:3]==['Arquivos','Tamanho']
+    assert bars.locator('tbody td:nth-child(2)').all_text_contents()==['500','1.000','500']
+    assert bars.locator('tbody td:nth-child(3)').all_text_contents()==['573 GB','1,75 TB','234 MB']
     assert bars.locator('tbody tr').count()==3
     assert 'Restore concluído (observado pelo Raijin): Ainda não confirmado' in modal.inner_text()
     assert page.evaluate('detailReadCount')==reads
+    for width in (1080,390):
+        page.set_viewport_size({'width':width,'height':850})
+        assert bars.evaluate('el=>el.querySelector("table").offsetWidth<=el.clientWidth+1')
+        assert bars.locator('tbody td:last-child>div').first.evaluate('el=>el.clientWidth>=60')
+    assert page.evaluate("""()=>{
+      const container=document.createElement('div');
+      raijinRestoreTierProgress(container,{objects:2,storage_tiers:[
+        {storage_class:'STANDARD',objects:1,bytes:0,transferred_objects:0},
+        {storage_class:'GLACIER',objects:1,transferred_objects:0}]});
+      return Array.from(container.querySelectorAll('tbody td:nth-child(3)'),cell=>cell.textContent);
+    }""")==['0 B','—']
     assert not errors
 
 

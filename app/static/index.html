@@ -496,6 +496,13 @@
 .wave-tiers td>div {background:#34435e;border-radius:1rem;overflow:hidden}
 .wave-tiers td>div>div {height:.65rem}
 .wave-tiers td span {font-variant-numeric:tabular-nums}
+.wave-tiers .restore-tier-totals {display:table;table-layout:auto}
+.restore-tier-totals :is(th,td):not(:last-child) {width:10%;vertical-align:middle}
+.restore-tier-totals :is(th,td):is(:nth-child(2),:nth-child(3)) {text-align:center;white-space:nowrap;font-weight:700;font-variant-numeric:tabular-nums}
+@media(max-width:600px){
+  .restore-tier-totals :is(th,td) {padding:.45rem .25rem;font-size:.8rem}
+  .restore-tier-totals th:last-child {min-width:5rem}
+}
 </style>
 </head>
 <body>
