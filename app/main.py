@@ -9462,7 +9462,6 @@ def operations_overview(session: Session = Depends(get_session),
             _note_diagnostic_reader(request,'WAITING',project_id)
             return console_read_admission.pending()
     _note_diagnostic_reader(request,'LEGACY',project_id)
-    session.execute(select(1))
     settings = runtime_settings(session)
     source_scope = Source.migration_project_id == project.id if project else True
     source_ids = select(Source.id).where(source_scope)
@@ -9602,22 +9601,12 @@ def operations_overview(session: Session = Depends(get_session),
     # A rolling completion counter is observational and can still land on a
     # boundary; keep it within the same physical link contract.
     transfer_mbps = capped_mbps(transfer_mbps, settings.max_throughput_mbps)
-    volume = shutil.disk_usage("/")
-    presence_cutoff = utcnow() - timedelta(seconds=CONSOLE_PRESENCE_WINDOW_SECONDS)
-    active_consoles = int(session.scalar(select(func.count(ConsolePresence.session_id)).where(
-        ConsolePresence.last_seen_at >= presence_cutoff
-    )) or 0)
-    return {
+    return console_operations_metrics.live_envelope(session, {
         "status": "ok",
         "time": utcnow(),
         "sources": source_count,
-        **({"projects": console_operations_metrics.project_count(session)} if project is None else {}),
         "objects": object_count,
         "bytes": bytes_total,
-        "console_presence": {
-            "active_consoles": active_consoles,
-            "window_seconds": CONSOLE_PRESENCE_WINDOW_SECONDS,
-        },
         "tasks": task_counts,
         "activity": {
             "window_seconds": window_seconds,
@@ -9648,8 +9637,7 @@ def operations_overview(session: Session = Depends(get_session),
                 },
             },
         },
-        "disk": {"total": volume.total, "used": volume.used, "free": volume.free},
-    }
+    }, global_scope=project is None)
 
 
 @app.get("/api/active-operations")

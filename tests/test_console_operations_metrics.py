@@ -199,18 +199,27 @@ def test_promoted_http_reads_only_published_domain_and_a_small_live_envelope(fix
     assert global_result['read_model']['availability'] == 'AVAILABLE'
     assert result["disk"]["total"] > 0
     assert result["console_presence"]["active_consoles"] == 0
+    counters = [statement for statement in sql if 'from console_presence' in statement]
+    assert len(counters) == 2
+    assert 'from migration_projects' not in counters[0]
+    assert 'from migration_projects' in counters[1]
     assert result["read_model"]["availability"] == "AVAILABLE"
     unexpected = [statement for statement in sql if any(marker in statement for marker in (
         "from objects", "join objects", "from tasks", "from transfer_queue_items", "from console_read_cells",
         "sum(", "max("))]
     assert not unexpected, unexpected
-    # Shared availability checks seek one due deadline. They do not calculate
-    # dashboard counters or enumerate execution/history rows.
+    # Readiness combines scalar probes in one SELECT. Check each probe's
+    # projection, ordering and bound, not a LIMIT on a sibling subquery.
     for table, field in (("console_read_facts", "expires_at"), ("console_queue_positions", "retry_at")):
-        for statement in sql:
-            if "from "+table+" " in statement:
-                assert statement.startswith("select "+table+"."+field+" from "+table+" "), statement
-                assert " limit " in statement, statement
+        probes = [statement for statement in sql if f"from {table} " in statement]
+        assert probes
+        for statement in probes:
+            column = f"{table}.{field}"
+            assert statement.count(f"from {table} ") == 1
+            assert f"select {column} from {table} " in statement
+            probe = statement.split(f"from {table} ", 1)[1].split(")", 1)[0]
+            order = column if field == "expires_at" else f"{column}, {table}.entity_id"
+            assert f"order by {order} limit " in probe
     assert not any(statement.startswith(("insert", "update", "delete")) for statement in sql)
     with engine.begin() as connection:
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == "ui/operations",

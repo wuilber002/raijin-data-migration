@@ -24,19 +24,17 @@ def task_counts_contract(counts):
             if count != 0 or state in REQUIRED_TASK_COUNTS}
 
 
-def project_count(session):
-    """Count only the small project catalog, never the object inventory."""
-    from app import main
-    return int(session.scalar(select(func.count(main.MigrationProject.id))) or 0)
-
-
 def live_envelope(session, payload, *, global_scope=False):
     from app import main
     volume = shutil.disk_usage("/")
-    consoles = int(session.scalar(select(func.count(main.ConsolePresence.session_id)).where(
-        main.ConsolePresence.last_seen_at >= main.utcnow()-timedelta(seconds=main.CONSOLE_PRESENCE_WINDOW_SECONDS))) or 0)
-    return {**payload, **({"projects": project_count(session)} if global_scope else {}),
-        "console_presence": {"active_consoles": consoles,
+    cutoff = main.utcnow() - timedelta(seconds=main.CONSOLE_PRESENCE_WINDOW_SECONDS)
+    query = select(func.count(main.ConsolePresence.session_id)).where(main.ConsolePresence.last_seen_at >= cutoff)
+    if global_scope:
+        # Independent scalar aggregate: no join and no project read for scoped requests.
+        query = query.add_columns(select(func.count(main.MigrationProject.id)).scalar_subquery())
+    counts = session.execute(query).one()
+    return {**payload, **({"projects": int(counts[1])} if global_scope else {}),
+        "console_presence": {"active_consoles": int(counts[0]),
         "window_seconds": main.CONSOLE_PRESENCE_WINDOW_SECONDS},
         "disk": {"total": volume.total, "used": volume.used, "free": volume.free}}
 
