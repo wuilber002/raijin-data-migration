@@ -1687,10 +1687,52 @@ function applyAwsConnectionRegion(source){
 }
 async function loadAwsConnections({signal=null,silent=false,throwOnError=false}={}){const done=window.RaijinPanelReads?.progress?.($('#aws-connections'),signal)||(()=>{});let reading=true;try{
   const connections=window.RaijinPanelReads?.catalogueRead?await window.RaijinPanelReads.catalogueRead('aws','/api/aws-connections',signal):await api('/api/aws-connections',signal?{signal,readTimeoutMs:0}:{readTimeoutMs:0});reading=false;if(signal?.aborted)return false;if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('aws');if(!Array.isArray(connections))throw new TypeError('Resposta de conexões AWS inválida.');awsConnections=connections;renderAwsConnectionOptions();renderAwsSecrets();window.RaijinAwsRegionCatalog?.load();
-  const action=(icon,label,handler,extra='')=>`<button type="button" class="secondary aws-connection-action" data-tooltip-description="${label}" aria-label="${label}" ${extra} onclick="${handler}">${icon}</button>`;
-  $('#aws-connections').innerHTML=awsConnections.length?`<table><thead><tr><th>Label</th><th>Conta AWS</th><th>Região</th><th>Bucket de controle</th><th>Sources</th><th>Ações</th></tr></thead><tbody>${awsConnections.map(c=>`<tr><td>${escape(c.label)}${c.auth_blocked_contexts?`<br><strong class="warning"><span>Autenticação bloqueada</span> (${fmt(c.auth_blocked_contexts)})</strong>`:''}</td><td>${escape(c.aws_account_id)}</td><td>${escape((c.regions||[]).filter(r=>r.active).map(r=>r.aws_region).join(', ')||'—')}</td><td>${escape((c.regions||[]).filter(r=>r.active).map(r=>r.control_bucket).join(', ')||'—')}</td><td>${c.sources}</td><td><div class="aws-connection-actions">${action('🌐','Roles e perfis regionais',`openAwsConnectionProfiles(${c.id})`,'data-aws-profiles="1"')}${action('🔐','Bloqueios de autenticação AWS',`openAwsAuthBlocks(${c.id})`,'data-aws-auth-blocks="1"')}${action('💰','Tarifas',`editCostPricing(${c.id})`,'data-aws-pricing="1"')}${action('🎚️','Limites de API',`editAwsConnectionLimits(${c.id})`,'data-aws-limits="1"')}${action('📄','Templates de permissões das roles',`openAwsConnectionPermissionTemplates(${c.id})`)}${c.archived_at?'<span class="aws-connection-archived">🗄️ <span>Arquivada</span></span>':`${action('📋','Pré-check',`precheckAwsConnection(${c.id})`)}${action(c.sources?'🗄️':'🗑️',c.sources?'Arquivar':'Excluir',`removeAwsConnection(${c.id},${c.sources})`)}`}</div></td></tr>`).join('')}</tbody></table>`:''
+  const action=(icon,label,handler,extra='')=>`<button type="button" class="secondary aws-connection-action" data-aws-action="${label}" aria-label="${label}" ${extra} onclick="${handler}">${icon}</button>`;
+  $('#aws-connections').innerHTML=awsConnections.length?`<table><thead><tr><th data-aws-label>Label</th><th>Conta AWS</th><th>Região</th><th>Bucket de controle</th><th>Sources</th><th>Ações</th></tr></thead><tbody>${awsConnections.map(c=>`<tr><td data-aws-opaque>${escape(c.label)}${c.auth_blocked_contexts?`<br><strong class="warning"><span>Autenticação bloqueada</span> (<span data-aws-total="${c.auth_blocked_contexts}">${fmt(c.auth_blocked_contexts)}</span>)</strong>`:''}</td><td>${escape(c.aws_account_id)}</td><td data-aws-opaque>${escape((c.regions||[]).filter(r=>r.active).map(r=>r.aws_region).join(', ')||'—')}</td><td data-aws-opaque>${escape((c.regions||[]).filter(r=>r.active).map(r=>r.control_bucket).join(', ')||'—')}</td><td data-aws-total="${c.sources}">${c.sources}</td><td><div class="aws-connection-actions">${action('🌐','Roles e perfis regionais',`openAwsConnectionProfiles(${c.id})`,'data-aws-profiles="1"')}${action('🔐','Bloqueios de autenticação AWS',`openAwsAuthBlocks(${c.id})`,'data-aws-auth-blocks="1"')}${action('💰','Tarifas',`editCostPricing(${c.id})`,'data-aws-pricing="1"')}${action('🎚️','Limites de API',`editAwsConnectionLimits(${c.id})`,'data-aws-limits="1"')}${action('📄','Templates de permissões das roles',`openAwsConnectionPermissionTemplates(${c.id})`)}${c.archived_at?'<span class="aws-connection-archived">🗄️ <span>Arquivada</span></span>':`${action('📋','Pré-check',`precheckAwsConnection(${c.id})`)}${action(c.sources?'🗄️':'🗑️',c.sources?'Arquivar':'Excluir',`removeAwsConnection(${c.id},${c.sources})`)}`}</div></td></tr>`).join('')}</tbody></table>`:''
+  localizeAwsActions();
   return true;
-}catch(e){if(signal?.aborted||e.name==='AbortError')return false;if(throwOnError&&reading)throw e;if(consoleRoleDenied(e)){if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('aws');return false}if(!signal&&reading)window.RaijinPanelReads?.retryCatalogue?.('aws',e,()=>Boolean($('#aws-connections')?.closest('#settings-topic-modal:not(.hidden),#view-settings.active')),()=>loadAwsConnections({silent:true}));if(!silent)say(`Conexões AWS: ${e.message}`,true);return false}finally{done()}}
+}catch(e){if(signal?.aborted||e.name==='AbortError')return false;if(throwOnError&&reading)throw e;if(consoleRoleDenied(e)){if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('aws');return false}if(!signal&&reading)window.RaijinPanelReads?.retryCatalogue?.('aws',e,()=>Boolean($('#aws-connections')?.closest('#settings-topic-modal:not(.hidden),#view-settings.active')),()=>loadAwsConnections({silent:true}));if(!silent)say(()=>awsActionText('readFailed'),true);return false}finally{done()}}
+const awsActionText=(key,values)=>window.t('awsConnectionAction.'+key,values);
+const awsActionHints={
+  'Roles e perfis regionais':'profileHint','Bloqueios de autenticação AWS':'authHint',
+  'Tarifas':'priceHint','Limites de API':'limitsHint','Templates de permissões das roles':'policyHint',
+  'Pré-check':'checkHint','Arquivar':'archiveHint','Excluir':'deleteHint'
+};
+function localizeAwsActions(){
+  const table=document.querySelector('#aws-connections table');
+  if(!table||!window.t)return;
+  for(const cell of table.querySelectorAll('[data-aws-opaque]'))window.raijinExplicitLocale?.(cell);
+  table.querySelector('[data-aws-label]').textContent=awsActionText('label');
+  for(const cell of table.querySelectorAll('[data-aws-total]')){
+    const total=Number(cell.dataset.awsTotal);
+    cell.textContent=Number.isSafeInteger(total)?total.toLocaleString(raijinLocale()):'—';
+  }
+  for(const button of table.querySelectorAll('[data-aws-action]')){
+    const label=button.dataset.awsAction,title=t(label);
+    button.setAttribute('aria-label',title);
+    window.RaijinButtonTooltips?.set(button,{title,description:awsActionText(awsActionHints[label])});
+  }
+}
+document.addEventListener('raijin:language-changed',localizeAwsActions);
+function awsConnectionActionError(error,id,check=false){
+  const detail=error?.message||'';
+  if(detail==='AWS connection not found')return t(detail);
+  if(detail==='An unused AWS connection should be deleted, not archived')return awsActionText('mustDelete');
+  if(detail==='An AWS connection with sources must be archived, not deleted')return awsActionText('mustArchive');
+  if(detail==='Configure at least one active AWS region before pre-check')return awsActionText('missingRegion');
+  const reasons={
+    'Acesso ao bucket de controle não confirmado':'unverified',
+    'Região do bucket de controle difere do perfil':'mismatch',
+    'AWS não informou a região do bucket de controle':'unknownBucket'
+  };
+  const bucket=/^(.+) \(([a-z0-9-]+)\)\.$/.exec(detail);
+  if(bucket&&Object.hasOwn(reasons,bucket[1]))return awsActionText(reasons[bucket[1]],{
+    region:bucket[2]==='desconhecida'?awsActionText('unknownRegion'):bucket[2]
+  });
+  const provider=/^AWS connection pre-check failed: (\w+(?: \([\w. -]+\))?)$/.exec(detail);
+  if(provider)return awsActionText('checkFailed',{code:provider[1]});
+  return check?awsActionText('checkUnavailable'):awsActionText('actionFailed',{id});
+}
 function awsConnectionConfigurationNotice(data){
   const en=window.raijinLocale?.()==='en-US',meta=data.secret_metadata||{};
   const text=en?'Local registration only. Opening this screen does not contact Vault or AWS and does not validate credentials. Use the explicit pre-check to validate access.':'Somente cadastro local. Abrir esta tela não consulta o Vault ou a AWS e não valida credenciais. Use o pré-check explícito para validar o acesso.';
@@ -1837,7 +1879,12 @@ async function loadAwsConnectionPermissionTemplate(role){
 }
 $('#aws-connection-template-migration').onclick=()=>loadAwsConnectionPermissionTemplate('MIGRATION');
 $('#aws-connection-template-batch').onclick=()=>loadAwsConnectionPermissionTemplate('BATCH_OPERATION');
-async function precheckAwsConnection(id){try{const d=await api(`/api/aws-connections/${id}/precheck`,{method:'POST'});say(`Conexão AWS validada para a conta ${d.aws_account_id}.`)}catch(e){say(e.message,true)}}
+async function precheckAwsConnection(id){
+  try{
+    const result=await api(`/api/aws-connections/${id}/precheck`,{method:'POST'});
+    say(()=>awsActionText('validated',{account:result.aws_account_id}));
+  }catch(error){say(()=>awsConnectionActionError(error,id,true),true)}
+}
 const costRateLabels={aws_batch_job_usd:'S3 Batch Operations — valor por job',aws_batch_object_usd_per_1000:'S3 Batch Operations — valor por 1.000.000 objetos',aws_s3_put_list_usd_per_1000:'AWS S3 PUT/LIST — valor por 1.000 requests',aws_s3_get_usd_per_1000:'AWS S3 GET/TAG — valor por 1.000 requests',aws_glacier_bulk_retrieval_usd_per_gib:'S3 Glacier BULK retrieval — valor/GB',aws_glacier_standard_retrieval_usd_per_gib:'S3 Glacier STANDARD retrieval — valor/GB',aws_deep_archive_bulk_retrieval_usd_per_gib:'S3 Deep Archive BULK retrieval — valor/GB',aws_deep_archive_standard_retrieval_usd_per_gib:'S3 Deep Archive STANDARD retrieval — valor/GB',aws_transfer_out_usd_per_gib:'AWS data transfer out to OCI — valor/GB',aws_restore_temp_standard_usd_per_gib_month:'S3 Standard temporary restored copy — valor/GB-month',oci_put_usd_per_10000:'OCI Object Storage writes — valor por 10.000 operações',oci_get_usd_per_10000:'OCI Object Storage reads — valor por 10.000 operações',oci_storage_usd_per_gib_month:'OCI destination storage — valor/GiB-month'};let costEstimationEnabled=false;
 function tierLabelMarkup(label){
   return escape(label).replace(/\b(?:S3 )?(Glacier Instant Retrieval|Glacier Deep Archive|Glacier|Deep Archive|Intelligent-Tiering|Standard-IA|S3 Standard)\b/g,(match,name)=>{
@@ -2119,7 +2166,17 @@ function renderWaveCost(d){
     <table><thead><tr><th>${copy('components')}</th><th>${copy('quantity')}</th><th>${copy('rate')}</th><th>${copy('estimate')}</th></tr></thead><tbody>${components}</tbody></table>`;
 }
 function showWaveCost(id){return window.RaijinCostModal.load({path:`/api/waves/${id}/cost-estimate`,title:()=>window.t('migrationCost.waveTitle',{id}),render:renderWaveCost,relocalize:renderWaveCost})}
-async function removeAwsConnection(id,sources){const action=sources?'arquivar':'excluir';if(!await ask(`${action[0].toUpperCase()+action.slice(1)} esta conexão AWS?`,{confirmLabel:action[0].toUpperCase()+action.slice(1),danger:true}))return;try{await api(`/api/aws-connections/${id}${sources?'/archive':''}`,{method:sources?'POST':'DELETE'});await loadAwsConnections();say(`Conexão AWS ${action}da.`)}catch(e){say(e.message,true)}}
+async function removeAwsConnection(id,sources){
+  if(!await confirmLocalizedAction(()=>({
+    message:awsActionText(sources?'archiveQuestion':'deleteQuestion',{id}),
+    confirmLabel:t(sources?'Arquivar':'Excluir')
+  }),true))return;
+  try{
+    await api(`/api/aws-connections/${id}${sources?'/archive':''}`,{method:sources?'POST':'DELETE'});
+    await loadAwsConnections();
+    say(()=>awsActionText(sources?'archived':'deleted',{id}));
+  }catch(error){say(()=>awsConnectionActionError(error,id),true)}
+}
 const makeReadinessReader=(global)=>{
   const targets=[$(global?'#readiness-dashboard':'#readiness')].filter(Boolean);
   const initial=targets.map(node=>node.textContent);
@@ -4096,7 +4153,7 @@ async function editAwsConnectionLimits(id){
     };
   });
 }
-const loadAwsConnectionsWithLimits=loadAwsConnections;loadAwsConnections=async function(...args){const result=await loadAwsConnectionsWithLimits(...args);if(result===false)return false;document.querySelectorAll('#aws-connections button[onclick*="editCostPricing"]').forEach(button=>{if(button.parentElement.querySelector('[data-aws-limits]'))return;const found=button.getAttribute('onclick').match(/editCostPricing\((\d+)/);if(!found)return;const limits=document.createElement('button');limits.type='button';limits.className='secondary aws-connection-action';limits.dataset.awsLimits='1';limits.textContent='🎚️';limits.title='Limites de API';limits.setAttribute('aria-label','Limites de API');limits.onclick=()=>editAwsConnectionLimits(Number(found[1]));button.insertAdjacentElement('afterend',limits)});return result};
+const loadAwsConnectionsWithLimits=loadAwsConnections;loadAwsConnections=async function(...args){const result=await loadAwsConnectionsWithLimits(...args);if(result===false)return false;document.querySelectorAll('#aws-connections button[onclick*="editCostPricing"]').forEach(button=>{if(button.parentElement.querySelector('[data-aws-limits]'))return;const found=button.getAttribute('onclick').match(/editCostPricing\((\d+)/);if(!found)return;const limits=document.createElement('button');limits.type='button';limits.className='secondary aws-connection-action';limits.dataset.awsLimits='1';limits.textContent='🎚️';limits.dataset.awsAction='Limites de API';limits.setAttribute('aria-label','Limites de API');limits.onclick=()=>editAwsConnectionLimits(Number(found[1]));button.insertAdjacentElement('afterend',limits);localizeAwsActions()});return result};
 // A rediscovery is an explicit, audited incremental operation. It preserves
 // migration evidence and only introduces new objects or change observations.
 function discoveryModeLabel(mode){return ({REMOTE_LIST:'API remota',S3_INVENTORY_MANIFEST:'S3 Inventory',INVENTORY_FILE:'Arquivo de inventário'})[mode]||mode||'—'}

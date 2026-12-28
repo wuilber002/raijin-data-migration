@@ -42,6 +42,70 @@ def shell(browser):
     assert not errors
 
 
+def test_aws_connection_actions_and_confirmations_follow_language_without_replay(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.openModal=selector=>$(selector).classList.remove('hidden');
+      window.closeModal=selector=>$(selector).classList.add('hidden');
+      window.awsConnections=[];window.calls=[];
+      window.renderAwsConnectionOptions=window.renderAwsSecrets=()=>{};
+      window.say=message=>window.notice=message;
+      window.api=async (path,opts={})=>{
+        calls.push([path,opts.method||'GET']);
+        if(path.endsWith('precheck'))throw Error('Região do bucket de controle difere do perfil (sa-east-1).');
+        if(opts.method==='POST')return {};
+        if(opts.method==='DELETE')throw Error('An AWS connection with sources must be archived, not deleted');
+        return [{id:7,label:'Salvar',aws_account_id:'00123',sources:1234,regions:[]},
+          {id:8,label:'Excluir',aws_account_id:'00124',sources:0,regions:[]}];
+      };
+      document.body.append($('#aws-connections'));
+    }""")
+    page.add_script_tag(path=str(STATIC/'button-tooltips.js'))
+    for start,end in [('let confirmationResolver=','function openAwsSecretTemplateModal('),
+                      ('async function loadAwsConnections(','function awsConnectionConfigurationNotice('),
+                      ('async function precheckAwsConnection(','const costRateLabels=')]:
+        page.add_script_tag(content=html[html.index(start):html.index(end,html.index(start))])
+    start=html.index('async function removeAwsConnection(')
+    page.add_script_tag(content=html[start:html.index('\n}',start)+2])
+    page.evaluate("setLanguage('pt')")
+    page.evaluate('loadAwsConnections()')
+    table=page.locator('#aws-connections')
+    assert '1.234' in table.inner_text()
+    table.get_by_role('button',name='Pré-check').first.focus()
+    popup=page.locator('#raijin-button-tooltip')
+    popup.wait_for(state='visible')
+    assert 'consulta a AWS' in popup.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'contacts AWS' in popup.inner_text()
+    assert table.locator('button:focus').get_attribute('aria-label')=='Pre-check'
+    assert table.locator('tbody td:first-child').all_inner_texts()==['Salvar','Excluir']
+    assert '1,234' in table.inner_text()
+    assert page.evaluate('calls.length')==1
+    page.evaluate('precheckAwsConnection(7)')
+    assert 'differs from the profile (sa-east-1)' in page.evaluate('notice()')
+    page.evaluate("setLanguage('pt')")
+    assert 'difere do perfil (sa-east-1)' in page.evaluate('notice()')
+    page.evaluate('window.archiveRequest=removeAwsConnection(7,1234);void 0')
+    message=page.locator('#confirm-modal-message')
+    assert 'Arquivar a conexão AWS #7?' in message.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'Archive AWS connection #7?' in message.inner_text()
+    assert page.locator('#confirm-modal-submit').inner_text()=='Archive'
+    page.evaluate('finishConfirmation(true);archiveRequest')
+    assert 'connection #7 archived' in page.evaluate('notice()')
+    page.evaluate("window.deleteRequest=removeAwsConnection(8,0);void 0")
+    assert 'Delete AWS connection #8?' in message.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert 'Excluir a conexão AWS #8?' in message.inner_text()
+    page.evaluate('finishConfirmation(true);deleteRequest')
+    assert 'Arquive-a' in page.evaluate('notice()')
+    page.evaluate("setLanguage('en')")
+    assert 'Archive it instead' in page.evaluate('notice()')
+    assert page.evaluate('calls.map(c=>c[1])')==['GET','POST','POST','GET','DELETE']
+
+
 def test_aws_connection_rates_and_limits_keep_drafts_hints_and_failed_saves(shell):
     page=shell
     html=(STATIC/'index.html').read_text()
