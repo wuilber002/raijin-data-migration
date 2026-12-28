@@ -1710,6 +1710,106 @@ def test_durable_queue_skips_stale_confirmation_and_localizes_uncertain_result(d
     assert p.evaluate("calls.filter(c=>c.options.method==='POST').length===1&&calls.length===3")
 
 
+@pytest.fixture
+def csv_exports(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.raijinConsoleRole='OPERATOR';
+      window.calls=[];window.noticeCount=0;
+      window.loadHealth=()=>noticeCount++;
+      window.api=(path,options={})=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.job={job_id:'a'.repeat(32),kind:'source-report',scope_id:'9223372036854775807',
+        state:'READY',size_bytes:'9007199254740993',data_version:'9007199254740993',
+        data_as_of:'2026-12-15T12:45:00Z',expires_at:'2026-12-25T12:45:00Z',download_url:'ready'};
+      window.cap={protocol:1,configured:true,accepting:true,kinds:['source-report','tasks'],
+        ownership_mode:'SHARED_LOCAL',native_max_output_bytes:'4294967296'};
+    }""")
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const modalStack=')))
+    page.add_script_tag(content=html[html.index('let confirmationResolver='):html.index('function openAwsSecretTemplateModal(')])
+    install_locale_refresh(page,html)
+    page.add_script_tag(path=str(STATIC/'console-exports.js'))
+    page.evaluate("void RaijinConsoleExports.open('9223372036854775807')")
+    page.wait_for_function('calls.length===1')
+    return page
+
+
+def test_csv_exports_switch_languages_without_restarting_generation_or_read(csv_exports):
+    p=csv_exports
+    modal=p.locator('#console-exports-modal')
+    button=p.locator('#console-exports-prepare')
+    p.evaluate("setLanguage('en')")
+    assert 'Checking export settings' in modal.inner_text()
+    assert 'Generate consolidated report CSV · source #9223372036854775807'==button.inner_text()
+    p.evaluate('calls[0].resolve(cap)')
+    p.wait_for_function('calls.length===2')
+    p.evaluate("""calls[1].resolve({protocol:1,items:[job,{...job,job_id:'b'.repeat(32),
+      kind:'tasks',state:'FAILED',error_code:'EXPORT_QUOTA',data_origin:'POSTGRESQL_SNAPSHOT'}]})""")
+    modal.locator('tbody').wait_for()
+    assert '9,007,199,254,740,993 bytes' in modal.inner_text()
+    assert 'version 9007199254740993' in modal.inner_text()
+    assert 'Tasks · global scope' in modal.inner_text()
+    assert '12/25/2026' in modal.inner_text()
+    assert '4,294,967,296 bytes' in modal.inner_text()
+    link=modal.get_by_role('link',name='Download CSV')
+    link.focus()
+    p.evaluate('window.original=document.activeElement')
+    p.evaluate("setLanguage('pt')")
+    assert p.evaluate("original===document.activeElement&&calls.length===2&&!noticeCount")
+    assert '9.007.199.254.740.993 bytes' in modal.inner_text()
+    assert 'versão 9007199254740993' in modal.inner_text()
+    assert '25/12/2026' in modal.inner_text()
+    assert 'EXPORT_QUOTA' in modal.inner_text()
+    assert 'Tarefas · escopo global' in modal.inner_text()
+    assert 'compartilhados' in modal.inner_text()
+    assert 'abrir esta página não gera' in modal.inner_text()
+    assert modal.get_by_role('button',name='Atualizar estado').count()==1
+    button.click()
+    p.wait_for_function('calls.length===3')
+    p.evaluate('calls[2].resolve(cap)')
+    p.wait_for_function('calls.length===4')
+    p.evaluate("setLanguage('en')")
+    assert 'Submitting the CSV request' in modal.inner_text()
+    assert p.evaluate("calls[3].options.body.includes('9223372036854775807')&&calls.length===4")
+    p.evaluate("calls[3].reject(new TypeError('network'))")
+    p.wait_for_function('calls.length===5')
+    p.evaluate('calls[4].resolve({protocol:1,items:[]})')
+    p.wait_for_function("$('#console-exports-modal').textContent.includes('No exports')")
+    assert 'retry the same request' in modal.inner_text()
+    p.evaluate("setLanguage('pt')")
+    assert 'mesmo pedido' in modal.inner_text()
+    assert p.evaluate("calls.filter(c=>c.options.method==='POST').length===1&&calls.length===5")
+
+
+@pytest.mark.parametrize('action',['cancel','remove'])
+def test_csv_confirmation_stays_above_list_and_targets_one_job(csv_exports,action):
+    p=csv_exports
+    p.evaluate('calls[0].resolve(cap)')
+    p.wait_for_function('calls.length===2')
+    p.evaluate("calls[1].resolve({protocol:1,items:[{...job,state:'BUILDING'}]})")
+    p.locator(f'[data-export-action="{action}"]').click()
+    submit=p.locator('#confirm-modal-submit')
+    assert submit.inner_text()==('Cancelar geração' if action=='cancel' else 'Remover arquivo')
+    p.evaluate("setLanguage('en')")
+    assert submit.inner_text()==('Cancel generation' if action=='cancel' else 'Remove file')
+    assert ('Cancel generation' if action=='cancel' else 'Remove only') in p.locator('#confirm-modal-message').inner_text()
+    assert p.evaluate('calls.length===2')
+    submit.click()
+    p.wait_for_function('calls.length===3')
+    assert p.evaluate('calls[2].options.method')==('POST' if action=='cancel' else 'DELETE')
+    assert p.evaluate('calls[2].path')=='/api/console-exports/'+'a'*32+('/cancel' if action=='cancel' else '')
+    p.evaluate('calls[2].resolve({cancelled:true,retiring:true})')
+    p.wait_for_function('calls.length===4')
+    p.evaluate("calls[3].resolve({protocol:1,items:[]})")
+    p.wait_for_function("$('#console-exports-modal').textContent.includes('No exports')")
+    p.evaluate("setLanguage('pt')")
+    assert ('Geração cancelada' if action=='cancel' else 'Remoção solicitada') in p.locator('#console-exports-modal').inner_text()
+    assert p.evaluate('calls.length===4')
+    p.evaluate('RaijinConsoleExports.close()')
+    assert not p.evaluate("document.body.classList.contains('modal-open')")
+
+
 def test_migrations_shell_filters_and_reports(shell):
     page = shell
     prefix = page.locator('#inventory-prefix')

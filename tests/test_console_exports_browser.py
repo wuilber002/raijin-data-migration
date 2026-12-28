@@ -5,6 +5,8 @@ import re
 
 import pytest
 
+from console_freshness_browser import install_freshness
+
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in local Chromium')
 
 
@@ -19,6 +21,7 @@ def page():
           <a id="export" href="/api/sources/11/report.csv">Exportar relatório consolidado CSV</a>
           <a id="inventory" href="/api/sources/11/inventory.csv">Inventário</a>'''))
         page.goto('https://raijin.test/')
+        install_freshness(page)
         page.add_style_tag(content=re.search(r'<style>(.*?)</style>',Path('app/static/index.html').read_text(),re.S).group(1))
         page.add_style_tag(content=Path('app/static/console-exports.css').read_text())
         page.evaluate('''() => {
@@ -28,7 +31,7 @@ def page():
           window.item=(state='PREPARING',id='a'.repeat(32))=>({job_id:id,kind:'source-report',scope_id:'11',state,
             revision:'1',size_bytes:'9007199254740993',requested_at:'2026-12-05T12:00:00Z',expires_at:'2026-12-06T12:00:00Z',
             data_as_of:'2026-12-05T11:00:00Z',data_version:'9007199254740993',error_code:null});
-          window.confirmations=[];window.confirm=text=>{confirmations.push(text);return true};
+          window.confirmations=[];window.confirmLocalizedAction=async render=>{confirmations.push(render());return true};
           window.api=async(path,options={})=>{
             const method=options.method||'GET';calls.push({path,method,body:options.body,headers:options.headers,signal:options.signal});
             if(path.endsWith('/capabilities'))return cap;
@@ -275,7 +278,7 @@ def test_initial_page_has_no_export_read_or_job_until_user_clicks(page):
 def test_read_only_refresh_and_exact_ready_link_with_large_integers(page):
     page.evaluate("rows=[item('READY')];RaijinConsoleExports.open()")
     page.wait_for_selector('#console-exports-modal tbody')
-    assert '9007199254740993 bytes' in modal(page).inner_text()
+    assert '9.007.199.254.740.993 bytes' in modal(page).inner_text()
     assert 'versão 9007199254740993' in modal(page).inner_text()
     link=modal(page).get_by_role('link',name='Baixar CSV')
     assert link.get_attribute('href')=='/api/console-exports/'+'a'*32+'/download'
@@ -562,7 +565,7 @@ def test_each_detailed_link_registers_only_its_exact_kind_and_scope_and_retries_
     page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('mesmo pedido')")
     first=mutations(page)[0]['body']
     assert f'"kind":"{kind}"' in first and f'"scope_id":{scope},' in first
-    assert '4294967296 bytes' in modal(page).inner_text()
+    assert '4.294.967.296 bytes' in modal(page).inner_text()
     modal(page).get_by_role('button',name='Fechar',exact=True).click()
     page.locator('#inventory').click()
     page.wait_for_function("calls.filter(call=>call.method==='POST').length===2")

@@ -13,8 +13,7 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
                 'diagnosticsPage.', 'awsRegionCatalog.', 'migrationCost.', 'awsPricing.', 'awsConnectionAction.',
                 'awsLocalConfig.', 'awsTemplate.', 'awsSecret.', 'migrationDiscovery.', 'rediscoveryReview.',
                 'migrationSourceControl.', 'timelineControl.', 'migrationPipelineHistory.', 'migrationInventory.',
-                'migrationSource.', 'durableQueue.')
-
+                'migrationSource.', 'durableQueue.', 'csvExport.')
 
     def read(locale):
         pairs = json.loads((root / f'{locale}.json').read_text(), object_pairs_hook=list)

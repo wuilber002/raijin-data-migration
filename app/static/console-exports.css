@@ -1,5 +1,7 @@
 #console-exports-modal{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:1rem;background:#020617cc;overflow:hidden}
 #console-exports-modal.hidden{display:none!important}
+/* The shared confirmation normally sits in the lower legacy modal stack. */
+body:has(#console-exports-modal:not(.hidden)) #confirm-modal{z-index:1001!important}
 #console-exports-modal>.modal-panel{display:flex;flex-direction:column;box-sizing:border-box;width:min(1200px,100%);max-width:100%;max-height:calc(100vh - 2rem);max-height:calc(100dvh - 2rem);min-height:0;overflow:hidden;padding:1.2rem;border:1px solid #52627e;border-radius:10px;background:#182237;box-shadow:0 8px 28px #0008}
 #console-exports-modal .modal-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex:0 0 auto}
 #console-exports-modal .modal-header h2{margin:0;min-width:0}
