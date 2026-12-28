@@ -2250,6 +2250,71 @@ def test_migrations_shell_filters_and_reports(shell):
 
 
 @pytest.fixture
+def import_preview(shell):
+    page=shell
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.selectedSource='17';window.prioritizedWaveImportContent='priority-private';window.importPipelineContent='pipeline-private';
+      window.prioritizedWaveImportPayload=()=>({content:prioritizedWaveImportContent,max_bytes:10});
+      window.importPipelinePayload=()=>({content:importPipelineContent,max_bytes:10});
+      window.fmt=value=>new Intl.NumberFormat(raijinLocale()).format(value);window.bytes=value=>value+' B';
+      window.calls=[];window.say=()=>{};
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      window.result={objects:2345,bytes:1000,estimated_waves:3,filtered_out:1234,
+        filtered_out_examples:[{key:'Salvar',storage_class:'DEEP_ARCHIVE',size_bytes:20}],
+        storage_classes:[{storage_class:'DEEP_ARCHIVE',objects:2345}],
+        express:{restore_objects:2345,restore_bytes:1000,destination_bucket:'private-target',scope:'private-scope',
+          examples:[{key:'Salvar',destination:'Fechar',storage_class:'DEEP_ARCHIVE',version:'v-private'}]}};
+    }""")
+    html=(STATIC/'index.html').read_text()
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('function prioritizedWaveImportPreviewMarkup(')))
+    start=html.index('const importPreviewDisplays=new WeakMap();')
+    page.add_script_tag(content=html[start:html.index('async function previewPrioritizedWaveImport()',start)])
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const prioritizedWaveImportPreviewMarkupWithoutStorageClass=')))
+    return page
+
+
+@pytest.mark.parametrize('pipeline',[False,True])
+@pytest.mark.parametrize('key',['Salvar','Fechar/<private>'])
+def test_import_preview_filter_examples_are_literal_and_locale_switch_keeps_open_details(import_preview,pipeline,key):
+    page=import_preview
+    target_id='import-pipeline-wave-preview' if pipeline else 'priority-import-wave-preview'
+    page.evaluate("""({pipeline,key,targetId})=>{
+      result.filtered_out_examples[0].key=key;result.express.examples[0].key=key;
+      const target=$('#'+targetId);
+      for(let node=target;node&&node!==document.body;node=node.parentElement){node.classList.remove('hidden');node.style.display='block'}
+      window.drawPreview=()=>showCoordinatedImportPreview(target,{current:()=>true},
+        pipeline?importPipelinePayload():prioritizedWaveImportPayload(),'Revalidando lista…',
+        pipeline?'migrationImportPreview.continuous':'migrationImportPreview.priority');
+      window.pendingPreview=drawPreview();
+    }""",{'pipeline':pipeline,'key':key,'targetId':target_id})
+    page.wait_for_function('calls.length===1')
+    page.evaluate('calls[0].resolve(result);pendingPreview')
+    target=page.locator('#'+target_id)
+    target.locator('details').evaluate('(node)=>node.open=true')
+    target.locator('summary').focus()
+    for locale,number in [('en','1,234 object(s)'),('pt','1.234 objeto(s)'),('en','1,234 object(s)')]:
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        assert number in target.inner_text()
+        assert target.locator('code').all_inner_texts()==[key,'Fechar',key]
+        assert target.locator('code private').count()==0
+        assert target.locator('details').evaluate('(node)=>node.open')
+        assert target.locator('summary').evaluate('(node)=>node===document.activeElement')
+        assert 'DEEP_ARCHIVE' in target.inner_text()
+    assert page.evaluate('calls.length')==1
+    page.evaluate('window.pendingPreview=drawPreview();void 0')
+    page.wait_for_function('calls.length===2')
+    page.evaluate("setLanguage('pt')")
+    assert target.locator('details').evaluate('(node)=>node.open')
+    assert target.locator('code').all_inner_texts()==[key,'Fechar',key]
+    page.evaluate("calls[1].reject(Error('Private diagnostic'));pendingPreview")
+    page.evaluate("setLanguage('en')")
+    assert 'Could not validate again' in target.inner_text()
+    assert target.locator('details').evaluate('(node)=>node.open')
+    assert page.evaluate('calls.length')==2
+
+
+@pytest.fixture
 def source_prefix_editor(shell):
     page=shell
     page.evaluate("""()=>{

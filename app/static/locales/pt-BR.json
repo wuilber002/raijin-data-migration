@@ -2672,6 +2672,8 @@
   "migrationSourceEditor.autoError": "Origem salva, mas não foi possível iniciar o discovery automaticamente: {{details}}",
   "migrationSourceEditor.queued": "Origem salva. Discovery enfileirado como job #{{id}}.",
   "migrationSourceEditor.saved": "Origem salva.",
+  "migrationImportPreview.filtered": "{{count}} objeto(s) da lista não pertencem à classe de armazenamento selecionada. Exemplo:",
+  "migrationImportPreview.filteredAction": "Escolha “Todas as classes” ou ajuste o arquivo.",
   "migrationImportSubmission.discoveryPending": "Aguarde a conclusão do discovery pontual antes de salvar a configuração.",
   "migrationImportSubmission.source": "Selecione uma origem antes de continuar.",
   "migrationImportSubmission.file": "Selecione um arquivo de URIs S3.",

@@ -49,7 +49,8 @@
     nodes.forEach(node => {
       const previous = textSources.get(node);
       const source = previous?.rendered === node.nodeValue ? previous.source : node.nodeValue;
-      const rendered = explicitSources.has(node.parentElement) ? source : translate(source);
+      const rendered = explicitSources.has(node.parentElement) || node.parentElement?.matches('code[data-i18n-literal]')
+        ? source : translate(source);
       textSources.set(node,{source,rendered});
       if (node.nodeValue !== rendered) node.nodeValue = rendered;
     });

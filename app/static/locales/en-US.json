@@ -2682,6 +2682,8 @@
   "migrationSourceEditor.autoError": "Source saved, but automatic discovery could not start: {{details}}",
   "migrationSourceEditor.queued": "Source saved. Discovery queued as job #{{id}}.",
   "migrationSourceEditor.saved": "Source saved.",
+  "migrationImportPreview.filtered": "{{count}} object(s) in the list do not belong to the selected storage class. Example:",
+  "migrationImportPreview.filteredAction": "Choose “All classes” or adjust the file.",
   "migrationImportSubmission.discoveryPending": "Wait for targeted discovery to finish before saving the configuration.",
   "migrationImportSubmission.source": "Select a source before continuing.",
   "migrationImportSubmission.file": "Select a file containing S3 URIs.",
