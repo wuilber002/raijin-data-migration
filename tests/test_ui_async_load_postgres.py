@@ -332,6 +332,80 @@ def test_operations_fixed_windows_and_task_roles(pricing_postgres, monkeypatch):
             assert result['tasks']['RUNNING'] == 3*factor and result['tasks']['READY'] == factor
 
 
+def test_dashboard_reader_switch_same_workload_and_rollback(pipeline_postgres, monkeypatch, record_property):
+    """Measure endpoint work, not HTTP latency. No production routes participate."""
+    from time import perf_counter
+    from fastapi.encoders import jsonable_encoder
+    from test_console_read_models import settle
+    from test_console_transfer_read_model import seed
+
+    engine, factory, project, source = pipeline_postgres
+    now = rm.now()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    wave_id = seed(factory, project, source, now)
+    with factory.begin() as session:
+        session.add(main.DiscoveryJob(source_id=source, state='RUNNING', created_at=now))
+        session.add(main.Task(wave_id=wave_id, kind='VERIFY_WAVE', state='RUNNING',
+                              created_at=now, available_at=now))
+        session.execute(insert(main.ObjectRecord.__table__), [
+            dict(source_id=source, wave_id=wave_id, object_key=f'sample-{n}', size_bytes=n+1,
+                 storage_class='STANDARD', state='DISCOVERED') for n in range(64)])
+    settle(engine, max_turns=200)
+    readers = {'operations': main.operations_overview, 'transfer-queue': main.transfer_queue,
+               'active-operations': main.active_operations, 'discovery-queue': main.discovery_queue,
+               'deep-audits': main.deep_audits, 'observability': main.observability}
+    assert set(readers) == set(panels.GLOBAL_OPERATIONAL_PANELS)
+
+    def measure(family, mode, count):
+        timings, queries = [], []
+        previous = None
+        for turn in range(count + 1):
+            request = SimpleNamespace(state=SimpleNamespace())
+            with engine.connect() as connection:
+                connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+                statements = []
+                def capture(_conn, _cur, sql, *_args):
+                    statements.append(' '.join(sql.lower().split()))
+                event.listen(connection, 'before_cursor_execute', capture)
+                with factory(bind=connection) as session:
+                    start = perf_counter()
+                    response = readers[family](session=session, managed_read=True, request=request)
+                    result = jsonable_encoder(response)
+                    elapsed = (perf_counter() - start) * 1000
+            assert request.state.raijin_reader_mode == mode, family
+            assert request.state.raijin_reader_scope == 'GLOBAL'
+            if mode == 'PERSISTED':
+                if family != 'discovery-queue':  # This endpoint returns the list, not the envelope.
+                    assert result.pop('read_model')['availability'] == 'AVAILABLE'
+                assert not any(token in sql for sql in statements for token in (
+                    'from objects ', 'join objects ', 'from tasks ', 'from transfer_queue_items ',
+                    'from events ', 'from console_read_cells ')), (family, statements)
+            if family in ('operations', 'observability'):
+                assert result.pop('disk')
+            if turn:
+                assert result == previous, family
+                timings.append(elapsed)
+                queries.append(len(statements))
+            previous = result
+        if count >= 20:
+            from math import ceil
+            p95 = round(sorted(timings)[ceil(.95 * count) - 1], 2)
+            record_property(f'{family}_{mode}_p95_ms', p95)
+            record_property(f'{family}_{mode}_max_sql', max(queries))
+            print(f'{family} {mode}: n={count} p95_ms={p95} max_sql={max(queries)}')
+        # PostgreSQL may return the same instant with a different UTC offset.
+        return panels._canonical(previous)
+
+    for family in readers:
+        expected = measure(family, 'LEGACY', 20)
+        proof = panels.configure_reader(engine, family, 0)
+        assert proof['matches'] and not proof['promoted'], family
+        assert panels.configure_reader(engine, family, 0, promote=True)['promoted']
+        assert measure(family, 'PERSISTED', 20) == expected, family
+        assert not panels.configure_reader(engine, family, 0, demote=True)['enabled']
+        assert measure(family, 'LEGACY', 1) == expected, family
+
+
 def test_queue_groups_restore_timing_across_live_waves(pricing_postgres, monkeypatch):
     from test_console_transfer_read_model import seed
     engine = pricing_postgres
