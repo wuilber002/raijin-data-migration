@@ -10,7 +10,7 @@ from threading import Event
 import time
 
 import pytest
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app import console_capture_namespace as capture, console_read_models as rm
@@ -85,6 +85,32 @@ def test_ack_never_deletes_unselected_same_identity_from_other_inbox(engine):
     with engine.connect() as connection:
         assert rm.read_snapshot(connection, 'source', 1)['payload']['totals']['bytes'] == 5000
         assert not capture.pending(connection, physical)
+
+
+@pytest.mark.parametrize('backend', ['engine', 'postgres'])
+def test_snapshot_checks_both_inboxes_and_health_in_one_statement(request, backend):
+    db = request.getfixturevalue(backend)
+    canonical, physical = replace_for_test(db)
+    with db.begin() as connection:
+        obj(connection, identity=2)
+        rm.enqueue(connection, rm.state(connection), 'objects', 2)
+        statements = []
+        event.listen(connection, 'before_cursor_execute',
+                     lambda _conn, _cursor, sql, *_args: statements.append(sql.lower()))
+        for owner in (canonical, physical):
+            connection.execute(update(rm.changes).values(queued_at=rm.now()))
+            connection.execute(update(rm.changes).where(rm.changes.c.tenant_id == owner)
+                               .values(queued_at=rm.now() - timedelta(minutes=2)))
+            statements.clear()
+            point = rm.read_snapshot(connection, 'source', 1)
+            assert 'CHANGE_LAG' in point['reason_codes']
+            assert point['lag_seconds'] >= 100
+            probes = [sql for sql in statements if 'console_read_changes' in sql]
+            assert len(probes) == 1
+            assert probes[0].count('from console_read_changes') == 2
+            assert 'console_membership_bootstrap' in probes[0]
+        connection.execute(delete(rm.changes))
+        assert 'CHANGE_LAG' not in rm.read_snapshot(connection, 'source', 1)['reason_codes']
 
 
 def test_lag_diagnostics_and_source_barrier_include_stable_inbox(engine):

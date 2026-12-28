@@ -153,10 +153,16 @@ def acknowledge(connection, current, selected, consumed):
             membership.acknowledge(connection, tenant, identities)
 
 
-def oldest(connection, current):
+def oldest_probes(current):
+    """An indexed first-row seek for each independent capture owner."""
     from app import console_read_models as models
-    values = [connection.scalar(select(models.changes.c.queued_at).where(models.changes.c.tenant_id == tenant)
-        .order_by(models.changes.c.queued_at).limit(1)) for tenant in input_tenants(current)]
+    changes = models.changes.c
+    return [select(changes.queued_at).where(changes.tenant_id == owner)
+            .order_by(changes.queued_at).limit(1).scalar_subquery() for owner in input_tenants(current)]
+
+
+def oldest(connection, current):
+    values = connection.execute(select(*oldest_probes(current))).one()
     return min((value for value in values if value is not None), default=None)
 
 

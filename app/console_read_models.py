@@ -2782,8 +2782,7 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
             health['availability'] = 'STALE'
             health['reason_codes'].append('PROJECT_CHANGES_PENDING')
     else:
-        oldest = capture_namespace.oldest(connection, current)
-        health = projection_health(connection, current, oldest)
+        health = projection_health(connection, current)
     if scope == "ui/observability" and event_recovery.pending(connection, current["tenant_id"]):
         health["availability"] = "STALE"
         health["reason_codes"].append("EVENT_RECOVERY_PENDING")
@@ -2823,18 +2822,27 @@ def _health(current, oldest):
             "last_error_code": current["last_error_code"], "last_error_at": current["last_error_at"]}
 
 
-def projection_health(connection, current, oldest):
-    health = _health(current, oldest)
+_READ_INBOX = object()
+
+
+def projection_health(connection, current, oldest=_READ_INBOX):
+    # Status reports already sampled the inbox. Explicit None means known empty.
     if not current["baseline_complete"]:
-        return health
+        if oldest is _READ_INBOX:
+            oldest = capture_namespace.oldest(connection, current)
+        return _health(current, oldest)
     # One consistent statement for the sparse clocks and bootstrap guards.
     # Keep the indexed LIMIT 1 / EXISTS probes independent of inventory size.
     tenant, at = current['tenant_id'], now()
-    due, queue_due, facts_ready, membership_ready, history_ready = connection.execute(select(
+    probes = capture_namespace.oldest_probes(current) if oldest is _READ_INBOX else ()
+    due, queue_due, facts_ready, membership_ready, history_ready, *stamps = connection.execute(select(
         facts.oldest_due_query(tenant, at).scalar_subquery(),
         queue_index.oldest_due_query(tenant, at).scalar_subquery(),
         facts.ready_expression(tenant), membership.ready_expression(tenant),
-        transfer_evidence.ready_expression(current))).one()
+        transfer_evidence.ready_expression(current), *probes)).one()
+    if oldest is _READ_INBOX:
+        oldest = min((stamp for stamp in stamps if stamp is not None), default=None)
+    health = _health(current, oldest)
     due, queue_due = facts.timestamp(due), facts.timestamp(queue_due)
     if due and _age(due) > 15:
         health["availability"] = "STALE"
