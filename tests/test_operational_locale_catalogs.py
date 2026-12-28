@@ -14,7 +14,7 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
                 'awsLocalConfig.', 'awsTemplate.', 'awsSecret.', 'migrationDiscovery.', 'rediscoveryReview.',
                 'migrationSourceControl.', 'timelineControl.', 'migrationPipelineHistory.', 'migrationInventory.',
                 'migrationSource.', 'durableQueue.', 'csvExport.', 'executiveCsv.', 'executiveAutomation.',
-                'reportConfig.', 'consoleReadProgress.', 'migrationProjectAction.')
+                'reportConfig.', 'activityMeasure.', 'consoleReadProgress.', 'migrationProjectAction.')
 
     prefixes = ('permissionReportRead.', 'permissionIndividualCsv.', 'permissionHistoryUI.', 'permissionReportTable.', 'certificationNavigation.') + prefixes
 

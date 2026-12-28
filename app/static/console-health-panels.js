@@ -13,6 +13,10 @@
   let globalOperations = null, platform = null, observation = null, backupPage = 1;
   let dailyTasks = null, dailyEvents = null;
   let planningExpiryTimer, rateExpiryTimer;
+  // A busy period has one warm-up window. Polling and language changes must
+  // never restart it, or a missing series could look like perpetual progress.
+  let firstSampleUntil = null, startedAt;
+  const initialReads = new Set();
   const errors = {operations: false, host: false, observability: false};
   const missingBackupConfirmed = RaijinHostSignals.backupTracker();
   const paint = (selector, key, render) => {
@@ -66,10 +70,11 @@
     const limit = number(data.transfer_limit_mbps), windowSeconds = number(data.transfer_live_window_seconds);
     const measuredAt = Date.parse(data.transfer_sample_at);
     const rate = Date.parse(data.transfer_sample_valid_until) <= Date.now() ? null : number(data.transfer_live_mbps);
+    const measuring = rate == null && !errors.operations && firstSampleUntil > Date.now();
     const rateHelp = [window.t?.('transferHistory.rateHelp'), window.t?.('transferHistory.rateScope'),
       Number.isFinite(measuredAt) && window.t?.('transferHistory.sampledAt', {
         time: new Date(measuredAt).toLocaleString(locale()),
-      }), rate == null && window.t?.('transferHistory.noSample')].filter(Boolean).join('\n');
+      }), rate == null && window.t?.(measuring ? 'activityMeasure.waiting' : 'transferHistory.noSample')].filter(Boolean).join('\n');
     const files = number(data.transferred_per_minute), hourly = number(data.transferred_per_hour);
     const restored = number(data.restore_available_total), requested = number(data.restore_requested_total);
     const estimate = data.transfer_planning_rate || {};
@@ -100,18 +105,28 @@
       [text('Restores', 'Restores'), display(restored), '', requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.')],
     ];
     const kinds = ['cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores'];
-    paint('#activity', [window.raijinLocale?.(), rows], node => {
+    const placeholders = kinds.map(kind => {
+      const host = kind === 'cpu' || kind === 'memory';
+      const source = host ? 'host' : 'operations';
+      if (!(host ? platform : globalOperations) && initialReads.has(source) && !errors[source]) return 'loading';
+      if (kind === 'transfer-live' && rate == null)
+        return errors.operations ? 'unavailable' : measuring ? 'measuring' : 'missing';
+      return null;
+    });
+    paint('#activity', [window.raijinLocale?.(), rows, placeholders], node => {
       metricObserver.disconnect();
       node.innerHTML = rows.map(([title, value, unit, secondary, help, band], index) => {
         const inline = kinds[index] === 'transfer-files';
+        const placeholder = placeholders[index];
+        const spinning = placeholder === 'loading' || placeholder === 'measuring';
         return `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kinds[index]}"${band ? ` data-usage-band="${band}"` : ''}>
           <span class="with-help"><span class="activity-title-label">${escape(title)}</span><span class="help" id="activity-help-${kinds[index]}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span>
           <b class="activity-primary">
-            <span class="activity-primary-value">${escape(value)}</span>
-            ${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}
+            <span class="activity-primary-value${placeholder ? ' activity-placeholder' : ''}"${spinning ? ' role="status"' : ''}>${escape(placeholder ? t('activityMeasure.' + placeholder) : value)}</span>
+            ${unit && !placeholder ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}
             ${inline && secondary ? `<span class="activity-hourly">${escape(secondary)}</span>` : ''}
           </b>
-          ${inline ? '' : `<small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small>`}
+          ${inline ? '' : `<small class="activity-secondary">${secondary && placeholder !== 'loading' ? escape(secondary) : '&nbsp;'}</small>`}
         </div>`;
       }).join('');
       node.querySelectorAll('.activity-metric').forEach(card => metricObserver.observe(card));
@@ -215,12 +230,21 @@
     if (dashboard) window.OperationalShell?.enhanceCards({root: dashboard, observe:false});
   };
   const acceptOperations = data => {
+    const busy = number(data.workers?.raiju?.busy) > 0;
+    if (!busy || data.raijin_uptime?.started_at !== startedAt)
+      firstSampleUntil = null;
+    startedAt = data.raijin_uptime?.started_at;
+    if (busy) {
+      if (data.activity?.transfer_sample_at || number(data.activity?.transfer_live_mbps) != null)
+        firstSampleUntil = 0;
+      else firstSampleUntil ??= Date.now() + 60000;
+    }
     globalOperations = data;
     errors.operations = false;
     clearTimeout(rateExpiryTimer);
-    const rateRemaining = Date.parse(data.activity?.transfer_sample_valid_until) - Date.now();
+    const rateRemaining = (firstSampleUntil || Date.parse(data.activity?.transfer_sample_valid_until)) - Date.now();
     if (rateRemaining > 0 && rateRemaining <= 2_147_483_647)
-      rateExpiryTimer = setTimeout(activity, rateRemaining);
+      rateExpiryTimer = setTimeout(activity, rateRemaining + 1);
     clearTimeout(planningExpiryTimer);
     const remaining = Date.parse(data.activity?.transfer_planning_rate?.valid_until) - Date.now();
     if (remaining > 0 && remaining <= 2_147_483_647)
@@ -229,8 +253,8 @@
   };
   const acceptObservation = data => { observation = data; errors.observability = false; alerts(); };
   const acceptHost = data => { platform = data; errors.host = false; refreshDerived(); };
-  const failed = name => { errors[name] = true; alerts(); };
-  const recovered = name => { if (errors[name]) { errors[name] = false; alerts(); } };
+  const failed = name => { errors[name] = true; if (name !== 'observability') activity(); alerts(); };
+  const recovered = name => { if (errors[name]) { errors[name] = false; if (name !== 'observability') activity(); alerts(); } };
   const settle = loaders => Promise.allSettled(loaders.map(loader => Promise.resolve().then(loader)));
   const hostReader = RaijinPanelReads.create({path: '/api/platform/status', target: '#services', visible,
     asyncPreparation: true, coordinated: false,
@@ -261,7 +285,12 @@
     render: rows => { dailyEvents = rows; presentEvents(rows); }});
   const refreshCore = options => {
     if (document.hidden || !visible()) return Promise.resolve([]);
-    return settle([() => window.raijinRefreshOperationsPanel(options), () => hostReader.load(options), () => window.raijinRefreshObservabilityPanel(options)]);
+    const read = async (name, load) => {
+      initialReads.add(name);
+      try { return await load(options); }
+      finally { initialReads.delete(name); }
+    };
+    return settle([() => read('operations', window.raijinRefreshOperationsPanel), () => read('host', hostReader.load), () => window.raijinRefreshObservabilityPanel(options)]);
   };
   const refresh = options => {
     const work = [() => refreshCore(options)];

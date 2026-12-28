@@ -25,7 +25,58 @@ def test_shared_lane_rate_expires_without_refresh(health,locale,help_text):
     assert '15s' not in card.inner_text()
     assert help_text in card.locator('.help').get_attribute('data-help')
     assert card.locator('.activity-primary-value').inner_text()=='2021.53'
-    health.wait_for_function("document.querySelector('[data-activity-metric=transfer-live] .activity-primary-value').innerText==='—'")
+    card.get_by_text('No sample' if locale=='en-US' else 'Sem amostra', exact=True).wait_for()
+    assert not card.get_by_role('status').count()
+
+
+def test_busy_raijus_wait_for_sample_without_restarting_on_refresh_or_locale_change(health):
+    import re
+    shell = Path('app/static/index.html').read_text()
+    for style in re.findall(r'<style>(.*?)</style>', shell, re.S):
+        health.add_style_tag(content=style)
+    health.clock.install()
+    health.evaluate("""async()=>{
+      ops.workers.raiju.busy=5;
+      ops.activity.transfer_live_mbps=null;
+      ops.raijin_uptime={started_at:'2026-12-27T15:30:00Z'};
+      await RaijinHealthPanels.refreshCore();
+    }""")
+    card = health.locator('[data-activity-metric=transfer-live]')
+    spinner = card.get_by_role('status')
+    assert spinner.inner_text() == 'Medindo…'
+    assert spinner.evaluate("el=>getComputedStyle(el,'::before').animationName") == 'activity-measure'
+    assert card.locator('.activity-primary-unit').count() == 0
+    health.clock.fast_forward(40000)
+    health.evaluate("RaijinHealthPanels.refreshCore()")
+    calls = health.evaluate('calls.length')
+    health.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert spinner.inner_text() == 'Measuring…'
+    assert health.evaluate('calls.length') == calls
+    health.emulate_media(reduced_motion='reduce')
+    assert spinner.evaluate("el=>getComputedStyle(el,'::before').animationName") == 'none'
+    health.clock.fast_forward(20500)
+    assert card.locator('.activity-primary-value').inner_text() == 'No sample'
+    assert not spinner.count()
+    health.evaluate("ops.raijin_uptime.started_at='2026-12-27T15:32:00Z';RaijinHealthPanels.refreshCore()")
+    assert spinner.is_visible()
+    for rate in (0, 812):
+        health.evaluate('rate=>{ops.activity.transfer_live_mbps=rate;return RaijinHealthPanels.refreshCore()}', rate)
+        assert not spinner.count()
+        assert card.locator('.activity-primary-value').inner_text() == str(rate)
+        assert card.locator('.activity-primary-unit').inner_text() == 'Mbps'
+    health.evaluate('ops.activity.transfer_live_mbps=null;RaijinHealthPanels.refreshCore()')
+    assert card.locator('.activity-primary-value').inner_text() == 'No sample'
+
+
+def test_idle_or_failed_read_does_not_claim_a_measurement_is_in_progress(health):
+    health.evaluate('ops.activity.transfer_live_mbps=null;ops.workers.raiju.busy=0;RaijinHealthPanels.refreshCore()')
+    card = health.locator('[data-activity-metric=transfer-live]')
+    assert card.locator('.activity-primary-value').inner_text() == 'Sem amostra'
+    health.evaluate('ops.workers.raiju.busy=1;RaijinHealthPanels.refreshCore()')
+    assert card.get_by_role('status').is_visible()
+    health.evaluate("RaijinHealthPanels.failed('operations')")
+    assert card.locator('.activity-primary-value').inner_text() == 'Indisponível'
+    assert not card.get_by_role('status').count()
 
 
 def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
@@ -533,7 +584,7 @@ def test_domain_cards_do_not_wait_for_slow_host(health):
       window.pending=RaijinHealthPanels.refreshCore();
     }""")
     health.wait_for_function("$('#activity .activity-primary-value') && $('#observability button')")
-    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "—"
+    assert health.locator('#activity [role=status]').all_text_contents() == ['Carregando…'] * 2
     assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == "2"
     health.evaluate("finishHost(host);pending")
     assert health.locator("#services .service").count() == 9
@@ -596,7 +647,7 @@ def test_host_and_cpu_do_not_wait_for_slow_domain_and_unknown_is_not_zero(health
     }""")
     health.wait_for_function("$('#services .service')!==null")
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20,0"
-    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == "—"
+    assert health.locator('#activity [role=status]').all_text_contents() == ['Carregando…'] * 4
     assert health.locator("#services .worker-primary-value").last.inner_text() == "—"
     assert health.locator("#postgres-backup-inventory").count() == 1
     health.evaluate("finishOps(ops);pending")

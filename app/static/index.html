@@ -170,6 +170,10 @@
     #activity .activity-primary{display:flex!important;align-items:baseline;gap:.14em;margin:auto 0!important;color:#f8fafc;line-height:1;font-size:2.35rem;font-variant-numeric:tabular-nums}
     #activity [data-usage-band] .activity-primary{font-size:3rem}
     #activity .activity-primary-value{font-size:inherit;font-weight:900}
+    #activity .activity-primary-value.activity-placeholder{display:inline-flex;gap:.5em;align-items:center;font-size:1rem;font-weight:600;color:#bfdbfe}
+    #activity .activity-placeholder[role=status]::before{content:"";width:1.1em;height:1.1em;flex:none;border:2px solid #60a5fa55;border-top-color:#93c5fd;border-radius:50%;animation:activity-measure 1s linear infinite}
+    @keyframes activity-measure{to{transform:rotate(360deg)}}
+    @media(prefers-reduced-motion:reduce){#activity .activity-placeholder[role=status]::before{animation:none}}
     #activity .activity-primary-unit{color:#dbeafe;font-size:.39em;font-weight:800}
     #activity [data-usage-band] .activity-primary-unit{font-size:.5em}
     #activity .activity-hourly{margin-inline-start:.6em;color:#b7c6e0;font-size:.36em;font-weight:650}
@@ -10650,7 +10654,7 @@ async function saveAwsConnectionRegion(event){
 <link rel="stylesheet" href="/static/source-waves.css">
 <script src="/static/transfer-retry-report.js?v=height-pages-1"></script>
 <script src="/static/status-uptime.js"></script>
-<script src="/static/console-health-panels.js?v=20261229-process-uptime"></script>
+<script src="/static/console-health-panels.js?v=20261229-uptime-measuring"></script>
 <script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-observability-panel.js"></script>
 <script src="/static/console-discovery-panel.js"></script>
