@@ -163,6 +163,50 @@ def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixt
         "from objects", "from transfer_queue_items", "from events", "from tasks", "count(", "sum("))
 
 
+def test_p0_display_metadata_is_equal_before_and_after_reader_switch(fixture, monkeypatch):
+    engine, factory, project, source = fixture
+    fixed = rm.now()
+    monkeypatch.setattr(main, 'utcnow', lambda: fixed)
+    wave_id = seed(factory, project, source, fixed)
+    with factory.begin() as session:
+        session.get(main.Wave, wave_id).planner_mode = 'P0_IMPORT'
+    settle(engine)
+    for family, reader, field in [('transfer-queue', main.transfer_queue, 'waves'),
+                                  ('active-operations', main.active_operations, 'items')]:
+        def flags():
+            with factory() as session:
+                result = reader(session=session, project_id=project)
+                rows = list(result[field])
+                if family == 'transfer-queue':
+                    lane = result['continuous_lane']
+                    rows.extend(lane['workers'])
+                    rows.extend(lane['recent_dispatches'])
+                    if lane.get('next_decision'):
+                        rows.append(lane['next_decision'])
+                return [(row.get('wave_id'), row.get('express_p0'), row.get('express_configuration_id'))
+                        for row in rows]
+        expected = flags()
+        assert any(identity == wave_id and marked for identity, marked, _ in expected)
+        assert all(bool(marked) == (identity == wave_id) for identity, marked, _ in expected)
+        assert panels.configure_reader(engine, family, project)['matches'], family
+        assert panels.configure_reader(engine, family, project, promote=True)['promoted']
+        assert flags() == expected
+        assert not panels.configure_reader(engine, family, project, demote=True)['enabled']
+        assert flags() == expected
+    # Ignoring live P0 decoration must never hide a real domain mismatch.
+    published = rm.published_payload
+    def mismatched_payload(connection, route, scope, *args, **kwargs):
+        payload = published(connection, route, scope, *args, **kwargs)
+        if route == 'ui/active-operations' and scope == project:
+            payload['shown'] += 1
+        return payload
+    monkeypatch.setattr(rm, 'published_payload', mismatched_payload)
+    assert not panels.configure_reader(engine, 'active-operations', project)['matches']
+    with pytest.raises(rm.ProjectionUnavailable, match='Divergência'):
+        panels.configure_reader(engine, 'active-operations', project, promote=True)
+    assert flags() == expected
+
+
 def test_mixed_lane_tiers_follow_reclassification_and_dispatch(fixture):
     engine, factory, project, source = fixture
     wave = seed(factory, project, source, rm.now())

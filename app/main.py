@@ -9760,7 +9760,10 @@ def active_operations(session: Session = Depends(get_session),
             item["last_event_kind"] = None
             item["last_event_at"] = None
     items.sort(key=lambda item: utc_timestamp(item["started_at"] or now), reverse=True)
-    return {"items": items if projection is not None else express_identity.rows(session, items),
+    # P0 ownership is a live HTTP decoration on both paths, not a field
+    # stored by the worker. Compare the same domain data before decoration.
+    decorate = projection is None and not session.info.get("console_projection_validation")
+    return {"items": express_identity.rows(session, items) if decorate else items,
             "shown": len(items), "limit_per_kind": 20, "generated_at": now}
 
 
@@ -10927,7 +10930,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         }, "projects": project_controls, "sources": source_controls},
         "generated_at": now,
     }
-    return result if projection else express_identity.queue(session, result)
+    if projection is not None or session.info.get("console_projection_validation"):
+        return result
+    return express_identity.queue(session, result)
 
 
 @app.get("/api/flight-board/availability")
