@@ -1,4 +1,10 @@
 {
+  "permissionReportRead.opening": "Opening report…",
+  "permissionReportRead.help": "Opens the current permission report. Opening it does not run AWS permission checks.",
+  "permissionReportRead.openingHelp": "Wait for the current report. Changing the language does not start another read.",
+  "permissionReportRead.error": "AWS permission validation: {{details}}",
+  "permissionReportRead.refreshError": "Refresh Batch certification: {{details}}",
+  "permissionReportTable.scopeChangedNote": "The configuration changed or could not be verified since the previous report. Showing the current configuration without assuming permissions; the previous report remains in history.",
   "permissionIndividualCsv.pending": "Preparing CSV…",
   "permissionIndividualCsv.help": "Downloads the current individual-check results for this project. This does not run AWS permission checks.",
   "permissionIndividualCsv.pendingHelp": "Wait for this export. Changing the language does not start another download.",

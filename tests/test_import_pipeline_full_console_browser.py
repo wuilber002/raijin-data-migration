@@ -230,6 +230,42 @@ def test_complete_restore_certification_consent_is_live_and_submission_is_unique
 
 
 @pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('failure',[False,True])
+def test_complete_permission_report_opening_preserves_pending_owner_and_live_feedback(console,initial,target,failure):
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    calls=[];held=[]
+    def report(route):
+        calls.append((route.request.method,route.request.url))
+        if '/runs' in route.request.url:return route.fulfill(json={'items':[]})
+        held.append(route)
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',lambda route:route.fulfill(json={'items':[]}))
+    page.select_option('#migration-project-select','2')
+    button=page.locator('#migration-project-aws-permissions');button.click()
+    page.wait_for_function("document.querySelector('#migration-project-aws-permissions').getAttribute('aria-busy')==='true'")
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert button.is_disabled() and button.inner_text()==page.evaluate("t('permissionReportRead.opening')")
+    assert len(calls)==1 and len(held)==1
+    if failure:
+        held[0].fulfill(status=403,json={'detail':'Falhou'})
+        page.locator('.notification-message').filter(has_text=page.evaluate(
+            "t('permissionReportRead.error',{details:'Falhou'})")).wait_for()
+        page.evaluate('(language)=>setLanguage(language)',initial)
+        page.locator('.notification-message').filter(has_text=page.evaluate(
+            "t('permissionReportRead.error',{details:'Falhou'})")).wait_for()
+        assert page.locator('#project-aws-permissions-modal').is_hidden()
+    else:
+        held[0].fulfill(json={'project_id':2,'project_name':'Salvar','scope_changed_since_validation':False,
+            'generated_at':'2026-12-25T12:00:00Z','connections':[],'sources':[]})
+        page.locator('#project-aws-permissions-modal').wait_for(state='visible')
+    page.wait_for_function("document.querySelector('#migration-project-aws-permissions').getAttribute('aria-busy')==='false'")
+    assert button.is_enabled() and button.inner_text()==page.evaluate("t('Validar permissões AWS')")
+    assert all(method=='GET' for method,_ in calls) and not errors
+
+
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
 @pytest.mark.parametrize('partial',[False,True])
 def test_complete_individual_permission_export_uses_live_locale_and_one_bounded_read(console,initial,target,partial):
     import csv

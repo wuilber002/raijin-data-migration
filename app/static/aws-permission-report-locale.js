@@ -32,6 +32,7 @@
     noSources:'This project has no active sources.',
     noHistory:'No validation has been recorded for this project. Active sources have not been tested; choose a test above to start live AWS validation.',
     previewNote:'Local preview: no permission is confirmed until its live test is run.',
+    scopeChangedNote:'The configuration changed or could not be verified since the previous report. Showing the current configuration without assuming permissions; the previous report remains in history.',
     scopeNote:'The role and control bucket are evaluated per profile and regional route. Each source checks its bucket, prefixes and a real read of up to one byte. Operational certification creates an operator-approved production wave; when the Batch report accepts the restore per object, the Batch role is certified and the wave continues through OCI copying.',
     originalNote:'The summary and CSV refer to the original report. Individual checks appear in their rows and are stored separately; review each result before drawing conclusions about current access.',
     chainTitle:'Operational Batch certification — chained steps',
@@ -242,6 +243,7 @@
       ['O projeto não possui sources ativas.','noSources'],
       ['Ainda não há validação registrada para este projeto. As sources ativas não foram testadas ainda; escolha um dos testes acima para iniciar a validação real na AWS.','noHistory'],
       ['Prévia local: nenhuma permissão é confirmada até que o teste real seja executado.','previewNote'],
+      ['A configuração mudou ou não pôde ser comprovada desde o relatório anterior. Exibindo a configuração atual sem presumir permissões; o relatório anterior permanece no histórico.','scopeChangedNote'],
       ['O resumo e o CSV referem-se ao relatório original. Os testes individuais aparecem nas linhas e são guardados separadamente; confira cada resultado antes de concluir sobre o acesso atual.','originalNote'],
       ['A role e o bucket de controle são avaliados por perfil e rota regional. Cada source testa seu bucket, prefixos e uma leitura real de até 1 byte. A certificação operacional cria uma wave produtiva aprovada pelo operador; quando o relatório Batch aceita o restore por objeto, a role Batch é certificada e a wave continua até a cópia OCI.','scopeNote']
     ]);

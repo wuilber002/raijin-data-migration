@@ -39,6 +39,22 @@ def install_overview(page,language,mode='existing'):
 
 
 @pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('known',[False,True])
+def test_changed_scope_preview_notice_relocalizes_but_unknown_provider_note_stays_literal(shell,initial,target,known):
+    page=install_overview(shell,initial)
+    raw=('A configuração mudou ou não pôde ser comprovada desde o relatório anterior. Exibindo a configuração atual sem presumir permissões; o relatório anterior permanece no histórico.'
+        if known else 'Falhou')
+    page.evaluate('note=>{tableReport.note=note;drawOverview()}',raw)
+    expected=page.evaluate("t('permissionReportTable.scopeChangedNote')") if known else raw
+    notice=page.locator('#project-aws-permissions-content > p').filter(has_text=expected).element_handle()
+    assert notice is not None
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert notice.inner_text()==(page.evaluate("t('permissionReportTable.scopeChangedNote')") if known else raw)
+    assert page.evaluate('tableReport.note')==raw
+    assert page.evaluate('[calls.length,streams.length]')==[0,0]
+
+
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
 @pytest.mark.parametrize('mode',['existing','candidate','intelligent','missing','zero','none','certified'])
 def test_overview_chain_facts_and_unknowns_follow_locale_without_recreating_nodes(shell,initial,target,mode):
     page=install_overview(shell,initial,mode)

@@ -9,6 +9,9 @@ customer data, IDs, storage classes, protocol codes or log contents.
 
 Internal task: UI-I18N-FULL-AUDIT. Continue in small independently tested
 branches; publish validated changes to main, not to the production VM.
+Execution paused at the user's explicit request after delivery 54. Do not
+start the next audit area until the user asks to resume. The remaining scope
+below is not complete; the pause does not imply full UI or VDI acceptance.
 The matrix below is historical evidence, not a claim that every path is
 covered. Recheck generated states and error paths before closing each area.
 
@@ -752,8 +755,26 @@ covered. Recheck generated states and error paths before closing each area.
     Validation: 397 local tests passed (370 scoped export/history/help/reader/
     catalog/frontend checks and 27 complete-console permission cases).
     JavaScript syntax checks passed. VDI visual acceptance remains separate.
-54. Next: Permission-report opening/refresh feedback,
-    exact authored backend-evidence messages and Intelligent-Tiering
+54. Permission-report opening now explicitly localizes its ready/loading label,
+    accessible button help and failure notice. Its existing managed report/
+    preview reads retain their priority, fallback and cancellation. Locale
+    changes and summary mutations do not restart a read or reenable a pending
+    action. Project/visibility changes invalidate the opening owner so a late
+    completion cannot replace a new context or clear its pending control.
+    Automatic certification-refresh errors are live-localized only while the
+    originating report remains eligible. The exact authored configuration-
+    changed preview notice now translates with the retained report; unknown
+    notes and provider error details remain literal. Existing certification,
+    historical selection and AWS-operation gates are unchanged.
+    Scoped Chromium tests exercise both locales, loading/success/error,
+    managed 404 fallback, summary changes, duplicate clicks, project/visibility
+    leave-and-return races, automatic-refresh errors and keyboard help at
+    390 px. Complete-console tests exercise the actual mounted entry control
+    with held GET replies; opening the report never performs an AWS check.
+    Validation: 325 local tests passed (294 opening/overview/reader/catalog/
+    frontend checks and 31 complete-console permission cases). JavaScript
+    syntax checks passed. No production deployment or VDI acceptance.
+55. Next: Authored backend-evidence messages and Intelligent-Tiering
     search controls/feedback remain separate. Complete-console
     download tests use keyboard activation: the synthetic unhealthy-worker
     alert ribbon can intercept the report header's pointer path; assess this
@@ -769,6 +790,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| AWS permission-report opening and automatic-refresh feedback | Checked | test_permission_report_open_locale_browser.py uses the real managed reader, locale runtime, notification presenter and button help for both locales, one owned read, 404 preview fallback, summary mutations, project/visibility cancellation and leave-return races. Keyboard help fits at 390 px; pending state and disabled controls survive locale changes. Automatic-refresh notices cannot escape a closed report. Overview tests distinguish the exact configuration-changed note from literal provider notes, and complete-console cases check real entry controls with success/failure responses. No live permission test or production acceptance is performed. |
 | Individual AWS permission-check CSV export | Checked | test_permission_individual_csv_locale_browser.py checks both locales, fourteen localized headers, valid/missing/invalid/epoch dates, unchanged literal provider data and large IDs, spreadsheet-formula escaping, CRLF/quoting/BOM, legitimate empty vs invalid pages, live pending/help/errors/limit messages, duplicate-click refusal and disabled-control retention. It covers close/project/leave-return/replaced-control cancellation and 390 px keyboard help/header wrapping. Complete-console cases download actual UTF-8 CSV files, switch locales during the pending GET and verify the live truncation notice without another request. Only persisted results are read; no cloud operation or VDI acceptance is claimed. |
 | AWS permission-report saved-history controls and notices | Checked | test_permission_history_locale_browser.py covers both languages, exact large IDs, ISO/missing/invalid/epoch dates, retained option identity/focus/selection, pagination and selected-run concurrency, retry and current-report reads, scoped/malformed failures, closed/project-changed cancellation, late catalogs, readonly warnings and keyboard popups at 390 px without locale-triggered requests. Four complete-console cases verify pending selection, saved evidence, historical action disabling, scope warnings and actual end-of-history hiding. Existing asynchronous reader and snapshot guards remain in regression. Initial report opening, individual-result export and authored provider-adjacent evidence remain separate. |
 | AWS permission-table descriptions, metadata/result help and legacy captions | Checked | test_permission_report_help_locale_browser.py exercises nine permission descriptions, combined/unknown permissions, both locale directions, live mouse/keyboard help, 390 px bounds, five metadata icon types, six unchanged result states/colors, disabled controls, newer individual-result ownership and exact legacy row/CSV mappings. The static AST/catalog test guards authored backend labels and the active probe permission catalog. Four new complete-console cases distinguish live from simulated checks and prove no permission operation or reread on locale changes. History, authored evidence messages and individual CSV remain separately scoped. |

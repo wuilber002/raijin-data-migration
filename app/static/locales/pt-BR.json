@@ -1,4 +1,10 @@
 {
+  "permissionReportRead.opening": "Abrindo relatório…",
+  "permissionReportRead.help": "Abre o relatório atual de permissões. A abertura não executa testes de permissões na AWS.",
+  "permissionReportRead.openingHelp": "Aguarde o relatório atual. Mudar o idioma não inicia outra leitura.",
+  "permissionReportRead.error": "Validação de permissões AWS: {{details}}",
+  "permissionReportRead.refreshError": "Atualizar certificação Batch: {{details}}",
+  "permissionReportTable.scopeChangedNote": "A configuração mudou ou não pôde ser comprovada desde o relatório anterior. Exibindo a configuração atual sem presumir permissões; o relatório anterior permanece no histórico.",
   "permissionIndividualCsv.pending": "Preparando CSV…",
   "permissionIndividualCsv.help": "Baixa os resultados atuais dos testes individuais deste projeto. Isso não executa testes de permissões na AWS.",
   "permissionIndividualCsv.pendingHelp": "Aguarde esta exportação. Mudar o idioma não inicia outro download.",

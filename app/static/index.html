@@ -9669,7 +9669,49 @@ async function saveAwsConnectionRegion(event){
       catch(error){if(inContext())say(()=>restoreCertificationText(validReceipt?'refreshError':'unconfirmedRefreshError',
         {details:restoreCertificationFailure(error)}),'warning');}
     });
-    awsPermissionsButton.onclick=async()=>{if(!selected())return;const button=awsPermissionsButton;button.disabled=true;button.textContent='Abrindo relatório…';try{openAwsPermissionReport(await loadCurrentAwsPermissionReport(selected()))}catch(error){if(error.name!=='AbortError')say(`Validação de permissões AWS: ${error.message}`,true)}finally{button.disabled=!selected();button.textContent='Validar permissões AWS'}};
+    const permissionReportReadDefaults={
+      open:'Validate AWS permissions',opening:'Opening report…',
+      help:'Opens the current permission report. Opening it does not run AWS permission checks.',
+      openingHelp:'Wait for the current report. Changing the language does not start another read.',
+      error:'AWS permission validation: {{details}}',refreshError:'Refresh Batch certification: {{details}}'
+    };
+    function permissionReportReadText(key,values={}){
+      const full=key==='open'?'Validar permissões AWS':'permissionReportRead.'+key,translated=window.t?.(full,values);
+      if(translated&&(translated!==full||key==='open'&&window.raijinLocale?.()==='pt-BR'))return translated;
+      return (Object.hasOwn(permissionReportReadDefaults,key)?permissionReportReadDefaults[key]:String(key))
+        .replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    }
+    let permissionReportOpenToken=null;
+    function renderPermissionReportOpenButton(){
+      const pending=Boolean(permissionReportOpenToken),label=permissionReportReadText(pending?'opening':'open');
+      window.raijinExplicitLocale?.(awsPermissionsButton);
+      if(awsPermissionsButton.textContent!==label)awsPermissionsButton.textContent=label;
+      if(awsPermissionsButton.getAttribute('aria-busy')!==String(pending))awsPermissionsButton.setAttribute('aria-busy',String(pending));
+      awsPermissionsButton.disabled=pending||!selected();
+      window.RaijinButtonTooltips?.set(awsPermissionsButton,{title:label,
+        description:permissionReportReadText(pending?'openingHelp':'help')});
+    }
+    document.addEventListener('raijin:language-changed',renderPermissionReportOpenButton);
+    window.raijinI18nReady?.then(renderPermissionReportOpenButton,()=>{});
+    document.addEventListener('raijin:project-changed',()=>{permissionReportOpenToken=null;renderPermissionReportOpenButton()});
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden)permissionReportOpenToken=null;
+      renderPermissionReportOpenButton();
+    });
+    awsPermissionsButton.onclick=async()=>{
+      if(!selected()||permissionReportOpenToken||awsPermissionsButton.disabled)return;
+      const own={project:String(selected())};permissionReportOpenToken=own;renderPermissionReportOpenButton();
+      const current=()=>permissionReportOpenToken===own&&String(selected())===own.project&&!document.hidden;
+      try{
+        const report=await loadCurrentAwsPermissionReport(own.project);
+        if(current())openAwsPermissionReport(report);
+      }catch(error){
+        if(current()&&error?.name!=='AbortError')say(()=>permissionReportReadText('error',{details:String(error?.message??error)}),true);
+      }finally{
+        if(permissionReportOpenToken===own){permissionReportOpenToken=null;renderPermissionReportOpenButton()}
+      }
+    };
+    renderPermissionReportOpenButton();
     const openAwsPermissionReportWithValidationTimes=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithValidationTimes(report);const content=$('#project-aws-permissions-content'),groups=[...(report.connections||[]).map(item=>item.checks||[]),...(report.sources||[]).map(item=>item.checks||[])],tables=[...content.querySelectorAll('table')];tables.forEach((table,index)=>{const checks=groups[index]||[],header=table.tHead?.rows[0];if(!header||header.querySelector('[data-permission-validated-at]'))return;header.cells[3]?.remove();[...table.tBodies].forEach(body=>[...body.rows].forEach(row=>row.cells[3]?.remove()));header.insertAdjacentHTML('beforeend','<th data-permission-validated-at>Última validação</th>');[...table.tBodies].forEach(body=>[...body.rows].forEach((row,rowIndex)=>{const value=checks[rowIndex]?.validated_at,rowTime=value?new Date(value).toLocaleString(raijinLocale()):'—';row.insertAdjacentHTML('beforeend',`<td>${escape(rowTime)}</td>`)}))});const summary=[...content.children].find(element=>element.tagName==='P'),unknown=Number(report.counts?.UNKNOWN||0);if(summary)summary.innerHTML=`<b>${report.ready?'Validação concluída sem falhas.':'Há testes com falha ou pendentes de evidência operacional.'}</b> ${fmt(report.counts?.PASSED||0)} aprovadas · ${fmt(report.counts?.FAILED||0)} falhas${unknown?` · ${fmt(unknown)} sem confirmação`:''}.`};
     const openAwsPermissionReportWithEmptyHistory=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithEmptyHistory(report);if(!report.no_history)return;const content=$('#project-aws-permissions-content'),actions=content.querySelector('#project-aws-permissions-actions');content.replaceChildren(actions);content.insertAdjacentHTML('beforeend','<p class="hint">Ainda não há validação registrada para este projeto. As sources ativas não foram testadas ainda; escolha um dos testes acima para iniciar a validação real na AWS.</p>')};
     const openAwsPermissionReportWithActionsAndDates=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithActionsAndDates(report);if(report.no_history)return;const content=$('#project-aws-permissions-content'),groups=[...(report.connections||[]).map(item=>item.checks||[]),...(report.sources||[]).map(item=>item.checks||[])];[...content.querySelectorAll('table')].forEach((table,index)=>{const checks=groups[index]||[];[...table.tBodies].forEach(body=>[...body.rows].forEach((row,rowIndex)=>{const check=checks[rowIndex]||{},action=row.cells[5],validated=row.cells[6],date=check.validated_at?new Date(check.validated_at):null;if(action&&!action.querySelector('button'))action.innerHTML='<button type="button" class="secondary" disabled title="Não é necessário repetir um teste já conclusivo">Testar</button>';if(validated&&date)validated.innerHTML=`<span class="permission-validation-time">${escape(date.toLocaleDateString(raijinLocale()))}<br>${escape(date.toLocaleTimeString(raijinLocale(),{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}))}</span>`}))});const connections=report.connections||[];connections.forEach((connection,connectionIndex)=>{const heading=content.querySelectorAll('h3[data-permission-connection-index]')[connectionIndex];if(!heading)return;const certified=connection.checks?.some(check=>check.method==='BATCH_COMPLETION_REPORT'),wave=connection.restore_test,chain=document.createElement('section');chain.className='permission-operational-chain';const state=certified?'Certificação concluída com evidência operacional registrada neste perfil regional.':wave?.existing_wave_id?`Certificação em andamento na wave #${fmt(wave.existing_wave_id)} (${escape(wave.status||'em processamento')}). As etapas seguintes serão concluídas pela AWS.`:'Ainda não iniciada: execute “Testar Role Batch Operations” para criar uma wave produtiva de certificação.';chain.innerHTML=`<h4>Certificação operacional Batch — etapas encadeadas <span class="help" tabindex="0" data-help="Estas permissões pertencem a uma única operação real do S3 Batch Operations. O Raijin não as simula isoladamente: cria uma wave produtiva de um objeto, para que cada etapa use a saída segura da anterior. PASSED ou FAILED só é exibido quando a AWS fornece evidência da execução.">i</span></h4><p class="hint">${state}</p><ol><li><code>s3:PutObject</code> — gravar manifesto</li><li><code>iam:PassRole</code> — delegar role ao Batch</li><li><code>s3:CreateJob</code> — criar job</li><li><code>s3:GetObject</code> — Batch lê manifesto</li><li><code>s3:RestoreObject</code> — solicitar restore</li><li><code>s3:PutObject</code> — Batch grava relatório</li><li><code>s3:GetObject</code> — Raijin lê relatório</li></ol>`;heading.after(chain)})};
@@ -10083,16 +10125,15 @@ async function saveAwsConnectionRegion(event){
       if(!(report.connections||[]).some(connection=>connection.restore_test?.existing_wave_id))return;
       clearTimeout(permissionModalRefreshTimer);
       permissionModalRefreshTimer=setTimeout(async()=>{
-        const current=activePermissionModalReport;
         const eligible=()=>report===activePermissionModalReport&&!document.hidden&&!modal.classList.contains('hidden')
           &&String(selected())===String(report.project_id)&&!$('#permission-report-history')?.disabled;
         if(!eligible())return;
         try{const updated=await loadCurrentAwsPermissionReport(report.project_id);
           if(eligible())openAwsPermissionReport(updated)
-        }catch(error){if(error.name!=='AbortError'&&current===activePermissionModalReport)say(`Atualizar certificação Batch: ${error.message}`,true)}
+        }catch(error){if(error.name!=='AbortError'&&eligible())say(()=>permissionReportReadText('refreshError',{details:String(error?.message??error)}),true)}
       },1200);
     });
-    new MutationObserver(()=>{awsPermissionsButton.disabled=!selected()}).observe(summary,{childList:true,subtree:true});
+    new MutationObserver(()=>{awsPermissionsButton.disabled=Boolean(permissionReportOpenToken)||!selected();renderPermissionReportOpenButton()}).observe(summary,{childList:true,subtree:true});
     async function load(metadataOnly=false){projectListReadController?.abort();const controller=new AbortController();projectListReadController=controller;const observedRevision=projectCatalogRevision;let projects,notice=null;const announce=message=>{if(controller.signal.aborted||projectListReadController!==controller)return;if(!notice){notice=document.createElement('p');notice.className='hint';notice.setAttribute('role','status');select.after(notice)}notice.textContent=message};const slow=setTimeout(()=>announce('A lista de projetos ainda está sendo carregada.'),120000),pending=setTimeout(()=>announce('A lista de projetos continua pendente e será exibida quando estiver disponível.'),300000);try{projects=await window.RaijinPanelReads.fetchLong('/api/migration-projects?selector=true',{signal:controller.signal,priority:0,managedRead:true})}catch(error){if(controller.signal.aborted||error.name==='AbortError')return;throw error}finally{clearTimeout(slow);clearTimeout(pending);notice?.remove()}if(controller.signal.aborted||observedRevision!==projectCatalogRevision)return;const available=projects.filter(p=>p.status!=='ARCHIVED'),missing=Boolean(projectId&&!available.some(p=>String(p.id)===projectId)),uncertain=missing&&typeof projectCatalogFlight!=='undefined'&&Boolean(projectCatalogFlight?.dirty);let contextReset=false;if(missing&&!uncertain){projectId='';window.raijinSelectedProjectId='';persistProjectSelection('');contextReset=true;document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:''}}))}select.innerHTML='<option value="">Selecione um projeto</option>'+available.map(p=>`<option data-project-name value="${p.id}">${escape(p.name)}</option>`).join('')+(uncertain?`<option value="${escape(projectId)}">Carregando projeto…</option>`:'');for(const option of select.querySelectorAll('option[data-project-name]'))window.raijinExplicitLocale?.(option);select.value=projectId;if(uncertain)return false;if(metadataOnly){if(contextReset)void show().catch(error=>projectReadFailed(error));return}const currentProjectId=selected();void show().then(()=>{if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()}).catch(error=>projectReadFailed(error))}
     const loadProjectCatalogUncoalesced=load;
     let projectCatalogFlight=null;
