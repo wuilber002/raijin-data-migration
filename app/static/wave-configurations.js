@@ -47,6 +47,7 @@
     NO_NEW_FILES:'Sem novos arquivos',REVIEW:'Requer revisão',FAILED:'Falhou',CANCELLED:'Cancelado',
     COMPLETED:'Concluída',HISTORICAL:'Histórico',NEEDS_ATTENTION:'Requer intervenção',GENERATED:'Waves criadas'};
   let context = null, requestId = 0, nextBefore = null, rows = [], editing = null, saving = false;
+  let creationCopy=null;
   let incrementalEnabled=false;
   let nextIncremental=false;
   const discoveryRequests=new Map();
@@ -286,6 +287,7 @@
     }
   }
   function resetDraft({dynamicAccepted=false}={}) {
+    creationCopy=null;
     if(el('incremental-enabled'))el('incremental-enabled').checked=false;
     ++draftEpoch;draftChannels.clear();
     document.dispatchEvent(new Event('raijin:wave-draft-reset'));
@@ -436,10 +438,11 @@
     status.classList.remove('hidden');
   }
   window.raijinWaveCreationFeedback = function(message, state='busy') {
+    creationCopy=typeof message==='function'?message:()=>ui(message);
     const status=el('wave-configuration-creation-status');
     status.dataset.state=state;
     status.setAttribute('role',state==='error'?'alert':'status');
-    el('wave-configuration-creation-message').textContent=message;
+    el('wave-configuration-creation-message').textContent=creationCopy();
     status.classList.remove('hidden');
   };
   function closeEditor() {
@@ -1093,6 +1096,8 @@
     if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)
       el('wave-configuration-removal-message').textContent=removalCopy();
     if(!visible()||!sameSource())return;
+    if(creationCopy&&!el('wave-configuration-creation-status').classList.contains('hidden'))
+      el('wave-configuration-creation-message').textContent=creationCopy();
     localizeFilterHelp();
     if(editing)renderEditContext(editing);
     if(editing&&saveCopy)el('wave-configuration-save-message').textContent=saveCopy();

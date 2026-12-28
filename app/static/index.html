@@ -5314,18 +5314,19 @@ submitAutomaticWaveForm=async function(isPrefix){
 $('#wave-form').addEventListener('submit',async event=>{event.preventDefault();event.stopImmediatePropagation();const copy=(key,values={})=>window.t('incrementalConfig.creation.'+key,values);if(!selectedSource)return say(()=>copy('manualSource'),true);const maxBytes=waveBytes('#wave-size','#wave-size-unit');if(!maxBytes)return say(()=>copy('manualSize'),true);let created=false;try{const d=await api(`/api/sources/${selectedSource}/waves`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:$('#wave-name').value.trim(),max_bytes:maxBytes,restore_days:Number($('#restore-days').value),restore_tier:$('#restore-tier').value,storage_class:storageClassValue(),transfer_release_policy:$('#wave-transfer-release-policy').value})});created=true;say(()=>copy('manualCreated',{name:d.name,objects:fmt(d.objects),size:bytes(d.bytes)}));await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(()=>{if(created)return copy('refreshFailed',{details:error.message});const reasons={'Wave name already exists for this source':'duplicate','No discovered objects are available for this wave':'manualEmpty','Source not found':'sourceMissing'},key=Object.hasOwn(reasons,error.message)?reasons[error.message]:null;return copy('failed',{details:key?copy(key):error.message})},true)}},true);
 const prioritizedWaveImportPreviewMarkupWithoutStorageClass=prioritizedWaveImportPreviewMarkup;prioritizedWaveImportPreviewMarkup=function(data){const base=prioritizedWaveImportPreviewMarkupWithoutStorageClass(data),filtered=Number(data.filtered_out||0);if(!filtered)return base;const example=data.filtered_out_examples?.[0]||{};return `${base}<p class="warning"><b>${fmt(filtered)}</b> objeto(s) da lista não pertencem à classe de armazenamento selecionada. Exemplo: <code>${escape(example.key||'')}</code> (${(example.storage_class && window.raijinStorageTierIcon?.(example.storage_class,{bytes:example.size_bytes})) || escape(example.storage_class||'UNKNOWN')}). Escolha “Todas as classes” ou ajuste o arquivo.</p>`};
 async function submitStorageClassFilteredImport(pipeline){
+  const copy=(key,values={})=>()=>window.t('migrationImportSubmission.'+key,typeof values==='function'?values():values);
   const p0=pipeline&&importPipelinePayload().pipeline_priority===0;
   const p0Text=(key,values)=>window.t('expressImport.'+key,values);
-  if(p0&&window.raijinConsoleRole!=='ADMIN')return say(p0Text('previewOnly'),true);
+  if(p0&&window.raijinConsoleRole!=='ADMIN')return say(()=>p0Text('previewOnly'),true);
   if(window.raijinImportSubmissionBusy)return;
-  if(pipeline&&window.raijinImportDiscovery?.pending())return say('Aguarde a conclusão do discovery pontual antes de salvar a configuração.',true);
+  if(pipeline&&window.raijinImportDiscovery?.pending())return say(copy('discoveryPending'),true);
   const sourceId=String(selectedSource||'');
   const draft=window.raijinWaveDraft?.capture(pipeline?'submit-import-pipeline':'submit-priority-import');if(draft&&!draft.current())return;
-  if(!sourceId)return say('Selecione uma origem antes de continuar.',true);
+  if(!sourceId)return say(copy('source'),true);
   const content=pipeline?importPipelineContent:prioritizedWaveImportContent;
-  if(!content)return say('Selecione um arquivo de URIs S3.',true);
+  if(!content)return say(copy('file'),true);
   const payload=pipeline?importPipelinePayload():prioritizedWaveImportPayload();
-  if(!payload.max_bytes)return say('Informe um tamanho alvo válido.',true);
+  if(!payload.max_bytes)return say(copy('size'),true);
   const previewTarget=$(pipeline?'#import-pipeline-wave-preview':'#priority-import-wave-preview');
   const signature=JSON.stringify(payload),method=pipeline?'import-pipeline':'priority-import';
   const current=()=>String(selectedSource)===sourceId&&(!draft||draft.current())&&$('#wave-creation-method').value===method
@@ -5333,12 +5334,12 @@ async function submitStorageClassFilteredImport(pipeline){
   const feedback=(message,state='busy')=>window.raijinWaveCreationFeedback?.(message,state);
   const ensureCurrent=()=>{
     if(current())return true;
-    if(String(selectedSource)===sourceId&&(!draft||draft.current()))feedback('O formulário mudou durante a confirmação. Confira a nova prévia e salve novamente; nada foi cadastrado.','error');
+    if(String(selectedSource)===sourceId&&(!draft||draft.current()))feedback(copy('changed'),'error');
     return false;
   };
   let confirmed=false;
   window.raijinImportSubmissionBusy=true;syncSourceDependentControls();
-  feedback(p0?p0Text('checking'):'Revalidando a lista antes de salvar… Aguarde a confirmação do servidor.');
+  feedback(p0?()=>p0Text('checking'):copy('revalidating'));
   try{
     const preview=await api(`/api/sources/${sourceId}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
     if(!ensureCurrent())return;
@@ -5346,43 +5347,43 @@ async function submitStorageClassFilteredImport(pipeline){
     if(pipeline)window.raijinImportDiscovery?.previewed(preview);
     if(p0){
       if(!preview.express?.scope||!preview.objects||preview.unavailable||preview.filtered_out||preview.missing)
-        return feedback(p0Text('incomplete'),'error');
+        return feedback(()=>p0Text('incomplete'),'error');
       const accepted=await confirmLocalizedAction(()=>({
         message:p0Text('confirm',{countLabel:fmt(preview.objects),size:bytes(preview.bytes),
           bucket:preview.express.destination_bucket,restore:fmt(preview.express.restore_objects),
           tier:payload.restore_tier,days:payload.restore_days}),
         confirmLabel:p0Text('authorize')
       }),true);
-      if(!accepted||!ensureCurrent())return feedback(p0Text('cancelled'),'success');
-      feedback(p0Text('checking'));
+      if(!accepted||!ensureCurrent())return feedback(()=>p0Text('cancelled'),'success');
+      feedback(()=>p0Text('checking'));
       const response=await api('/api/sources/'+sourceId+'/waves/import-pipeline',{
         method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify({...payload,approved_import_scope:preview.express.scope})});
       confirmed=true;
-      say(p0Text('created',{id:response.pipeline_run_id}));
+      say(()=>p0Text('created',{id:response.pipeline_run_id}));
       return;
     }
-    if(preview.unavailable||preview.filtered_out){feedback('Há arquivos indisponíveis ou fora da classe selecionada; ajuste a lista antes de continuar. Nada foi cadastrado.','error');return;}
-    if(preview.missing&&!window.raijinMissingImports?.authorize(pipeline,preview,payload)){feedback('Baixe o CSV obrigatório dos ausentes e confirme a exclusão antes de salvar. Nada foi cadastrado.','error');return;}
+    if(preview.unavailable||preview.filtered_out){feedback(copy('unavailable'),'error');return;}
+    if(preview.missing&&!window.raijinMissingImports?.authorize(pipeline,preview,payload)){feedback(copy('consent'),'error');return;}
     if(!preview.missing)window.raijinMissingImports?.authorize(pipeline,preview,payload);
-    if(!preview.objects){feedback('Nenhum objeto elegível foi encontrado na lista. Nada foi cadastrado.','error');return;}
-    if(!await ask(pipeline?`Cadastrar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Ele aguardará os pipelines anteriores desta source.`:`Criar ${fmt(preview.estimated_waves)} wave(s) prioritária(s) para ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})?`)){feedback('Cadastro não enviado. O formulário foi preservado.','success');return;}
+    if(!preview.objects){feedback(copy('empty'),'error');return;}
+    const prompt=()=>({message:copy(pipeline?'confirmPipeline':'confirmPriority',{objects:fmt(preview.objects),waves:fmt(preview.estimated_waves),size:bytes(preview.bytes)})(),confirmLabel:copy('register')()});
+    if(!await (typeof confirmLocalizedAction==='function'?confirmLocalizedAction(prompt):ask(prompt().message))){feedback(copy('cancelled'),'success');return;}
     if(!ensureCurrent())return;
-    feedback(pipeline?'Salvando configuração… Conflitos temporários terão até 3 tentativas no servidor. Não reenvie a solicitação.':'Salvando waves prioritárias… Aguarde a confirmação do servidor.');
+    feedback(copy(pipeline?'savingPipeline':'savingPriority'));
     const endpoint=pipeline?'import-pipeline':'prioritized-import',d=await api(`/api/sources/${sourceId}/waves/${endpoint}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
     confirmed=true;
-    say(pipeline?`Pipeline por import #${d.pipeline_run_id} ${d.status==='QUEUED'?'cadastrado em fila':'registrado'} com ${fmt(d.objects)} objeto(s).`:`${fmt(d.waves)} wave(s) prioritária(s) criada(s), com ${fmt(d.objects)} objeto(s) (${bytes(d.bytes)}).`);
+    say(copy(pipeline?(d.status==='QUEUED'?'queued':'registered'):'priorityCreated',()=>({id:d.pipeline_run_id,objects:fmt(d.objects),waves:fmt(d.waves),size:bytes(d.bytes)})));
     if(String(selectedSource)===sourceId)await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),...(pipeline?[loadPipelineHistory()]:[])]);
   }catch(error){
     if(String(selectedSource)===sourceId&&(confirmed||!draft||draft.current())){
       if(p0){
         const key=error.message?.includes('P0_INDEX_REQUIRED')?'index':
           error.message?.includes('P0_UNSAFE_OBJECT')?'unsafe':'refresh';
-        feedback(p0Text(key),'error');say(p0Text(key),true);return;
+        feedback(()=>p0Text(key),'error');say(()=>p0Text(key),true);return;
       }
       const rejected=[400,401,403,404,409,422,423,429].includes(error.status);
-      const message=confirmed?'Configuração cadastrada, mas não foi possível atualizar a tela. Atualize a lista para conferir.'
-        :`${rejected?'Não foi possível cadastrar a configuração.':'Não foi possível confirmar o cadastro. Atualize a lista antes de reenviar.'} ${error.message} O formulário foi preservado.`;
+      const message=copy(confirmed?'refreshFailed':rejected?'rejected':'uncertain',{details:error.message});
       feedback(message,'error');say(message,true);
     }
   }finally{window.raijinImportSubmissionBusy=false;syncSourceDependentControls();}

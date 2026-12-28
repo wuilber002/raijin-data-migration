@@ -99,7 +99,16 @@ covered. Recheck generated states and error paths before closing each area.
     the contextual popup. Locale changes update labels in place, preserving
     focus and saved disabled-state markers during mutation. Tests exercise
     keyboard entry, validation, literal values, popup access and save locks.
-12. Next: remaining configuration creation/validation errors, source actions
+12. File-list submission (continuous import and priority waves): validation,
+    consent gates, preflight, open confirmation, pending save, confirmed
+    results and rejected/uncertain outcomes now use live catalog messages.
+    Inline creation feedback accepts a rendering function and clears it on
+    draft reset. Unknown server details remain literal; no automatic mutation
+    retry was introduced. Browser tests switch during confirmation and a
+    pending save, preserve selected files/parameters, and confirm one creation
+    POST. P0 messages use their existing catalogs with deferred rendering.
+    The storage-class filtered example markup remains a separate check.
+13. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
