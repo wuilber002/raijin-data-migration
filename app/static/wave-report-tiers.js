@@ -1,7 +1,11 @@
 (() => {
   'use strict';
   const presentations = new WeakMap();
-  const copy = (key,fallback) => window.t?.('s3TierChart.'+key) ?? fallback;
+  const translate = (key,fallback) => {
+    const translated = window.t?.(key);
+    return translated && translated !== key ? translated : fallback;
+  };
+  const copy = (key,fallback) => translate('s3TierChart.'+key,fallback);
   function node(parent,tag,text) {
     const el = document.createElement(tag);
     window.raijinExplicitLocale?.(el);
@@ -60,7 +64,11 @@
       presentations.set(root,() => draw('percent'));
     } else {
       const note = node(root,'p');
-      presentations.set(root,() => {note.textContent = window.t(data.objects === 0 ? 'queuedRestore.emptyTiers' : 'queuedRestore.missingTiers');});
+      presentations.set(root,() => {
+        note.textContent = data.objects === 0 ?
+          translate('queuedRestore.emptyTiers','No files in this wave.') :
+          translate('queuedRestore.missingTiers','Transfer progress by tier is unavailable.');
+      });
     }
     presentations.get(root)();
   };
@@ -92,12 +100,12 @@
     return metric => {
       const size = metric === 'bytes', share = metric === 'percent';
       const field = size ? 'bytes' : 'objects', format = size ? bytes : fmt;
-      tierTitle.textContent = window.t('queuedRestore.tier');
+      tierTitle.textContent = translate('queuedRestore.tier','S3 tier');
       if (showTotals) {
         fileTitle.textContent = copy('files','Files');
         sizeTitle.textContent = copy('size','Size');
       }
-      progress.textContent = share ? window.t('queuedRestore.tierProgress') :
+      progress.textContent = share ? translate('queuedRestore.tierProgress','Files transferred within tier') :
         copy('transferredTotal','Transferred / total');
       rows.forEach(({tier,heading,files,sizeCell,fill,value,icon}) => {
         const n = tier[field], done = tier['transferred_'+field], ratio = n ? done/n : 0;

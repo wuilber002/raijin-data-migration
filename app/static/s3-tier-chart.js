@@ -3,7 +3,10 @@
   const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
   const point = angle => [100 + 100*Math.sin(angle), 100 - 100*Math.cos(angle)].join(' ');
   const presentations = new WeakMap();
-  const copy = (key,fallback) => window.t?.('s3TierChart.'+key) ?? fallback;
+  const copy = (key,fallback) => {
+    const full = 's3TierChart.' + key, translated = window.t?.(full);
+    return translated && translated !== full ? translated : fallback;
+  };
 
   function localizeSelector(select) {
     select.setAttribute('aria-label',copy('metric','Tier metric'));
