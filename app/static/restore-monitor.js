@@ -1,6 +1,7 @@
 /* Global Queue presentation acknowledgement, never wave deletion. */
 (() => {
   const baseRender=renderTransferQueue;
+  const pageSize=5;
   let pager=null;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,confirming=null,error='';
   const locale=()=>window.raijinLocale?.()||'pt-BR';
@@ -204,7 +205,7 @@
   const selected=()=>0;
   const isCurrent=(project,token=request)=>token===request&&project===context&&project===selected();
   const scope=()=>context?`project_id=${encodeURIComponent(context)}&`:'';
-  const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=5`;
+  const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=${pageSize}`;
   function changeContext(project){
     if(context===project)return;
     pager?.destroy();pager=null;
@@ -225,9 +226,9 @@
     return value&&Object.hasOwn(value,'project_id')&&(value.project_id??0)===project
       &&Array.isArray(value.items)&&integer(value.total_items)&&value.total_items>=0
       &&integer(value.page)&&value.page>=1&&integer(value.total_pages)
-      &&value.total_pages===Math.max(1,Math.ceil(value.total_items/5))
+      &&value.total_pages===Math.max(1,Math.ceil(value.total_items/pageSize))
       &&value.page===Math.min(number,value.total_pages)
-      &&value.items.length===Math.min(5,Math.max(0,value.total_items-(value.page-1)*5))
+      &&value.items.length===Math.min(pageSize,Math.max(0,value.total_items-(value.page-1)*pageSize))
       &&value.items.every(wave=>wave&&integer(wave.wave_id)&&wave.wave_id>0)
       &&new Set(value.items.map(wave=>wave.wave_id)).size===value.items.length;
   }
@@ -348,6 +349,18 @@
       button.addEventListener('click',()=>void dismiss(id));
     }
     const viewport=panel.querySelector('.queue-table-wrap');
+    // Keep empty slots purely presentational, including during refresh or dismissal.
+    const body=viewport?.querySelector('.queue-restore-statistics tbody');
+    if(body){
+      viewport.classList.add('raijin-list-viewport');
+      viewport.style.setProperty('--monitor-slots',pageSize);
+      const columns=body.closest('table').tHead.rows[0].cells.length;
+      while(body.rows.length<pageSize){
+        const slot=body.insertRow();
+        slot.setAttribute('aria-hidden','true');
+        slot.insertCell().colSpan=columns;
+      }
+    }
     if(viewport&&page){
       pager=RaijinListPagination.mount(viewport,{
         id:'restore-monitor',className:'restore-monitor-navigation',onRequest:load,

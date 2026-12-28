@@ -53,3 +53,22 @@
   color: #b7c6e0;
 }
 .raijin-page-notice button { margin-inline-start: .5rem; }
+
+/* The monitor is server-paged. Keep a full page and room for a horizontal
+   scrollbar even when a short page would no longer need one. */
+.queue-operation-panel.restore-operation .raijin-list-viewport {
+  --monitor-row: 5rem;
+  --monitor-header: 2.5rem;
+  block-size: calc(var(--monitor-header) + var(--monitor-slots) * var(--monitor-row) + 1rem + 1px);
+}
+.restore-operation .raijin-list-viewport thead tr { height: var(--monitor-header); }
+.restore-operation .raijin-list-viewport tbody tr { height: var(--monitor-row); }
+.queue-operation-panel.restore-operation .raijin-list-viewport .queue-restore-statistics :is(th, td) {
+  padding-block: .15rem;
+}
+.restore-operation .raijin-list-viewport .restore-monitor-dismiss {
+  margin-top: .15rem;
+  white-space: nowrap;
+  max-width: none;
+}
+.restore-operation .restore-monitor-navigation { margin-top: 0; }

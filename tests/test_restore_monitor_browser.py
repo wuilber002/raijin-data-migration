@@ -1031,6 +1031,46 @@ def test_page_controls_are_centered_and_accessible(browser,width):
     page.close()
 
 
+@pytest.mark.parametrize('width', [1440, 390])
+def test_monitor_keeps_five_fixed_slots_and_pager_position(browser, width):
+    page = setup(browser)
+    page.set_viewport_size({'width': width, 'height': 950})
+    panel = page.locator('.restore-operation')
+    nav = panel.locator('.restore-monitor-navigation')
+
+    def geometry():
+        return panel.evaluate("""panel => {
+          const top = panel.getBoundingClientRect().top;
+          return [...panel.querySelectorAll('tbody tr, nav [data-page-action]')].map(node => {
+            const rect = node.getBoundingClientRect();
+            return [rect.top - top, rect.height];
+          });
+        }""")
+
+    full = geometry()
+    assert len(full) == 5 + 4
+    assert len({height for _, height in full[:5]}) == 1
+    page.evaluate("""items[0].status='RESTORE_REAPPROVAL_REQUIRED';
+                     items[1].status='RESTORE_REQUEST_FAILED';
+                     raijinRefreshRestoreMonitor()""")
+    panel.locator('.queue-state').filter(has_text='REAPPROVAL').wait_for()
+    assert geometry() == full
+    nav.locator('[data-page-action=last]').click()
+    nav.get_by_text('2/2').wait_for()
+    assert panel.locator('tbody .queue-wave-link').all_text_contents() == ['#150']
+    assert panel.locator('tbody tr[aria-hidden=true]').count() == 4
+    assert geometry() == full
+    page.evaluate("monitorLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert nav.get_by_role('button', name='First page').is_enabled()
+    assert geometry() == full
+    page.evaluate('items=[]; raijinRefreshRestoreMonitor()')
+    nav.get_by_text('1/1').wait_for()
+    assert panel.locator('tbody .queue-wave-link').count() == 0
+    assert panel.locator('tbody .hint').is_visible()
+    assert geometry() == full
+    page.close()
+
+
 def test_monitor_jumps_to_last_and_first_page_without_intermediate_reads(browser):
     page=setup(browser)
     page.evaluate("""()=>{
