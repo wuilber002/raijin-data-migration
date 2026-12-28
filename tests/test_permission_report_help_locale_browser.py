@@ -12,6 +12,7 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 def install_help(page,language,permission='s3:ListBucket',method='REAL',effect='READ',status='PASSED'):
     install_table(page,language)
     html=Path('app/static/index.html').read_text()
+    page.add_script_tag(path='app/static/permission-individual-export.js')
     start=html.index('    const openAwsPermissionReportWithBatchProbes=')
     page.add_script_tag(content=html[start:html.index('    // Keep the explanatory emoji',start)])
     start=html.index('    const openAwsPermissionReportWithProbeIndicators=')

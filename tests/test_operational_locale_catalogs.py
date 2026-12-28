@@ -16,7 +16,7 @@ def test_operational_catalogs_have_matching_keys_and_interpolation():
                 'migrationSource.', 'durableQueue.', 'csvExport.', 'executiveCsv.', 'executiveAutomation.',
                 'reportConfig.', 'consoleReadProgress.', 'migrationProjectAction.')
 
-    prefixes = ('permissionHistoryUI.', 'permissionReportTable.', 'certificationNavigation.') + prefixes
+    prefixes = ('permissionIndividualCsv.', 'permissionHistoryUI.', 'permissionReportTable.', 'certificationNavigation.') + prefixes
 
     def read(locale):
         pairs = json.loads((root / f'{locale}.json').read_text(), object_pairs_hook=list)

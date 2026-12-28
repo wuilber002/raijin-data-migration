@@ -230,6 +230,66 @@ def test_complete_restore_certification_consent_is_live_and_submission_is_unique
 
 
 @pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('partial',[False,True])
+def test_complete_individual_permission_export_uses_live_locale_and_one_bounded_read(console,initial,target,partial):
+    import csv
+    import io
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    calls=[];held=[]
+    payload={'project_id':2,'project_name':'Salvar','no_history':False,
+        'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z',
+        'connections':[],'sources':[]}
+    result={'items':[{'scope':'SOURCE','source_id':'9007199254740993','permission':'s3:GetObject',
+        'prefix':'Salvar/Fechar','state':'COMPLETED','updated_at':'2026-12-25T12:34:56Z',
+        'result':{'checks':[{'status':'PASSED','method':'REAL','resource':'s3://Salvar/Fechar',
+          'evidence':{'message':'=Falhou;\n"literal"','aws_code':'AccessDenied','http_status':200,
+            'request_id':'req-123','decision':'allowed'}}]}}],'more':partial}
+    def report(route):
+        calls.append((route.request.method,route.request.url))
+        route.fulfill(json={'items':[]} if '/runs' in route.request.url else payload)
+    def probes(route):
+        calls.append((route.request.method,route.request.url))
+        if held or getattr(probes,'opened',False):held.append(route)
+        else:probes.opened=True;route.fulfill(json={'items':[]})
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',probes)
+    page.select_option('#migration-project-select','2')
+    with page.expect_response('**/api/migration-projects/2/aws-permission-probes'):
+        page.locator('#migration-project-aws-permissions').click()
+    page.wait_for_function("!document.querySelector('#permission-report-history-more').disabled")
+    before=len(calls)
+    button=page.locator('#project-aws-permissions-individual-download')
+    # The complete fixture displays an unhealthy-worker ribbon; exercise keyboard access.
+    button.focus();button.press('Enter')
+    page.wait_for_function("document.querySelector('#project-aws-permissions-individual-download').getAttribute('aria-busy')==='true'")
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert button.inner_text()==page.evaluate("t('permissionIndividualCsv.pending')")
+    assert button.is_disabled() and len(calls)==before+1 and len(held)==1
+    with page.expect_download() as downloaded:
+        held[0].fulfill(json=result)
+    data=Path(downloaded.value.path()).read_bytes()
+    assert downloaded.value.suggested_filename=='raijin-permissoes-individuais-2.csv'
+    assert data.startswith(b'\xef\xbb\xbf')
+    rows=list(csv.reader(io.StringIO(data.decode('utf-8-sig')),delimiter=';'))
+    assert len(rows)==2 and all(len(row)==14 for row in rows)
+    assert rows[0]==page.evaluate("""['scope','sourceId','permission','prefix','state','result','method',
+        'resource','awsCode','http','requestId','decision','evidence','updatedAt'].map(key=>RaijinPermissionIndividualCsv.text(key))""")
+    assert rows[1][:5]==['SOURCE','9007199254740993','s3:GetObject','Salvar/Fechar','COMPLETED']
+    assert rows[1][5:13]==['PASSED','REAL','s3://Salvar/Fechar','AccessDenied','200','req-123','allowed',"'=Falhou;\n\"literal\""]
+    assert rows[1][13]==page.evaluate("new Date('2026-12-25T12:34:56Z').toLocaleString(raijinLocale())")
+    if partial:
+        page.locator('.notification-message').filter(has_text=page.evaluate(
+            "t('permissionIndividualCsv.limited',{limit:(1000).toLocaleString(raijinLocale())})")).wait_for()
+        page.evaluate('(language)=>setLanguage(language)',initial)
+        page.locator('.notification-message').filter(has_text=page.evaluate(
+            "t('permissionIndividualCsv.limited',{limit:(1000).toLocaleString(raijinLocale())})")).wait_for()
+    assert button.is_enabled() and len(calls)==before+1
+    assert all(method=='GET' for method,_ in calls) and not errors
+
+
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
 def test_complete_permission_tables_and_downloads_use_live_locale_without_rereads(console,initial,target):
     import csv
     import io
