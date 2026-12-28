@@ -999,7 +999,11 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
       closeModal('#wave-configurations-modal');apiReadCache.clear();window.legacyReportReads=0;
       const original=window.api;
       window.legacyReportData={wave_id:64,status:'TRANSFER_DRAINING',objects:1234,bytes:100,
-        object_states:{COPY_FAILED:1234},tasks:[],restore_attempts:[],
+        object_states:{COPY_FAILED:1234},
+        tasks:[{id:407,kind:'TRANSFER',state:'FAILED',attempts:1234}],
+        restore_attempts:[{id:42,submission:'AWS_ACCEPTED',status:'Complete',
+          succeeded:1233,expected:1234,failed:1,completion_evidence:'COMPLETE',manifest_key:'Salvar'}],
+        restore_timing:{requested_at:'2026-12-04T03:00:00Z',restore_elapsed_seconds:0},
         integrity:{verified:0,failed:0,pending:1234},
         object_sample:{reference:'APPLIED_REPORT_SAMPLE',order:'OBJECT_ID_ASC',total:1234,
           limit:20,offset:0,items:[]},
@@ -1027,6 +1031,11 @@ def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_p
         assert evidence.locator('b').inner_text()==count
         assert evidence.locator('dd').all_text_contents()==['HeadObject','Salvar','abcd'*16]
         assert evidence.locator('p').nth(1).inner_text()=='Carregando…'
+        attempts=page.locator('.wave-report-metadata-attempts')
+        assert ('1,233/1,234 accepted' if locale=='en' else '1.233/1.234 aceitos') in attempts.inner_text()
+        assert page.evaluate("t('waveReportMetadata.submission')") in attempts.inner_text()
+        assert attempts.locator('code').inner_text()=='Salvar'
+        assert ('attempts: 1,234' if locale=='en' else 'tentativas: 1.234') in page.locator('.wave-report-metadata-tasks').inner_text()
         assert page.evaluate('legacyReportReads')==1
         assert page.evaluate('JSON.stringify(legacyReportData)')==before
     assert not errors

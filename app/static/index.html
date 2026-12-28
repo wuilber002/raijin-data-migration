@@ -1042,7 +1042,7 @@ function closeAwsConnectionProfileModal(){awsConnectionProfileController?.abort(
 function closeAwsConnectionPermissionTemplateModal(){closeModal('#aws-connection-permission-template-modal')}
 function closeDiscoveredObjectsModal(){inventoryRequestController?.abort();cancelInventorySummaryRead();closeModal('#discovered-objects-modal')}
 function closeObjectDetailModal(){objectDetailController?.abort();objectDetailController=null;closeModal('#object-detail-modal')}
-function closeWaveReportModal(){window.raijinWaveReportRead?.controller?.abort();if(window.raijinWaveReportRead)window.raijinWaveReportRead.controller=null;closeModal('#wave-report-modal')}
+function closeWaveReportModal(){window.raijinWaveReportRead?.controller?.abort();if(window.raijinWaveReportRead)window.raijinWaveReportRead.controller=null;window.raijinClearWaveReportCopies?.();closeModal('#wave-report-modal')}
 function closeWaveRestoreModal(){window.raijinQueuedRestore?.reset();closeModal('#wave-restore-modal')}
 function closeFlightBoardModal(){closeModal('#flight-board-modal')}
 function closeDurableQueueModal(){taskPanelReader.reset();closeModal('#durable-queue-modal')}
@@ -3487,14 +3487,187 @@ async function deleteWave(id){
 function reportContext(id){
   return JSON.stringify([window.raijinSelectedProjectId,typeof selectedSource==='undefined'?'':selectedSource,id]);
 }
+const waveReportCopies=new WeakMap();
+const waveReportMetadataDefaults={
+  identity:'Wave #{{id}}',polling:'Raijin polling:',history:'Error history',
+  noStates:'No object states.',restoreTime:'Restore timing',requested:'Requested:',
+  firstAvailable:'First observed available:',lastAvailable:'Last observed available:',
+  elapsed:'Time until observation:',inProgress:'in progress',
+  nearestExpiry:'Earliest authoritative expiration:',latestExpiry:'Latest authoritative expiration:',
+  expiredObjects:'Expired and still pending objects:',
+  timingNote:'Availability is when Raijin observed it; expiration is copied from the expiry-date returned by HeadObject.',
+  integrity:'Integrity:',download:'Download JSON report',attempts:'Restore attempts',tasks:'Tasks',
+  noAttempts:'No Batch attempts recorded.',noTasks:'No tasks',
+  submission:'AWS submission:',batchJob:'Batch job:',execution:'Batch execution:',
+  executionCounts:'{{accepted}}/{{expected}} accepted · {{failed}} failed',
+  completion:'Completion evidence:',manifest:'manifest:',completionReport:'report:',
+  sampleLoading:'Preparing object sample…',sampleEmpty:'No objects',
+  sampleInterrupted:'Sample read interrupted.',
+  sampleUnavailable:'Object sample unavailable. The report was preserved.',
+  retryHelp:'Read the same wave report again. Previously displayed data is retained until a valid response arrives.',
+};
+function waveReportLocalized(key,fallback,values={}){
+  const translated=window.t?.(key,values);
+  return translated&&translated!==key?translated:fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+}
+function waveReportMetadataCopy(key,values={}){
+  return waveReportLocalized('waveReportMetadata.'+key,waveReportMetadataDefaults[key],values);
+}
+function waveReportNode(parent,tag,text){
+  const node=document.createElement(tag);
+  window.raijinExplicitLocale?.(node);
+  if(text!==undefined)node.textContent=String(text);
+  parent.append(node);
+  return node;
+}
+function registerWaveReportCopy(target,localize){
+  target.dataset.waveReportLocale='';
+  waveReportCopies.set(target,localize);localize();
+}
+window.raijinClearWaveReportCopies=()=>{
+  const scope=$('#wave-report-modal')||$('#wave-report-content');
+  if(!scope)return;
+  for(const target of [scope,...scope.querySelectorAll('[data-wave-report-locale]')]){
+    waveReportCopies.delete(target);target.removeAttribute('data-wave-report-locale');
+  }
+};
+function localizeWaveReportCopies(){
+  for(const target of document.querySelectorAll('[data-wave-report-locale]'))waveReportCopies.get(target)?.();
+}
+document.addEventListener('raijin:language-changed',localizeWaveReportCopies);
+window.raijinI18nReady?.then(localizeWaveReportCopies,()=>{});
+function renderWaveReportMetadata(target,data,errors){
+  // Prepare a complete view off-DOM; malformed replies must not erase cached data.
+  const content=document.createDocumentFragment();
+  const paints=[];
+  const dynamic=(parent,tag,render)=>{
+    const node=waveReportNode(parent,tag);
+    paints.push((initial=false)=>{if(initial||node.isConnected)node.textContent=render();});
+    return node;
+  };
+  const label=(parent,tag,key)=>dynamic(parent,tag,()=>waveReportMetadataCopy(key));
+  const identity=waveReportNode(content,'p');identity.className='wave-report-metadata-identity';
+  dynamic(identity,'b',()=>waveReportMetadataCopy('identity',{id:data.wave_id}));
+  identity.append(' · ');waveReportNode(identity,'span',data.status);identity.append(' · ');
+  dynamic(identity,'span',()=>waveReportLocalized('migrationWaveReport.objectTotal','{{count}} objects',{count:fmt(data.objects)}));
+  identity.append(' · ');dynamic(identity,'span',()=>bytes(data.bytes));
+  if(data.polling?.state){
+    const polling=waveReportNode(content,'p');
+    label(polling,'b','polling');polling.append(' ');waveReportNode(polling,'span',data.polling.state);
+  }
+  if(errors.size||data.transfer_failure_evidence?.length){
+    const history=waveReportNode(content,'details');history.className='wave-error-history';
+    history.style.overflowWrap='anywhere';
+    const summary=label(history,'summary','history');
+    Object.assign(summary.style,{cursor:'pointer',color:'#7dd3fc',textDecoration:'underline',width:'fit-content'});
+    if(errors.size){
+      const list=waveReportNode(history,'ul');
+      for(const [message,count] of errors){
+        const row=dynamic(list,'li',()=>String(message)+' × '+fmt(count));row.className='error';
+      }
+    }
+  }
+  const states=dynamic(content,'p',()=>{
+    const rows=Object.entries(data.object_states).map(([key,value])=>key+': '+fmt(value));
+    return rows.join(' · ')||waveReportMetadataCopy('noStates');
+  });
+  states.className='wave-report-metadata-states';
+  const timing=data.restore_timing||{};
+  if(timing.requested_at){
+    label(content,'h3','restoreTime');
+    const row=waveReportNode(content,'p');row.className='wave-report-metadata-restore';
+    const when=value=>value?new Date(value).toLocaleString(raijinLocale()):'—';
+    const fields=[
+      ['requested',()=>when(timing.requested_at)],
+      ['firstAvailable',()=>when(timing.first_available_at)],
+      ['lastAvailable',()=>when(timing.last_available_at)],
+      ['elapsed',()=>timing.restore_elapsed_seconds!=null?duration(timing.restore_elapsed_seconds):waveReportMetadataCopy('inProgress')],
+      ['nearestExpiry',()=>when(timing.earliest_expiry_at)],
+      ['latestExpiry',()=>when(timing.latest_expiry_at)],
+      ['expiredObjects',()=>fmt(timing.expired_objects||0)],
+    ];
+    for(const [index,[key,render]] of fields.entries()){
+      if(index)waveReportNode(row,'br');
+      label(row,'b',key);row.append(' ');dynamic(row,'span',render);
+    }
+    label(content,'p','timingNote').className='hint';
+  }
+  const integrity=waveReportNode(content,'p');integrity.className='wave-report-metadata-integrity';
+  label(integrity,'b','integrity');integrity.append(' ');
+  dynamic(integrity,'span',()=>waveReportLocalized('migrationWaveReport.integrityTotals','{{verified}} verified · {{failed}} failed · {{pending}} pending',{
+    verified:fmt(data.integrity.verified),failed:fmt(data.integrity.failed),pending:fmt(data.integrity.pending),
+  }));
+  const exportRow=waveReportNode(content,'p'),download=label(exportRow,'a','download');
+  download.download='wave-'+data.wave_id+'-report.json';
+  download.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data,null,2));
+  label(content,'h3','attempts');
+  const attempts=waveReportNode(content,'ul');attempts.className='wave-report-metadata-attempts';
+  attempts.style.overflowWrap='anywhere';
+  if(!data.restore_attempts?.length)label(attempts,'li','noAttempts');
+  for(const attempt of data.restore_attempts||[]){
+    const row=waveReportNode(attempts,'li');
+    dynamic(row,'b',()=>waveReportLocalized('migrationWaveReport.attemptHeading','Attempt #{{id}}',{id:attempt.id}));
+    waveReportNode(row,'br');label(row,'span','submission');row.append(' ');
+    waveReportNode(row,'b',attempt.submission??'—');
+    if(attempt.job_id){row.append(' · ');label(row,'span','batchJob');row.append(' ');waveReportNode(row,'code',attempt.job_id);}
+    waveReportNode(row,'br');label(row,'span','execution');row.append(' ');
+    waveReportNode(row,'b',attempt.status||'PENDING');row.append(' · ');
+    dynamic(row,'span',()=>waveReportMetadataCopy('executionCounts',{
+      accepted:fmt(attempt.succeeded),expected:fmt(attempt.expected),failed:fmt(attempt.failed),
+    }));
+    waveReportNode(row,'br');label(row,'span','completion');row.append(' ');
+    waveReportNode(row,'b',attempt.completion_evidence??'—');
+    for(const [key,value] of [['manifest',attempt.manifest_key],['completionReport',attempt.report_manifest_key]]){
+      if(value){row.append(' · ');label(row,'span',key);row.append(' ');waveReportNode(row,'code',value);}
+    }
+  }
+  label(content,'h3','tasks');
+  const tasks=waveReportNode(content,'ul');tasks.className='wave-report-metadata-tasks';
+  if(!data.tasks.length)label(tasks,'li','noTasks');
+  for(const task of data.tasks){
+    const row=waveReportNode(tasks,'li','#'+task.id+' ');
+    const kind=waveReportNode(row,'span');row.append(' ');
+    const code=waveReportNode(row,'code',task.kind);row.append(' — ');
+    paints.push((initial=false)=>{
+      if(!initial&&!kind.isConnected)return;
+      const label=typeof waveReportTaskLabel==='function'?waveReportTaskLabel(task.kind,data.restore_requirement?.required):task.kind;
+      kind.textContent=label?.startsWith('migrationWaveReport.')?task.kind:label;
+      code.hidden=kind.textContent===task.kind;
+    });
+    waveReportNode(row,'b',task.state);row.append(', ');
+    dynamic(row,'span',()=>waveReportLocalized('migrationWaveReport.taskAttempts','attempts: {{count}}',{count:fmt(task.attempts)}));
+  }
+  const sample=waveReportNode(content,'section');sample.id='wave-object-sample';
+  label(sample,'span','sampleLoading');
+  for(const paint of paints)paint(true);
+  target.replaceChildren(content);
+  registerWaveReportCopy(target,()=>{for(const paint of paints)paint();});
+}
 function renderWaveSample(target,o){
-  const objects=o.items.map(x=>`<li>${escape(x.key)} — ${bytes(x.size_bytes)} — ${escape(x.state)}</li>`).join('')||'<li>Sem objetos</li>';
-  target.innerHTML=`<h3>${escape(window.t('migrationWaveReport.'+(o.reference==='APPLIED_REPORT_SAMPLE'?'samplePersisted':o.reference==='ARCHIVED_REPORT_SAMPLE'?'sampleArchived':'sampleFirst'),{count:fmt(o.items.length)}))}</h3><ul>${objects}</ul>`;
+  const content=document.createDocumentFragment();
+  const heading=waveReportNode(content,'h3'),list=waveReportNode(content,'ul');
+  list.style.overflowWrap='anywhere';
+  const rows=o.items.map(item=>({item,node:waveReportNode(list,'li')}));
+  const empty=rows.length?null:waveReportNode(list,'li');
+  const localize=()=>{
+    const key=o.reference==='APPLIED_REPORT_SAMPLE'?'samplePersisted':o.reference==='ARCHIVED_REPORT_SAMPLE'?'sampleArchived':'sampleFirst';
+    const fallback={samplePersisted:'Persisted sample: {{count}} object(s), by ID',sampleArchived:'Preserved historical sample: {{count}} object(s), in manifest order (long names may be truncated)',sampleFirst:'First {{count}} objects'};
+    heading.textContent=waveReportLocalized('migrationWaveReport.'+key,fallback[key],{count:fmt(o.items.length)});
+    for(const {node,item} of rows)node.textContent=item.key+' — '+bytes(item.size_bytes)+' — '+item.state;
+    if(empty)empty.textContent=waveReportMetadataCopy('sampleEmpty');
+  };
+  localize();target.replaceChildren(content);
+  registerWaveReportCopy(target,localize);
+}
+function setWaveSampleNotice(target,key){
+  target.replaceChildren();
+  const node=waveReportNode(target,'span');
+  registerWaveReportCopy(target,()=>{node.textContent=waveReportMetadataCopy(key);});
 }
 async function loadWaveSample(target,id,read,current,signal){
   const done=RaijinPanelReads.progress(target,signal);
   const cancelled=()=>{
-    if(target.isConnected)target.textContent='Leitura da amostra interrompida.';
+    if(target.isConnected)setWaveSampleNotice(target,'sampleInterrupted');
   };
   signal.addEventListener('abort',cancelled,{once:true});
   try{
@@ -3505,7 +3678,7 @@ async function loadWaveSample(target,id,read,current,signal){
   }catch(error){
     if(current()&&target.isConnected){
       target.className='warning';
-      target.textContent='Amostra de objetos indisponível. O relatório foi preservado.';
+      setWaveSampleNotice(target,'sampleUnavailable');
     }
   }finally{
     signal.removeEventListener('abort',cancelled);
@@ -3594,16 +3767,19 @@ async function report(id){
   Object.assign(lane,{controller,key,reading:true});
   const current=()=>!signal.aborted&&lane.controller===controller&&Number(selectedWave)===id
     &&reportContext(id)===key&&!modal.classList.contains('hidden');
-  document.addEventListener('raijin:language-changed',()=>{
+  function localizeReportFrame(){
     if(!current())return;
-    $('#wave-report-title').textContent=window.t('migrationWaveReport.title',{id});
+    $('#wave-report-title').textContent=waveReportLocalized('migrationWaveReport.title','Wave #{{id}} report',{id});
     window.RaijinPriorityBadge?.markWave($('#wave-report-title'),lane.priorityBadge);
     renderNotice();
-  },{signal});
+  }
+  document.addEventListener('raijin:language-changed',localizeReportFrame,{signal});
+  window.raijinI18nReady?.then(localizeReportFrame,()=>{});
   const read=path=>RaijinPanelReads.fetchLong(path,{signal,priority:2,managedRead:true,visible:current,visibilityTarget:modal});
   if(!same){
     lane.priorityBadge=null;
-    $('#wave-report-title').textContent=window.t?.('migrationWaveReport.title',{id}) || 'Relatório da onda #'+id;
+    window.raijinClearWaveReportCopies?.();
+    $('#wave-report-title').textContent=waveReportLocalized('migrationWaveReport.title','Wave #{{id}} report',{id});
     content.replaceChildren();
     content.scrollTop=0;
     if(modal.classList.contains('hidden'))openModal('#wave-report-modal');
@@ -3618,7 +3794,7 @@ async function report(id){
     if(!note.isConnected||!notice)return;
     const fallback={loading:'Preparando relatório…',retained:'Versão anterior preservada. '+(notice.detail||''),
       unavailable:'Relatório indisponível. '+(notice.detail||'')};
-    const message=window.t?.('migrationWaveReport.'+notice.key,{detail:notice.detail}) || fallback[notice.key];
+    const message=waveReportLocalized('migrationWaveReport.'+notice.key,fallback[notice.key],{detail:notice.detail});
     note.className=notice.key==='loading'?'hint':'warning';
     let retry=note.querySelector('button');
     if(notice.key==='loading'){note.textContent=message;return;}
@@ -3629,9 +3805,11 @@ async function report(id){
       note.append(document.createTextNode(''),retry);
     }
     note.firstChild.nodeValue=message+' ';
-    retry.textContent=window.t?.('migrationWaveReport.retry')||'Tentar novamente';
+    retry.textContent=waveReportLocalized('migrationWaveReport.retry','Retry');
+    window.RaijinButtonTooltips?.set(retry,{title:retry.textContent,description:waveReportMetadataCopy('retryHelp')});
   }
-  renderNotice();
+  window.raijinExplicitLocale?.(note);
+  registerWaveReportCopy(note,renderNotice);
   const done=RaijinPanelReads.progress(content,signal);
   try{
     const d=await read(`/api/waves/${id}/report`);
@@ -3647,16 +3825,10 @@ async function report(id){
     tasks.forEach(task=>recordError(task.error));
     attemptRows.forEach(row=>recordError(row.failure_summary));
     if(!d.tasks.some(task=>task.kind==='POLL_RESTORE'&&task.error===d.polling?.error))recordError(d.polling?.error);
-    const historyLabel=raijinLocale()==='en-US'?'Error history':'Histórico de erros';
-    const messages=errors.size?'<ul>'+
-      [...errors].map(([message,n])=>'<li class="error">'+escape(message)+' × '+fmt(n)+'</li>').join('')+'</ul>':'';
-    const errorList=errors.size||d.transfer_failure_evidence?.length
-      ? '<details class="wave-error-history" style="overflow-wrap:anywhere"><summary style="cursor:pointer;color:#7dd3fc;text-decoration:underline;width:fit-content">'+historyLabel+'</summary>'+messages+'</details>'
-      : '';
-    const states=Object.entries(d.object_states).map(([k,v])=>`${escape(k)}: ${fmt(v)}`).join(' · ');const ts=tasks.map(t=>`<li>#${t.id} ${escape(t.kind)} — <b>${escape(t.state)}</b>, ${escape(window.t('migrationWaveReport.taskAttempts',{count:fmt(t.attempts)}))}</li>`).join('')||'<li>Sem tarefas</li>';const attempts=attemptRows.map(a=>`<li><b>${escape(window.t('migrationWaveReport.attemptHeading',{id:a.id}))}</b><br>AWS submission: <b>${escape(a.submission)}</b>${a.job_id?` · Batch job: <code>${escape(a.job_id)}</code>`:''}<br>Batch execution: <b>${escape(a.status||'PENDING')}</b> · ${fmt(a.succeeded)}/${fmt(a.expected)} accepted · ${fmt(a.failed)} failed<br>Completion evidence: <b>${escape(a.completion_evidence)}</b>${a.manifest_key?` · manifest: <code>${escape(a.manifest_key)}</code>`:''}${a.report_manifest_key?` · report: <code>${escape(a.report_manifest_key)}</code>`:''}</li>`).join('')||'<li>Nenhuma tentativa Batch registrada.</li>';const polling=d.polling?.state?`<p><b>Raijin polling:</b> ${escape(d.polling.state)}</p>`:'';const t=d.restore_timing||{};const when=v=>v?new Date(v).toLocaleString(raijinLocale()):'—';const restoreTiming=t.requested_at?`<h3>${escape(window.uiText?.("Tempo do restore")||"Tempo do restore")}</h3><p><b>${escape(window.uiText?.("Solicitado:")||"Solicitado:")}</b> ${when(t.requested_at)}<br><b>${escape(window.uiText?.("Primeiro observado disponível:")||"Primeiro observado disponível:")}</b> ${when(t.first_available_at)}<br><b>${escape(window.uiText?.("Último observado disponível:")||"Último observado disponível:")}</b> ${when(t.last_available_at)}<br><b>${escape(window.uiText?.("Tempo até a observação:")||"Tempo até a observação:")}</b> ${t.restore_elapsed_seconds!=null?duration(t.restore_elapsed_seconds):'em andamento'}<br><b>${escape(window.uiText?.("Expiração autoritativa mais próxima:")||"Expiração autoritativa mais próxima:")}</b> ${when(t.earliest_expiry_at)}<br><b>${escape(window.uiText?.("Expiração autoritativa mais distante:")||"Expiração autoritativa mais distante:")}</b> ${when(t.latest_expiry_at)}<br><b>${escape(window.uiText?.("Objetos expirados e ainda pendentes:")||"Objetos expirados e ainda pendentes:")}</b> ${fmt(t.expired_objects||0)}</p><p class="hint">${escape(window.uiText?.("Disponibilidade é o instante em que o Raijin a observou; a expiração é copiada do expiry-date retornado pelo HeadObject.")||"Disponibilidade é o instante em que o Raijin a observou; a expiração é copiada do expiry-date retornado pelo HeadObject.")}</p>`:'';const data=encodeURIComponent(JSON.stringify(d,null,2));$('#wave-report-title').textContent=window.t?.('migrationWaveReport.title',{id:d.wave_id}) || `Relatório da onda #${d.wave_id}`;
+    $('#wave-report-title').textContent=waveReportLocalized('migrationWaveReport.title','Wave #{{id}} report',{id:d.wave_id});
     lane.priorityBadge={express_p0:d.express_p0,express_configuration_id:d.express_configuration_id};
     window.RaijinPriorityBadge?.markWave($('#wave-report-title'),lane.priorityBadge);
-    $('#wave-report-content').innerHTML=`<p><b>Onda #${d.wave_id}</b> · ${escape(d.status)} · ${escape(window.t('migrationWaveReport.objectTotal',{count:fmt(d.objects)}))} · ${bytes(d.bytes)}</p>${polling}${errorList}<p>${states||'Sem estados de objeto.'}</p>${restoreTiming}<p><b>Integridade:</b> ${escape(window.t('migrationWaveReport.integrityTotals',{verified:fmt(d.integrity.verified),failed:fmt(d.integrity.failed),pending:fmt(d.integrity.pending)}))}</p><p><a download="wave-${d.wave_id}-report.json" href="data:application/json;charset=utf-8,${data}">${escape(window.uiText?.("Baixar relatório JSON")||"Baixar relatório JSON")}</a></p><h3>Tentativas de restore</h3><ul>${attempts}</ul><h3>${escape(window.uiText?.("Tarefas")||"Tarefas")}</h3><ul>${ts}</ul><section id="wave-object-sample">Preparando amostra de objetos…</section>`;
+    renderWaveReportMetadata(content,d,errors);
     renderRestoreObservations(content,d,signal);
     addRestoreEvidenceResume(content,d,current,signal);
     const target=$('#wave-object-sample');
@@ -3753,7 +3925,7 @@ async function retryRestoreEvidence(waveId){
   }catch(error){say(()=>waveControlError(error),true);return}
   await refreshWaveControl([loadWaves,loadTasks,loadHealth,loadEvents]);
 }
-function renderRestoreRequirement(reportData,{languageOnly=false}={}){const requirement=reportData.restore_requirement||{};const archiveObjects=Number(requirement.archive_objects||0),archiveBytes=Number(requirement.archive_bytes||0);const taskHeading=[...document.querySelectorAll('#wave-report-content h3')].find(heading=>heading.textContent.trim()==='Tarefas');const taskItems=taskHeading?.nextElementSibling?[...taskHeading.nextElementSibling.children]:[];if(!languageOnly)taskItems.forEach((item,index)=>{const task=(reportData.tasks||[])[index];if(!task)return;item.innerHTML=`#${task.id} ${escape(waveReportTaskLabel(task.kind,requirement.required))} <code>${escape(task.kind)}</code> — <b>${escape(task.state)}</b>, tentativas: ${task.attempts}${task.error?`<br><small class="error">${escape(task.error)}</small>`:''}`});const description=`<p data-restore-requirement class="${requirement.required?'':'hint'}">${escape(waveReportText(requirement.required?'required':'notRequired',{count:fmt(archiveObjects),size:bytes(archiveBytes)}))}</p>`;const previous=$('#wave-report-content [data-restore-requirement]');if(previous){previous.insertAdjacentHTML('afterend',description);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',description);if(!requirement.required){const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');if(failed?.kind==='SUBMIT_BATCH_RESTORE'){const detail=$('#wave-report-content .wave-report-overall .detail');if(detail)detail.textContent=`${waveReportText('prepare')}${failed.error?`: ${failed.error}`:''}`}}}
+function renderRestoreRequirement(reportData,{languageOnly=false}={}){const requirement=reportData.restore_requirement||{};const archiveObjects=Number(requirement.archive_objects||0),archiveBytes=Number(requirement.archive_bytes||0);const taskHeading=[...document.querySelectorAll('#wave-report-content h3')].find(heading=>heading.textContent.trim()==='Tarefas');const taskItems=taskHeading?.nextElementSibling?[...taskHeading.nextElementSibling.children]:[];if(!languageOnly&&!taskHeading?.nextElementSibling?.matches('.wave-report-metadata-tasks'))taskItems.forEach((item,index)=>{const task=(reportData.tasks||[])[index];if(!task)return;item.innerHTML=`#${task.id} ${escape(waveReportTaskLabel(task.kind,requirement.required))} <code>${escape(task.kind)}</code> — <b>${escape(task.state)}</b>, tentativas: ${task.attempts}${task.error?`<br><small class="error">${escape(task.error)}</small>`:''}`});const description=`<p data-restore-requirement class="${requirement.required?'':'hint'}">${escape(waveReportText(requirement.required?'required':'notRequired',{count:fmt(archiveObjects),size:bytes(archiveBytes)}))}</p>`;const previous=$('#wave-report-content [data-restore-requirement]');if(previous){previous.insertAdjacentHTML('afterend',description);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',description);if(!requirement.required){const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');if(failed?.kind==='SUBMIT_BATCH_RESTORE'){const detail=$('#wave-report-content .wave-report-overall .detail');if(detail)detail.textContent=`${waveReportText('prepare')}${failed.error?`: ${failed.error}`:''}`}}}
 function waveTimelineDetail(stage){
   // Stored timeline rows predate the locale catalogs. Recognize the exact
   // Raijin templates without modifying historical payloads or provider text.

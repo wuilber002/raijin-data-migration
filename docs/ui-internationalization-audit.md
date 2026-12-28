@@ -282,7 +282,26 @@ covered. Recheck generated states and error paths before closing each area.
     Validation: 36 legacy/report/catalog cases, two complete-console
     legacy/signed cases and one static contract pass. JavaScript syntax
     and catalog interpolation checks are clean.
-27. Next: remaining dynamic report sections,
+27. Base wave-report metadata now localizes identity, object-state counts,
+    integrity totals, restore dates/durations, Batch attempts, task labels
+    and counters, and JSON-download text without replacing those nodes.
+    Provider states/messages, manifest keys and exact identifiers remain
+    literal; the exported JSON and its download reference never change
+    during a locale switch. Embedded and legacy object samples retain their
+    identities while sizes, headings, loading and interruption/error states
+    follow the current language.
+    The metadata is prepared off-DOM before replacing a valid cached view.
+    Failed/incompatible refreshes retain the previous report and its locale
+    bindings. New source/wave contexts and closure clear those bindings.
+    The old Portuguese-only task decorator does not overwrite this renderer;
+    historical errors stay in their disclosure and the current-failure
+    banner remains separate. Late/unavailable catalogs retain readable
+    fallback text without rereading the report. Operational summary tables
+    and the other independent report sections still need separate review.
+    Validation: 54 metadata/report/catalog cases, two complete-console
+    legacy/signed cases and six report contracts pass. JavaScript syntax
+    and catalog key/interpolation checks are clean.
+28. Next: operational report summaries and remaining dynamic report sections,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -293,6 +312,7 @@ change is included in this localization release.
 
 | Surface | Progress | Evidence / remaining scope |
 | --- | --- | --- |
+| Base wave-report metadata and object samples | Checked | test_wave_report_metadata_locale_browser.py covers both directions, retained nodes/focus/export, dates and zero durations, Batch/task counts, cached/pending/failed/incompatible refreshes, embedded and legacy samples, empty/interrupted states, context replacement, late/unavailable catalogs and long literal keys. Complete-console legacy/signed cases verify the task-decorator integration. Operational summary tables remain separate. |
 | Wave-report legacy inline failure evidence | Checked | test_wave_legacy_failure_locale_browser.py checks both locales, narrow/wide dialogs, literal provider messages, escaped content, exact IDs/hashes, count formatting, missing details, retained nodes/focus and report replacement. Complete-console legacy/signed cases verify compatibility and one report read. |
 | Wave-report signed failure pages | Checked | test_wave_failure_locale_browser.py covers both locales, narrow/wide views, in-flight reads, changed/incompatible references, known server errors, cancellation, cached navigation, individual evidence, exact large file sizes, standard button help and literal JSON/download identities. test_console_failure_pages_browser.py retains bounded-cache and stale-response regression coverage. Legacy inline evidence remains separate. |
 | S3 tier chart and wave/restore tier progress | Checked | test_wave_tier_locale_browser.py checks all three metrics, both locales, narrow/wide reports, empty/missing totals, literal tier names, live keyboard help, stable chart/table/select nodes and no new reads. Complete-console restore/source checks exercise integration; other report sections remain separately scoped. |
