@@ -125,6 +125,57 @@ def test_complete_permission_probe_relocalizes_pending_and_completed_row(console
     assert len(calls)==before and sum(method=='POST' for method,_ in calls)==1 and not errors
 
 
+@pytest.mark.parametrize('initial,target',[('en','pt'),('pt','en')])
+@pytest.mark.parametrize('kind',['project','source','connection'])
+def test_complete_permission_batch_preserves_consent_and_single_submission(console,initial,target,kind):
+    page,_,errors,_,_=console
+    page.evaluate("closeModal('#wave-configurations-modal');window.EventSource=undefined")
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    calls=[];held=[]
+    check={'scope':'CONNECTION' if kind=='connection' else 'SOURCE','scope_id':5 if kind=='connection' else 34,
+        'probe_source_id':34,'permission':'sts:AssumeRole' if kind=='connection' else 's3:ListBucket',
+        'capability':'Assumir role' if kind=='connection' else 'Discovery remoto (prefixo Salvar/)',
+        'status':'FAILED','resource':'s3://bucket/Salvar/','method':'REAL',
+        'probe_metadata':{'method':'REAL','effect':'READ','may_cost':True}}
+    def report(route):
+        if '/runs' in route.request.url:return route.fulfill(json={'items':[]})
+        route.fulfill(json={'project_id':2,'project_name':'Salvar','no_history':False,
+            'scope_changed_since_validation':False,'generated_at':'2026-12-25T12:00:00Z',
+            'connections':[{'connection_label':'Salvar','region':'us-east-1','source_ids':[34],
+                'control_bucket':'control','checks':[check]}] if kind=='connection' else [],
+            'sources':[] if kind=='connection' else [{'source_id':34,'source_name':'Fechar','region':'us-east-1','checks':[check]}]})
+    def batch(route):
+        calls.append((route.request.method,route.request.url))
+        if route.request.method=='POST':held.append(route);return
+        route.fulfill(json={'items':[{'id':'item1','scope':check['scope'],'source_id':34,
+            'permission':check['permission'],'prefix':None if kind=='connection' else 'Salvar/',
+            'state':'COMPLETED','updated_at':'2026-12-25T12:34:56Z',
+            'result':{'checks':[{'permission':check['permission'],'status':'PASSED','evidence':{'message':'Falhou'}}]}}]})
+    page.route('**/api/migration-projects/2/aws-permissions-report**',report)
+    page.route('**/api/migration-projects/2/aws-permission-probes**',lambda route:route.fulfill(json={'items':[]}))
+    page.route('**/api/migration-projects/2/aws-permission-batches**',batch)
+    page.select_option('#migration-project-select','2')
+    page.locator('#migration-project-aws-permissions').click()
+    selector='[data-permission-run][data-permission-role="MIGRATION"]' if kind=='project' else '[data-probe-batch-source][data-probe-batch-scope="'+kind.upper()+'"]'
+    button=page.locator(selector);button.wait_for()
+    button.click()
+    page.locator('#confirm-modal').wait_for(state='visible')
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert sum(method=='POST' for method,_ in calls)==0
+    page.locator('#confirm-modal-submit').click()
+    page.wait_for_function("Boolean(document.querySelector("+repr(selector)+")?.permissionBatchPending)")
+    assert len(held)==1 and button.is_disabled()
+    page.evaluate('(language)=>setLanguage(language)',initial)
+    assert button.is_disabled() and sum(method=='POST' for method,_ in calls)==1
+    held[0].fulfill(json={'id':'batch1','total':1})
+    page.wait_for_function("!document.querySelector("+repr(selector)+").disabled")
+    before=len(calls)
+    button.focus()
+    page.evaluate('(language)=>setLanguage(language)',target)
+    assert button.evaluate('node=>node===document.activeElement')
+    assert len(calls)==before and sum(method=='POST' for method,_ in calls)==1 and not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")

@@ -8338,6 +8338,7 @@ async function saveAwsConnectionRegion(event){
   .migration-project-toolbar{gap:.55rem}.migration-project-toolbar .field{flex:0 1 560px;max-width:560px}.migration-project-toolbar #migration-project-create{margin-left:auto}.migration-project-refresh{min-width:2.55rem!important;padding-left:.5rem!important;padding-right:.5rem!important;font-size:1.25rem;line-height:1}.project-waves-header{align-items:center;flex-wrap:nowrap}.project-waves-header h3{flex:0 0 auto;margin:0;white-space:nowrap;font-size:1.5rem;line-height:1.2}.project-waves-filter{display:block;min-width:0;margin:0}.project-waves-filter>span{display:none}.project-waves-filter select{width:100%}.project-waves-header #project-transfer-drain{flex:0 0 auto}.aws-connection-configuration-grid .metric{position:relative;display:flex;flex-direction:column;min-height:142px;padding:.75rem .85rem}.aws-connection-configuration-grid .metric>span{position:relative;z-index:1;width:100%}.aws-connection-configuration-grid .metric>b{position:absolute;top:50%;left:50%;display:flex;align-items:center;justify-content:center;width:calc(100% - 1.7rem);max-width:calc(100% - 1.7rem);margin:0;transform:translate(-50%,-50%);color:#fff;font-size:clamp(1.05rem,1.45vw,1.35rem)!important;line-height:1.2;text-align:center;overflow-wrap:anywhere}
   .modal-panel.wide.project-executive-summary-panel{width:min(1800px,calc(100vw - 2rem))}#project-aws-permissions-modal .modal-panel.wide{width:min(1800px,calc(100vw - 2rem));max-width:calc(100vw - 2rem)}#project-aws-permissions-modal .modal-header-actions{display:flex;align-items:center;gap:.75rem;flex:0 0 auto}#project-aws-permissions-actions{display:grid;gap:.55rem;margin:.8rem 0 1rem;padding:.8rem;border:1px solid #475569;border-radius:8px;background:#101a2d}#project-aws-permissions-actions>strong{display:block}#project-aws-permissions-actions .hint{margin:0}.permission-role-test{display:grid;grid-template-columns:146px minmax(0,1fr);align-items:center;gap:.75rem;padding:.6rem .7rem;border:1px solid #334155;border-radius:6px;background:#182237}.permission-role-test p{margin:0;line-height:1.35}.permission-role-test button{display:flex;align-items:center;justify-content:center;width:146px;height:52px;margin:0;padding:.45rem .7rem;line-height:1.15;white-space:normal}#project-aws-permissions-actions [data-permission-run]{box-sizing:border-box!important;flex:0 0 146px!important;min-width:146px!important;max-width:146px!important;width:146px!important;min-height:52px!important;height:52px!important;max-height:52px!important}@media(max-width:560px){.permission-role-test{grid-template-columns:1fr}.permission-role-test button{justify-self:start}}#project-aws-permissions-content table{width:100%;table-layout:fixed}#project-aws-permissions-content table th:nth-child(1){width:12%}#project-aws-permissions-content table th:nth-child(2){width:10%}#project-aws-permissions-content table th:nth-child(3){width:32%}#project-aws-permissions-content table th:nth-child(4){width:8%}#project-aws-permissions-content table th:nth-child(5){width:22%}#project-aws-permissions-content table th:nth-child(6){width:8%}#project-aws-permissions-content table th:nth-child(7){width:8%}#project-aws-permissions-content table td{overflow-wrap:anywhere}#project-aws-permissions-content table td:last-child{white-space:nowrap}
   .permission-role-test-spinner{display:inline-block;flex:0 0 auto;width:.82rem;height:.82rem;margin-right:.4rem;border:2px solid #dbeafe66;border-top-color:#fff;border-radius:50%;animation:permission-role-test-spin .75s linear infinite}@keyframes permission-role-test-spin{to{transform:rotate(360deg)}}
+  #project-aws-permissions-content [data-permission-batch-caption]{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.15}
   .permission-operational-chain .hint code{white-space:normal;overflow-wrap:anywhere}
   .permission-probe-icons{display:block;white-space:normal}
   .permission-probe-icons .help,.permission-operational-chain li .help{display:inline-block;width:auto;height:auto;min-width:0;margin:0 .15rem 0 0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;line-height:inherit;vertical-align:baseline}
@@ -9311,21 +9312,120 @@ async function saveAwsConnectionRegion(event){
     function awsPermissionReportCsv(report){const quote=value=>`"${String(value??'').replace(/"/g,'""')}"`,rows=[['Escopo','Origem','Role','Capacidade','Permissão','Recurso','Método','Resultado','Código AWS','HTTP','Evidência AWS']],evidenceText=evidence=>{if(!evidence)return '';return[evidence.aws_code&&`AWS: ${evidence.aws_code}`,evidence.http_status&&`HTTP ${evidence.http_status}`,evidence.decision&&`IAM: ${evidence.decision}`,evidence.message].filter(Boolean).join(' · ')},append=(scope,origin,checks)=>(checks||[]).forEach(check=>{const evidence=check.evidence||{};rows.push([scope,origin,check.role||'',check.capability||'',check.permission||'',check.resource||'',check.method||'',check.status||'',evidence.aws_code||'',evidence.http_status||'',evidenceText(evidence)])});(report.connections||[]).forEach(connection=>append('CONEXÃO AWS',connection.connection_label||'',connection.checks));(report.sources||[]).forEach(source=>append('SOURCE',`${source.source_name||''} · ${source.region||''}`,source.checks));return '\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n')}
     const openAwsPermissionReportWithCsv=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithCsv(report);const download=$('#project-aws-permissions-download');download.textContent='Baixar CSV';download.onclick=()=>{const blob=new Blob([awsPermissionReportCsv(report)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-aws-permissions.csv`;link.click();URL.revokeObjectURL(url)}};
     const openAwsPermissionReportWithTableActions=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithTableActions(report);const content=$('#project-aws-permissions-content');content.querySelectorAll('[data-restore-permission-test]').forEach(button=>button.closest('.hint')?.remove());const certificationButtons=[...content.querySelectorAll('[data-connection-restore-test]')];certificationButtons.forEach((button,index)=>{const certification=(report.connections||[])[index]?.restore_test;if(certification?.existing_wave_id){if(['COMPLETED','VERIFIED','FAILED','RESTORE_REQUEST_FAILED'].includes(certification.status)&&certification.source_id){button.dataset.sourceId=String(certification.source_id);button.dataset.newAttempt='true';button.textContent='Nova certificação produtiva';button.title='Uma nova wave e um novo restore podem gerar custo; a execução anterior será verificada.'}else{button.dataset.sourceId='';button.textContent=`Certificação Batch #${certification.existing_wave_id} — ${certification.status}`}return}if(!certification?.eligible){button.textContent='Sem objeto elegível para restore';return}button.textContent='Certificar com restore produtivo (1× região)'});content.querySelectorAll('table').forEach(table=>{const header=table.tHead?.rows[0];if(!header||header.querySelector('[data-permission-action-column]'))return;header.insertAdjacentHTML('beforeend','<th data-permission-action-column>Ação</th>');[...table.tBodies].forEach(body=>[...body.rows].forEach(row=>{const action=document.createElement('td'),retry=row.querySelector('[data-permission-retry]');if(retry){retry.textContent='Testar';action.append(retry)}row.append(action)}))})};
-    const setPermissionRoleTestBusy=(button,busy,label)=>{button.disabled=busy;button.classList.toggle('permission-role-test-busy',busy);button.innerHTML=busy?`<span class="permission-role-test-spinner" aria-hidden="true"></span>Teste em<br>execução…`:`Testar Role<br>${label}`};
-    document.addEventListener('click',async event=>{
-      const button=event.target.closest?.('[data-permission-run]');if(!button)return;
-      const role=button.dataset.permissionRole,label=role==='MIGRATION'?'Migration':'Batch Operations';
-      if(role!=='MIGRATION'){say('A certificação Batch é operacional e requer aprovação explícita na conexão regional correspondente.',false);return}
-      if(!await ask('Executar os testes de leitura da role Migration para o projeto? As requisições AWS podem gerar cobranças; nenhum recurso será alterado.',{confirmLabel:'Executar testes'}))return;
-      const projectId=selected();setPermissionRoleTestBusy(button,true,label);
+    const permissionBatchDefaults={
+      "roleLabel": "Test role",
+      "sourceLabel": "Test source",
+      "connectionLabel": "Test connection in this region",
+      "queued": "Queuing…",
+      "unavailable": "Monitoring unavailable",
+      "retry": "Try again",
+      "completeProject": "Individual project tests completed; results are available in their respective rows.",
+      "completeGroup": "Test group completed. Individual results were preserved.",
+      "batchRequiresApproval": "Batch certification is operational and requires explicit approval for the corresponding regional connection.",
+      "readHelp": "Runs real read checks for this scope after confirmation. AWS requests may incur charges.",
+      "pendingHelp": "Wait for this test group to finish. Changing the language does not start another test.",
+      "unavailableHelp": "Monitoring is unavailable. Reopen the report to check the evidence before running the tests again.",
+      "batchHelp": "Use the regional connection certification for this role; it requires explicit approval and may incur AWS charges.",
+      "disabledHelp": "This control is unavailable in this view. Open the current report to run tests.",
+      "confirmProject": "Run the Migration role's read checks for this project? AWS requests may incur charges; no resources will be changed.",
+      "confirmGroup": "Run this set of live checks? AWS requests may incur charges. No resources will be created or changed.",
+      "confirmLabel": "Run checks",
+      "progress": "Testing {{completed}}/{{total}}",
+      "projectError": "AWS permission checks: {{details}}",
+      "groupError": "Check group: {{details}}",
+      "unknown": "Not available"
+    };
+    function permissionBatchText(key,values={}){
+      const aliases={"confirmProject":"Executar os testes de leitura da role Migration para o projeto? As requisições AWS podem gerar cobranças; nenhum recurso será alterado.","confirmGroup":"Executar as verificações reais deste conjunto? As requisições AWS podem gerar cobranças. Nenhum recurso será criado ou alterado.","confirmLabel":"Executar testes","progress":"migrationPermission.checkProgress","projectError":"migrationPermission.projectCheckError","groupError":"migrationPermission.batchError"},full=Object.hasOwn(aliases,key)?aliases[key]:'permissionBatchUI.'+key;
+      const translated=window.t?.(full,values),literal=['confirmProject','confirmGroup','confirmLabel'].includes(key);
+      return translated&&(translated!==full||literal&&window.raijinLocale?.()==='pt-BR')?translated:
+        (Object.hasOwn(permissionBatchDefaults,key)?permissionBatchDefaults[key]:String(key))
+          .replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    }
+    function renderPermissionBatchControl(button,view=button.permissionBatchView){
+      const kind=view?.kind||(button.hasAttribute('data-permission-run')?'project':'group');
+      view=view||{kind,phase:'ready'};button.permissionBatchView=view;
+      const role=button.dataset.permissionRole==='MIGRATION'?'Migration':'Batch Operations';
+      const ready=kind==='project'?permissionBatchText('roleLabel')+' '+role:
+        permissionBatchText(button.dataset.probeBatchScope==='SOURCE'?'sourceLabel':'connectionLabel');
+      const busy=['queued','running'].includes(view.phase);
+      const caption=view.phase==='queued'?permissionBatchText('queued'):view.phase==='running'?
+        permissionBatchText('progress',{completed:fmt(view.completed),total:view.total==null?permissionBatchText('unknown'):fmt(view.total)}):
+        view.phase==='unavailable'?permissionBatchText('unavailable'):
+        view.phase==='error'&&kind==='group'?permissionBatchText('retry'):ready;
+      let label=button.querySelector('[data-permission-batch-caption]');
+      if(!label){
+        label=document.createElement('span');label.dataset.permissionBatchCaption='';
+        button.replaceChildren(label);
+      }
+      window.raijinExplicitLocale?.(label);
+      if(kind==='project'&&['ready','error'].includes(view.phase)){
+        if(label.dataset.phase!==view.phase||label.dataset.locale!==raijinLocale()){
+          label.replaceChildren(document.createTextNode(permissionBatchText('roleLabel')),document.createElement('br'),document.createTextNode(role));
+        }
+      }else if(label.textContent!==caption)label.textContent=caption;
+      label.dataset.phase=view.phase;label.dataset.locale=raijinLocale();
+      const spinner=button.querySelector('.permission-role-test-spinner');
+      if(view.phase==='queued'&&!spinner){
+        const icon=document.createElement('span');icon.className='permission-role-test-spinner';icon.setAttribute('aria-hidden','true');button.prepend(icon);
+      }else if(view.phase!=='queued')spinner?.remove();
+      button.classList.toggle('permission-role-test-busy',kind==='project'&&busy);
+      button.setAttribute('aria-label',caption);
+      const key=view.phase==='unavailable'?'unavailableHelp':busy?'pendingHelp':
+        button.disabled?'disabledHelp':kind==='project'&&button.dataset.permissionRole!=='MIGRATION'?'batchHelp':'readHelp';
+      window.RaijinButtonTooltips?.set(button,{title:caption,description:permissionBatchText(key)});
+    }
+    function localizePermissionBatchControls(){
+      for(const button of document.querySelectorAll('#project-aws-permissions-content [data-permission-run],#project-aws-permissions-content [data-probe-batch-source]'))
+        renderPermissionBatchControl(button);
+    }
+    document.addEventListener('raijin:language-changed',localizePermissionBatchControls);
+    window.raijinI18nReady?.then(localizePermissionBatchControls,()=>{});
+    async function runPermissionBatch(button,kind){
+      if(button.permissionBatchPending)return;
+      const projectId=selected(),modal=button.closest('#project-aws-permissions-modal');
+      const connected=()=>String(selected())===String(projectId)&&button.isConnected&&!modal?.classList.contains('hidden');
+      if(kind==='project'&&button.dataset.permissionRole!=='MIGRATION'){
+        say(()=>permissionBatchText('batchRequiresApproval'),false);return;
+      }
+      const scope=kind==='project'?'PROJECT':button.dataset.probeBatchScope;
+      const sourceId=kind==='group'?Number(button.dataset.probeBatchSource):null;
+      if(!await confirmLocalizedAction(()=>({message:permissionBatchText(kind==='project'?'confirmProject':'confirmGroup'),
+        confirmLabel:permissionBatchText('confirmLabel')}),false)||!connected())return;
+      if(button.permissionBatchPending)return;
+      const own={};button.permissionBatchPending=own;button.disabled=true;
+      const current=()=>connected()&&button.permissionBatchPending===own;
+      renderPermissionBatchControl(button,{kind,phase:'queued'});
       try{
-        const batch=await api(`/api/migration-projects/${projectId}/aws-permission-batches`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scope:'PROJECT'})});
-        let done=false;const seen=new Map(),show=items=>{if(done)return;for(const item of items){seen.set(item.id,item);if(String(selected())===String(projectId))reflectPermissionProbe(item)}const completed=[...seen.values()].filter(item=>item.state==='COMPLETED').length;button.textContent=(window.t?.('migrationPermission.checkProgress',{completed,total:batch.total})??`Testando ${completed}/${batch.total}`);if(completed===batch.total){done=true;setPermissionRoleTestBusy(button,false,label);say('Testes individuais do projeto concluídos; resultados disponíveis nas respectivas linhas.',false)}};
-        watchPermissionRead({owner:button, current:()=>String(selected())===String(projectId),
+        const body=kind==='project'?{scope:'PROJECT'}:{scope,source_id:sourceId};
+        const batch=await api(`/api/migration-projects/${projectId}/aws-permission-batches`,
+          {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        if(!current())return;
+        let done=false;const seen=new Map(),total=Number.isSafeInteger(batch.total)&&batch.total>=0?batch.total:null;
+        const show=items=>{
+          if(done||!current())return;
+          for(const item of items){seen.set(item.id,item);reflectPermissionProbe(item);}
+          const completed=[...seen.values()].filter(item=>item.state==='COMPLETED').length;
+          if(total!=null&&completed===total){
+            done=true;button.permissionBatchPending=null;button.disabled=false;
+            renderPermissionBatchControl(button,{kind,phase:'ready'});
+            say(()=>permissionBatchText(kind==='project'?'completeProject':'completeGroup'),false);
+          }else renderPermissionBatchControl(button,{kind,phase:'running',completed,total});
+        };
+        watchPermissionRead({owner:button,current,
           path:`/api/migration-projects/${projectId}/aws-permission-batches/${batch.id}`,
           receive:(data,event)=>{show(event?[data]:data.items||[]);return done},
-          unavailable:()=>{button.textContent='Acompanhamento indisponível'}});
-      }catch(error){setPermissionRoleTestBusy(button,false,label);say((window.t?.('migrationPermission.projectCheckError',{details:error.message})??`Teste de permissões AWS: ${error.message}`),true)}
+          unavailable:()=>{if(current())renderPermissionBatchControl(button,{kind,phase:'unavailable'})}});
+      }catch(error){
+        if(!current())return;
+        button.permissionBatchPending=null;button.disabled=false;
+        renderPermissionBatchControl(button,{kind,phase:'error'});
+        say(()=>permissionBatchText(kind==='project'?'projectError':'groupError',{details:error.message}),true);
+      }
+    }
+    document.addEventListener('click',async event=>{
+      const button=event.target.closest?.('[data-permission-run]');if(!button)return;
+      await runPermissionBatch(button,'project');
     });
     document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-permission-template]');if(!button)return;button.disabled=true;const role=button.dataset.permissionRole;try{const template=await api(`/api/migration-projects/${selected()}/aws-permissions-template?role=${encodeURIComponent(role)}`),blob=new Blob([JSON.stringify(template,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(template.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-${role.toLowerCase()}-policy-templates.json`;link.click();URL.revokeObjectURL(url);say(`Template da role ${role==='MIGRATION'?'migration':'Batch Operations'} baixado.`,false)}catch(error){say(`Template de permissões AWS: ${error.message}`,true);button.disabled=false}});
     document.addEventListener('click',async event=>{
@@ -9619,17 +9719,10 @@ async function saveAwsConnectionRegion(event){
     };
     document.addEventListener('click',async event=>{
       const button=event.target.closest?.('[data-probe-batch-source]');if(!button)return;
-      if(!await ask('Executar as verificações reais deste conjunto? As requisições AWS podem gerar cobranças. Nenhum recurso será criado ou alterado.',{confirmLabel:'Executar testes'}))return;
-      const projectId=selected(),scope=button.dataset.probeBatchScope;button.disabled=true;button.textContent='Enfileirando…';
-      try{
-        const batch=await api(`/api/migration-projects/${projectId}/aws-permission-batches`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scope,source_id:Number(button.dataset.probeBatchSource)})});
-        let done=false;const seen=new Map(),show=items=>{if(done)return;for(const item of items){seen.set(item.id,item);if(String(selected())===String(projectId))reflectPermissionProbe(item)}const completed=[...seen.values()].filter(item=>item.state==='COMPLETED').length;button.textContent=(window.t?.('migrationPermission.checkProgress',{completed,total:batch.total})??`Testando ${completed}/${batch.total}`);if(completed===batch.total){done=true;button.disabled=false;button.textContent=scope==='SOURCE'?'Testar source':'Testar conexão nesta região';say('Conjunto de testes concluído. Os resultados individuais foram preservados.',false)}};
-        watchPermissionRead({owner:button, current:()=>String(selected())===String(projectId),
-          path:`/api/migration-projects/${projectId}/aws-permission-batches/${batch.id}`,
-          receive:(data,event)=>{show(event?[data]:data.items||[]);return done},
-          unavailable:()=>{button.textContent='Acompanhamento indisponível'}});
-      }catch(error){button.disabled=false;button.textContent='Tentar novamente';say((window.t?.('migrationPermission.batchError',{details:error.message})??`Conjunto de testes: ${error.message}`),true)}
+      await runPermissionBatch(button,'group');
     });
+    const openAwsPermissionReportWithBatchLocale=openAwsPermissionReport;
+    openAwsPermissionReport=report=>{openAwsPermissionReportWithBatchLocale(report);localizePermissionBatchControls()};
     document.addEventListener('raijin:operation-change',event=>{
       const report=activePermissionModalReport,modal=$('#project-aws-permissions-modal'),change=event.detail||{};
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED')return;
