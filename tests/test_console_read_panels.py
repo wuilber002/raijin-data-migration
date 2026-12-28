@@ -1101,6 +1101,42 @@ def test_global_comparison_releases_root_but_promotion_requires_it(pipeline_post
             panels.configure_reader(engine,panel,0,promote=True)
 
 
+def test_dashboard_retries_only_confirmed_concurrent_publications(pipeline_postgres, monkeypatch):
+    from app import console_read_admission as admission
+    engine, factory, _, _ = pipeline_postgres
+    original = rm.state
+    for family in panels.GLOBAL_OPERATIONAL_PANELS:
+        assert panels.configure_reader(engine, family, 0, promote=True)['promoted']
+        with engine.connect() as connection:
+            before = original(connection)
+        point = update(rm.snapshots).where(
+            rm.snapshots.c.tenant_id == before['tenant_id'],
+            rm.snapshots.c.scope_type == 'ui/' + family, rm.snapshots.c.scope_id == 0)
+        version = before['version'] + 1
+        with monkeypatch.context() as patch:
+            def publish_after_control_read(connection):
+                prior = original(connection)
+                patch.setattr(rm, 'state', original)
+                with engine.begin() as writer:
+                    writer.execute(update(rm.control).where(rm.control.c.id == 1).values(version=version))
+                    assert writer.execute(point.values(version=version)).rowcount == 1
+                return prior
+            patch.setattr(rm, 'state', publish_after_control_read)
+            with factory() as session, panels.observe_http_reads() as reads:
+                response = admission.read_projection(session, family, managed=True)
+                assert getattr(response, 'status_code', None) == 202, family
+                assert not reads
+        with factory() as session:
+            assert admission.read_projection(session, family, managed=True)['read_model']['version'] == version
+        with engine.begin() as writer:
+            writer.execute(point.values(version=version + 1))
+        with factory() as session, pytest.raises(HTTPException) as error:
+            admission.read_projection(session, family, managed=True)
+        assert error.value.status_code == 503
+        with engine.begin() as writer:
+            writer.execute(point.values(version=version))
+
+
 def test_dashboard_rejects_inflight_read_after_demotion_or_generation_switch(pipeline_postgres, monkeypatch):
     from app import console_read_admission as admission
     engine, factory, project, _ = pipeline_postgres

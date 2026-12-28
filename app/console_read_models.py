@@ -2735,11 +2735,16 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
         except (ValueError, TypeError, KeyError, RecursionError):
             incompatible.append("INVALID_PAYLOAD")
     if incompatible:
-        if scope == 'ui/pipeline-history' and incompatible == ['INVALID_REVISION']:
+        dashboard = scope.startswith('ui/') and scope[3:] in panels.GLOBAL_OPERATIONAL_PANELS
+        if (dashboard or scope == 'ui/pipeline-history') and incompatible == ['INVALID_REVISION']:
+            # A concurrent publisher may have committed after the control read.
+            # Never retry a future version unless that same generation confirms it.
             latest = state(connection)
             if (current['version'] < row['version'] <= latest['version']
                     and (current['tenant_id'], current['generation']) ==
                         (latest['tenant_id'], latest['generation'])):
+                if dashboard:
+                    raise PublicationChanged('PANEL_PUBLICATION_CHANGED')
                 raise PublicationChanged('O histórico avançou durante a consulta.')
         if wave_page is not None:
             # READ COMMITTED can observe a newer control, index or body on
