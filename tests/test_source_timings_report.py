@@ -19,6 +19,26 @@ def test_by_reader_and_phase():
         queueMs=19, requestMs=5, backoffMs=1000, totalMs=1024)
     assert panel['by_mode']['LEGACY']['p95_ms'] is None
     assert (panel['attempts'], panel['waits']) == (42, 21)
+    assert panel['by_mode']['PERSISTED']['unknown_status'] == 20
+    assert panel['by_mode']['PERSISTED']['p95_200_ms'] is None
+
+
+def test_200_percentiles_require_spread_and_ignore_revalidations():
+    data = capture()
+    rows = data['samples']
+    for n, row in enumerate(rows, 1):
+        row.update(status=200, endMs=n*30000)
+    def report():
+        return summarize(data)['panels']['waves']['by_mode']['PERSISTED']
+    assert report()['p95_200_ms']['totalMs'] == 1024
+    rows[-1].update(status=304)
+    assert report()['revalidated304'] == 1
+    assert report()['p95_200_ms'] is None
+    rows[-1].update(status=200)
+    for row in rows:
+        row['endMs'] = 30000
+    assert report()['max_gap_200_ms'] == 570000
+    assert report()['p95_200_ms'] is None
 
 
 @pytest.mark.parametrize('kind', ['short', 'old', 'pending', 'overflow', 'few', 'unknown'])
@@ -49,7 +69,9 @@ def test_reject_inconsistent_capture(bad):
         summarize({**capture(), **bad})
 
 
-@pytest.mark.parametrize('bad', [dict(mode='private'), dict(queueMs=-1), dict(totalMs=5),
+@pytest.mark.parametrize('bad', [dict(status=200), dict(status=200, endMs=5),
+                                 dict(endMs=1007), dict(status=202, endMs=1100),
+                                 dict(mode='private'), dict(queueMs=-1), dict(totalMs=5),
                                  dict(panel='/private'), dict(waits=3), dict(outcome='secret')])
 def test_reject_inconsistent_sample(bad):
     data = capture()

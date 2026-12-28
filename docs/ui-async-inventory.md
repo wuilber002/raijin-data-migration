@@ -264,7 +264,12 @@ somente leituras bem-sucedidas por modo conhecido, pelo menos 20, com
 janela de 10 minutos ou mais, sem descarte e sem pendência no painel.
 Cada percentil é independente: não some as fases. `null` não significa
 zero. Coletas antigas sem contadores finais só permitem análise descritiva.
-O tempo da aba inclui respostas em cache e não substitui o p95 HTTP do
+O `p95_ms` descritivo da aba inclui respostas em cache. Para comparar
+leituras com corpo, use `p95_200_ms` (20 respostas 200 por modo, sem
+intervalos maiores que 60 s entre conclusões ou nas bordas da janela).
+`endMs` é relativo ao início da coleta. Confira também `revalidated304`
+e `unknown_status`; não gere leituras artificiais para alcançar a amostra.
+Mesmo uma resposta 200 pode carregar dados antigos. Nada disso substitui o p95 HTTP do
 bundle. A origem, a revisão e a carga precisam ser atestadas pelo operador:
 o relatório não recebe identificadores nem verifica equivalência de dados.
 

@@ -2080,6 +2080,8 @@ def test_source_timings_mode_is_allowlisted_and_bound_to_current_response(page):
       return RaijinPanelReads.sourceTimings.stop();
     }""")
     assert [s.get('mode') for s in result['samples']]==['PERSISTED','LEGACY',None,None]
+    assert [s['status'] for s in result['samples']]==[200,304,304,304]
+    assert all(s['totalMs'] <= s['endMs'] <= result['durationMs'] for s in result['samples'])
     assert 'private' not in str(result)
     assert page.evaluate('calls')==[False]*4
 

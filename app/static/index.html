@@ -1297,7 +1297,7 @@ async function api(path, options={}){
       // response change the read mode, publication stamp or conditional cache.
       controller?.signal.throwIfAborted();
       const observeRead=()=>{
-        if(isRead&&(r.status===200||r.status===304))observeReaderMode?.(r.headers.get('X-Raijin-Reader-Mode'));
+        if(isRead&&(r.status===200||r.status===304))observeReaderMode?.(r.headers.get('X-Raijin-Reader-Mode'),r.status);
         if(isRead&&r.ok){const headPath=new URL(requestPath,location.origin).pathname.match(/^\/api\/sources\/(\d+)\/waves\/heads$/);if(headPath){window.RaijinWaveReadModes.set(headPath[1],r.headers.get('X-Raijin-Waves-Read-Mode')==='published');while(window.RaijinWaveReadModes.size>200)window.RaijinWaveReadModes.delete(window.RaijinWaveReadModes.keys().next().value)}}
         if(isRead&&r.headers.get('X-Raijin-Async-State')!=='WAITING')showProjectionReadInfo(requestPath,r);
       };

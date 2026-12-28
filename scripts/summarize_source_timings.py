@@ -15,6 +15,10 @@ def count(value):
     return value
 
 
+def percentiles(rows, keys=TIMES):
+    return {key: sorted(r[key] for r in rows)[len(rows) - len(rows)//20 - 1] for key in keys}
+
+
 def summarize(data):
     samples = data['samples']
     if not isinstance(samples, list) or len(samples) > 200:
@@ -40,6 +44,10 @@ def summarize(data):
             raise ValueError('invalid skipped totals')
         attempts, waits = count(row['attempts']), count(row['waits'])
         queue, request, backoff, total = map(count, (row[k] for k in TIMES))
+        if 'status' in row or 'endMs' in row:
+            if (not measured or row['outcome'] != 'ok' or count(row.get('status')) not in (200, 304)
+                    or not total <= count(row.get('endMs')) <= duration):
+                raise ValueError('invalid response metadata')
         if (waits > attempts or (row['outcome'] == 'ok' and waits == attempts)
                 or queue + request + backoff > total + 1
                 or (measured and total > duration)):
@@ -57,9 +65,17 @@ def summarize(data):
             # Nearest rank. Never certify an old capture without end-of-window counters.
             eligible = (measured and duration >= 600000 and not discarded and not active
                         and len(ok) >= 20 and mode != 'UNKNOWN')
-            modes[mode] = dict(ok=len(ok), p95_ms={
-                key: sorted(r[key] for r in ok)[len(ok) - len(ok)//20 - 1] for key in TIMES
-            } if eligible else None)
+            fresh = [r for r in ok if r.get('status') == 200]
+            cached = sum(r.get('status') == 304 for r in ok)
+            gap = None
+            if fresh:
+                times = [0, *sorted(r['endMs'] for r in fresh), duration]
+                gap = max(b-a for a, b in zip(times, times[1:]))
+            covered = eligible and len(fresh) >= 20 and gap <= 60000
+            modes[mode] = dict(ok=len(ok), p95_ms=percentiles(ok) if eligible else None,
+                               http200=len(fresh), revalidated304=cached,
+                               unknown_status=len(ok)-len(fresh)-cached,
+                               max_gap_200_ms=gap, p95_200_ms=percentiles(fresh) if covered else None)
         panels[panel] = dict(pending=active, attempts=sum(r['attempts'] for r in rows),
                              waits=sum(r['waits'] for r in rows), by_mode=modes,
                              outcomes={key: sum(r['outcome'] == key for r in rows) for key in OUTCOMES})

@@ -180,16 +180,17 @@
     run.started++;
     run.pending[panel]=(run.pending[panel]??0)+1;
     const start=performance.now();
-    let since=start,phase='other',attempts=0,waits=0,outcome='error',mode=null;
+    let since=start,phase='other',attempts=0,waits=0,outcome='error',mode=null,status=null;
     const elapsed={queue:0,request:0,backoff:0,other:0};
     function enter(next){
       const now=performance.now();
       elapsed[phase]+=now-since;
       since=now;phase=next;
-      if(next==='request'){attempts++;mode=null}
+      if(next==='request'){attempts++;mode=null;status=null}
       if(next==='backoff')waits++;
     }
-    return {enter,observeReaderMode(value){
+    return {enter,observeReaderMode(value,code){
+      if(code===200||code===304)status=code;
       if(['PERSISTED','LEGACY','OPERATIONAL','PROJECTED_ON_DEMAND'].includes(value))mode=value;
     },success(){outcome='ok'},failure(error){
       if(panel==='waves'&&error?.status===409&&error.code==='WAVE_AUTOMATIC_TOTALS_UNAVAILABLE')
@@ -201,6 +202,7 @@
       if(run.samples.length===200){run.samples.shift();run.discarded++}
       run.samples.push({panel,outcome:aborted?'cancelled':outcome,attempts,waits,
         ...(!aborted&&outcome==='ok'&&mode?{mode}:{}),
+        ...(!aborted&&outcome==='ok'&&status?{status,endMs:Math.round(since-run.since)}:{}),
         queueMs:Math.round(elapsed.queue),requestMs:Math.round(elapsed.request),
         backoffMs:Math.round(elapsed.backoff),totalMs:Math.round(since-start)});
     }};
