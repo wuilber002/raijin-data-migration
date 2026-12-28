@@ -5,7 +5,25 @@
   const modal = () => document.querySelector('#wave-cost-modal');
   const visible = () => modal() && !modal().classList.contains('hidden');
   const content = () => document.querySelector('#wave-cost-content');
-  const english = () => window.raijinLocale?.() === 'en-US';
+  const copy = (key,values) => window.t('migrationCost.read.'+key,values);
+  const errors = new Map([
+    ['Cost estimation is disabled in operational settings','disabled'],
+    ['Source not found','sourceMissing'], ['Wave not found','waveMissing'],
+    ['Preparing persisted information','preparing'], ['Preparando informações persistidas','preparing'],
+    ['Resumo financeiro persistido em preparação ou indisponível; nenhum cálculo foi iniciado.','preparing'],
+    ['Invalid financial document cursor','inconsistent'],
+    ['Uma nova versão financeira foi publicada. Atualize o relatório antes de carregar outras waves.','changed']
+  ]);
+  const errorText = error => {
+    if (error?.code === 'PROJECTION_PREPARATION_UNAVAILABLE') return copy('preparing');
+    if (errors.has(error?.message)) return copy(errors.get(error.message));
+    if (error instanceof TypeError || error?.message === 'offline') return copy('network');
+    return Number.isInteger(error?.status) ? copy('http',{status:error.status}) : copy('unknown');
+  };
+  const paginationFailure = key => Object.assign(new Error(key), {costPage:key});
+  const help = (button,key) => window.RaijinButtonTooltips?.set(button,{
+    title:button.textContent,description:copy(key)
+  });
   const note = () => {
     let node = document.querySelector('#cost-read-info');
     if (!node) {
@@ -17,16 +35,13 @@
   const information = () => {
     if (!visible() || !selected) return;
     const node = note(), info = last?.path === selected.path ? last.data.read_model : null;
-    const fragments = [];
-    if (failure) fragments.push(english() ? 'Update unavailable.' : 'Atualização indisponível.', failure);
-    else if (active) fragments.push(english() ? 'Loading estimate…' : 'Carregando estimativa…');
-    else if (newer) fragments.push(english() ? 'A newer persisted version is available.' : 'Uma versão persistida mais recente está disponível.');
-    else if (uncertain) fragments.push(english() ? 'The estimate may have changed since the last read. Refresh to check.' : 'A estimativa pode ter mudado desde a última leitura. Atualize para conferir.');
+    const state = active ? 'loading' : newer ? 'newer' : uncertain ? 'uncertain' : null;
     let message = node.querySelector('[data-cost-message]');
     if (!message) {
       message = document.createElement('span'); message.dataset.costMessage = ''; node.prepend(message);
     }
-    message.textContent = fragments.join(' ');
+    message.textContent = failure ? copy('failed',{detail:failure.costPage ? copy(failure.costPage) : errorText(failure)})
+      : state ? copy(state) : '';
     let point = node.querySelector('[data-freshness]');
     if (info) {
       if (!point) { point = document.createElement('span'); message.after(point); }
@@ -38,9 +53,10 @@
       button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';
       button.style.marginInlineStart = '0.6rem'; button.onclick = () => load(selected); node.append(button);
     }
-    button.textContent = english() ? 'Refresh estimate' : 'Atualizar estimativa'; button.disabled = Boolean(active);
+    button.textContent = copy('refresh'); button.disabled = Boolean(active);
+    help(button,'refreshHint');
     const more = content().querySelector('#source-cost-more');
-    if (more) more.disabled = Boolean(active);
+    if (more) { more.disabled = Boolean(active); help(more,'moreHint'); }
   };
   function localizeTitle(){
     if(!selected)return;
@@ -64,7 +80,7 @@
     localizeTitle();
     if (last?.path !== selection.path) {
       last = null;
-      content().textContent = english() ? 'Loading estimate…' : 'Carregando estimativa…';
+      content().textContent = copy('loading');
     }
     if (!visible()) openModal('#wave-cost-modal');
     const request = {path: selection.path, controller: new AbortController(), promise: null};
@@ -81,8 +97,8 @@
         return true;
       } catch (error) {
         if (active !== request || request.controller.signal.aborted || !visible()) return false;
-        failure = String(error.message || (english() ? 'Try again later.' : 'Tente novamente mais tarde.'));
-        if (!last) content().textContent = english() ? 'Estimate not available yet.' : 'Estimativa ainda indisponível.';
+        failure = error || {};
+        if (!last) content().textContent = copy('empty');
         return false;
       } finally {
         done();
@@ -147,16 +163,16 @@
             header(page) !== header(previous.data) ||
             !incoming.length || incoming.some((row, i) => !Number.isSafeInteger(row.wave_id) ||
               row.wave_id <= (i ? incoming[i-1].wave_id : prior.at(-1)?.wave_id || 0)))
-          throw new Error(english() ? 'Inconsistent page. Refresh the estimate.' : 'Página inconsistente. Atualize a estimativa.');
+          throw paginationFailure('inconsistent');
         const combined = prior.concat(incoming);
         if ((!page.pagination.has_more && combined.length !== page.pagination.total) || combined.length > page.pagination.total)
-          throw new Error(english() ? 'Incomplete persisted report.' : 'Relatório persistido incompleto.');
+          throw paginationFailure('incomplete');
         selection.render(page, {append: true, loaded: combined.length});
         const data = {...page, wave_estimates: combined};
         last = {path: selection.path, data, signature: JSON.stringify({...data, read_model: undefined})};
         return true;
       } catch (error) {
-        if (active === request && !request.controller.signal.aborted && visible()) failure = String(error.message || error);
+        if (active === request && !request.controller.signal.aborted && visible()) failure = error || {};
         return false;
       } finally {
         done();
@@ -178,11 +194,9 @@
       const focused=document.activeElement?.id;
       selected.relocalize(last.data);
       if(focused==='source-cost-more')content().querySelector('#source-cost-more')?.focus({preventScroll:true});
-    }else if(!last)content().textContent=active
-      ? (english()?'Loading estimate…':'Carregando estimativa…')
-      : (english()?'Estimate not available yet.':'Estimativa ainda indisponível.');
+    }else if(!last)content().textContent=copy(active?'loading':'empty');
     information();
   });
   setInterval(information, 15_000); // Display age only, never a network poll.
-  window.RaijinCostModal = {load, cancel, publication, moreSource};
+  window.RaijinCostModal = {load, cancel, publication, moreSource, errorText};
 })();

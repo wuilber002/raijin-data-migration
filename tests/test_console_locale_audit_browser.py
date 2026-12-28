@@ -42,6 +42,55 @@ def shell(browser):
     assert not errors
 
 
+def test_cost_estimate_feedback_switches_without_discarding_values_or_retrying(shell):
+    page = shell
+    source = (STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.openModal=selector=>$(selector).classList.remove('hidden');
+      window.fmt=value=>Number(value).toLocaleString(raijinLocale());
+      window.bytes=window.tierLabelMarkup=String;
+      window.calls=[];
+      window.api=async path=>{
+        calls.push(path);
+        return {wave_id:8,totals:{one_time:0,recurring_monthly:null},
+          quantities:{objects:2015,bytes:0,archive_objects:0},components:[]};
+      };
+      window.RaijinPanelReads={fetchLong:(...args)=>api(...args)};
+      document.body.insertAdjacentHTML('beforeend','<button id="estimate" class="cost-action">Cost</button>');
+    }""")
+    for script in ('button-tooltips.js','console-cost-modal.js'):
+        page.add_script_tag(path=str(STATIC/script))
+    page.add_script_tag(content=source[source.index('function money('):source.index('async function removeAwsConnection(')])
+    page.add_script_tag(content=source[source.index('function costTooltip('):source.index('async function loadWaveCostTooltip(')])
+    page.evaluate("setLanguage('en')")
+    page.evaluate('showWaveCost(8)')
+    body=page.locator('#wave-cost-content')
+    assert 'Not estimated' in body.inner_text() and '$0.00' in body.inner_text()
+    assert '2,015' in body.inner_text()
+    page.evaluate("""async()=>{
+      await loadCostTooltip($('#estimate'),'/api/waves/8/cost-estimate',()=>true);
+      window.api=async path=>{calls.push(path);throw Error('Uma nova versão financeira foi publicada. Atualize o relatório antes de carregar outras waves.')};
+      await showWaveCost(8);
+    }""")
+    panel=page.locator('#cost-read-info')
+    assert 'A new estimate was published' in panel.inner_text()
+    assert 'Not estimated' in page.locator('#estimate').get_attribute('data-cost-help')
+    panel.get_by_role('button',name='Refresh estimate').focus()
+    tooltip=page.locator('#raijin-button-tooltip')
+    tooltip.wait_for(state='visible')
+    assert 'stays visible' in tooltip.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert 'continua visível' in tooltip.inner_text()
+    assert 'Uma nova estimativa foi publicada' in panel.inner_text()
+    assert panel.locator('button:focus').inner_text()=='Atualizar estimativa'
+    assert '2.015' in body.inner_text() and 'Não estimado' in body.inner_text()
+    assert 'Não estimado' in page.locator('#estimate').get_attribute('data-cost-help')
+    page.evaluate("setLanguage('en')")
+    assert 'A new estimate was published' in panel.inner_text()
+    assert page.evaluate('calls.length')==3
+
+
 @pytest.fixture
 def updates(shell):
     page = shell

@@ -76,7 +76,8 @@ def test_cost_dialog_localizes_an_unavailable_estimate_without_refetching(page):
     page.evaluate("locale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
     assert page.locator('#wave-cost-title').inner_text() == 'Cost estimate'
     assert 'Estimate not available yet' in page.locator('#wave-cost-content').inner_text()
-    assert 'provider unavailable' in page.locator('#cost-read-info').inner_text()
+    assert 'Could not read the estimate' in page.locator('#cost-read-info').inner_text()
+    assert 'provider unavailable' not in page.locator('#cost-read-info').inner_text()
     assert page.evaluate('calls') == 1
 
 
@@ -203,6 +204,7 @@ def test_source_cost_pages_append_without_rebuilding_and_refuse_another_document
     page.locator('#source-cost-more').focus()
     page.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert page.locator('#source-cost-page-info').inner_text() == '2 of 3 waves.'
+    assert 'Inconsistent page. Refresh the estimate.' in page.locator('#cost-read-info').inner_text()
     assert page.locator('#source-cost-wave-rows tr').count() == 2
     assert page.locator('#source-cost-more:focus').inner_text() == 'Load more waves'
     page.evaluate('''() => {

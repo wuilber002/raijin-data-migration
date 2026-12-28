@@ -2033,7 +2033,7 @@ function postgresBackupInventoryMarkup(inventory,page=1){
     <tbody>${rows||`<tr><td colspan="5">${label('empty')}</td></tr>`}</tbody></table></div>
     ${inventory.truncated?`<p class="hint">${label('truncated',{count:fmt(inventory.items.length)})}</p>`:''}</section>`;
 }
-function money(value,currency){return value===null||value===undefined?'Não estimado':new Intl.NumberFormat(raijinLocale(),{style:'currency',currency:currency||'USD',maximumFractionDigits:2}).format(value)}
+function money(value,currency){return value===null||value===undefined?t('migrationCost.read.notEstimated'):new Intl.NumberFormat(raijinLocale(),{style:'currency',currency:currency||'USD',maximumFractionDigits:2}).format(value)}
 function renderWaveCost(d){
   const copy=(key,values)=>escape(t('migrationCost.'+key,values));
   const unit=value=>{
@@ -3737,7 +3737,7 @@ function refreshCostTooltip(button){
   const result=costTooltipResults.get(button);
   button.dataset.costHelp=costTooltipFlights.has(button)?t('migrationCost.tooltipWaiting')
     :button.dataset.costLoaded==='true'&&result?.data?(result.data.summary_available===false?t('migrationCost.tooltipUnpublished'):costTooltip(result.data))
-    :result?.error?t('migrationCost.tooltipError',{details:result.error}):t('migrationCost.tooltipIdle');
+    :result?.error?t('migrationCost.tooltipError',{details:window.RaijinCostModal?.errorText(result.error)??t('migrationCost.read.unknown')}):t('migrationCost.tooltipIdle');
 }
 const costTooltipFlights=new Map();
 function cancelCostTooltip(button){const flight=costTooltipFlights.get(button);if(!flight)return;costTooltipFlights.delete(button);flight.abort();if(button.dataset.costLoaded!=='true')refreshCostTooltip(button)}
@@ -3757,7 +3757,7 @@ async function loadCostTooltip(button,path,context){
     if(controller.signal.aborted||!button.isConnected||!context())return;
     costTooltipResults.set(button,{data});button.dataset.costLoaded='true';
   }catch(error){
-    if(!controller.signal.aborted&&button.isConnected&&context())costTooltipResults.set(button,{error:String(error.message||error)});
+    if(!controller.signal.aborted&&button.isConnected&&context())costTooltipResults.set(button,{error:error||{}});
   }finally{
     if(costTooltipFlights.get(button)===controller){costTooltipFlights.delete(button);if(button.isConnected&&context())refreshCostTooltip(button);}
   }
