@@ -381,7 +381,7 @@ def read(session, *, project_id=None, page=1, limit=5, overview=False):
                 table.c.tenant_id==current['tenant_id'],table.c.scope_type==SCOPE,table.c.scope_id.in_(ids))).mappings()} if ids else {}
         if len(points)!=len(ids):
             _fail()
-        health=rm.projection_health(connection,current,rm.capture_namespace.oldest(connection,current))
+        health=rm.projection_health(connection, current)
         reasons=list(health['reason_codes'])
         pending=connection.execute(select(facts.panel_jobs.c.scope_id).where(
             facts.panel_jobs.c.tenant_id==current['tenant_id'],facts.panel_jobs.c.family==FAMILY,

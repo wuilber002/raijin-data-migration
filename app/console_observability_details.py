@@ -59,7 +59,7 @@ def require_approved(connection):
 
 def _info(connection,current):
     from app import console_read_models as rm
-    health=rm.projection_health(connection,current,rm.capture_namespace.oldest(connection,current))
+    health=rm.projection_health(connection, current)
     if rm.event_recovery.pending(connection,current['tenant_id']):
         health['availability']='STALE';health['reason_codes'].append('EVENT_RECOVERY_PENDING')
     return dict(health,contract_version=rm.CONTRACT_VERSION,generation=current['generation'],

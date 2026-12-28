@@ -468,7 +468,7 @@ def project_wave_batch(session, project_id, requested):
             # Correlated scalar LIMIT keeps PostgreSQL from hashing an entire backlog.
             barriers.append(select(pending.entity_id).where(pending.tenant_id == owner, predicate)
                             .order_by(pending.entity_id).limit(1).scalar_subquery().is_not(None))
-    health = models.projection_health(connection, control, models.capture_namespace.oldest(connection, control))
+    health = models.projection_health(connection, control)
     ready = models.membership.ready(connection, tenant)
     # Don't decompress an indexed document to probe its size. Fetch at most
     # two indexed publications separately, using their stamped block reader.

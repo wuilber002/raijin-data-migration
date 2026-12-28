@@ -344,7 +344,7 @@ def read(session,identity,*,after=None,limit=PAGE_SIZE):
         fresh=rm.state(connection)
         if (fresh['tenant_id'],fresh['generation'])!=(current['tenant_id'],current['generation']):
             _fail()
-        health=rm.projection_health(connection,current,rm.capture_namespace.oldest(connection,current))
+        health=rm.projection_health(connection, current)
         if stale or rm.membership.panel_blocked(connection,current['tenant_id'],'source-report',identity):
             health=dict(health,availability='STALE',reason_codes=list(dict.fromkeys(health['reason_codes']+['REPORT_ROWS_PENDING'])))
         info=dict(health,contract_version=rm.CONTRACT_VERSION,generation=point['generation'],

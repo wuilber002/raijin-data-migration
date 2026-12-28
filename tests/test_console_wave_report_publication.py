@@ -261,8 +261,8 @@ def test_saved_index_and_parent_remain_together_if_final_publication_fails(index
 def test_final_parent_fence_rejects_changes_during_health_read(model, monkeypatch, change):
     finish(model)
     original = rm.projection_health
-    def change_after_health(connection, current, oldest):
-        value = original(connection, current, oldest)
+    def change_after_health(connection, current):
+        value = original(connection, current)
         if change == 'owner':
             connection.execute(main.Source.__table__.insert().values(id=2, name='new-owner', s3_bucket='other',
                 destination_bucket='dest', aws_region='us-east-1'))

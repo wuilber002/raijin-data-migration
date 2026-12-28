@@ -132,7 +132,7 @@ def read(session,request,view,*,limit=None,after='',page=1,page_size=5):
             session_id=getattr(request.state,'console_session_id',None))
         if legacy and selected['truncated']:
             raise rm.ProjectionUnavailable('Lista completa excede os contadores publicados.')
-        info=rm.projection_health(connection,current,rm.capture_namespace.oldest(connection,current))
+        info=rm.projection_health(connection, current)
         info.update(contract_version=rm.CONTRACT_VERSION,generation=current['generation'],version=current['version'],
             computed_at=current['updated_at'],reference='APPLIED_SESSION_MEMBERSHIP_WITH_CURRENT_METADATA')
         latest=rm.state(connection)

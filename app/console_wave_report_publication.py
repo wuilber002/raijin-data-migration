@@ -171,7 +171,7 @@ def payload(connection, current, wave):
     signing = verify(connection, current, body, expected)
     if rm.facts.timestamp(snapshot['computed_at']) != rm.facts.timestamp(expected['sampled_at']):
         raise rm.ProjectionUnavailable('Metadados de publicação de outro ponto; nenhum cálculo iniciado.')
-    health = rm.projection_health(connection, current, rm.capture_namespace.oldest(connection, current))
+    health = rm.projection_health(connection, current)
     reasons = list(health['reason_codes'])
     if not frames.enabled(connection, current): reasons.append('REPORT_PRODUCER_DISABLED')
     if connection.scalar(select(rm.failure_groups.jobs.c.wave_id).where(
