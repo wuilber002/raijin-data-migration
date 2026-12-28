@@ -70,17 +70,44 @@ def test_inventory_waits_for_late_first_page_without_count(inventory):
 
 
 def test_inventory_relocalizes_current_page_with_no_new_queries(inventory):
+    inventory.add_script_tag(path='app/static/button-tooltips.js')
+    inventory.evaluate("""()=>{
+      window.literal=new WeakSet();window.raijinExplicitLocale=node=>literal.add(node);
+      result.items[0].key='Concluído';
+      result.items[0].oci_status='PROVENANCE_MISMATCH';
+      $('#inventory').style='max-height:40px;overflow:auto';
+    }""")
     inventory.evaluate('()=>{window.read=loadInventory()}')
     inventory.wait_for_function('calls.length===1')
     inventory.evaluate('calls[0].resolve(result);read')
     assert 'Exibindo 1–1' in inventory.locator('#inventory').inner_text()
     button=inventory.locator('#inventory button[onclick="showObject(1)"]')
     button.focus()
+    assert not button.get_attribute('title')
+    assert button.get_attribute('aria-describedby')=='raijin-button-tooltip'
+    assert 'Ver detalhes do objeto' in inventory.locator('#raijin-button-tooltip').inner_text()
+    inventory.evaluate("$('#inventory').scrollTop=12")
     inventory.evaluate("inventoryLocale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
     assert 'Showing objects 1–1' in inventory.locator('#inventory').inner_text()
-    assert button.inner_text() == 'objeto-antigo'
+    assert 'Provenance mismatch' in inventory.locator('#inventory').inner_text()
+    assert button.inner_text() == 'Concluído'
+    assert button.evaluate('node=>literal.has(node)')
+    assert inventory.evaluate("$('#inventory').scrollTop")==12
+    assert 'View object details' in inventory.locator('#raijin-button-tooltip').inner_text()
     assert button.evaluate('node=>node===document.activeElement')
     assert inventory.evaluate('calls.length') == 1
+
+
+def test_invalid_size_is_local_and_retranslated_without_a_request(inventory):
+    inventory.fill('#inventory-min-size','5')
+    inventory.fill('#inventory-max-size','2')
+    inventory.evaluate('applyInventoryFilter()')
+    assert 'faixa válida' in inventory.get_by_role('status').inner_text()
+    assert inventory.evaluate('inventoryRequestController===null')
+    inventory.evaluate("inventoryLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Enter a valid size range in MiB.' in inventory.get_by_role('status').inner_text()
+    assert inventory.input_value('#inventory-min-size')=='5'
+    assert inventory.evaluate('calls.length')==0
 
 
 def test_hidden_inventory_does_not_start_read_and_reopening_loads_page(inventory):
@@ -103,9 +130,12 @@ def test_failed_new_filter_keeps_previous_page_and_disables_old_navigation(inven
     inventory.wait_for_function('calls.length===2')
     assert 'resultados anteriores' in inventory.get_by_role('status').inner_text()
     assert inventory.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_disabled()
-    inventory.evaluate("calls[1].reject(Error('falha real'));read")
+    inventory.evaluate("calls[1].reject(Object.assign(Error('Invalid archive status filter'),{status:422}));read")
     assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
     assert 'Resultados anteriores preservados' in inventory.get_by_role('status').inner_text()
+    assert 'Filtro de subtier arquivado inválido.' in inventory.get_by_role('status').inner_text()
+    inventory.evaluate("inventoryLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Invalid archive status filter.' in inventory.get_by_role('status').inner_text()
     assert inventory.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_disabled()
 
 
@@ -144,6 +174,10 @@ def test_invalid_page_preserves_table_and_retry_cursor(inventory,bad):
     inventory.evaluate('(bad)=>{calls[1].resolve(bad)}',bad);inventory.evaluate('read')
     assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
     assert 'incompatível' in inventory.get_by_role('status').inner_text()
+    inventory.evaluate("inventoryLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Invalid inventory page response.' in inventory.get_by_role('status').inner_text()
+    assert 'Previous results retained.' in inventory.get_by_role('status').inner_text()
+    assert inventory.evaluate('calls.length')==2
     assert inventory.evaluate('inventoryPage')==0
     assert inventory.evaluate('inventoryNextCursor.id')==1
     assert inventory.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_enabled()

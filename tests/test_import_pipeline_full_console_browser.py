@@ -1529,6 +1529,37 @@ def test_complete_page_inventory_accepts_real_keyset_response(console):
     assert not errors
 
 
+def test_inventory_locale_keeps_literal_key_and_open_object_without_refetch(console):
+    p,_,errors,_,_=console
+    p.evaluate("closeModal('#wave-configurations-modal')")
+    reads=[]
+    item={'id':123,'source_id':34,'key':'Concluído','state':'DISCOVERED','size_bytes':10,
+          'storage_class':'STANDARD','oci_status':'MISSING','integrity':{},'metadata':{},'tags':{}}
+    def respond(route):
+        path=urlsplit(route.request.url).path
+        reads.append(path)
+        route.fulfill(json=item if path.endswith('/123') else {'items':[item],'next_cursor':None})
+    p.route('**/api/sources/34/inventory?**', respond)
+    p.route(re.compile(r'/api/objects/123(?:\?.*)?$'), respond)
+    p.evaluate('openDiscoveredObjectsModal()')
+    key=p.locator('#inventory [data-inventory-object]')
+    key.focus()
+    p.evaluate("setLanguage('en')")
+    assert key.inner_text()=='Concluído'
+    assert key.evaluate('node=>document.activeElement===node')
+    assert 'Missing' in p.locator('#inventory tbody').inner_text()
+    key.click()
+    p.locator('#object-detail-content h3').first.wait_for()
+    assert p.locator('#object-detail-content h3').first.inner_text()=='Integrity'
+    p.evaluate("setLanguage('pt')")
+    assert p.locator('#object-detail-content h3').first.inner_text()=='Integridade'
+    assert p.locator('#object-detail-content b').inner_text()=='Concluído'
+    p.evaluate('closeObjectDetailModal()')
+    assert key.evaluate('node=>document.activeElement===node')
+    assert reads==['/api/sources/34/inventory','/api/objects/123']
+    assert not errors
+
+
 def test_complete_page_object_detail_opens_and_closes_on_source_change(console):
     p,_requests,errors,_old,_controls=console
     p.route(re.compile(r'/api/objects/123(?:\?.*)?$'),lambda route:route.fulfill(json={

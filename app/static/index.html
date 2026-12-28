@@ -842,7 +842,7 @@
   <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" onclick="if(event.target===this)finishConfirmation(false)"><div class="modal-panel"><h2 id="confirm-modal-title">Confirmar ação</h2><p id="confirm-modal-message" class="confirm-message"></p><div class="modal-actions"><button type="button" class="secondary" onclick="finishConfirmation(false)">Cancelar</button><button id="confirm-modal-submit" type="button" onclick="finishConfirmation(true)">Confirmar</button></div></div></div>
   <div id="discovery-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="discovery-modal-title" onclick="if(event.target===this)closeDiscoveryModal()"><div class="modal-panel"><h2 id="discovery-modal-title">Discovery</h2><form id="discovery-form"><div class="discovery-options"><label class="toggle-box"><input id="discovery-mode-remote" name="discovery-mode" type="radio" value="remote" checked onchange="updateDiscoveryModal()"> Executar discovery remoto</label><label class="toggle-box"><input id="discovery-mode-file" name="discovery-mode" type="radio" value="file" onchange="updateDiscoveryModal()"> Usar arquivo de inventário</label></div><p id="discovery-warning"><span data-discovery-copy="recommend"></span> <a data-discovery-copy="learn" href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-inventory.html" target="_blank" rel="noopener noreferrer"></a></p><div id="rediscovery-fields" class="hidden"><label class="field"><span>Justificativa do re-discovery</span><textarea id="rediscovery-justification" minlength="11" placeholder="Descreva por que o inventário precisa ser atualizado (mínimo 11 caracteres)."></textarea></label><p id="rediscovery-method-warning" class="warning hidden">Atenção: o discovery anterior usou arquivo de inventário. A consulta via API pode produzir uma visão diferente conforme a data de geração do arquivo.</p></div><div id="inventory-file-field" class="hidden"><label class="field"><span>Arquivo de inventário</span><input id="inventory-file" type="file" accept=".csv,.gz,.csv.gz"></label><p class="hint" data-discovery-copy="formats"></p><p class="hint" data-discovery-copy="manifest"></p><label class="field"><span>URI do manifest S3 Inventory</span><input id="inventory-manifest-uri" type="url" placeholder="s3://bucket-de-inventory/prefix/.../manifest.json"></label></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeDiscoveryModal()">Cancelar</button><button id="discovery-submit" type="submit">OK</button></div></form></div></div>
   <div id="discovery-changes-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="discovery-changes-title" onclick="if(event.target===this)closeDiscoveryChangesModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="discovery-changes-title">Alterações detectadas</h2><button type="button" class="secondary modal-close" onclick="closeDiscoveryChangesModal()">Fechar</button></div><div id="discovery-changes-content" class="report-content"></div></div></div>
-  <div id="discovered-objects-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="discovered-objects-title" onclick="if(event.target===this)closeDiscoveredObjectsModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="discovered-objects-title">Objetos encontrados no discovery</h2><div class="row"><button type="button" class="secondary" id="migration-project-csv" title="Exportar o inventário consolidado de todas as sources do projeto ativo" disabled>CSV consolidado</button><button type="button" class="secondary modal-close" onclick="closeDiscoveredObjectsModal()">Fechar</button></div></div><form class="inventory-filter-form" onsubmit="event.preventDefault();applyInventoryFilter()"><label class="field"><span>Exibir por página</span><select id="inventory-page-size" onchange="applyInventoryFilter()"><option value="10" selected>10</option><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label><label class="field"><span>Buscar chave S3</span><input id="inventory-search" type="search" placeholder="Nome completo ou trecho do caminho"></label><label class="field"><span>Prefixo S3</span><input id="inventory-prefix" type="text" placeholder="Ex.: dados/2026/"></label><label class="field"><span>Classe S3</span><select id="inventory-storage-class"><option value="">Todas</option></select></label><label class="field"><span>Estado</span><select id="inventory-state"><option value="">Todos</option><option>DISCOVERED</option><option>PRESENT_IN_DESTINATION</option><option>WAVE_ASSIGNED</option><option>RESTORE_REQUESTED</option><option>RESTORE_REQUEST_ACCEPTED</option><option>RESTORING</option><option>RESTORED</option><option>TRANSFERRING</option><option>TRANSFERRED</option><option>VERIFIED</option><option>FAILED</option></select></label><label class="field"><span>Subtier arquivado</span><select id="inventory-archive-status"><option value="">Todos</option><option value="UNOBSERVED">Não observado</option><option>ARCHIVE_ACCESS</option><option>DEEP_ARCHIVE_ACCESS</option></select></label><label class="field"><span>OCI (última validação)</span><select id="inventory-oci-status"><option value="">Todos</option><option value="MATCHED">Correspondente</option><option value="MISSING">Ausente</option><option value="SIZE_MISMATCH">Tamanho divergente</option><option value="PROVENANCE_MISMATCH">Proveniência divergente</option><option value="UNKNOWN">Não validado</option></select></label><label class="field"><span>Mínimo (MiB)</span><input id="inventory-min-size" type="number" min="0" step="0.001" inputmode="decimal"></label><label class="field"><span>Máximo (MiB)</span><input id="inventory-max-size" type="number" min="0" step="0.001" inputmode="decimal"></label><button class="secondary">Filtrar</button></form><div id="inventory" class="report-content" tabindex="0">Abra a janela para carregar os objetos.</div></div></div>
+  <div id="discovered-objects-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="discovered-objects-title" onclick="if(event.target===this)closeDiscoveredObjectsModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="discovered-objects-title">Objetos encontrados no discovery</h2><div class="row"><button type="button" class="secondary" id="migration-project-csv" data-tooltip-description="Exportar o inventário consolidado de todas as sources do projeto ativo" disabled>CSV consolidado</button><button type="button" class="secondary modal-close" onclick="closeDiscoveredObjectsModal()">Fechar</button></div></div><form class="inventory-filter-form" onsubmit="event.preventDefault();applyInventoryFilter()"><label class="field"><span>Exibir por página</span><select id="inventory-page-size" onchange="applyInventoryFilter()"><option value="10" selected>10</option><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label><label class="field"><span>Buscar chave S3</span><input id="inventory-search" type="search" placeholder="Nome completo ou trecho do caminho"></label><label class="field"><span>Prefixo S3</span><input id="inventory-prefix" type="text" placeholder="Ex.: dados/2026/"></label><label class="field"><span>Classe S3</span><select id="inventory-storage-class"><option value="">Todas</option></select></label><label class="field"><span>Estado</span><select id="inventory-state"><option value="">Todos</option><option>DISCOVERED</option><option>PRESENT_IN_DESTINATION</option><option>WAVE_ASSIGNED</option><option>RESTORE_REQUESTED</option><option>RESTORE_REQUEST_ACCEPTED</option><option>RESTORING</option><option>RESTORED</option><option>TRANSFERRING</option><option>TRANSFERRED</option><option>VERIFIED</option><option>FAILED</option></select></label><label class="field"><span>Subtier arquivado</span><select id="inventory-archive-status"><option value="">Todos</option><option value="UNOBSERVED">Não observado</option><option>ARCHIVE_ACCESS</option><option>DEEP_ARCHIVE_ACCESS</option></select></label><label class="field"><span>OCI (última validação)</span><select id="inventory-oci-status"><option value="">Todos</option><option value="MATCHED">Correspondente</option><option value="MISSING">Ausente</option><option value="SIZE_MISMATCH">Tamanho divergente</option><option value="PROVENANCE_MISMATCH">Proveniência divergente</option><option value="UNKNOWN">Não validado</option></select></label><label class="field"><span>Mínimo (MiB)</span><input id="inventory-min-size" type="number" min="0" step="0.001" inputmode="decimal"></label><label class="field"><span>Máximo (MiB)</span><input id="inventory-max-size" type="number" min="0" step="0.001" inputmode="decimal"></label><button class="secondary">Filtrar</button></form><div id="inventory" class="report-content" tabindex="0">Abra a janela para carregar os objetos.</div></div></div>
   <div id="object-detail-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="object-detail-title" onclick="if(event.target===this)closeObjectDetailModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="object-detail-title">Detalhe do objeto</h2><button type="button" class="secondary modal-close" onclick="closeObjectDetailModal()">Fechar</button></div><div id="object-detail-content" class="report-content" tabindex="0"></div></div></div>
   <div id="wave-report-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wave-report-title" onclick="if(event.target===this)closeWaveReportModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="wave-report-title">Relatório da onda</h2><button type="button" class="secondary modal-close" onclick="closeWaveReportModal()">Fechar</button></div><div id="wave-report-content" class="report-content" tabindex="0"></div></div></div>
   <div id="wave-restore-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wave-restore-title" onclick="if(event.target===this)closeWaveRestoreModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="wave-restore-title">Acompanhamento do restore</h2><div class="restore-header-actions"><button type="button" id="restore-open-source" class="secondary" disabled>Ir para a origem</button><button type="button" class="secondary modal-close" onclick="closeWaveRestoreModal()">Fechar</button></div></div><div id="wave-restore-content" class="report-content" tabindex="0"><p id="queued-restore-identity" style="overflow-wrap:anywhere"></p><section id="queued-restore-live"></section><section id="queued-restore-report"></section></div></div></div>
@@ -2749,6 +2749,16 @@ document.addEventListener('raijin:language-changed',()=>{
 function resetInventoryCursor(){inventoryOffset=0;inventoryCursor=null;inventoryCursorHistory=[];inventoryNextCursor=null;inventoryPage=0}
 let inventoryRequestController=null;
 function inventoryText(key,values){return window.t('migrationInventory.'+key,values)}
+function inventoryFailure(error){
+  if(error.inventoryKey)return {detail:inventoryText(error.inventoryKey)};
+  if(error.status===403)return {detail:inventoryText('denied')};
+  if(error.status===422){
+    const key=new Map([['Invalid archive status filter','badArchive'],['Invalid OCI observation filter','badOCI'],
+      ['Invalid inventory size range','invalidSize']]).get(error.message);
+    return {detail:inventoryText(key||'badFilter')};
+  }
+  return {detail:inventoryText('failure',{status:error.status?' (HTTP '+error.status+')':''})};
+}
 let inventorySummaryController=null;
 let inventorySummaryNotice=null;
 function cancelInventorySummaryRead(){inventorySummaryController?.abort();inventorySummaryController=null;inventorySummaryNotice?.remove();inventorySummaryNotice=null}
@@ -2787,7 +2797,8 @@ function renderInventoryNotice(){
   if(!key){inventoryNoticeNode?.remove();inventoryNoticeNode=null;return}
   const target=$('#inventory');if(!target)return;
   if(!inventoryNoticeNode?.isConnected){inventoryNoticeNode=document.createElement('p');inventoryNoticeNode.setAttribute('role','status');target.before(inventoryNoticeNode)}
-  inventoryNoticeNode.className=warning?'warning':'hint';inventoryNoticeNode.textContent=inventoryText(key,values)+(retained?' '+inventoryText('retained'):'');
+  const params=typeof values==='function'?values():values;
+  inventoryNoticeNode.className=warning?'warning':'hint';inventoryNoticeNode.textContent=inventoryText(key,params)+(retained?' '+inventoryText('retained'):'');
 }
 function cancelInventoryRead(){inventoryRequestController?.abort();inventoryRequestController=null;setInventoryNotice('')}
 document.addEventListener('raijin:language-changed',()=>{
@@ -2795,9 +2806,16 @@ document.addEventListener('raijin:language-changed',()=>{
   if(inventoryPageView?.sourceId===String(selectedSource||'')&&
      inventoryPageView.projectId===String(window.raijinSelectedProjectId||'')){
     const focused=document.activeElement;
-    const action=$('#inventory').contains(focused)?focused.getAttribute('onclick'):null;
+    const panel=$('#inventory'),{scrollTop,scrollLeft}=panel;
+    const action=panel.contains(focused)?focused.getAttribute('onclick'):null;
+    const detail=$('#object-detail-modal');
+    const opener=detail?._returnFocus;
+    const returnAction=opener&&panel.contains(opener)?opener.getAttribute('onclick'):null;
     renderInventoryPage(inventoryPageView);
-    if(action)[...$('#inventory').querySelectorAll('button')].find(button=>button.getAttribute('onclick')===action)?.focus({preventScroll:true});
+    panel.scrollTop=scrollTop;panel.scrollLeft=scrollLeft;
+    const buttonFor=key=>[...panel.querySelectorAll('button')].find(button=>button.getAttribute('onclick')===key);
+    if(returnAction)detail._returnFocus=buttonFor(returnAction)||panel;
+    if(action)buttonFor(action)?.focus({preventScroll:true});
   }else for(const node of document.querySelectorAll('#inventory [data-inventory-copy]'))
     node.textContent=inventoryText(node.dataset.inventoryCopy);
   if(inventoryNotice)renderInventoryNotice();
@@ -2841,10 +2859,11 @@ async function loadInventory(){
   cancelInventoryRead();
   if(!selectedSource||$('#discovered-objects-modal').classList.contains('hidden'))return;
   const controller=new AbortController(),sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
-  inventoryRequestController=controller;
   const pageSize=Number($('#inventory-page-size').value||10),search=$('#inventory-search').value.trim();
   const minMiB=Number($('#inventory-min-size').value||0),maxMiB=Number($('#inventory-max-size').value||0);
-  if(!Number.isFinite(minMiB)||!Number.isFinite(maxMiB)||minMiB<0||maxMiB<0||(maxMiB&&minMiB>maxMiB))throw new Error('Informe uma faixa válida de tamanho em MiB.');
+  if(!Number.isFinite(minMiB)||!Number.isFinite(maxMiB)||minMiB<0||maxMiB<0||(maxMiB&&minMiB>maxMiB))
+    throw Object.assign(new Error(inventoryText('invalidSize')),{inventoryKey:'invalidSize'});
+  inventoryRequestController=controller;
   const query=new URLSearchParams({limit:String(pageSize),include_total:'false',search,prefix:$('#inventory-prefix').value.trim(),storage_class:$('#inventory-storage-class').value,state:$('#inventory-state').value,archive_status:$('#inventory-archive-status').value,oci_status:$('#inventory-oci-status').value,min_size_bytes:String(Math.ceil(minMiB*1048576)),max_size_bytes:String(Math.floor(maxMiB*1048576))});
   if(inventoryCursor){query.set('after_key',inventoryCursor.object_key);query.set('after_id',String(inventoryCursor.id))}
   const path=`/api/sources/${sourceId}/inventory?${query}`;
@@ -2866,7 +2885,7 @@ async function loadInventory(){
   const next=d?.next_cursor;
   if(!d||!Array.isArray(d.items)||d.items.length>pageSize||d.items.some(item=>!item||!Number.isSafeInteger(item.id)||item.id<=0||typeof item.key!=='string'||(item.wave_id!=null&&(!Number.isSafeInteger(item.wave_id)||item.wave_id<=0)))
       ||(next!==null&&(!next||typeof next!=='object'||Array.isArray(next)||typeof next.object_key!=='string'||!Number.isSafeInteger(next.id)||next.id<=0)))
-    throw new Error('Resposta da página de inventário incompatível.');
+    throw Object.assign(new Error(inventoryText('invalidPage')),{inventoryKey:'invalidPage'});
   inventoryPageView={sourceId,projectId,data:d,pageSize,page:inventoryPage,cursor:inventoryCursor,next,path};
   inventoryNextCursor=next;inventoryRenderedData=d;inventoryRenderedPath=path;
   renderInventoryPage(inventoryPageView);
@@ -2874,18 +2893,22 @@ async function loadInventory(){
 function renderInventoryPage(view){
   const {data:d,pageSize,page,cursor,next}=view;
   const ociLabels={MATCHED:'Correspondente',MISSING:'Ausente',SIZE_MISMATCH:'Tamanho divergente',PROVENANCE_MISMATCH:'Proveniência divergente',UNKNOWN:'Não validado'};
-  const rows=d.items.map(x=>`<tr><td><button class="secondary" title="Ver detalhe" onclick="showObject(${x.id})">${escape(x.key)}</button></td><td>${bytes(x.size_bytes)}</td><td>${(x.storage_class && window.raijinStorageTierIcon?.(x.storage_class,{bytes:x.size_bytes})) || escape(x.storage_class||'—')}</td><td>${escape(x.archive_status||(x.storage_class==='INTELLIGENT_TIERING'?(window.uiText?.('Não observado')||'Não observado'):'—'))}</td><td>${escape(x.state)}</td><td>${escape(window.uiText?.(ociLabels[x.oci_status]||'Não validado')||ociLabels[x.oci_status]||'Não validado')}${x.oci_status==='SIZE_MISMATCH'&&x.oci_size_bytes!==null?`<br><small>OCI: ${bytes(x.oci_size_bytes)}</small>`:''}</td><td>${window.RaijinPriorityBadge?.wave(x)||""}${x.wave_id||'—'}</td></tr>`).join('');
+  const rows=d.items.map(x=>`<tr><td><button class="secondary" data-inventory-object onclick="showObject(${x.id})">${escape(x.key)}</button></td><td>${bytes(x.size_bytes)}</td><td>${(x.storage_class && window.raijinStorageTierIcon?.(x.storage_class,{bytes:x.size_bytes})) || escape(x.storage_class||'—')}</td><td>${escape(x.archive_status||(x.storage_class==='INTELLIGENT_TIERING'?(window.uiText?.('Não observado')||'Não observado'):'—'))}</td><td>${escape(x.state)}</td><td>${escape(window.uiText?.(ociLabels[x.oci_status]||'Não validado')||ociLabels[x.oci_status]||'Não validado')}${x.oci_status==='SIZE_MISMATCH'&&x.oci_size_bytes!==null?`<br><small>OCI: ${bytes(x.oci_size_bytes)}</small>`:''}</td><td>${window.RaijinPriorityBadge?.wave(x)||""}${x.wave_id||'—'}</td></tr>`).join('');
   const from=d.items.length?(page*pageSize)+1:0,to=page*pageSize+d.items.length;
   const range=inventoryText(d.search?'rangeSearch':'range',{from:fmt(from),to:fmt(to),search:d.search});
   const filtered=Boolean(d.search||d.prefix||d.storage_class||d.state||d.archive_status||d.oci_status||d.min_size_bytes||d.max_size_bytes);
   const markup=`<p class="hint">${escape(range)} ${escape(inventoryText('about'))}</p><table><thead><tr><th>${escape(window.uiText?.('Chave')||'Chave')}</th><th>${escape(window.uiText?.('Tamanho')||'Tamanho')}</th><th>${escape(window.uiText?.('Classe')||'Classe')}</th><th>${escape(window.uiText?.('Subtier arquivado')||'Subtier arquivado')}</th><th>${escape(window.uiText?.('Estado')||'Estado')}</th><th>OCI</th><th>${escape(window.uiText?.('Onda')||'Onda')}</th></tr></thead><tbody>${rows||`<tr><td colspan="7">${escape(inventoryText(filtered?'noMatch':'empty'))}</td></tr>`}</tbody></table><div class="row"><button class="secondary" ${cursor?'':'disabled'} onclick="changeInventoryPage(-1)">${escape(window.uiText?.('Anterior')||'Anterior')}</button><button class="secondary" ${next?'':'disabled'} onclick="changeInventoryPage(1)">${escape(window.uiText?.('Próxima')||'Próxima')}</button></div>`;
   $('#inventory').innerHTML=markup;
+  for(const button of $('#inventory').querySelectorAll('button[data-inventory-object]')){
+    window.raijinExplicitLocale?.(button);
+    window.RaijinButtonTooltips?.set(button,{title:inventoryText('openDetail'),description:inventoryText('openHelp')});
+  }
   if(inventoryRequestController || inventoryNotice?.key==='filterFailed')
     $('#inventory').querySelectorAll('button[onclick^="changeInventoryPage"]').forEach(button=>button.disabled=true);
 }
-async function openDiscoveredObjectsModal(){if(!selectedSource)return say('Selecione uma origem.',true);const sourceId=String(selectedSource),classes=$('#inventory-storage-class');if(classes.dataset.sourceId!==sourceId){classes.dataset.sourceId=sourceId;classes.innerHTML='<option value="">Todas</option>';$('#inventory-search').value='';$('#inventory-prefix').value='';$('#inventory-state').value='';$('#inventory-archive-status').value='';$('#inventory-oci-status').value='';$('#inventory-min-size').value='';$('#inventory-max-size').value=''}resetInventoryCursor();inventoryRenderedData=null;inventoryRenderedPath='';inventoryPageView=null;$('#inventory').innerHTML='<p class="hint" data-inventory-copy="loading"></p>';$('#inventory [data-inventory-copy]').textContent=inventoryText('loading');openModal('#discovered-objects-modal');loadInventoryStorageClasses(sourceId);try{await loadInventory()}catch(error){if(!$('#discovered-objects-modal').classList.contains('hidden')&&sourceId===String(selectedSource||'')){if(!inventoryRenderedData){$('#inventory').innerHTML='<p data-inventory-copy="unavailable"></p>';$('#inventory [data-inventory-copy]').textContent=inventoryText('unavailable')}setInventoryNotice('readFailed',true,{detail:error.message})}}}
-async function applyInventoryFilter(){resetInventoryCursor();if(!selectedSource)return;try{await loadInventory()}catch(error){setInventoryNotice('filterFailed',true,{detail:error.message},Boolean(inventoryRenderedData))}}
-async function changeInventoryPage(direction){const previous={cursor:inventoryCursor,history:[...inventoryCursorHistory],page:inventoryPage};if(direction>0&&inventoryNextCursor){inventoryCursorHistory.push(inventoryCursor);inventoryCursor=inventoryNextCursor;inventoryPage+=1}else if(direction<0&&inventoryCursor){inventoryCursor=inventoryCursorHistory.pop()||null;inventoryPage=Math.max(0,inventoryPage-1)}try{await loadInventory()}catch(error){inventoryCursor=previous.cursor;inventoryCursorHistory=previous.history;inventoryPage=previous.page;const buttons=$('#inventory').querySelectorAll('button[onclick^="changeInventoryPage"]');if(buttons[0])buttons[0].disabled=!inventoryCursor;if(buttons[1])buttons[1].disabled=!inventoryNextCursor;setInventoryNotice('pageFailed',true,{detail:error.message},Boolean(inventoryRenderedData))}}
+async function openDiscoveredObjectsModal(){if(!selectedSource)return say('Selecione uma origem.',true);const sourceId=String(selectedSource),classes=$('#inventory-storage-class');if(classes.dataset.sourceId!==sourceId){classes.dataset.sourceId=sourceId;classes.innerHTML='<option value="">Todas</option>';$('#inventory-search').value='';$('#inventory-prefix').value='';$('#inventory-state').value='';$('#inventory-archive-status').value='';$('#inventory-oci-status').value='';$('#inventory-min-size').value='';$('#inventory-max-size').value=''}resetInventoryCursor();inventoryRenderedData=null;inventoryRenderedPath='';inventoryPageView=null;$('#inventory').innerHTML='<p class="hint" data-inventory-copy="loading"></p>';$('#inventory [data-inventory-copy]').textContent=inventoryText('loading');openModal('#discovered-objects-modal');loadInventoryStorageClasses(sourceId);try{await loadInventory()}catch(error){if(!$('#discovered-objects-modal').classList.contains('hidden')&&sourceId===String(selectedSource||'')){if(!inventoryRenderedData){$('#inventory').innerHTML='<p data-inventory-copy="unavailable"></p>';$('#inventory [data-inventory-copy]').textContent=inventoryText('unavailable')}setInventoryNotice('readFailed',true,()=>inventoryFailure(error))}}}
+async function applyInventoryFilter(){resetInventoryCursor();if(!selectedSource)return;try{await loadInventory()}catch(error){setInventoryNotice('filterFailed',true,()=>inventoryFailure(error),Boolean(inventoryRenderedData))}}
+async function changeInventoryPage(direction){const previous={cursor:inventoryCursor,history:[...inventoryCursorHistory],page:inventoryPage};if(direction>0&&inventoryNextCursor){inventoryCursorHistory.push(inventoryCursor);inventoryCursor=inventoryNextCursor;inventoryPage+=1}else if(direction<0&&inventoryCursor){inventoryCursor=inventoryCursorHistory.pop()||null;inventoryPage=Math.max(0,inventoryPage-1)}try{await loadInventory()}catch(error){inventoryCursor=previous.cursor;inventoryCursorHistory=previous.history;inventoryPage=previous.page;const buttons=$('#inventory').querySelectorAll('button[onclick^="changeInventoryPage"]');if(buttons[0])buttons[0].disabled=!inventoryCursor;if(buttons[1])buttons[1].disabled=!inventoryNextCursor;setInventoryNotice('pageFailed',true,()=>inventoryFailure(error),Boolean(inventoryRenderedData))}}
 const waveUnits={MB:1024**2,GB:1024**3,TB:1024**4};
 function waveBytes(sizeId,unitId){const size=Number($(sizeId).value);const bytes=Math.floor(size*waveUnits[$(unitId).value]);return Number.isFinite(bytes)&&bytes>0?bytes:0}
 function waveStorageClassControl(){
@@ -2929,13 +2952,33 @@ async function showObject(id){
   let notice=['detailLoading'],data=null;
   const render=()=>{
     if(!visible()||controller.signal.aborted||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
-    if(!data){$('#object-detail-title').textContent=window.uiText('Detalhe do objeto');content.textContent=inventoryText(...notice);return;}
+    if(!data){
+      $('#object-detail-title').textContent=window.uiText('Detalhe do objeto');
+      const [key,error]=notice;
+      const reason=error?.invalidObject?'wrongObject':error?.status===403?'denied':error?.status===404?'missingObject':null;
+      content.textContent=inventoryText(key,error?{detail:reason?inventoryText(reason):error.message}:undefined);
+      return;
+    }
     const d=data;
     const i=d.integrity,status=i.verified_at?'ok':i.error?'error':'warning';
-    const integrity=i.verified_at?`Verificado em ${new Date(i.verified_at).toLocaleString(raijinLocale())}`:i.error?`Falha: ${escape(i.error)}`:'Pendente';
+    const tr=key=>escape(window.uiText(key));
+    const verifiedDate=new Date(i.verified_at);
+    const integrity=i.verified_at
+      ? Number.isFinite(verifiedDate.getTime())?inventoryText('verified',{date:verifiedDate.toLocaleString(raijinLocale())}):inventoryText('verifiedUnknown')
+      : i.error?inventoryText('failedIntegrity',{reason:i.error}):window.uiText('Pendente');
     $('#object-detail-title').textContent=inventoryText('detailTitle',{key:d.key});
     window.RaijinPriorityBadge?.markWave($('#object-detail-title'),d);
-    content.innerHTML=`<p><b>${escape(d.key)}</b></p><p>Estado: ${escape(d.state)} · Tamanho: ${bytes(d.size_bytes)} · Classe: ${(d.storage_class && window.raijinStorageTierIcon?.(d.storage_class,{bytes:d.size_bytes})) || escape(d.storage_class||'—')} · ETag: ${escape(d.etag||'—')}</p><h3>Integridade</h3><p class="${status}">${integrity}</p><p>Algoritmo: ${escape(i.algorithm||'—')}<br>Origem: <code>${escape(i.source_checksum||'—')}</code><br>Destino: <code>${escape(i.destination_checksum||'—')}</code></p><h3>Metadados</h3><pre>${escape(JSON.stringify(d.metadata,null,2))}</pre><h3>Tags</h3><pre>${escape(JSON.stringify(d.tags,null,2))}</pre>`;
+    const position=[content.scrollTop,...[...content.querySelectorAll('pre')].map(node=>node.scrollLeft)];
+    content.innerHTML=`<p><b>${escape(d.key)}</b></p>
+      <p>${tr('Estado:')} ${escape(d.state)} · ${tr('Tamanho:')} ${d.size_bytes==null?'—':bytes(d.size_bytes)} ·
+        ${escape(inventoryText('storageClass'))} ${(d.storage_class && window.raijinStorageTierIcon?.(d.storage_class,{bytes:d.size_bytes})) || escape(d.storage_class||'—')} · ETag: ${escape(d.etag||'—')}</p>
+      <h3>${tr('Integridade')}</h3><p class="${status}">${escape(integrity)}</p>
+      <p>${tr('Algoritmo:')} ${escape(i.algorithm||'—')}<br>${tr('Origem:')} <code>${escape(i.source_checksum||'—')}</code><br>${tr('Destino:')} <code>${escape(i.destination_checksum||'—')}</code></p>
+      <h3>${tr('Metadados')}</h3><pre>${escape(JSON.stringify(d.metadata,null,2)??'—')}</pre>
+      <h3>Tags</h3><pre>${escape(JSON.stringify(d.tags,null,2)??'—')}</pre>`;
+    for(const node of content.querySelectorAll('b,code,pre'))window.raijinExplicitLocale?.(node);
+    content.scrollTop=position[0];
+    content.querySelectorAll('pre').forEach((node,index)=>{node.scrollLeft=position[index+1]||0});
   };
   openModal('#object-detail-modal');render();
   document.addEventListener('raijin:language-changed',render,{signal:controller.signal});
@@ -2944,9 +2987,10 @@ async function showObject(id){
   try{
     const d=await window.RaijinPanelReads.fetchLong(`/api/objects/${id}`,{signal:controller.signal,priority:2,visible,visibilityTarget:modal});
     if(!current())return;
-    if(!d||Number(d.id)!==id||String(d.source_id)!==sourceId||!d.integrity||typeof d.integrity!=='object')throw Error('Resposta de objeto incompatível.');
+    if(!d||Number(d.id)!==id||String(d.source_id)!==sourceId||!d.integrity||typeof d.integrity!=='object')
+      throw Object.assign(new Error(),{invalidObject:true});
     data=d;render();
-  }catch(error){if(current()&&error.name!=='AbortError'){notice=['detailFailed',{detail:error.message}];render();}}
+  }catch(error){if(current()&&error.name!=='AbortError'){notice=['detailFailed',error];render();}}
   finally{clearTimeout(slow);clearTimeout(pending);}
 }
 function waveActionButtons(wave){
@@ -4778,6 +4822,7 @@ window.visualViewport?.addEventListener('scroll',scheduleSourceComboboxPosition)
 if(window.ResizeObserver){const sourceComboboxResizeObserver=new ResizeObserver(scheduleSourceComboboxPosition);for(const element of [$('#source-select-trigger'),$('.app-banner'),$('#operational-statusbar')])if(element)sourceComboboxResizeObserver.observe(element)}
 startBannerClock();
 function refreshLocalizedView(){
+  if(document.querySelector('#discovered-objects-modal:not(.hidden),#object-detail-modal:not(.hidden)'))return;
   if(window.pipelineHistoryActionPending?.())return;
   if(document.querySelector('#flight-board-modal:not(.hidden)'))return;
   if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();

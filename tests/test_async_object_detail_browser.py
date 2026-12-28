@@ -30,6 +30,35 @@ def page():
         browser.close()
 
 
+@pytest.mark.parametrize('integrity,english,portuguese', [
+    ({},'Pending','Pendente'),
+    ({'verified_at':'2026-12-15T18:00:00Z'},'Verified on 12/15/2026','Verificado em 15/12/2026'),
+    ({'error':'Mismatch #17'},'Failed: Mismatch #17','Falha: Mismatch #17'),
+])
+def test_open_object_details_switch_languages_from_the_same_response(page,integrity,english,portuguese):
+    page.evaluate("""()=>{
+      window.raijinLocale=()=>inventoryLocale;
+      window.change=value=>{inventoryLocale=value;document.dispatchEvent(new Event('raijin:language-changed'))};
+      window.read=showObject(11)
+    }""")
+    page.wait_for_function('calls.length===1')
+    page.evaluate("change('en-US')")
+    assert 'Loading details' in page.locator('#object-detail-content').inner_text()
+    page.evaluate("""integrity=>calls[0].resolve({...detail(11),key:'Concluído',integrity,
+      metadata:{name:'Concluído'},storage_class:'STANDARD'})""",integrity)
+    page.evaluate('read')
+    body=page.locator('#object-detail-content')
+    assert english in body.inner_text()
+    assert 'Storage class: STANDARD' in body.inner_text()
+    assert body.locator('h3').all_text_contents()==['Integrity','Metadata','Tags']
+    assert page.locator('#object-detail-title').inner_text()=='Object detail: Concluído'
+    page.evaluate("change('pt-BR')")
+    assert portuguese in body.inner_text()
+    assert 'Classe de armazenamento: STANDARD' in body.inner_text()
+    assert 'Concluído' in body.locator('pre').first.inner_text()
+    assert page.evaluate('calls.length')==1
+
+
 def test_detail_opens_immediately_and_distinguishes_wait_from_failure(page):
     page.evaluate('()=>{window.read=showObject(11)}')
     page.wait_for_function('calls.length===1')
@@ -65,4 +94,6 @@ def test_wrong_object_or_source_is_never_rendered(page):
     page.evaluate('()=>{window.read=showObject(11)}');page.wait_for_function('calls.length===1')
     page.evaluate('calls[0].resolve({...detail(11),source_id:8});read')
     assert 'incompatível' in page.locator('#object-detail-content').inner_text()
+    page.evaluate("inventoryLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Invalid object response.' in page.locator('#object-detail-content').inner_text()
     assert 'key-11' not in page.locator('#object-detail-content').inner_text()
