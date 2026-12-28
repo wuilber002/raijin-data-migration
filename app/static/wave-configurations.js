@@ -316,17 +316,27 @@
     const reusable=prior?.path===path&&prior.epoch===draftEpoch&&prior.received&&
       prior.project===window.raijinSelectedProjectId&&target.contains(prior.first);
     const state={path,epoch:draftEpoch,project:window.raijinSelectedProjectId,
-      received:reusable?prior.received:null,first:reusable?prior.first:null};
+      received:reusable?prior.received:null,first:reusable?prior.first:null,
+      renderResult:reusable?prior.renderResult:null};
     estimates.set(target,state);
     if(!reusable)target.replaceChildren();
     target.querySelector('[data-estimate-status]')?.remove();
     const note=document.createElement('p');
     note.dataset.estimateStatus='';note.setAttribute('role','status');
-    const show=text=>{note.textContent=state.received?
-      text+' Estimativa anterior de '+state.received+'; revalide antes de criar.':text};
+    const show=text=>{
+      state.message=text;
+      const translated=ui(text),time=state.received?.toLocaleTimeString(window.raijinLocale?.()||'pt-BR');
+      note.textContent=state.received?inc('estimate.retained',
+        '{{message}} Estimativa anterior de {{time}}; revalide antes de criar.',
+        {message:translated,time}):translated;
+    };
+    state.repaint=()=>{
+      if(state.renderResult){state.renderResult();state.first=target.firstChild}
+      if(state.message!==null){show(state.message);target.append(note)}
+    };
     show(message);target.append(note);
     return {
-      success(){state.received=new Date().toLocaleTimeString();state.first=target.firstChild},
+      success(renderResult){state.received=new Date();state.first=target.firstChild;state.renderResult=renderResult;state.message=null},
       failure(text){note.className='error';show(text)}
     };
   }
@@ -1066,6 +1076,13 @@
     }
   }
   document.addEventListener('raijin:language-changed',()=>{
+    if(visible()&&sameSource()&&!el('wave-creation-card').classList.contains('hidden')){
+      for(const id of ['dynamic-wave-preview','automatic-wave-preview','prefix-wave-preview']){
+        const state=estimates.get(el(id));
+        if(state?.epoch===draftEpoch&&state.project===window.raijinSelectedProjectId
+            &&(!state.first||el(id).contains(state.first)))state.repaint?.();
+      }
+    }
     localizeDescriptions();
     if(el('import-pipeline-priority')?.value==='0')sync();
     renderDispatch();

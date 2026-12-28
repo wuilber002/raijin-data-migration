@@ -156,6 +156,44 @@ def test_continuous_import_uses_same_optional_name_as_dynamic_pipeline(page):
     assert page.evaluate('importPipelinePayload().wave_name') == 'Genesys'
 
 
+@pytest.mark.parametrize('history', [0, 1234])
+def test_dynamic_estimate_switches_locale_and_retains_data_after_failure(page, history):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate("""async history=>{
+      fixtureLocale='pt-BR';window.fmt=value=>new Intl.NumberFormat(fixtureLocale).format(value);
+      sources[0].inventory_objects=12345;
+      document.querySelector('#wave-creation-method').value='dynamic';
+      document.querySelector('#dynamic-wave-base-name').value='Customer draft';
+      window.previewResult={objects:12345,bytes:1234567,estimated_waves:12,historical_samples:history,
+        target_transfer_seconds:300,automatic_duration_reserve_seconds:60,
+        waves:[{planned_restore_at:'2026-12-29T03:00:00Z',planned_transfer_start_at:'2026-12-30T03:00:00Z',exclusive:true}]};
+      await previewDynamicWaves();
+    }""", history)
+    target=page.locator('#dynamic-wave-preview')
+    assert '12.345 objetos' in target.inner_text()
+    assert 'Limite por wave:' in target.inner_text()
+    assert '1 wave(s) exclusiva(s)' in target.inner_text()
+    reads=page.evaluate('calls.length')
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert '12,345 objects' in target.inner_text()
+    assert 'First forecast window:' in target.inner_text()
+    assert ('1,234 eligible historical' if history else 'Insufficient history') in target.inner_text()
+    assert page.evaluate('calls.length')==reads
+    page.evaluate("""async()=>{
+      window.api=async()=>{throw Error('Private diagnostic')};
+      await previewDynamicWaves();
+    }""")
+    assert 'Previous estimate from' in target.inner_text()
+    page.evaluate("fixtureLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert '12.345 objetos' in target.inner_text() and 'Estimativa anterior de' in target.inner_text()
+    assert 'Private diagnostic' not in target.inner_text()
+    assert page.locator('#dynamic-wave-base-name').input_value()=='Customer draft'
+    prior=target.inner_text()
+    page.evaluate("selectedSource=35;document.dispatchEvent(new Event('raijin:source-changed'))")
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert target.inner_text()==prior
+
+
 def test_dynamic_preview_uses_inventory_not_rediscovery_delta(page):
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.evaluate("""async()=>{

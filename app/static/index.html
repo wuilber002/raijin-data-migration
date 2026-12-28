@@ -5156,11 +5156,15 @@ previewDynamicWaves=async function(){
     const d=prefixes?await api('/api/sources/'+sourceId+'/waves/prefix-preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prefixes,restore_days:restoreDays,restore_tier:$('#dynamic-restore-tier').value,storage_class:storageClassValue(),max_bytes:maxBytes})}):await api(path);
     if(prefixes&&!Array.isArray(d.waves))throw Error('Prévia indisponível.');
     if(String(selectedSource)!==sourceId||(draft&&!draft.current()))return;
-    const first=d.waves?.[0],samples=d.historical_samples?`${fmt(d.historical_samples)} amostra(s) histórica(s) elegível(is), usando P75 por faixa quando há pelo menos 5.`:'Sem histórico suficiente: usando modelo de link, workers e multipart.';
-    const firstWindow=first?` Primeira janela prevista: restore ${new Date(first.planned_restore_at).toLocaleString(raijinLocale())} → transferência ${new Date(first.planned_transfer_start_at).toLocaleString(raijinLocale())}.`:'';
-    const exclusive=d.waves?.filter(x=>x.exclusive).length||0;
-    target.innerHTML=`<p><b>${fmt(d.objects)}</b> objetos · <b>${bytes(d.bytes)}</b> · <b>${fmt(d.estimated_waves)}</b> waves previstas.</p><p><b>Limite por wave:</b> ${bytes(maxBytes)} · duração automática: ${duration(d.target_transfer_seconds)} · reserva operacional: ${duration(d.automatic_duration_reserve_seconds)}.</p><p>${escape(samples)}${firstWindow}</p>${exclusive?`<p class="warning">${fmt(exclusive)} wave(s) exclusiva(s): um objeto isolado pode exceder o limite informado.</p>`:''}`;
-    display.success();
+    const render=()=>{
+      const tr=(key,values={})=>escape(window.t('incrementalConfig.estimate.'+key,values));
+      const first=d.waves?.[0],exclusive=d.waves?.filter(x=>x.exclusive).length||0;
+      const samples=d.historical_samples?tr('samples',{count:fmt(d.historical_samples)}):tr('model');
+      const firstWindow=first?tr('window',{restore:new Date(first.planned_restore_at).toLocaleString(raijinLocale()),
+        transfer:new Date(first.planned_transfer_start_at).toLocaleString(raijinLocale())}):'';
+      target.innerHTML=`<p>${tr('totals',{objects:fmt(d.objects),size:bytes(d.bytes),waves:fmt(d.estimated_waves)})}</p><p>${tr('limits',{size:bytes(maxBytes),duration:duration(d.target_transfer_seconds),reserve:duration(d.automatic_duration_reserve_seconds)})}</p><p>${samples} ${firstWindow}</p>${exclusive?`<p class="warning">${tr('exclusive',{count:fmt(exclusive)})}</p>`:''}`;
+    };
+    render();display.success(render);
   }catch(error){
     if(error.name==='AbortError'||String(selectedSource)!==sourceId||(draft&&!draft.current()))return;
     if(error.code==='DYNAMIC_PREVIEW_UNAVAILABLE'){target.textContent=unavailable;return}

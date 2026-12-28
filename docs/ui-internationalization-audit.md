@@ -27,7 +27,16 @@ covered. Recheck generated states and error paths before closing each area.
    are not translated. Chromium exercises nine message variants in both
    directions plus the existing view visibility and context cancellation cases
    (13 tests). Catalog parity and interpolation checks pass separately.
-3. Next: remaining configuration creation/validation errors, source actions
+3. Dynamic wave estimate: totals, operational reserve, historical P75
+   guidance, model fallback, forecast dates and exclusive-wave warning now
+   render from cached response data in the selected locale. A retained
+   estimate stores its timestamp as an instant, not a preformatted string.
+   Loading/failure notices and retained-estimate timestamps update on locale
+   changes without a new read. Only the same draft/project/source can repaint.
+   Chromium checks historical/model branches, failure retention, draft text,
+   source isolation and no extra reads; the existing draft suite and catalog
+   checks also pass. This does not cover all automatic/prefix preview markup.
+4. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
