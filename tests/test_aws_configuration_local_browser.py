@@ -80,7 +80,7 @@ def test_display_discloses_origin_cached_age_and_warning_without_cloud_action(pa
     assert 'sa-east-1' in content.inner_text() and 'regional-control' in content.inner_text()
     assert 'example-control' not in content.inner_text()
     page.locator('#aws-connection-configuration-content summary').click()
-    assert 'não selecionam a região' in content.inner_text()
+    assert ('do not select the region' if locale=='en-US' else 'não selecionam a região') in content.inner_text()
     for value in ('123456789012', 'us-east-1', 'example-control', 'migration-role', 'batch-role',
                   'https://s3.example.invalid', 'https://sts.example.invalid',
                   'https://s3control.example.invalid', '/config/ca.pem', 'path'):
@@ -116,3 +116,36 @@ def test_archived_connection_does_not_present_active_profile_as_available(page):
     assert 'Conexão arquivada' in content
     assert 'indisponíveis para novos trabalhos' in content
     assert 'sa-east-1' in content and 'regional-control' in content
+
+
+def test_configuration_locale_switch_keeps_history_and_failed_read_in_context(page):
+    install(page, 'pt-BR', 'ACCOUNT_MISMATCH_AT_LAST_REFRESH')
+    page.evaluate("""()=>{
+      data.label='Salvar';data.archived=true;data.historical_snapshot=true;
+      data.batch_operations_role_arn='Unavailable in frozen metadata';
+      data.regions.push({aws_region:'sa-east-2',active:false,access_mode:'PRIVATE'});
+      return viewAwsConnectionConfiguration(7);
+    }""")
+    content=page.locator('#aws-connection-configuration-content')
+    assert 'Indisponível nos metadados congelados' in content.inner_text()
+    assert 'Campos ocultos: access_key_id, secret_access_key' in content.inner_text()
+    content.locator('summary').click()
+    page.evaluate("""()=>{
+      window.api=async()=>{calls.push({method:'GET'});throw Error('internal details')};
+      return viewAwsConnectionConfiguration(7);
+    }""")
+    assert 'Última leitura' in content.inner_text()
+    page.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Last read:' in content.inner_text()
+    assert 'Archived connection' in content.inner_text()
+    assert 'Hidden fields: access_key_id, secret_access_key' in content.inner_text()
+    assert 'sa-east-2 · Inactive · — · Private' in content.inner_text()
+    assert 'Unavailable in frozen metadata' in content.inner_text()
+    assert 'The account at the last Secret refresh' in content.inner_text()
+    assert 'internal details' not in content.inner_text()
+    assert 'AWS connection configuration: Salvar' in page.locator('h2').inner_text()
+    assert content.locator('details[open] summary:focus').count()==1
+    page.evaluate("raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Verificado em:' in content.inner_text()
+    assert content.locator('details[open] summary:focus').count()==1
+    assert page.evaluate('calls.length')==2

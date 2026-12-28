@@ -1734,32 +1734,76 @@ function awsConnectionActionError(error,id,check=false){
   return check?awsActionText('checkUnavailable'):awsActionText('actionFailed',{id});
 }
 function awsConnectionConfigurationNotice(data){
-  const en=window.raijinLocale?.()==='en-US',meta=data.secret_metadata||{};
-  const text=en?'Local registration only. Opening this screen does not contact Vault or AWS and does not validate credentials. Use the explicit pre-check to validate access.':'Somente cadastro local. Abrir esta tela não consulta o Vault ou a AWS e não valida credenciais. Use o pré-check explícito para validar o acesso.';
-  const states=en?{
-    UNKNOWN:'Secret compatibility has not been checked locally.',
-    COMPATIBLE_AT_LAST_REFRESH:'Compatible Secret format at the last refresh; this is not a current access validation.',
-    INCOMPATIBLE_AT_LAST_REFRESH:'Incompatible Secret at the last refresh. Review the Secret and refresh its metadata.',
-    ACCOUNT_MISMATCH_AT_LAST_REFRESH:'The account at the last Secret refresh differs from this registration. Review it before validating access.'
-  }:{
-    UNKNOWN:'Compatibilidade do Secret sem verificação local disponível.',
-    COMPATIBLE_AT_LAST_REFRESH:'Formato do Secret compatível na última atualização; isto não valida o acesso atual.',
-    INCOMPATIBLE_AT_LAST_REFRESH:'Secret incompatível na última atualização. Revise o Secret e atualize seus metadados.',
-    ACCOUNT_MISMATCH_AT_LAST_REFRESH:'A conta na última atualização do Secret difere deste cadastro. Revise antes de validar o acesso.'
-  };
-  const warning=['INCOMPATIBLE_AT_LAST_REFRESH','ACCOUNT_MISMATCH_AT_LAST_REFRESH'].includes(meta.status);
+  const meta=data.secret_metadata||{};
+  const status=['COMPATIBLE_AT_LAST_REFRESH','INCOMPATIBLE_AT_LAST_REFRESH','ACCOUNT_MISMATCH_AT_LAST_REFRESH']
+    .includes(meta.status)?meta.status:'UNKNOWN';
+  const warning=['INCOMPATIBLE_AT_LAST_REFRESH','ACCOUNT_MISMATCH_AT_LAST_REFRESH'].includes(status);
   const stamp=meta.refreshed_at?new Date(meta.refreshed_at):null;
-  const checked=stamp&&Number.isFinite(stamp.getTime())?' '+(en?'Checked at: ':'Verificado em: ')+new Intl.DateTimeFormat(en?'en-US':'pt-BR',{dateStyle:'short',timeStyle:'medium'}).format(stamp):'';
-  const archived=data.archived?'<p class="warning">'+escape(en?'Archived connection: all regional profiles are unavailable for new work.':'Conexão arquivada: todos os perfis regionais estão indisponíveis para novos trabalhos.')+'</p>':'';
-  return archived+'<p class="hint" data-aws-configuration-origin>'+escape(text)+'</p><p class="'+(warning?'warning':'hint')+'" data-aws-secret-metadata>'+escape(states[meta.status]||states.UNKNOWN)+escape(checked)+'</p>';
+  const checked=stamp&&Number.isFinite(stamp.getTime())?' <time datetime="'+stamp.toISOString()+'"></time>':'';
+  return (data.archived?'<p class="warning" data-config-copy="archived"></p>':'')+
+    '<p class="hint" data-aws-configuration-origin data-config-copy="origin"></p>'+
+    '<p class="'+(warning?'warning':'hint')+'" data-aws-secret-metadata><span data-config-copy="'+status+'"></span>'+checked+'</p>';
+}
+const awsLocalText=(key,values)=>t('awsLocalConfig.'+key,values);
+function localizeAwsConfiguration(){
+  const content=$('#aws-connection-configuration-content');
+  if(!content)return;
+  const title=$('#aws-connection-configuration-title');
+  title.textContent=content.dataset.connection?awsLocalText('heading',{label:content.dataset.label}):t('Configuração da conexão AWS');
+  const notice=content.querySelector('[data-configuration-status]');
+  if(notice){
+    const status=awsLocalText(notice.dataset.configurationStatus);
+    notice.textContent=content.dataset.received?awsLocalText('last',{
+      status,date:new Date(content.dataset.received).toLocaleString(raijinLocale())
+    }):status;
+  }
+  for(const node of content.querySelectorAll('[data-config-copy]'))
+    node.textContent=awsLocalText(node.dataset.configCopy);
+  const fields=content.querySelector('[data-config-redacted]');
+  if(fields)fields.textContent=awsLocalText('redacted',{fields:fields.dataset.configRedacted});
+  const time=content.querySelector('[data-aws-secret-metadata] time');
+  if(time)time.textContent=awsLocalText('checked',{date:new Intl.DateTimeFormat(raijinLocale(),{
+    dateStyle:'short',timeStyle:'medium'
+  }).format(new Date(time.dateTime))});
+}
+document.addEventListener('raijin:language-changed',localizeAwsConfiguration);
+function drawAwsConfiguration(content,data){
+  const endpoint=data.private_endpoint||{};
+  const code=value=>value?`<code>${escape(value)}</code>`:'<span class="muted">—</span>';
+  const role=value=>data.historical_snapshot&&value==='Unavailable in frozen metadata'
+    ?'<span data-config-copy="frozen"></span>':code(value);
+  const regional=data.regions.map(row=>{
+    const mode=row.access_mode==='PRIVATE'?'private':row.access_mode==='PUBLIC'?'public':'mixed';
+    return `<li>${escape(row.aws_region)} · <span data-config-copy="${row.active?'active':'inactive'}"></span>
+      · ${escape(row.control_bucket||'—')} · <span data-config-copy="${mode}"></span></li>`;
+  }).join('')||'<li data-config-copy="noRegion"></li>';
+  const history=[['region',data.default_region],['bucket',data.control_bucket],
+    ['s3',endpoint.s3_endpoint_url],['address',endpoint.s3_addressing_style||'auto'],
+    ['sts',endpoint.sts_endpoint_url],['control',endpoint.s3control_endpoint_url]];
+  if(endpoint.tls_ca_bundle_path)history.push(['ca',endpoint.tls_ca_bundle_path]);
+  content.innerHTML=`<p class="hint" data-config-redacted="${escape((data.redacted_fields||[]).join(', '))}"></p>
+    ${awsConnectionConfigurationNotice(data)}
+    <div class="grid aws-connection-configuration-grid"><div class="metric"><span data-config-copy="account"></span><b>${escape(data.aws_account_id)}</b></div></div>
+    <div class="aws-connection-configuration-details">
+      <div><strong data-config-copy="migration"></strong>${role(data.migration_role_arn)}</div>
+      <div><strong data-config-copy="batch"></strong>${role(data.batch_operations_role_arn)}</div></div>
+    <h3 data-config-copy="profiles"></h3><p class="hint" data-config-copy="about"></p><ul>${regional}</ul>
+    <details><summary data-config-copy="history"></summary><p class="hint" data-config-copy="historyHelp"></p>
+      <div class="aws-connection-configuration-details">${history.map(([key,value])=>
+        `<div><strong data-config-copy="${key}"></strong>${code(value)}</div>`).join('')}</div></details>`;
+  for(const field of content.querySelectorAll('code'))window.raijinExplicitLocale?.(field);
+  content.dataset.connection=String(data.id);
+  content.dataset.label=data.label;
+  content.dataset.received=new Date().toISOString();
+  localizeAwsConfiguration();
 }
 let awsConfigRead=null;
 async function viewAwsConnectionConfiguration(id){
   id=Number(id);
   if(!Number.isSafeInteger(id)||id<1||awsConfigRead?.id===id)return;
   awsConfigRead?.controller.abort();
-  const modal=$('#aws-connection-configuration-modal'),title=$('#aws-connection-configuration-title');
-  const content=$('#aws-connection-configuration-content'),en=window.raijinLocale?.()==='en-US';
+  const modal=$('#aws-connection-configuration-modal');
+  const content=$('#aws-connection-configuration-content');
   const controller=new AbortController(),{signal}=controller;
   awsConfigRead={id,controller};
   const cancel=()=>controller.abort();
@@ -1771,32 +1815,31 @@ async function viewAwsConnectionConfiguration(id){
     content.replaceChildren();
     delete content.dataset.received;
     delete content.dataset.connection;
-    title.textContent=en?'AWS connection configuration':'Configuração da conexão AWS';
+    delete content.dataset.label;
   }
-  const previous=content.dataset.received?(en?' Last read: ':' Última leitura: ')+content.dataset.received:'';
   const notice=content.querySelector('[data-configuration-status]')||document.createElement('p');
-  notice.dataset.configurationStatus='';
+  notice.dataset.configurationStatus='loading';
   notice.setAttribute('role','status');
   notice.className='hint';
-  notice.textContent=(en?'Loading configuration…':'Carregando configuração…')+previous;
   content.prepend(notice);
+  localizeAwsConfiguration();
   if(modal.classList.contains('hidden'))openModal('#aws-connection-configuration-modal');
   const done=RaijinPanelReads.progress(content,signal);
   try{
     const d=await RaijinPanelReads.fetchLong(`/api/aws-connections/${id}/configuration`,{signal});
     if(signal.aborted)return;
-    if(d?.id!==id||typeof d.label!=='string'||!Array.isArray(d.regions))
-      throw new Error(en?'Invalid configuration.':'Configuração inválida.');
-    const p=d.private_endpoint||{},code=value=>value?`<code>${escape(value)}</code>`:'<span class="muted">—</span>',regions=d.regions||[],regional=regions.length?regions.map(r=>`<li>${escape(r.aws_region)} · ${r.active?'Ativa':'Inativa'} · ${escape(r.control_bucket||'—')} · ${r.access_mode==='PRIVATE'?'Privado':r.access_mode==='PUBLIC'?'Público':'Legado: revisar'}</li>`).join(''):'<li>Nenhuma região cadastrada.</li>';
-    const markup=`<p class="hint">As credenciais de acesso não são exibidas. Campos ocultos: ${(d.redacted_fields||[]).map(escape).join(', ')}.</p>${awsConnectionConfigurationNotice(d)}<div class="grid aws-connection-configuration-grid"><div class="metric"><span>Conta AWS</span><b>${escape(d.aws_account_id)}</b></div></div><div class="aws-connection-configuration-details"><div><strong>Migration role ARN</strong><code>${escape(d.migration_role_arn)}</code></div><div><strong>Batch Operations role ARN</strong><code>${escape(d.batch_operations_role_arn)}</code></div></div><h3>Perfis regionais</h3><p class="hint">Cada source usa o perfil correspondente à região identificada no bucket.</p><ul>${regional}</ul><details><summary>Configuração legada da conexão — somente histórico</summary><p class="hint">Estes valores não selecionam a região, endpoints ou bucket de controle das sources.</p><div class="aws-connection-configuration-details"><div><strong>Região legada</strong>${code(d.default_region)}</div><div><strong>Bucket de controle legado</strong>${code(d.control_bucket)}</div><div><strong>Endpoint S3 legado</strong>${code(p.s3_endpoint_url)}</div><div><strong>Endereçamento S3 legado</strong>${code(p.s3_addressing_style||'auto')}</div><div><strong>Endpoint STS legado</strong>${code(p.sts_endpoint_url)}</div><div><strong>Endpoint S3 Control legado</strong>${code(p.s3control_endpoint_url)}</div>${p.tls_ca_bundle_path?`<div><strong>Bundle CA TLS legado</strong>${code(p.tls_ca_bundle_path)}</div>`:''}</div></details>`;
-    content.innerHTML=markup;
-    title.textContent=(en?'AWS connection configuration: ':'Configuração da conexão AWS: ')+d.label;
-    content.dataset.connection=String(id);
-    content.dataset.received=new Date().toLocaleString();
+    if(d?.id!==id||typeof d.label!=='string'||!Array.isArray(d.regions)){
+      notice.dataset.configurationStatus='invalid';
+      notice.className='warning';
+      localizeAwsConfiguration();
+      return;
+    }
+    drawAwsConfiguration(content,d);
   }catch(error){
     if(signal.aborted)return;
+    notice.dataset.configurationStatus='failed';
     notice.className='warning';
-    notice.textContent=(en?'Configuration unavailable: ':'Configuração indisponível: ')+error.message+previous;
+    localizeAwsConfiguration();
   }finally{
     done();
     modal.removeEventListener('raijin:modal-closed',cancel);

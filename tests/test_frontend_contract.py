@@ -1324,7 +1324,8 @@ def test_aws_connection_regional_and_safe_configuration_controls_are_available()
     assert "syncAwsConnection" not in page
     assert "syncSourceAwsRegion" not in page
     assert "Sincronizar região AWS" not in page
-    assert "Campos ocultos" in page
+    assert "data-config-redacted" in page
+    assert "Campos ocultos" in (ROOT / "app/static/locales/pt-BR.json").read_text(encoding="utf-8")
     assert "Tentativas de restore" in page
 
 
