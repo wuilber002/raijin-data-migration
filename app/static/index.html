@@ -1847,7 +1847,12 @@ function tierLabelMarkup(label){
 }
 function costInput(id,label,value,step='0.000001'){return `<label class="field"><span>${tierLabelMarkup(label)}</span><input id="cost-${id}" type="number" min="0" step="${step}" value="${value??''}" placeholder="Não configurado"></label>`}
 const awsFormReads=new WeakMap();
-async function openAwsSettingsForm(id,key,title,endpoint,render){
+function awsFormSaveError(kind,error){
+  const message=error?.status===422?t(kind==='rates'?'awsPricing.invalidRates':'awsPricing.invalidLimits')
+    :error?.status===404?t('AWS connection not found'):t('awsPricing.failedSave');
+  return t('awsPricing.'+kind+'Error',{message});
+}
+async function openAwsSettingsForm(id,key,endpoint,render){
   const modal=$('#'+key+'-modal'),form=$('#'+key+'-form');
   const previous=awsFormReads.get(form);
   if(previous?.id===id)return;
@@ -1861,14 +1866,29 @@ async function openAwsSettingsForm(id,key,title,endpoint,render){
   },{once:true});
   modal.addEventListener('raijin:modal-closed',()=>controller.abort(),{once:true,signal});
   const c=awsConnections.find(x=>x.id===id);
-  $('#'+key+'-title').textContent=`${title} — ${c?.label||`conexão #${id}`}`;
+  const heading=$('#'+key+'-title');
+  const kind=key==='cost-pricing'?'rates':'limits';
+  const localize=()=>{
+    const connection=c?.label||t('awsPricing.connection',{id});
+    heading.textContent=t('awsPricing.'+kind+'Title',{connection});
+    const button=form.querySelector('button[type=submit]');
+    if(button)window.RaijinButtonTooltips?.set(button,{
+      title:t(kind==='rates'?'Salvar tarifas':'Salvar'),description:t('awsPricing.'+kind+'Hint')
+    });
+    if(kind==='rates')for(const [field,label] of Object.entries(costRateLabels)){
+      const caption=form.querySelector('#cost-'+field)?.previousElementSibling;
+      if(caption)caption.innerHTML=tierLabelMarkup(t(label));
+    }
+  };
+  document.addEventListener('raijin:language-changed',localize,{signal});
   form.textContent='Carregando…';
+  localize();
   if(modal.classList.contains('hidden'))openModal('#'+key+'-modal');
   const path=`/api/aws-connections/${id}/${endpoint}`;
   const done=RaijinPanelReads.progress(form,signal);
   try{
     const d=await RaijinPanelReads.fetchLong(path,{signal});
-    if(current())render(d,form,path,current);
+    if(current()){render(d,form,path,current);localize()}
   }catch(error){
     if(current()){
       form.textContent='Dados indisponíveis. Feche e abra novamente para tentar outra vez.';
@@ -1877,7 +1897,7 @@ async function openAwsSettingsForm(id,key,title,endpoint,render){
   }finally{done()}
 }
 async function editCostPricing(id){
-  return openAwsSettingsForm(id,'cost-pricing','Tarifas para estimativa','cost-pricing',(d,form,path,current)=>{
+  return openAwsSettingsForm(id,'cost-pricing','cost-pricing',(d,form,path,current)=>{
     if(d?.aws_connection_id!==id||typeof d.currency!=='string'||typeof d.reference!=='string'
         ||!Number.isInteger(d.expected_restore_poll_cycles)||typeof d.include_aws_transfer_out!=='boolean'
         ||typeof d.include_oci_costs!=='boolean'||Object.keys(costRateLabels).some(k=>
@@ -2030,7 +2050,7 @@ async function saveCostPricing(event,path,current){
   try{
     await api(path,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
     if(current()){say('Tarifas salvas. As estimativas das ondas usarão esta tabela.');closeCostPricingModal()}
-  }catch(e){if(current())say(`Tarifas: ${e.message}`,true)}
+  }catch(e){if(current())say(()=>awsFormSaveError('rates',e),true)}
   finally{save.disabled=false}
 }
 function postgresBackupInventoryMarkup(inventory,page=1){
@@ -4054,7 +4074,7 @@ const loadAwsConnectionsWithoutCostControls=loadAwsConnections;loadAwsConnection
 const showWaveCostWhenEnabled=showWaveCost;showWaveCost=async function(id){if(!costEstimationEnabled){say('A estimativa de custo está desabilitada em Configurações.',true);return}return showWaveCostWhenEnabled(id)};
 function closeAwsConnectionLimitsModal(){closeModal('#aws-connection-limits-modal')}
 async function editAwsConnectionLimits(id){
-  return openAwsSettingsForm(id,'aws-connection-limits','Limites de API','operational-limits',(d,form,path,current)=>{
+  return openAwsSettingsForm(id,'aws-connection-limits','operational-limits',(d,form,path,current)=>{
     const valid=(value,max)=>Number.isInteger(value)&&value>=1&&value<=max;
     if(!valid(d?.discovery_requests_per_second,100)||!valid(d?.restore_poll_requests_per_second,100)
         ||!valid(d?.restore_poll_concurrency,64))throw new Error('Resposta inválida.');
@@ -4071,7 +4091,7 @@ async function editAwsConnectionLimits(id){
         await api(path,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(limits)});
         if(current()){closeAwsConnectionLimitsModal();say('Limites de API atualizados.')}
         await loadAwsConnections();
-      }catch(error){if(current())say(`Limites de API: ${error.message}`,true)}
+      }catch(error){if(current())say(()=>awsFormSaveError('limits',error),true)}
       finally{save.disabled=false}
     };
   });

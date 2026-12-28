@@ -42,6 +42,71 @@ def shell(browser):
     assert not errors
 
 
+def test_aws_connection_rates_and_limits_keep_drafts_hints_and_failed_saves(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.openModal=selector=>$(selector).classList.remove('hidden');
+      window.calls=[];
+      window.awsConnections=[{id:7,label:'Salvar'}];
+      window.say=message=>window.notice=message;
+      window.api=async (path,options={})=>{
+        calls.push([path,options.method||'GET',options.body]);
+        if(options.method==='PUT')throw Object.assign(Error('internal detail'),{status:422});
+        if(path.endsWith('operational-limits'))return {
+          discovery_requests_per_second:10,restore_poll_requests_per_second:8,restore_poll_concurrency:4
+        };
+        return {...Object.fromEntries(Object.keys(costRateLabels).map(k=>[k,null])),
+          aws_connection_id:7,currency:'USD',reference:'Salvar',include_oci_costs:true,
+          include_aws_transfer_out:true,expected_restore_poll_cycles:24,aws_batch_job_usd:0};
+      };
+      window.RaijinPanelReads={fetchLong:api,progress:()=>()=>{}};
+    }""")
+    page.add_script_tag(path=str(STATIC/'button-tooltips.js'))
+    page.add_script_tag(content=html[html.index('const costRateLabels='):html.index('let collectedPublicPricing=')])
+    start=html.index('async function saveCostPricing(')
+    page.add_script_tag(content=html[start:html.index('\n}',start)+2])
+    page.add_script_tag(content=html[html.index('function closeAwsConnectionLimitsModal()'):html.index('const loadAwsConnectionsWithLimits=')])
+    page.evaluate("setLanguage('pt')")
+    page.evaluate("editCostPricing(7)")
+    form=page.locator('#cost-pricing-form')
+    form.locator('#cost-aws_s3_get_usd_per_1000').fill('2.15')
+    form.locator('#cost-include-oci-costs').uncheck()
+    form.locator('.help').first.focus()
+    popup=page.locator('#raijin-context-tooltip')
+    popup.wait_for(state='visible')
+    page.evaluate("setLanguage('en')")
+    assert 'data transfer costs' in popup.inner_text()
+    assert page.locator('#cost-pricing-title').inner_text()=='Cost estimation rates — Salvar'
+    assert form.locator('#cost-reference').input_value()=='Salvar'
+    assert form.locator('#cost-aws_s3_get_usd_per_1000').input_value()=='2.15'
+    assert 'per 1,000 requests' in form.inner_text()
+    assert 'valor por' not in form.inner_text()
+    assert not form.locator('#cost-include-oci-costs').is_checked()
+    form.get_by_role('button',name='Save rates').click()
+    assert 'currency code' in page.evaluate('notice()')
+    page.evaluate("setLanguage('pt')")
+    assert 'código da moeda' in page.evaluate('notice()')
+    assert 'valor por 1.000 requests' in form.inner_text()
+    assert page.evaluate('JSON.parse(calls[1][2]).aws_batch_job_usd')==0
+    assert page.evaluate('JSON.parse(calls[1][2]).aws_s3_put_list_usd_per_1000') is None
+    page.evaluate("editAwsConnectionLimits(7)")
+    limits=page.locator('#aws-connection-limits-form')
+    limit=limits.locator('#aws-limit-poll')
+    limit.fill('21')
+    page.evaluate("setLanguage('en')")
+    assert limit.input_value()=='21' and limit.evaluate("el=>document.activeElement===el")
+    assert 'Restore polling (requests/s)' in limits.inner_text()
+    submit=limits.get_by_role('button',name='Save')
+    assert 'polling limits' in submit.get_attribute('data-tooltip-description')
+    submit.click()
+    assert 'concurrent requests' in page.evaluate('notice()')
+    page.evaluate("setLanguage('pt')")
+    assert 'requisições simultâneas' in page.evaluate('notice()')
+    assert page.evaluate('calls.map(c=>c[1])')==['GET','PUT','GET','PUT']
+
+
 def test_aws_price_list_preserves_region_and_reformats_previous_read(shell):
     page=shell
     html=(STATIC/'index.html').read_text()
