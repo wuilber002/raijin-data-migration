@@ -43,7 +43,11 @@ def test_http_evidence_distinguishes_persisted_waiting_and_legacy_without_ids(ht
         assert client.get('/api/operations').status_code==200
         monkeypatch.setattr(main.console_read_panels,'current',original_current)
         phase['value']='error'
-        assert client.get('/api/operations').status_code==503
+        for path in main._DIAGNOSTIC_GLOBAL_PANELS:
+            assert client.get(path).status_code==503
+            if path != '/api/observability':
+                assert client.get(f'{path}?project_id={project_id}').status_code==503
+        assert client.get('/api/operations?project_id=987654').status_code==404
         evidence=main.api_latency_snapshot()
     finally:
         with main.API_TIMING_LOCK:
@@ -56,6 +60,14 @@ def test_http_evidence_distinguishes_persisted_waiting_and_legacy_without_ids(ht
     assert rows[('/api/operations','GLOBAL','PROJECTED_ON_DEMAND')]['requests']==1
     assert rows[('/api/transfer-queue','GLOBAL','LEGACY')]['requests']==1
     assert rows[('/api/operations','UNKNOWN','UNCLASSIFIED')]['errors']==1
+    for path in main._DIAGNOSTIC_GLOBAL_PANELS:
+        assert rows[(path,'GLOBAL','UNCLASSIFIED')]['errors']==1
+        if path != '/api/observability':
+            assert rows[(path,'PROJECT','UNCLASSIFIED')]['errors']==1
+    failures = [s for s in evidence['global_panel_samples'] if s['status_code'] >= 400]
+    assert sorted((s['path'], s['status_code'], s['reader_mode']) for s in failures) == sorted(
+        (path, 503, 'UNCLASSIFIED') for path in main._DIAGNOSTIC_GLOBAL_PANELS)
+    assert 'project_id' not in str(evidence)
     assert 'private project' not in str(evidence) and 'should-not-appear' not in str(evidence)
     assert not any('project_id' in sample or 'source_id' in sample for sample in evidence['samples'])
 
@@ -106,7 +118,7 @@ def test_timeline_anonymous_paths(http_runtime, monkeypatch):
         assert client.get(path+'&source_id=24&run_id=987654&published_only=true').status_code == 409
         monkeypatch.setattr(main.console_read_admission, 'try_admit', lambda *_: True)
         assert client.get(path).status_code == 200
-        monkeypatch.setattr(reader, 'read', lambda *a, **kw: {'items': []})
+        monkeypatch.setattr(reader, 'read', lambda *a, **kw: {'waves': []})
         assert client.get(path+'&source_id=24').status_code == 200
         def unavailable(*a, **kw):
             raise HTTPException(status_code=503)

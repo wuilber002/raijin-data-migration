@@ -2684,7 +2684,7 @@ _DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/sources/:id/waves', '/api/sources/:id/pipeline-history',
     '/api/sources/:id/waves/preview', '/api/sources/:id/waves/dynamic-preview'))
-_DIAGNOSTIC_READER_MODES = frozenset(('PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING',
+_DIAGNOSTIC_READER_MODES = frozenset(('UNCLASSIFIED','PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING',
                                       'OPERATIONAL','MANAGED_PREVIEW','TOTALS_SKIPPED','DISABLED'))
 _DIAGNOSTIC_READER_SCOPES = frozenset(('GLOBAL','PROJECT','SOURCE','RUN','SOURCE_RUN'))
 
@@ -2697,6 +2697,13 @@ def _note_diagnostic_reader(request, mode, project_id=None, *, source=False, run
             request.state.raijin_reader_scope = 'SOURCE_RUN' if source else 'RUN'
         else:
             request.state.raijin_reader_scope='SOURCE' if source else ('GLOBAL' if project_id is None else 'PROJECT')
+
+
+def _read_dashboard_projection(request, session, family, project_id, managed):
+    # Resolve scope only after project validation. A failed lookup must stay
+    # in the correct sample window without inventing a successful reader.
+    _note_diagnostic_reader(request, 'UNCLASSIFIED', project_id)
+    return console_read_admission.read_projection(session, family, project_id or 0, managed=managed)
 
 
 def diagnostic_api_path(path: str) -> str:
@@ -8805,7 +8812,7 @@ def platform_status() -> dict:
 def observability(session: Session = Depends(get_session), managed_read: bool = False,
                   request: FastAPIRequest = None) -> dict:
     """Local, non-sensitive operational signals for operators and monitors."""
-    persisted = console_read_admission.read_projection(session, "observability", 0, managed=managed_read)
+    persisted = _read_dashboard_projection(request, session, "observability", None, managed_read)
     if isinstance(persisted, Response):
         if persisted.status_code == 202:
             _note_diagnostic_reader(request, 'WAITING')
@@ -9439,7 +9446,7 @@ def operations_overview(session: Session = Depends(get_session),
     from app import console_operations_metrics
 
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_admission.read_projection(session, "operations", project_id or 0, managed=managed_read)
+    persisted = _read_dashboard_projection(request, session, "operations", project_id, managed_read)
     if isinstance(persisted, Response):
         if persisted.status_code==202:_note_diagnostic_reader(request,'WAITING',project_id)
         return persisted
@@ -9651,7 +9658,7 @@ def active_operations(session: Session = Depends(get_session),
                       request: FastAPIRequest = None) -> dict:
     """Bounded, local snapshot of work in progress for the operator panel."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_admission.read_projection(session, "active-operations", project_id or 0, managed=managed_read)
+    persisted = _read_dashboard_projection(request, session, "active-operations", project_id, managed_read)
     if isinstance(persisted, Response):
         if persisted.status_code == 202:
             _note_diagnostic_reader(request, 'WAITING', project_id)
@@ -10118,7 +10125,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
                    request: FastAPIRequest = None) -> dict:
     """Queue view for the dashboard; it only reads the local control database."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_admission.read_projection(session, "transfer-queue", project_id or 0, managed=managed_read)
+    persisted = _read_dashboard_projection(request, session, "transfer-queue", project_id, managed_read)
     if isinstance(persisted, Response):
         if persisted.status_code==202:_note_diagnostic_reader(request,'WAITING',project_id)
         return persisted
@@ -11987,7 +11994,7 @@ def deep_audits(project_id: int | None = None,
     """Active progress and the latest durable result for each audited wave."""
     bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_admission.read_projection(session, "deep-audits", project_id or 0, managed=managed_read)
+    persisted = _read_dashboard_projection(request, session, "deep-audits", project_id, managed_read)
     if isinstance(persisted, Response):
         if persisted.status_code == 202:
             _note_diagnostic_reader(request, 'WAITING', project_id)
@@ -17924,7 +17931,7 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
     projection = console_read_panels.current(session)
-    persisted = console_read_admission.read_projection(session, "discovery-queue", project_id or 0, managed=managed_read)
+    persisted = _read_dashboard_projection(request, session, "discovery-queue", project_id, managed_read)
     if isinstance(persisted, Response):
         if persisted.status_code == 202:
             _note_diagnostic_reader(request, 'WAITING', project_id)
