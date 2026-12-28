@@ -233,6 +233,23 @@ def test_uninitialized_status_does_not_seed_and_boolean_default_is_false(engine)
         assert rm.state(connection)["baseline_complete"] is False
 
 
+def test_global_bootstrap_seeks_each_page_without_column_reflection(engine, monkeypatch):
+    with engine.begin() as connection:
+        for identity in range(1, 4):
+            obj(connection, identity=identity)
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        # Other bootstrap tables may sort before objects and have empty pages.
+        connection.execute(update(rm.bootstrap).where(
+            rm.bootstrap.c.entity_type != 'objects').values(enumerated=True))
+        monkeypatch.setattr(rm, 'inspect', lambda *_: pytest.fail('unnecessary schema reflection'))
+        assert rm._enumerate(connection, current, 2) == 2
+        assert rm._enumerate(connection, current, 2) == 1
+        assert sorted(connection.scalars(select(rm.changes.c.entity_id).where(
+            rm.changes.c.entity_type=='objects'))) == [1, 2, 3]
+
+
 def test_bootstrap_is_explicit_resumable_and_not_restarted_by_repeating_start(engine):
     with engine.begin() as connection:
         for identity in range(1, 26):

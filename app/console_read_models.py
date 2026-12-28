@@ -429,14 +429,15 @@ def install_capture(connection,*,entities,reconcile=False):
         if name not in present:
             continue
         pk = PK_NAMES.get(name, "id")
-        names = {column["name"] for column in inspect(connection).get_columns(name)}
+        columns = inspect(connection).get_columns(name)
+        names = {column["name"] for column in columns}
         if pk not in names:
             continue
         source_column = pk if name == "sources" else "source_id" if "source_id" in names else None
         new_source = f"NEW.{source_column}" if source_column else "NULL"
         old_source = f"OLD.{source_column}" if source_column else "NULL"
         unknown_owner = source_column is not None and "wave_id" in names and next(
-            (column["nullable"] for column in inspect(connection).get_columns(name) if column["name"] == source_column), False)
+            (column["nullable"] for column in columns if column["name"] == source_column), False)
         new_scope = scopes.capture_predicate(connection, source_column, "NEW", allow_unknown=unknown_owner)
         old_scope = scopes.capture_predicate(connection, source_column, "OLD", allow_unknown=unknown_owner)
         pg_scope = (f"({new_scope.replace(new_source, 'owner_source')}) OR "
@@ -690,8 +691,12 @@ def _enumerate(connection, current, batch_size):
     if scoped and name in {"objects", "transfer_queue_items"}:
         ids, complete = scopes.enumerate_inventory(connection, current, name, batch_size)
     else:
-        names = {column["name"] for column in inspect(connection).get_columns(name)}
-        predicate = scopes.enumeration_predicate(connection, name, names)
+        # Only scoped enumeration needs to resolve ownership columns. Avoid
+        # catalog locks and a second scope lookup on every global batch.
+        predicate = "true"
+        if scoped:
+            names = {column["name"] for column in inspect(connection).get_columns(name)}
+            predicate = scopes.enumeration_predicate(connection, name, names)
         ids = connection.execute(text(f"SELECT {pk} FROM {name} WHERE {pk}>:cursor AND ({predicate}) "
                                       f"ORDER BY {pk} LIMIT :limit"),
                                  {"cursor": job["cursor_id"], "limit": batch_size}).scalars().all()
