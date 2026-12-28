@@ -138,7 +138,14 @@ covered. Recheck generated states and error paths before closing each area.
     unlocking a pending or stale action. Browser cases cover both actions,
     both locale directions, incomplete replies and duplicate-click prevention.
     Audit progress cards remain a separate review.
-17. Next: remaining configuration creation/validation errors, source actions
+17. Deep-audit progress cards: states, metrics, calculating/empty notices,
+    known operator-pause reason, dates and numbers use the selected locale.
+    Project/wave identities and unknown technical errors remain literal and
+    escaped. Locale rendering reuses the bounded global snapshot, including
+    a response received after a locale change, without discarding the read.
+    Browser cases cover all six states in both directions, open details,
+    summary focus, retained failures, empty data and missing vs zero values.
+18. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -203,5 +210,6 @@ change is included in this localization release.
 | Migrations – create and rename projects | Checked | Both forms, draft and focus retention, duplicate names, pending submission and success notices in both languages. Project names remain literal; switching languages never repeats a write. |
 | Migrations – project catalog and archive | Checked | test_console_locale_audit_browser.py and test_async_project_catalog_browser.py: pending catalog, literal project and source names, refresh hint and failed refresh, invalid archive preview, live confirmation, active-work refusal and selection changes. No repeat submission or reads on language switch. |
 | Discovery cancellation outcomes | Checked | test_console_discovery_panel_browser.py covers both locale directions, pending requests, confirmed vs uncertain stop outcomes, separate refresh warnings and no repeated actions or reads when switching languages. |
-| Deep-audit queue pause/resume controls | Checked | test_deep_audit_queue_locale_browser.py covers both actions and locale directions, retained keyboard focus, stale/pending disabled controls, counts, incomplete replies and refresh warnings without replay. Progress cards remain separate. |
+| Deep-audit queue pause/resume controls | Checked | test_deep_audit_queue_locale_browser.py covers both actions and locale directions, retained keyboard focus, stale/pending disabled controls, counts, incomplete replies and refresh warnings without replay. Progress coverage is listed separately below. |
+| Deep-audit progress cards | Checked | test_deep_audit_progress_locale_browser.py uses the real locale runtime for all six states, both language directions, dates and counts, literal identities, known/unknown errors, retained data, focus and expansion, empty data and a pending response. The reader remains global rather than language-scoped. |
 | Dynamic panels and cross-cutting controls | Pending | Status, queue, generated dialogs, menus, tables, chart labels, dates, counts and error paths beyond the scoped rows above. |
