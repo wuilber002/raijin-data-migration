@@ -462,7 +462,22 @@ covered. Recheck generated states and error paths before closing each area.
     20 tier locale cases, 20 queued-report locale cases, 218 frontend
     contracts, five catalog checks and three complete-console cases).
     JavaScript syntax, release metadata and whitespace checks pass.
-38. Next: queued-restore live identity/metrics and navigation notices; then other
+38. Queued-restore live identity, metrics, pending-expiry fields, availability
+    badge and polling counters now repaint retained text nodes rather than
+    rebuilding the block on locale changes. Literal project/source/wave
+    names, AWS statuses, job IDs, methods and errors remain unchanged.
+    Numbers, bytes, dates and authored labels use the selected locale.
+    Zero vs missing values, current-failure/waiting guards, untimed vs unknown
+    expiration and live-over-report polling preference keep their existing
+    rules. Failed or incorrectly scoped reads retain the valid owned view.
+    Long identities/provider strings wrap at 390 px. Source navigation still
+    uses the existing ADMIN/OPERATOR gate; inline display now also honors the
+    intended hidden state for VIEWER despite the shared button CSS.
+    Validation: 285 cases pass (37 live locale/guard cases, 20 queued-report
+    locale cases, 218 frontend contracts, five catalog checks and five
+    complete-console restore/navigation cases). Syntax, release metadata and
+    whitespace checks pass. No VM/cloud/production operation is performed.
+39. Next: queued-restore navigation notices; then other
    remaining restore-monitor generated summaries and notices,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
@@ -476,6 +491,7 @@ change is included in this localization release.
 | --- | --- | --- |
 | Restore-processing diagnosis and reason-row formatting | Checked | test_restore_diagnosis_locale_browser.py checks server-produced templates, all pending-availability advice variants, warning/error/accepted classes, Batch vs wave totals, literal provider data and keys, large decimal counts, recovery focus/no replay, cached reads, late/unavailable catalogs and paginated-row integration. test_restore_reason_pagination_locale_browser.py covers live page-navigation controls, first-page export qualifiers, loading/error states and known server messages without extra reads or changed cursors. test_console_report_reason_pages_browser.py retains bounded navigation, cancellation and exact download contracts. |
 | Wave-report timing and execution | Checked | test_wave_operational_summary_locale_browser.py covers effective/calendar bases, both locales, zero/missing values, dates/bytes/counts, expanded segments, stable focus/table/help nodes, 390/1440 px, open popups, cached/failed/incompatible refreshes and late catalogs. Complete-console timing checks distinguish worker effort from duration and retain one report read. Other report blocks remain separate. |
+| Queued-restore live identity and metrics | Checked | test_queued_restore_live_locale_browser.py covers both languages and 390/1440 px, retained nodes/focus/text selection, literal identities and provider data, zero/missing values, pending-expiry and waiting/failure rules, polling fallback, empty global queue, role visibility/click guard, failed/wrong-scope reads, long values and catalog readiness. No locale-triggered read or navigation occurs. Navigation outcomes are reviewed separately. |
 | Tier chart and progress catalog readiness | Checked | test_tier_catalog_readiness_browser.py covers report/queued valid, empty and missing tiers, resolved/rejected catalog loading, absent translation function, retained root/metric/focus and no extra reads. Existing tier and queued-report locale tests cover both normal locales and narrow layouts. This does not change tier statistics or imply VDI acceptance. |
 | Queued-restore report facts and attempt history | Checked | test_queued_restore_report_locale_browser.py checks both directions at 390/1440 px, retained history nodes/focus/provider selection/tier subtree, literal technical data, dates/counts, completion and empty-state rules, readable report-copy fallbacks and failed/malformed refresh retention without rereads. Five complete-console restore-detail/navigation cases retain source/wave ownership and expiry behavior. Live identity/metric repainting remains separate. |
 | Resume restore monitoring recovery action | Checked | test_restore_monitoring_resume_locale_browser.py covers both locale directions, live confirmation and keyboard help at 390 px, pending/cancelled/queued/already-queued/failed POST, context invalidation, cached failed refresh, delayed/unavailable catalogs, both allowed roles/job statuses and all three eligible wave states. Negative eligibility cases retain the existing guards. Tests use local synthetic replies, never AWS jobs. |

@@ -1,7 +1,7 @@
 /* Queue is global. A slow wave report never holds back the live status. */
 (() => {
   const modal = '#wave-restore-modal';
-  let wave = null, liveData, reportData, reportPainter;
+  let wave = null, liveData, reportData, reportPainter, identityPainter, livePainter;
   const defaults = {
     "tier": "S3 tier",
     "tierProgress": "Files transferred within tier",
@@ -73,18 +73,10 @@
     if (translated && translated !== 'queuedRestore.' + key) return translated;
     return (defaults[key] || key).replace(/{{(\w+)}}/g, (_, name) => String(values[name] ?? ''));
   };
-  const label = key => escape(copy(key));
   const unavailable = selector => () => {
     const node = $(selector);
     if (!node.children.length) notice(selector,'unavailable');
   };
-  function polling(selector, data) {
-    const observed = data && (data.head_requests>0 || data.last_checked_objects>0 || data.throttle_retries>0);
-    $(selector).innerHTML = observed ? restorePollingMarkup(data) : '';
-    // Prefer live counters; retain the report as fallback in either order.
-    const fallback = $('#restore-report-polling');
-    if (fallback) fallback.hidden = Boolean($('#restore-live-polling')?.firstElementChild);
-  }
   const visible = () => wave !== null && !$(modal).classList.contains('hidden');
   const value = (n, format) => Number.isFinite(n) && n >= 0 ? format(n) : '—';
   const when = date => date && Number.isFinite(Date.parse(date))
@@ -154,64 +146,136 @@
       }
     }
   });
-  function identity(current) {
+  function presenter() {
+    const paints = [];
+    function node(parent, tag, value) {
+      const child = document.createElement(tag);
+      window.raijinExplicitLocale?.(child);
+      if (value !== undefined) child.textContent = String(value);
+      parent.append(child); return child;
+    }
+    function dynamic(parent, tag, read) {
+      const child = node(parent,tag);
+      paints.push(() => {
+        const text = String(read());
+        if (child.textContent !== text) child.textContent = text;
+      });
+      return child;
+    }
+    return {node,dynamic,paint:() => paints.forEach(paint => paint())};
+  }
+  function identity(current,{languageOnly=false}={}) {
     const row = {...selected,...current};
     destination = Number.isSafeInteger(row.source_id) && row.source_id > 0 ? String(row.source_id) : null;
     sourceButton.hidden = !canNavigate();
+    sourceButton.style.display = sourceButton.hidden ? 'none' : '';
     sourceButton.disabled = opening || !destination;
-    $('#queued-restore-identity').innerHTML = [
-      ['project',row.project_name || copy('unknown')],
-      ['source',row.source_name || copy('unknown')],
-      ['wave','(' + wave + ') ' + (row.wave_name || copy('unknown'))],
-    ].map(([key,name])=>`<b>${label(key)}:</b> ${escape(name)}`).join('<br>');
+    if (languageOnly && identityPainter) { identityPainter(); return; }
+    const view = presenter(), fragment = document.createDocumentFragment();
+    for (const [index,[key,read]] of [
+      ['project',() => row.project_name || copy('unknown')],
+      ['source',() => row.source_name || copy('unknown')],
+      ['wave',() => '(' + wave + ') ' + (row.wave_name || copy('unknown'))],
+    ].entries()) {
+      if (index) fragment.append(document.createElement('br'));
+      view.dynamic(fragment,'b',() => copy(key) + ':'); fragment.append(' ');
+      view.dynamic(fragment,'span',read).dataset.restoreIdentity = key;
+    }
+    view.paint();
+    const target = $('#queued-restore-identity');
+    target.style.overflowWrap = 'anywhere';
+    target.replaceChildren(fragment); identityPainter = view.paint;
   }
-  const metric = (key,text) => text && text !== '—'
-    ? `<div class="metric"><span>${label(key)}</span><b>${escape(String(text))}</b></div>` : '';
-  const field = (key,text) => text && text !== '—'
-    ? `<div><b>${label(key)}:</b> ${escape(String(text))}</div>` : '';
   const pair = (done,total,format) => Number.isFinite(done) && total > 0
     ? format(done) + ' / ' + format(total) : '';
   const failed = state => ['FAILED','RESTORE_REQUEST_FAILED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED'].includes(state);
-  function renderLive(current) {
+  function expiryText(untimed) {
+    const key = 'restoreMonitor.' + (untimed ? 'expiryUntimed' : 'expiryUnknown');
+    const translated = window.t?.(key);
+    return translated && translated !== key ? translated : untimed ?
+      'Intelligent-Tiering: no temporary expiration.' : 'Restore expiration is not confirmed yet.';
+  }
+  function renderLive(current,{languageOnly=false}={}) {
     markPriority(current);
-    identity(current);
-    const row = {...selected,...current};
-    const restore = current?.restore || {};
+    identity(current,{languageOnly});
+    if (languageOnly && livePainter) { livePainter(); return; }
+    const row = {...selected,...current}, restore = current?.restore || {};
     const restoreTask = ['SUBMIT_BATCH_RESTORE','POLL_RESTORE'].includes(current?.task_kind);
-    const metrics = [
-      metric('waveState',row.status),
-      metric('transferredFiles',pair(row.transferred_files,row.total_files,fmt)),
-      metric('transferredData',pair(row.transferred_bytes,row.total_bytes,bytes)),
-      metric('failedFiles',row.failed_files > 0 ? fmt(row.failed_files) : ''),
-      metric('taskState',current?.task_state),
-      metric('waitingTime',restoreTask && current.task_state==='READY' && restore.waiting_seconds>0
-        ? duration(restore.waiting_seconds) : ''),
-    ].join('');
-    const pending = selected?.expiry_window;
-    const first = selected?.expiry_clock?.expires_at;
+    const view = presenter(), fragment = document.createDocumentFragment();
+    if (!current && !selected) view.dynamic(fragment,'p',() => copy('outsideQueue')).className = 'hint';
+    const grid = document.createDocumentFragment();
+    function metric(key,read) {
+      const first = read();
+      if (!first || first === '—') return;
+      const card = view.node(grid,'div'); card.className = 'metric'; card.dataset.restoreMetric = key;
+      Object.assign(card.style,{minWidth:'0',overflowWrap:'anywhere'});
+      view.dynamic(card,'span',() => copy(key)); view.dynamic(card,'b',read);
+    }
+    metric('waveState',() => row.status);
+    metric('transferredFiles',() => pair(row.transferred_files,row.total_files,fmt));
+    metric('transferredData',() => pair(row.transferred_bytes,row.total_bytes,bytes));
+    metric('failedFiles',() => row.failed_files > 0 ? fmt(row.failed_files) : '');
+    metric('taskState',() => current?.task_state);
+    metric('waitingTime',() => restoreTask && current.task_state === 'READY' && restore.waiting_seconds > 0
+      ? duration(restore.waiting_seconds) : '');
+    if (grid.childNodes.length) {
+      const host = view.node(fragment,'div'); host.className = 'grid'; host.append(grid);
+    }
+    function field(key,read) {
+      const first = read();
+      if (!first || first === '—') return;
+      const item = view.node(fragment,'div'); item.dataset.restoreField = key;
+      item.style.overflowWrap = 'anywhere';
+      view.dynamic(item,'b',() => copy(key) + ':'); item.append(' '); view.dynamic(item,'span',read);
+    }
+    const pending = selected?.expiry_window, first = selected?.expiry_clock?.expires_at;
     const untimed = pending?.pending_files > 0 && pending.untimed_files === pending.pending_files;
-    const details = [
-      field('pendingFiles',pending?.pending_files > 0
-        ? fmt(pending.pending_files) + ' · ' + bytes(pending.pending_bytes) : ''),
-      field('pendingExpiry',first ? when(first) : pending?.pending_files > 0
-        ? window.t(untimed ? 'restoreMonitor.expiryUntimed' : 'restoreMonitor.expiryUnknown') : ''),
-      field('lastPendingExpiry',pending?.last_expires_at !== first ? when(pending?.last_expires_at) : ''),
-      field('batchJob',restore.batch_job_id),
-      field('awsStatus',restore.batch_status),
-      field('lastPoll',when(restore.last_poll_at)),
-      field('pollCount',restore.poll_count>0 ? fmt(restore.poll_count) : ''),
-      field('nextAttempt',restoreTask && current.task_state==='READY' ? when(restore.next_attempt_at) : ''),
-    ].join('');
+    field('pendingFiles',() => pending?.pending_files > 0 ? fmt(pending.pending_files) + ' · ' + bytes(pending.pending_bytes) : '');
+    field('pendingExpiry',() => first ? when(first) : pending?.pending_files > 0 ? expiryText(untimed) : '');
+    field('lastPendingExpiry',() => pending?.last_expires_at !== first ? when(pending?.last_expires_at) : '');
+    field('batchJob',() => restore.batch_job_id);
+    field('awsStatus',() => restore.batch_status);
+    field('lastPoll',() => when(restore.last_poll_at));
+    field('pollCount',() => restore.poll_count > 0 ? fmt(restore.poll_count) : '');
+    field('nextAttempt',() => restoreTask && current.task_state === 'READY' ? when(restore.next_attempt_at) : '');
+    if (restore.requested_objects > 0 && Number.isFinite(restore.available_objects)) {
+      const complete = restore.available_objects >= restore.requested_objects;
+      view.dynamic(fragment,'span',() => copy(complete ? 'allAvailable' : 'partAvailable',{
+        available:fmt(restore.available_objects),requested:fmt(restore.requested_objects),
+      })).className = 'restore-availability ' + (complete ? 'complete' : 'partial');
+    }
+    const pollingRoot = view.node(fragment,'div'); pollingRoot.id = 'restore-live-polling';
+    const pollingData = restore.availability_polling;
+    if (pollingData && (pollingData.head_requests > 0 || pollingData.last_checked_objects > 0 || pollingData.throttle_retries > 0)) {
+      const line = view.node(pollingRoot,'p'); line.className = 'hint';
+      view.dynamic(line,'b',() => copy('availabilityChecks') + ':'); line.append(' ');
+      view.node(line,'span',pollingData.method || 'HeadObject'); line.append(' · ');
+      view.dynamic(line,'b',() => copy('lastCycle') + ':'); line.append(' ');
+      view.dynamic(line,'span',() => copy('cycleObjects',{count:fmt(pollingData.last_checked_objects || 0),
+        duration:duration(pollingData.last_elapsed_seconds || 0)})); line.append(' · ');
+      view.dynamic(line,'b',() => copy('total') + ':'); line.append(' ');
+      view.dynamic(line,'span',() => copy('totalRequests',{count:fmt(pollingData.head_requests || 0),
+        duration:duration(pollingData.elapsed_seconds || 0)}));
+      if (Number(pollingData.throttle_retries || 0)) {
+        line.append(' · '); view.dynamic(line,'b',() => copy('throttleRetries') + ':'); line.append(' ');
+        view.dynamic(line,'span',() => fmt(pollingData.throttle_retries));
+      }
+    }
+    if (restore.last_error && (failed(row.status) || failed(current?.task_state))) {
+      const error = view.node(fragment,'p'); error.className = 'error'; error.style.overflowWrap = 'anywhere';
+      view.dynamic(error,'b',() => copy('currentFailure') + ':'); error.append(' ');
+      view.node(error,'span',restore.last_error);
+    }
+    function paint() {
+      view.paint();
+      const fallback = $('#restore-report-polling');
+      if (fallback) fallback.hidden = Boolean(pollingRoot.firstElementChild);
+    }
+    view.paint();
     const target = $('#queued-restore-live');
     delete target.dataset.restoreNotice;
-    target.innerHTML = `
-      ${!current && !selected ? '<p class="hint">' + label('outsideQueue') + '</p>' : ''}
-      ${metrics ? '<div class="grid">'+metrics+'</div>' : ''}
-      ${details}
-      ${restore.requested_objects>0 && Number.isFinite(restore.available_objects) ? restoreAvailabilityMarkup(restore) : ''}
-      <div id="restore-live-polling"></div>
-      ${restore.last_error && (failed(row.status)||failed(current?.task_state)) ? '<p class="error"><b>' + label('currentFailure') + ':</b> ' + escape(restore.last_error) + '</p>' : ''}`;
-    polling('#restore-live-polling',restore.availability_polling);
+    target.replaceChildren(fragment); livePainter = paint;
+    paint();
   }
   const live = RaijinPanelReads.create({
     ...options, path: '/api/transfer-queue', target: '#queued-restore-live',
@@ -221,7 +285,7 @@
         throw Error(copy('queueMismatch'));
       return queue.waves.find(item => item.wave_id === wave) || null;
     },
-    render: data => { liveData = data; renderLive(data); },
+    render: data => { renderLive(data); liveData = data; },
   });
   const report = RaijinPanelReads.create({
     ...options, path: () => '/api/waves/' + wave + '/report', target: '#queued-restore-report',
@@ -362,8 +426,8 @@
     markPriority(selected);
     $(modal).querySelector('.modal-close').textContent = copy('close');
     sourceButton.textContent = copy(opening ? 'opening' : 'goToSource');
-    if (liveData !== undefined || selected) renderLive(liveData);
-    else identity(null);
+    if (liveData !== undefined || selected) renderLive(liveData,{languageOnly:true});
+    else identity(null,{languageOnly:true});
     if (reportData !== undefined) renderReport(reportData,{languageOnly:true});
     $(modal).querySelectorAll('[data-restore-notice]').forEach(node => {
       node.textContent = copy(node.dataset.restoreNotice);
@@ -380,7 +444,7 @@
     wave = null;
     selected = null;
     liveData = reportData = undefined;
-    reportPainter = null;
+    reportPainter = identityPainter = livePainter = null;
     for (const reader of [live,report]) { reader.reset(); reader.scopeChanged(); }
   }
   function open(id) {
