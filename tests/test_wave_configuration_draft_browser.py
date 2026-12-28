@@ -340,6 +340,46 @@ def test_coordinated_preview_releases_on_abort_and_signals_transport(page):
     page.evaluate('finishPreview()')
 
 
+@pytest.mark.parametrize('outcome', ['success','duplicate','empty','missing','unknown','size','refresh'])
+def test_manual_wave_creation_localizes_receipt_without_touching_name_or_repeating_write(page, outcome):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate("""outcome=>{
+      document.querySelector('#wave-creation-method').value='manual';
+      document.querySelector('#wave-name').value='Fechar <literal>';
+      document.querySelector('#wave-size').value=outcome==='size'?'0':'1';
+      window.fmt=value=>new Intl.NumberFormat(fixtureLocale).format(value);
+      window.manualWrites=[];
+      for(const name of ['loadInventory','loadWaves','loadTasks','loadHealth','loadEvents'])window[name]=async()=>{};
+      if(outcome==='refresh')window.loadWaves=async()=>{throw Error('Private refresh detail')};
+      window.api=async(path,options)=>{
+        manualWrites.push({path,body:JSON.parse(options.body)});
+        const detail={duplicate:'Wave name already exists for this source',
+          empty:'No discovered objects are available for this wave',missing:'Source not found',unknown:'Private backend detail'};
+        if(!['success','refresh'].includes(outcome))throw Error(detail[outcome]);
+        return {name:'Fechar <literal>',objects:12345,bytes:600};
+      };
+    }""",outcome)
+    line=next(line for line in reversed(shell.splitlines()) if line.startswith("$('#wave-form').addEventListener"))
+    page.add_script_tag(content=line)
+    page.evaluate("document.querySelector('#wave-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))")
+    page.wait_for_function('count=>notes.length===count',arg=2 if outcome=='refresh' else 1)
+    for locale in ('en-US','pt-BR'):
+        page.evaluate("locale=>{fixtureLocale=locale;document.dispatchEvent(new Event('raijin:language-changed'))}",locale)
+        expected=page.evaluate("""outcome=>{
+          const copy=(key,values)=>t('incrementalConfig.creation.'+key,values);
+          if(outcome==='success')return copy('manualCreated',{name:'Fechar <literal>',objects:fmt(12345),size:bytes(600)});
+          if(outcome==='size')return copy('manualSize');
+          if(outcome==='refresh')return copy('refreshFailed',{details:'Private refresh detail'});
+          const key={duplicate:'duplicate',empty:'manualEmpty',missing:'sourceMissing'}[outcome];
+          return copy('failed',{details:key?copy(key):'Private backend detail'});
+        }""",outcome)
+        assert page.evaluate('notes.at(-1)()')==expected
+    assert page.evaluate('manualWrites.length')==int(outcome!='size')
+    if outcome!='size':
+        assert page.evaluate('manualWrites[0].body.name')=='Fechar <literal>'
+    assert page.locator('#wave-name').input_value()=='Fechar <literal>'
+
+
 @pytest.mark.parametrize('reason', ['size','prefix','empty','limit'])
 def test_wave_creation_validation_notices_translate_without_submitting(page, reason):
     shell=Path('app/static/index.html').read_text()

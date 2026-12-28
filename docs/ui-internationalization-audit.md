@@ -51,7 +51,14 @@ covered. Recheck generated states and error paths before closing each area.
    no submission for invalid sizes, missing prefixes, empty selections or
    safety-limit violations. Backend details outside known catalog messages
    still remain literal and require separate review.
-6. Next: remaining configuration creation/validation errors, source actions
+6. Manual wave creation: source/size notices, success receipts and known
+   conflicts now use interpolated catalog messages. Unknown backend details
+   and the submitted wave name stay literal. The failure notice distinguishes
+   an unconfirmed creation from a confirmed creation whose refresh failed.
+   Chromium checks duplicate names, no available files, missing source,
+   unknown diagnostics, invalid size, successful creation and failed refresh,
+   with live locale switches and no additional POST.
+7. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
