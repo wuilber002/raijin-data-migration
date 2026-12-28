@@ -1,7 +1,35 @@
 /* Present only metadata supplied by the current read. Never fetch on hover. */
 (() => {
   const bindings = new WeakMap();
-  const translate = (key, values) => window.t('freshness.' + key, values);
+  const defaults = {
+    "computed": "Consolidated at {{date}}",
+    "observed": "Observed at {{date}}",
+    "unknown": "Calculation time unavailable",
+    "version": "Version {{version}}",
+    "failed": "Update failed; last published data retained.",
+    "stale": "Outdated data; previous version retained.",
+    "preparing": "Data is being prepared.",
+    "unavailable": "Update unavailable; previous data retained.",
+    "scoped": "{{scope}}: {{message}}",
+    "operations": "Operations",
+    "host": "Host status generated at {{date}}",
+    "hostStale": "Host status is stale. Last generated at {{date}}.",
+    "saved-evidence": "Saved evidence",
+    "restore-diagnosis": "Restore diagnosis",
+    "transfer-failures": "Transfer failures",
+    "project-summary": "Project summary",
+    "project-catalog": "Project list",
+    "project-waves": "Project waves",
+    "source-summary": "Source summary",
+    "source-catalog": "Source list",
+    "console-security": "Console security",
+  };
+  const translate = (key, values = {}) => {
+    const full = 'freshness.' + key, translated = window.t?.(full, values);
+    if (translated && translated !== full) return translated;
+    const template=Object.hasOwn(defaults,key)?defaults[key]:String(key);
+    return template.replace(/{{(\w+)}}/g, (_,name) => String(values[name] ?? ''));
+  };
   const date = value => Number.isFinite(Date.parse(value))
     ? new Date(value).toLocaleString(window.raijinLocale()) : null;
 
@@ -83,6 +111,6 @@
     });
   }
   document.addEventListener('raijin:language-changed', refreshAll);
-  window.raijinI18nReady?.then(refreshAll);
+  window.raijinI18nReady?.then(refreshAll, () => {});
   window.RaijinFreshness = Object.freeze({update, present, group});
 })();

@@ -1,4 +1,10 @@
 {
+  "restoreMonitor.counterRestoring": "Em restore",
+  "restoreMonitor.counterAvailable": "Disponíveis",
+  "restoreMonitor.counterRestoringHelp": "Waves em restore, inclusive parcial / máximo global configurado. Não inclui agendadas. O Raikou pode liberar menos vagas.",
+  "restoreMonitor.counterAvailableHelp": "Waves com arquivos disponíveis para transferência ou retomada multipart. Não conta arquivos em cópia ou aguardando nova tentativa. Uma wave também pode estar em restore.",
+  "restoreMonitor.counterPopup": "{{label}}: {{help}}",
+  "restoreMonitor.counterAccessible": "{{label}}: {{count}}. {{help}}",
   "queuedRestore.sourceHelp": "Abrir a source desta wave na tela de Migrações.",
   "queuedRestore.openingHelp": "Localizando a source e seu projeto antes de abrir Migrações.",
   "queuedRestore.waitingSource": "Aguardando a source da wave.",

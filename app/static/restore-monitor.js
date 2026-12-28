@@ -4,13 +4,82 @@
   let pager=null;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
   const locale=()=>window.raijinLocale?.()||'pt-BR';
-  const copy=(key,values)=>window.t('restoreMonitor.'+key,values);
+  const defaults={
+    "counterRestoring": "Restoring",
+    "counterAvailable": "Available",
+    "counterRestoringHelp": "Active waves (including partial restores) / configured global maximum. Scheduled waves are excluded. Raikou may release fewer slots.",
+    "counterAvailableHelp": "Waves with files available for transfer or multipart resume. Files already copying or waiting for retry do not count. A wave may also be restoring.",
+    "counterPopup": "{{label}}: {{help}}",
+    "counterAccessible": "{{label}}: {{count}}. {{help}}",
+    "loaded": "{{count}} wave(s) being monitored",
+    "loading": "Loading wave monitoring…",
+    "stale": "Outdated consolidated data",
+    "consolidated": "Consolidated data",
+    "empty": "No waves pending removal on this page.",
+    "unavailable": "Wave monitoring is currently unavailable.",
+    "remove": "Remove from list",
+    "removeWave": "Remove wave #{{id}} from this list only",
+    "removing": "Removing…",
+    "removalHelp": "Removes this completed wave from monitoring only. The wave, files, and history are retained.",
+    "previous": "Previous page",
+    "next": "Next page",
+    "navigation": "Wave monitoring pages",
+    "expiryTitle": "Restore expiration",
+    "expiryUntimed": "Intelligent-Tiering: no temporary expiration.",
+    "expiryUnknown": "Restore expiration is not confirmed yet.",
+    "expiryRemaining": "First expiration: in {{duration}}",
+    "expiryReached": "Restore expiration deadline reached.",
+    "unknown": "Not available",
+    "linkProject": "Project: {{name}}",
+    "linkSource": "Source: {{name}}",
+    "linkWave": "Wave: ({{id}}) {{name}}",
+    "linkAction": "#{{id}}: {{name}} — View restore monitoring",
+    "historyTitle": "Wave history",
+    "historySummary": "Observed states and total time in each stage.",
+    "historyRefresh": "The current state is updated whenever the queue is read.",
+    "historyCurrent": "Current state",
+    "historyUnavailable": "History is not yet available.",
+    "noStartEstimate": "No estimate",
+    "remainingTime": "{{duration}} remaining",
+    "awaitingRelease": "0s · awaiting release",
+    "elapsedTime": "Elapsed: {{duration}}",
+    "scheduledStartHelp": "Expected start: {{date}}. Execution depends on pipeline release and capacity.",
+    "noStartEstimateHelp": "No scheduled start has been recorded.",
+    "restoreRequestedHelp": "Restore requested at {{date}}.",
+    "stateSinceHelp": "State active since {{date}}.",
+    "noStartHelp": "Start time is not yet available.",
+    "filesValue": "Files: {{value}}",
+    "sizeValue": "Size: {{value}}",
+    "latestIncrease": "Latest observed increase: {{count}} file(s)",
+    "columnWaveHelp": "Identifies the wave by ID. Hover over or focus the ID to see its full name, or select it to open restore monitoring.",
+    "columnTotalsHelp": "First line: file count. Second line: total wave size. The file and disk icons identify the same order in every column.",
+    "columnRestoreHelp": "Files available to copy, including those already transferring or delivered. This does not count requests accepted by AWS. First line: file count; second line: size.",
+    "columnTransferHelp": "Files delivered and confirmed in OCI. Does not include bytes from copies in progress. First line: file count; second line: size.",
+    "columnFailureHelp": "Files currently in the FAILED state and their total size. This does not include earlier attempts or raw AWS Batch failures. First line: file count; second line: size. A dash means the statistic is unavailable.",
+    "columnProgressHelp": "Delivery confirmed in OCI as a share of the wave total: files on the first line, bytes on the second. Bytes from copies in progress are excluded.",
+    "updated": "{{values}} (Updated {{elapsed}} ago)",
+    "sortHelp": "Waves with files ready to transfer or already copying come first, starting with the nearest restore expiration. Waves without a known deadline follow. Next: other active waves, scheduled waves, completed or verified waves, then paused, failed or blocked waves with prior processing. Ties are sorted by ascending wave ID. Superseded waves remain in Migrations history only.",
+    "readFailed": "Could not refresh wave monitoring. The list may be outdated; wait for the next refresh.",
+    "removalFailed": "Could not confirm removal. Refresh wave monitoring before trying again.",
+    "confirm": "Remove wave #{{id}} from this list only? The wave and its history will remain in Migrations. No transfers or restores will change.",
+    "slow": "Wave monitoring is taking longer than usual. Data will appear when available.",
+    "waiting": "Wave monitoring is still pending. Data will appear when available.",
+  };
+  const copy=(key,values={})=>{
+    const full='restoreMonitor.'+key,translated=window.t?.(full,values);
+    if(translated&&translated!==full)return translated;
+    const template=Object.hasOwn(defaults,key)?defaults[key]:String(key);
+    return template.replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+  };
+  const number=value=>new Intl.NumberFormat(locale()).format(value);
   const errorText=()=>['readFailed','removalFailed'].includes(error)?copy(error):error;
-  document.addEventListener('raijin:language-changed',()=>{
+  function localize(){
     draw();
     for(const note of document.querySelectorAll('[data-restore-monitor-progress]'))
       note.textContent=copy(note.dataset.restoreMonitorProgress);
-  });
+  }
+  document.addEventListener('raijin:language-changed',localize);
+  window.raijinI18nReady?.then(localize,()=>{});
   let countBaseline=null,deltaTimer=null,tooltipOwner=null,initialRead=false;
   const deltaHistory=new Map(),deltaLifetime=10*60*1000,deltaStorageKey='raijin-wave-file-deltas-v1';
   const countFields=['total_files','restored_files','transferred_files','failed_files'];
@@ -44,9 +113,9 @@
   function tooltipText(node){
     const [id,field]=node.dataset.deltaKey.split(':');
     const item=deltaHistory.get(Number(id))?.[field];
-    const values=item?[item.value,...item.prior].join(', '):node.textContent;
+    const values=item?[item.value,...item.prior].map(number).join(', '):node.textContent;
     const seconds=Math.max(0,Math.floor((Date.now()-Number(node.dataset.deltaAt))/1000));
-    const elapsed=seconds<60?`${seconds}s`:`${Math.floor(seconds/60)}m ${seconds%60}s`;
+    const elapsed=seconds<60?`${number(seconds)}s`:`${number(Math.floor(seconds/60))}m ${number(seconds%60)}s`;
     return copy('updated',{values,elapsed});
   }
   const tooltip=document.createElement('div');tooltip.className='queue-delta-tooltip';tooltip.hidden=true;
@@ -64,15 +133,19 @@
     });
     if(tooltipOwner){
       if(!tooltipOwner.isConnected)hideTooltip();
-      else tooltip.textContent=tooltipText(tooltipOwner);
+      else {tooltip.textContent=tooltipText(tooltipOwner);positionTooltip(tooltipOwner);}
     }
     if(!deltaHistory.size){clearInterval(deltaTimer);deltaTimer=null;}
   }
-  function showTooltip(node){
-    tooltipOwner=node;tooltip.textContent=tooltipText(node);tooltip.hidden=false;
+  function positionTooltip(node){
     const rect=node.getBoundingClientRect(),margin=8;
     tooltip.style.left=`${Math.max(margin,Math.min(rect.left,window.innerWidth-tooltip.offsetWidth-margin))}px`;
-    tooltip.style.top=`${rect.top>=tooltip.offsetHeight+margin?rect.top-tooltip.offsetHeight-margin:rect.bottom+margin}px`;
+    const top=rect.top>=tooltip.offsetHeight+margin?rect.top-tooltip.offsetHeight-margin:rect.bottom+margin;
+    tooltip.style.top=`${Math.max(margin,Math.min(top,window.innerHeight-tooltip.offsetHeight-margin))}px`;
+  }
+  function showTooltip(node){
+    tooltipOwner=node;tooltip.textContent=tooltipText(node);tooltip.hidden=false;
+    positionTooltip(node);
   }
   document.addEventListener('mouseover',event=>{const node=event.target.closest?.('.queue-file-delta');if(node)showTooltip(node)});
   document.addEventListener('mouseout',event=>{const node=event.target.closest?.('.queue-file-delta');if(node&&!node.contains(event.relatedTarget))hideTooltip()});
@@ -147,45 +220,44 @@
     restoring_waves:'<svg aria-hidden="true" viewBox="0 0 24 24" color="#fbbf24"><path d="M12 11V2m-3.5 3.5L12 2l3.5 3.5 M8 8.5 4 10l8 3.5 8-3.5-4-1.5 M4 10l-2.5 4 7.5 3 3-3.5 3 3.5 7.5-3-2.5-4 M4 15v4.5l8 3 8-3V15 M12 14v8"/></svg>',
     available_waves:'<svg aria-hidden="true" viewBox="0 0 24 24" color="#22d3ee"><path d="M3 7h18l-4-4m4 4-4 4M21 17H3l4 4m-4-4 4-4"/></svg>'
   };
-  function drawCounters(heading){
+  function drawCounters(heading,retained){
     if(!heading)return;
-    const en=window.raijinLocale?.()==='en-US';
-    const group=document.createElement('div');
+    const group=retained||document.createElement('div');
     group.className='monitor-wave-counts';
     const metrics=[
-      ['restoring_waves',en?'Restoring':'Em restore',en?
-        'Active waves (including partial restores) / configured global maximum. Scheduled waves are excluded. Raikou may release fewer slots.':
-        'Waves em restore, inclusive parcial / máximo global configurado. Não inclui agendadas. O Raikou pode liberar menos vagas.'],
-      ['available_waves',en?'Available':'Disponíveis',en?
-        'Waves with files available for transfer or multipart resume. Files already copying or waiting for retry do not count. A wave may also be restoring.':
-        'Waves com arquivos disponíveis para transferência ou retomada multipart. Não conta arquivos em cópia ou aguardando nova tentativa. Uma wave também pode estar em restore.']
+      ['restoring_waves','counterRestoring','counterRestoringHelp'],
+      ['available_waves','counterAvailable','counterAvailableHelp'],
     ];
-    for(const [key,label,help] of metrics){
-      const item=document.createElement('span'),count=document.createElement('b');
-      const value=page?.[key];
-      count.textContent=Number.isSafeInteger(value)&&value>=0&&value<=page.total_items?
-        value.toLocaleString(en?'en-US':'pt-BR'):'—';
-      if(key==='restoring_waves' && count.textContent!=='—'){
-        const maximum=page.restore_max_slots;
-        count.textContent+='/'+(Number.isSafeInteger(maximum)&&maximum>0?maximum:'—');
+    metrics.forEach(([key,labelKey,helpKey],index)=>{
+      let item=group.querySelector('[data-restore-monitor-counter="'+key+'"]');
+      if(!item){
+        item=document.createElement('span');item.className='monitor-wave-count';
+        item.dataset.restoreMonitorCounter=key;item.tabIndex=0;item.setAttribute('role','img');
+        item.innerHTML=counterIcons[key];item.append(document.createElement('b'));
       }
-      item.className='monitor-wave-count';
-      item.tabIndex=0;
-      item.dataset.popupText=label+': '+help;
-      item.setAttribute('role','img');
-      item.setAttribute('aria-label',label+': '+count.textContent+'. '+help);
-      item.innerHTML=counterIcons[key];
-      item.append(count);
-      group.append(item);
-    }
-    heading.querySelector('.monitor-wave-counts')?.remove();
-    heading.firstElementChild?.after(group);
+      item.dataset.livePopup='';
+      const count=item.querySelector('b'),value=page?.[key],label=copy(labelKey),help=copy(helpKey);
+      let text=Number.isSafeInteger(value)&&value>=0&&value<=page.total_items?number(value):'—';
+      if(key==='restoring_waves'&&text!=='—'){
+        const maximum=page.restore_max_slots;
+        text+='/'+(Number.isSafeInteger(maximum)&&maximum>0?number(maximum):'—');
+      }
+      if(count.textContent!==text)count.textContent=text;
+      item.dataset.popupText=copy('counterPopup',{label,help});
+      item.setAttribute('aria-label',copy('counterAccessible',{label,count:text,help}));
+      if(group.children[index]!==item)group.insertBefore(item,group.children[index]||null);
+    });
+    const previous=heading.querySelector('.monitor-wave-counts');
+    if(previous&&previous!==group)previous.remove();
+    if(group.parentElement!==heading)heading.firstElementChild?.after(group);
   }
   function draw(){
     if(!isCurrent(context))return;
     const target=document.querySelector('#transfer-queue');
     const focused=target?.contains(document.activeElement)?document.activeElement:null;
-    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','data-page-action','data-delta-key','data-expiry-wave']
+    const counters=target?.querySelector('.monitor-wave-counts');
+    const publication=target?.querySelector('.restore-monitor-publication');
+    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','data-page-action','data-delta-key','data-expiry-wave','data-restore-monitor-counter','data-restore-monitor-publication']
       .filter(name=>focused.hasAttribute(name)).map(name=>[name,focused.getAttribute(name)]):[];
     const scrolls=[...(target?.querySelectorAll('.queue-table-wrap')||[])].map(node=>[node.scrollLeft,node.scrollTop]);
     const tooltipKey=tooltipOwner?.dataset.deltaKey,restoreFocus=tooltipOwner===document.activeElement;
@@ -227,13 +299,14 @@
     window.RaijinWaveOverview?.bind(panel.querySelector('#monitor-overview-open'));
     panel.dataset.projectId=String(context);
     const heading=panel.querySelector('.queue-panel-heading .hint');
-    drawCounters(heading?.closest('.queue-panel-heading'));
+    drawCounters(heading?.closest('.queue-panel-heading'),counters);
     if(heading)heading.textContent=page?copy('loaded',{count:page.total_items.toLocaleString(locale())}):copy('loading');
     panel.setAttribute('aria-busy',String(Boolean(pending||removing)));
     const help=panel.querySelector('h3 .help');
     if(help)help.dataset.help=copy('sortHelp');
     if(page?.read_model){
-      const info=document.createElement('span');info.className='restore-monitor-publication';
+      const info=publication||document.createElement('span');info.className='restore-monitor-publication';
+      info.dataset.restoreMonitorPublication='';
       RaijinFreshness.update(info,page.read_model);
       if(info.classList.contains('help')&&heading)heading.append(info);
       else panel.querySelector('.queue-panel-heading')?.after(info);
@@ -379,6 +452,6 @@
   document.addEventListener('raijin:auth-ready',draw);
   restoreDeltas();if(deltaHistory.size)deltaTimer=setInterval(updateDeltaDisplay,1000);
   const style=document.createElement('style');
-  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{margin-bottom:0}.queue-delta-tooltip{position:fixed;z-index:1000;padding:.35rem .55rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:5px;font-size:.75rem;white-space:nowrap;pointer-events:none}.queue-delta-tooltip[hidden]{display:none}';
+  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{margin-bottom:0}.queue-delta-tooltip{position:fixed;z-index:1000;padding:.35rem .55rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:5px;font-size:.75rem;width:max-content;max-width:calc(100vw - 16px);white-space:normal;overflow-wrap:anywhere;pointer-events:none}.queue-delta-tooltip[hidden]{display:none}';
   document.head.append(style);
 })();

@@ -115,6 +115,7 @@ def test_project_waves_keep_table_on_refresh_and_failure_and_show_unknown_totals
             sources:[{id:1,name:'source'}],statistics_preparing_sources:[1],statistics_unavailable_sources:[1],statistics_stale_sources:[1],transfer_drain:{}};
           window.api=async(path,options)=>{window.waveRequest={path,managed:!!options.managedRead};return data};window.ask=async()=>false;window.say=()=>{};
         }''')
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadProjectWaves()")
@@ -161,6 +162,7 @@ def test_project_waves_do_not_send_the_previous_projects_source_filter():
           window.api=async path=>{calls.push(path);return {waves:[],sources:[],transfer_drain:{}}};
           window.ask=async()=>false;window.say=()=>{};
         }''')
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate('loadProjectWaves()')
@@ -182,6 +184,7 @@ def test_project_wave_retained_totals_are_display_only_and_scoped_to_page():
           window.wave={id:20,source_id:7,name:'a',objects:5,bytes:120,status:'RESTORED'};
           window.api=async()=>({project_id:2,waves:[wave],sources:[{id:7,name:'seven'}]});
         }""")
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=shell[start:shell.index('    const originalProjectSummary=show;',start)])
         page.evaluate('loadProjectWaves()')
@@ -227,6 +230,7 @@ def test_project_wave_pages_preserve_confirmed_page_and_reset_on_filter():
               sources:[{id:7,name:'seven'}],next_page:id===20?{after_source:7,after_id:20}:null};
           };
         }""")
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=shell[start:shell.index('    const originalProjectSummary=show;',start)])
         page.evaluate('loadProjectWaves()')
@@ -328,6 +332,8 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content('<section id="view-migrations" class="active"><div id="waves"></div></section>')
+        page.add_style_tag(path='app/static/list-pagination.css')
+        page.add_script_tag(path='app/static/list-pagination.js')
         page.evaluate('''({published,partial}) => {
           window.$=s=>document.querySelector(s);window.selectedSource='1';window.raijinSelectedProjectId='2';
           window.sources=[{id:1,discovery_objects_inserted:20000000}];window.calls=[];window.headRenders=0;
@@ -343,6 +349,7 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
           window.renderWaveHeads=()=>{headRenders++;$('#waves').innerHTML='<button>Relatório</button> Apenas metadados'};
           window.api=async path=>{calls.push(path);return path.includes('/heads?')?headRows:fullRows};
         }''', {"published": published, "partial": partial})
+        install_freshness(page)
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadWaves()")

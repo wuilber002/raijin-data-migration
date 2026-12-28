@@ -493,8 +493,23 @@ covered. Recheck generated states and error paths before closing each area.
     cases and seven complete-console restore/navigation cases). Syntax,
     release metadata and whitespace checks pass. These are local synthetic
     checks, not a production deployment or full-interface VDI acceptance.
-40. Next: other
-   remaining restore-monitor generated summaries and notices,
+40. Monitor counter labels/help now use the catalogs and locale-formatted
+    counts/slot maxima. The counter and publication-info popup owners retain
+    their DOM identity and keyboard focus across locale redraws. File-delta
+    history formats each number without changing stored values or the ten-
+    minute lifetime; its live popup wraps and repositions within the viewport.
+    The shared freshness presenter now has readable catalog fallbacks and
+    handles a rejected readiness promise without an unhandled page error.
+    Version IDs remain literal, unknown scopes stay readable and original
+    availability/severity rules are unchanged. Existing extracted read-model
+    fixtures now load their real locale and pagination dependencies.
+    Validation: 340 cases pass (58 existing monitor cases, 12 popup-locale
+    cases, 27 freshness-locale cases, 14 read-model browser cases, all 218
+    frontend contracts, five catalog checks and six complete-console cases).
+    JavaScript syntax, release metadata and whitespace checks pass.
+    Dismissal confirmation and generated failure notices remain separate.
+41. Next: restore-monitor dismissal confirmation, generated read/lane notices,
+   then other remaining restore-monitor states,
    then remaining configuration creation/validation errors, source actions
    and Status/Queue generated states, followed by
    maintenance/update substeps. Keep existing checked areas in regression.
@@ -520,6 +535,8 @@ change is included in this localization release.
 | S3 tier chart and wave/restore tier progress | Checked | test_wave_tier_locale_browser.py checks all three metrics, both locales, narrow/wide reports, empty/missing totals, literal tier names, live keyboard help, stable chart/table/select nodes and no new reads. Complete-console restore/source checks exercise integration; other report sections remain separately scoped. |
 | Incremental configuration outcomes and queued receipts | Checked | test_incremental_configuration_locale_browser.py checks creation/discovery/scope outcomes, both locale directions, known and unknown failures, incomplete receipts, P0 refresh warnings, literal pipeline IDs and stable manual-retry identities. Broader creation flows retain their separate evidence below. |
 | Wave configuration edit feedback | Checked | test_wave_edit_locale_browser.py covers EN/PT switches in eight save/refresh outcomes with the real notification renderer, retained drafts/focus/locks and unchanged request counts. Creation methods and other lifecycle controls remain separately scoped. |
+| Monitor counters, delta and publication popups | Checked | test_restore_monitor_popup_locale_browser.py checks real locale changes, retained counter/info owners and focus, large formatted counts, unchanged icon palette, long delta history and bounded live popups at 390 px, catalog readiness and no new reads. Existing test_restore_monitor_browser.py keeps delta age/history, paging, data ownership, geometry and colors in regression. |
+| Shared freshness metadata copy | Checked | test_console_freshness_locale_browser.py covers available/stale/preparing/failed/unknown timestamps, both locale directions, readable fallbacks on delayed/rejected catalogs, absent translator, unknown scopes, exact large version IDs, retained popup focus and no reads. test_console_read_models_browser.py covers projection metadata and retained data with current fixture dependencies. No freshness/availability policy changed. |
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |
