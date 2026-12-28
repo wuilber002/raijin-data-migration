@@ -43,6 +43,9 @@ def shell(browser):
 
 
 def install_locale_refresh(page, html):
+    # These isolated modal tests do not mount the source combobox controller.
+    # Its rendering and literal source names have separate browser coverage.
+    page.evaluate("window.renderSourceCombobox??=()=>{}")
     start=html.index('function refreshLocalizedView()')
     page.add_script_tag(content=html[start:html.index('\n}',start)+2]+
                         "\ndocument.addEventListener('raijin:language-changed',refreshLocalizedView);")
@@ -1140,7 +1143,8 @@ def test_migration_project_forms_switch_with_pending_write_and_live_notices(shel
       window.calls=[];window.reads=[];
       window.syncSourceCreationProjectState=()=>{};
       window.refreshMigration=async()=>reads.push('refresh');
-      window.loadHealth=window.renderSourceCombobox=()=>reads.push('behind');
+      window.loadHealth=()=>reads.push('behind');
+      window.renderSourceCombobox=()=>{};
       window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
       document.querySelectorAll('.view').forEach(node=>node.classList.remove('active'));
       $('#view-migrations').classList.add('active');
@@ -2243,3 +2247,107 @@ def test_migrations_shell_filters_and_reports(shell):
         assert page.locator('button[onclick="loadTasks()"]').first.text_content() == queue
         assert page.locator('.source-transfer-drain-action').first.text_content() == drain
         assert page.locator('#transfer-history-title').text_content() == hours
+
+
+@pytest.fixture
+def source_save(shell):
+    page=shell
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.sourceMutationInFlight=false;window.sourceEditorLoad=null;window.editingSource='';
+      window.sourceCreationProjectId='2';window.sourceCreationProjectName='Customer project';
+      window.editingSourceProjectId='2';window.editingSourceProjectMoveEligible=false;
+      window.sourcePrefixesDraft=['Customer/private/'];window.selectedSource='';window.calls=[];window.notices=[];
+      window.say=(message,level)=>notices.push({message,level});
+      window.openModal=id=>$(id).classList.remove('hidden');
+      window.closeModal=id=>$(id).classList.add('hidden');
+      window.closeSourceModal=()=>closeModal('#source-modal');
+      window.setSourcePrefixes=()=>{};
+      for(const name of ['loadSources','selectSource','loadSummary','loadEvents','loadHealth','loadDiscoveryQueue'])
+        window[name]=async()=>{};
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      $('#source-migration-project').innerHTML='<option value="2">Customer project</option>';
+      $('#aws-connection').innerHTML='<option value="4">Customer connection</option>';
+      $('#dest').innerHTML='<option value="private-target">private-target</option>';
+      $('#name').value='Fechar <literal>';$('#bucket').value='private-bucket';$('#region').value='us-east-1';
+      $('#source-modal').classList.remove('hidden');
+      $('#source-auto-discovery').checked=false;
+    }""")
+    html=(STATIC/'index.html').read_text()
+    for prefix in ('function setSourceMutationControls(', 'async function runSourceMutation(',
+                   "$('#source-form').addEventListener('submit'"):
+        page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
+    return page
+
+
+@pytest.mark.parametrize('detail,key', [
+    ('Select an AWS connection before creating a source','connectionRequired'),
+    ('Select an active migration project before creating a source','projectRequired'),
+    ('Create and select the migration project before creating its source','createProjectFirst'),
+    ('Choose a destination bucket from the OCI cache; refresh it in Settings first','bucketRequired'),
+])
+def test_source_creation_backend_validation_uses_current_locale(source_save, detail, key):
+    page=source_save
+    page.evaluate("$('#source-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))")
+    page.wait_for_function('calls.length===1')
+    page.evaluate("detail=>calls[0].reject(Error(detail))",detail)
+    page.wait_for_function('notices.length===1')
+    for locale in ('en','pt'):
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        assert page.evaluate('notices[0].message()')==page.evaluate("key=>t('migrationSourceEditor.'+key)",key)
+    assert page.evaluate('calls.length')==1
+    assert page.locator('#name').input_value()=='Fechar <literal>'
+
+
+@pytest.mark.parametrize('outcome', ['saved','edit','missing-region','failed-region','unknown-region',
+                                    'queued','auto-error','duplicate','unknown','missing-project','wrong-project'])
+def test_source_save_feedback_relocalizes_without_replaying_write(source_save, outcome):
+    page=source_save
+    page.evaluate("""outcome=>{
+      if(outcome==='edit'){editingSource='17';sourceCreationProjectId=''}
+      if(outcome==='missing-project')sourceCreationProjectId='';
+      $('#source-auto-discovery').checked=['queued','auto-error'].includes(outcome);
+      $('#source-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+    }""",outcome)
+    if outcome!='missing-project':
+        page.wait_for_function('calls.length===1')
+        page.evaluate("setLanguage('en')")
+        assert ('Saving changes' if outcome=='edit' else 'Registering the source') in page.locator('#source-mutation-message').inner_text()
+        assert page.locator('#name').is_disabled()
+        assert page.evaluate('calls.length')==1
+        if outcome in ('duplicate','unknown'):
+            page.evaluate("message=>calls[0].reject(Error(message))",
+                          'Source name already exists' if outcome=='duplicate' else 'Private backend detail')
+        else:
+            region={'missing-region':'MISSING_REGION_PROFILE','failed-region':'REGION_VALIDATION_FAILED',
+                    'unknown-region':'UNKNOWN'}
+            page.evaluate("response=>calls[0].resolve(response)",
+                          {'id':17,'migration_project_id':3 if outcome=='wrong-project' else 2,
+                           'aws_region_configuration':region.get(outcome,'READY')})
+        if outcome in ('queued','auto-error'):
+            page.wait_for_function('calls.length===2')
+            page.evaluate("calls[1].resolve({job_id:12345})" if outcome=='queued' else
+                          "calls[1].reject(Error('Private discovery detail'))")
+    page.wait_for_function('notices.length===1')
+    expected={
+        'saved':('Source saved.','Origem salva.'),
+        'edit':('Source saved.','Origem salva.'),
+        'missing-region':('not configured on the AWS connection','não cadastrada na conexão AWS'),
+        'failed-region':('Could not validate bucket access','Não foi possível validar o acesso'),
+        'unknown-region':('Could not determine','Não foi possível determinar'),
+        'queued':('job #12345','job #12345'),
+        'auto-error':('automatic discovery could not start','não foi possível iniciar o discovery'),
+        'duplicate':('A source with this name','Já existe uma source'),
+        'unknown':('Private backend detail','Private backend detail'),
+        'missing-project':('No project is selected','O projeto do cadastro não está definido'),
+        'wrong-project':('returned project does not match','projeto retornado não confere'),
+    }
+    count=page.evaluate('calls.length')
+    for locale,index in [('en',0),('pt',1),('en',0)]:
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        assert expected[outcome][index] in page.evaluate('notices[0].message()')
+    assert page.evaluate('calls.length')==count
+    if outcome!='missing-project':
+        assert page.evaluate("JSON.parse(calls[0].options.body).name")=='Fechar <literal>'
+    if outcome in ('duplicate','unknown','wrong-project','missing-project'):
+        assert page.locator('#name').input_value()=='Fechar <literal>'

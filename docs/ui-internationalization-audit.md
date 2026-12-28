@@ -67,7 +67,15 @@ covered. Recheck generated states and error paths before closing each area.
    prefixes and unknown count. Two integrated console tests verify description
    and configuration history retention; four catalog checks pass. Earlier
    launch-receipt tests remain separate.
-8. Next: remaining configuration creation/validation errors, source actions
+8. Source creation and save feedback: live localized receipts for successful
+   save, region holds, queued discovery and auto-discovery failure. Local
+   validation errors retain a message key so changing language after rejection
+   does not freeze the old translation. Five exact creation API errors map to
+   catalogs; unknown diagnostic details and source/prefix values stay literal.
+   Fifteen Chromium scenarios cover creation, editing, missing/mismatched
+   project, region states, discovery outcomes and backend validation. These
+   checks do not certify the project eligibility selector or deactivation.
+9. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
@@ -82,6 +90,7 @@ change is included in this localization release.
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |
 | Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |
 | Migrations | In review | Static project and source controls, pipeline history, inventory filters, report headings and task controls. Check dynamic creation, reports, exports, audit and recovery. |
+| Source save results | Checked | test_console_locale_audit_browser.py exercises the actual submit handler and mutation overlay with both catalogs, language switches during saving and after rejection or success, draft/literal-name retention and one write per requested operation. Project eligibility and deactivation remain separate. |
 | Sign-in | Checked | test_console_export_login_browser.py loads the served document with no console session. Covers live language switching, password visibility and keyboard hint, required fields, password change and reuse, challenge, enrollment, recovery codes, protected returns and update overlay. The two catalogs are filtered once per process; no extra API calls or access to protected asset routes. |
 | User menu, profile and MFA | Checked | test_console_locale_audit_browser.py covers live language switching on the served shell with the account controller, field errors, last-use dates, the authenticator limit popup, setup and recovery. The existing two-item list is reformatted in place; no profile refetch or repeat enrollment. test_console_sessions_browser.py covers closing while reads are pending. |
 | User administration | Checked | test_console_locale_audit_browser.py and test_action_menu_browser.py cover role codes, unsaved changes, action menus, protected users, create/edit/reset and deletion prompts. Language switches preserve credentials and names without replaying requests. |
