@@ -9,7 +9,9 @@ from datetime import datetime, timedelta, timezone
 GLOBAL_PANELS = ('operations', 'transfer-queue', 'active-operations',
                  'discovery-queue', 'deep-audits', 'observability')
 GLOBAL_PATHS = {'/api/' + family for family in GLOBAL_PANELS}
-ROUTES = GLOBAL_PATHS | {
+COST_PATHS = {'/api/sources/:id/cost-estimate', '/api/waves/:id/cost-estimate'}
+ROUTES = GLOBAL_PATHS | COST_PATHS | {
+    '/api/sources/:id/report', '/api/waves/:id/report', '/api/migration-projects/:id/closure-preview',
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/sources/:id/waves',
     '/api/sources/:id/pipeline-history', '/api/sources/:id/waves/preview',
@@ -105,8 +107,12 @@ def load(path, minutes, *, within=None, global_panels=False, timing_metadata=Non
         } or scope != 'SOURCE' or code != 409):
             mode = 'UNCLASSIFIED'
         modes = MODES
+        if route in COST_PATHS and code == 200:
+            modes = modes | {'SUMMARY_MISS'}
         if route.startswith('/api/sources/'):
             scopes = {'SOURCE'}
+        elif route.startswith('/api/waves/'):
+            scopes = {'WAVE'}
         elif route.startswith('/api/migration-projects/'):
             scopes = {'PROJECT'}
         else:
@@ -126,9 +132,11 @@ def load(path, minutes, *, within=None, global_panels=False, timing_metadata=Non
 
 
 def stats(samples):
-    ok = sorted(ms for code, ms, _ in samples if code == 200)
+    ok = sorted(ms for code, ms, mode in samples if code == 200 and mode != 'SUMMARY_MISS')
     modes = sorted({mode for _, _, mode in samples})
     return dict(requests=len(samples), ok=len(ok),
+                **({'summary_misses': sum(mode == 'SUMMARY_MISS' for _, _, mode in samples)}
+                   if 'SUMMARY_MISS' in modes else {}),
                 waiting=sum(code == 202 for code, _, _ in samples),
                 unchanged=sum(code == 304 for code, _, _ in samples),
                 errors=sum(code >= 400 for code, _, _ in samples),
@@ -167,7 +175,8 @@ def compare(windows):
             values = [stats(group) if group else None for group in groups]
             # Only successful responses contribute to p95. WAITING and
             # errors stay visible but must not disqualify a known reader.
-            modes = {mode for group in groups for code, _, mode in group if code == 200}
+            modes = {mode for group in groups for code, _, mode in group
+                     if code == 200 and mode != 'SUMMARY_MISS'}
             delta = None
             if (comparable and scope != 'UNKNOWN' and len(modes) == 1 and modes <= MODES - {'WAITING'}
                     and all(v and v['ok'] >= 20 for v in values)):

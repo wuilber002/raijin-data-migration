@@ -283,6 +283,18 @@ automática/dinâmica: ramo escolhido, escopo global/projeto/source sem ID,
 quantidade, erros, primeiro/último instante e latência. Espera de admissão é distinta de SQL legado;
 requisições sem evidência permanecem não classificadas. O buffer é limitado,
 reiniciar o processo apaga o histórico e o ramo escolhido não prova sucesso.
+Se a consulta inicial falhar após validar o escopo, os seis painéis
+registram o erro com o escopo correto e modo `UNCLASSIFIED`. Uma requisição
+rejeitada antes dessa validação não comprova falha da visão global.
+
+O comparador também cobre os relatórios e custos de source e wave
+(`SOURCE` e `WAVE`) e a prévia JSON de encerramento (`PROJECT`).
+Em custos, `SUMMARY_MISS` representa uma consulta somente à publicação
+que devolveu HTTP 200 sem resumo, sem disparar o cálculo legado. Conta
+em `requests` e `summary_misses`, mas não em `ok`, no p95 ou no mínimo
+de 20 sucessos. Os tempos gerais da API incluem todas as requisições.
+Bundles anteriores não distinguem esses modos. O detalhe de custo e o
+resumo publicado podem ter tamanhos distintos: repetir o mesmo fluxo.
 
 Em `/api/flight-board`, além dos escopos comuns, `RUN` representa execução e
 `SOURCE_RUN` a interseção com origem, sem publicação própria. `PERSISTED`

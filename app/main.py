@@ -2683,17 +2683,21 @@ _DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue
     '/api/active-operations', '/api/discovery-queue', '/api/deep-audits', '/api/observability',
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/sources/:id/waves', '/api/sources/:id/pipeline-history',
+    '/api/sources/:id/report', '/api/sources/:id/cost-estimate',
+    '/api/waves/:id/report', '/api/waves/:id/cost-estimate', '/api/migration-projects/:id/closure-preview',
     '/api/sources/:id/waves/preview', '/api/sources/:id/waves/dynamic-preview'))
 _DIAGNOSTIC_READER_MODES = frozenset(('UNCLASSIFIED','PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING',
-                                      'OPERATIONAL','MANAGED_PREVIEW','TOTALS_SKIPPED','DISABLED'))
-_DIAGNOSTIC_READER_SCOPES = frozenset(('GLOBAL','PROJECT','SOURCE','RUN','SOURCE_RUN'))
+                                      'OPERATIONAL','MANAGED_PREVIEW','TOTALS_SKIPPED','DISABLED','SUMMARY_MISS'))
+_DIAGNOSTIC_READER_SCOPES = frozenset(('GLOBAL','PROJECT','SOURCE','RUN','SOURCE_RUN','WAVE'))
 
 
-def _note_diagnostic_reader(request, mode, project_id=None, *, source=False, run=False):
+def _note_diagnostic_reader(request, mode, project_id=None, *, source=False, run=False, wave=False):
     """Attach only allowlisted, non-identifying evidence to this request."""
     if getattr(request, 'state', None) is not None and mode in _DIAGNOSTIC_READER_MODES:
         request.state.raijin_reader_mode=mode
-        if run:
+        if wave:
+            request.state.raijin_reader_scope = 'WAVE'
+        elif run:
             request.state.raijin_reader_scope = 'SOURCE_RUN' if source else 'RUN'
         else:
             request.state.raijin_reader_scope='SOURCE' if source else ('GLOBAL' if project_id is None else 'PROJECT')
@@ -15522,10 +15526,12 @@ def project_closure_report_metadata(report: ProjectClosureReport) -> dict:
 
 @app.get("/api/migration-projects/{project_id}/closure-preview")
 def migration_project_closure_preview(project_id: int, session: Session = Depends(get_session),
-                                      managed_read: bool = False) -> dict:
+                                      managed_read: bool = False, request: FastAPIRequest = None) -> dict:
     project = migration_project_or_404(session, project_id)
     if managed_read and not console_read_admission.try_admit(session, 'project-closure-preview', project_id):
+        _note_diagnostic_reader(request, 'WAITING', project_id)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'LEGACY', project_id)
     readiness = project_closure_readiness(session, project)
     return {key: value for key, value in readiness.items() if key != "source_aggregates"}
 
@@ -17856,18 +17862,22 @@ def _legacy_report_batches(session, waves):
 
 @app.get("/api/sources/{source_id}/report")
 def source_report(source_id: int, session: Session = Depends(get_session),
-                  after: str | None = None, limit: int = 20) -> dict:
+                  after: str | None = None, limit: int = 20, request: FastAPIRequest = None) -> dict:
     """Consolidated local report; never contacts AWS or OCI."""
     from app import console_source_report_pages
+    _note_diagnostic_reader(request, 'UNCLASSIFIED', source=True)
     persisted = console_source_report_pages.read(session,source_id,after=after,limit=limit)
     if persisted is not None:
+        _note_diagnostic_reader(request, 'PERSISTED', source=True)
         return persisted
     projection = console_read_panels.current(session)
     if projection is not None:
+        _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND', source=True)
         return console_source_report_pages.header(projection,source_id)
     if after is not None:
         raise HTTPException(409,detail='Leitura paginada ainda não promovida para esta source.')
     source = source_or_404(session, source_id)
+    _note_diagnostic_reader(request, 'LEGACY', source=True)
     waves = session.execute(select(Wave.id, Wave.name, Wave.status, Wave.predicted_transfer_seconds,
                                    Wave.planned_restore_at, Wave.planned_transfer_start_at)
                             .where(Wave.source_id == source.id).order_by(Wave.id)).all()
@@ -22973,8 +22983,9 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 
 
 @app.get("/api/waves/{wave_id}/report")
-def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
-    report = _read_wave_report(wave_id, session, managed_read)
+def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False,
+                request: FastAPIRequest = None) -> dict:
+    report = _read_wave_report(wave_id, session, managed_read, request)
     if isinstance(report, dict):
         report = express_identity.detail(session, report)
         from app.restore_object_observation import LIMIT, observations, recovery
@@ -23045,21 +23056,26 @@ def wave_report(wave_id: int, session: Session = Depends(get_session), managed_r
     return {**report, "failure_time": stamp}
 
 
-def _read_wave_report(wave_id: int, session: Session, managed_read: bool):
+def _read_wave_report(wave_id: int, session: Session, managed_read: bool, request=None):
+    _note_diagnostic_reader(request, 'UNCLASSIFIED', wave=True)
     published = console_read_panels.read(session, 'wave-report', wave_id)
     if published is not None:
+        _note_diagnostic_reader(request, 'PERSISTED', wave=True)
         return published
     projection = console_read_panels.current(session)
     if projection is not None and session.scalar(select(WaveRecoverySnapshot.wave_id).where(WaveRecoverySnapshot.wave_id==wave_id))is not None:
         if session.scalar(select(Wave.id).where(Wave.id==wave_id))is None:
             raise HTTPException(status_code=404,detail='Wave not found')
         from app.console_archive_report import compose as compose_archived_report
+        _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND', wave=True)
         return compose_archived_report(projection,wave_id)
     if managed_read and projection is None:
         if wave_id < 1 or wave_id >= 2**63:
             raise HTTPException(status_code=404, detail='Wave not found')
         if not console_read_admission.try_admit(session, 'wave-report', wave_id):
+            _note_diagnostic_reader(request, 'WAITING', wave=True)
             return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND' if projection is not None else 'LEGACY', wave=True)
     return _calculate_wave_report(wave_id,session)
 
 
@@ -23631,18 +23647,23 @@ def wave_restore_reason_page(wave_id: int, attempt_id: int,
 
 @app.get("/api/waves/{wave_id}/cost-estimate")
 def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False,
-                           persisted_only: bool = False) -> dict:
+                           persisted_only: bool = False, request: FastAPIRequest = None) -> dict:
+    _note_diagnostic_reader(request, 'UNCLASSIFIED', wave=True)
     if not cost_settings_for_read(session).cost_estimation_enabled:
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
     persisted = console_read_admission.read_projection(session, 'wave-cost', wave_id, managed=managed_read)
     if persisted is not None:
+        _note_diagnostic_reader(request, 'WAITING' if isinstance(persisted, Response) else 'PERSISTED', wave=True)
         return persisted
     if persisted_only:
+        _note_diagnostic_reader(request, 'SUMMARY_MISS', wave=True)
         return {"summary_available": False}
     if managed_read and not 0 < wave_id < 2**63:
         raise HTTPException(status_code=404, detail='Wave not found')
     if managed_read and not console_read_admission.try_admit(session, 'wave-cost', wave_id):
+        _note_diagnostic_reader(request, 'WAITING', wave=True)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'LEGACY', wave=True)
     return wave_cost_estimate(session, wave_or_404(session, wave_id))
 
 
@@ -23650,20 +23671,26 @@ def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session)
 def get_source_cost_estimate(source_id: int, session: Session = Depends(get_cost_session), *,
                              after_wave_id: int | None = None, limit: int = 200,
                              expected_document: str | None = None, summary_only: bool = False,
-                             managed_read: bool = False, persisted_only: bool = False) -> dict:
+                             managed_read: bool = False, persisted_only: bool = False,
+                             request: FastAPIRequest = None) -> dict:
+    _note_diagnostic_reader(request, 'UNCLASSIFIED', source=True)
     if not cost_estimation_enabled_for_read(session):
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
     from app.console_cost_parent_reads import read as read_parent_cost
     persisted = read_parent_cost(session, 'source-cost', source_id, after_wave_id=after_wave_id,
         limit=limit, expected_document=expected_document, summary_only=summary_only)
     if persisted is not None:
+        _note_diagnostic_reader(request, 'PERSISTED', source=True)
         return persisted
     if persisted_only:
+        _note_diagnostic_reader(request, 'SUMMARY_MISS', source=True)
         return {"summary_available": False}
     if managed_read and not 0 < source_id < 2**63:
         raise HTTPException(status_code=404, detail='Source not found')
     if managed_read and not console_read_admission.try_admit(session, 'source-cost', source_id):
+        _note_diagnostic_reader(request, 'WAITING', source=True)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'LEGACY', source=True)
     source = source_or_404(session, source_id)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     projection = console_read_panels.current(session)

@@ -219,6 +219,48 @@ def test_wave_pages_distinguish_project_wait_and_source_headers(http_runtime,mon
     assert not any(v in str(evidence) for v in ('private-project','private-source','/sources/24/','after_id','source_id'))
 
 
+def test_report_cost_and_closure_paths_distinguish_no_work_from_computation(http_runtime, monkeypatch):
+    from collections import deque
+    from types import SimpleNamespace
+    from app import console_cost_parent_reads, console_source_report_pages
+
+    engine, _ = http_runtime
+    with Session(engine) as session:
+        session.add(main.MigrationProject(id=42, name='private-project'))
+        session.add(main.Source(id=24, name='private-source', s3_bucket='test',
+                                destination_bucket='dest', aws_region='us-east-1'))
+        session.commit()
+    monkeypatch.setattr(main, 'API_TIMING_SAMPLES', deque(maxlen=2000))
+    monkeypatch.setattr(main, 'cost_estimation_enabled_for_read', lambda *_: True)
+    monkeypatch.setattr(main, 'cost_settings_for_read', lambda *_: SimpleNamespace(cost_estimation_enabled=True))
+    monkeypatch.setattr(main.console_read_admission, 'try_admit', lambda *_: False)
+    monkeypatch.setattr(main.console_read_panels, 'read', lambda *a, **kw: None)
+    monkeypatch.setattr(console_cost_parent_reads, 'read', lambda *a, **kw: None)
+    monkeypatch.setattr(console_source_report_pages, 'read', lambda *a, **kw: None)
+    client = client_for('ADMIN')
+    for prefix in ('/api/sources/24', '/api/waves/13'):
+        path = prefix + '/cost-estimate'
+        assert client.get(path+'?persisted_only=true').json() == {'summary_available': False}
+        assert client.get(path+'?managed_read=true').status_code == 202
+    assert client.get('/api/sources/24/report').status_code == 200
+    assert client.get('/api/waves/13/report?managed_read=true').status_code == 202
+    assert client.get('/api/migration-projects/42/closure-preview?managed_read=true').status_code == 202
+    monkeypatch.setattr(console_cost_parent_reads, 'read', lambda *a, **kw: {'summary': True})
+    assert client.get('/api/sources/24/cost-estimate?persisted_only=true').status_code == 200
+    evidence = main.api_latency_snapshot()
+    assert not evidence['global_panel_samples']
+    assert {(s['path'], s['reader_scope'], s['reader_mode']) for s in evidence['samples']} == {
+        ('/api/sources/:id/cost-estimate', 'SOURCE', 'SUMMARY_MISS'),
+        ('/api/sources/:id/cost-estimate', 'SOURCE', 'WAITING'),
+        ('/api/sources/:id/cost-estimate', 'SOURCE', 'PERSISTED'),
+        ('/api/waves/:id/cost-estimate', 'WAVE', 'SUMMARY_MISS'),
+        ('/api/waves/:id/cost-estimate', 'WAVE', 'WAITING'),
+        ('/api/waves/:id/report', 'WAVE', 'WAITING'),
+        ('/api/sources/:id/report', 'SOURCE', 'LEGACY'),
+        ('/api/migration-projects/:id/closure-preview', 'PROJECT', 'WAITING')}
+    assert not any(s in str(evidence) for s in ('private-', '/24/', '/13/', '/42/', 'persisted_only'))
+
+
 def test_unclassified_request_is_not_assumed_to_be_legacy():
     with main.API_TIMING_LOCK:
         previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()

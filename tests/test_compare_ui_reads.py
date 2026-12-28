@@ -231,6 +231,26 @@ def test_timeline_paths_are_route_specific(tmp_path):
     assert rows['UNKNOWN']['modes'] == rows['GLOBAL']['modes'] == ['UNCLASSIFIED']
 
 
+def test_missing_cost_summaries_do_not_count_as_fast_successes(tmp_path):
+    path = tmp_path/'costs.zip'
+    end = datetime(2026, 12, 20, tzinfo=timezone.utc).isoformat()
+    miss = dict(at=end, method='GET', path='/api/waves/:id/cost-estimate', reader_scope='WAVE',
+                reader_mode='SUMMARY_MISS', status_code=200, elapsed_ms=1)
+    samples = [miss] * 40 + [dict(miss, reader_mode='LEGACY', elapsed_ms=850),
+                              dict(miss, path='/api/sources/:id/cost-estimate', reader_scope='SOURCE'),
+                              dict(miss, path='/api/waves/:id/report', reader_mode='PERSISTED'),
+                              dict(miss, path='/api/migration-projects/:id/closure-preview',
+                                   reader_scope='PROJECT', reader_mode='WAITING', status_code=202)]
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('api-latency.json', json.dumps(dict(samples=samples, captured_at=end)))
+    rows = {(r['route'], r['scope']): r['samples'][0] for r in compare([load(path, 10)])['routes']}
+    wave = rows[miss['path'], 'WAVE']
+    assert wave['ok'] == 1 and wave['summary_misses'] == 40 and wave['p95_ms'] == 850
+    assert rows['/api/sources/:id/cost-estimate', 'SOURCE']['p95_ms'] is None
+    assert rows['/api/waves/:id/report', 'WAVE']['ok'] == 1
+    assert rows['/api/migration-projects/:id/closure-preview', 'PROJECT']['waiting'] == 1
+
+
 def test_wave_modes_are_compared_only_like_for_like(tmp_path):
     windows = []
     for offset in (0, 10):
