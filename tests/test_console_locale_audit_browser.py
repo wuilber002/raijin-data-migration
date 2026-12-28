@@ -2250,6 +2250,94 @@ def test_migrations_shell_filters_and_reports(shell):
 
 
 @pytest.fixture
+def source_prefix_editor(shell):
+    page=shell
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);window.notices=[];window.calls=[];
+      window.say=message=>notices.push(message);window.sourceMutationInFlight=false;
+      $('#source-modal').classList.remove('hidden');$('#prefix-add').disabled=false;
+      $('#source-form').addEventListener('submit',event=>{event.preventDefault();calls.push('unexpected-submit')});
+    }""")
+    page.add_script_tag(content=(STATIC/'button-tooltips.js').read_text())
+    html=(STATIC/'index.html').read_text()
+    start=html.index('let sourcePrefixesDraft=[];')
+    page.add_script_tag(content=html[start:html.index('let editingSourceProjectMoveEligible=',start)])
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith("$('#prefix-input').addEventListener('keydown'")))
+    page.evaluate('setSourcePrefixes([])')
+    return page
+
+
+def test_source_prefix_labels_popups_and_values_stay_literal(source_prefix_editor):
+    page=source_prefix_editor
+    page.evaluate("setLanguage('en')")
+    assert page.locator('#prefix-list').inner_text()=='No prefixes added: the scope will include the entire bucket.'
+    page.evaluate("setSourcePrefixes(['Salvar','Fechar/<private>'])")
+    assert page.locator('#prefix-list code').all_inner_texts()==['Salvar','Fechar/<private>']
+    page.locator('#prefix-list code').first.focus()
+    assert page.locator('#raijin-context-tooltip').inner_text()=='Salvar'
+    button=page.locator('#prefix-list .prefix-remove').first
+    button.focus()
+    assert page.locator('#raijin-button-tooltip').inner_text().startswith('Remove prefix Salvar')
+    page.evaluate("setLanguage('pt')")
+    assert button.evaluate('(node)=>node===document.activeElement')
+    assert button.get_attribute('aria-label')=='Excluir prefixo Salvar'
+    assert 'Excluir prefixo Salvar' in page.locator('#raijin-button-tooltip').inner_text()
+    assert all(not node.get_attribute('title') for node in page.locator('#prefix-list [title]').all())
+    code=page.locator('#prefix-list code').nth(1)
+    code.focus()
+    assert 'Fechar/<private>' in page.locator('#raijin-context-tooltip').inner_text()
+    assert page.locator('#raijin-context-tooltip private').count()==0
+    page.evaluate("setLanguage('en')")
+    assert page.locator('#prefix-list code').all_inner_texts()==['Salvar','Fechar/<private>']
+    assert page.locator('#prefix-list code private').count()==0
+    page.locator('#prefix-list .prefix-remove').first.click()
+    assert page.evaluate('sourcePrefixesDraft')==['Fechar/<private>']
+    assert page.evaluate('calls')==[]
+
+
+def test_source_prefix_keyboard_addition_updates_only_local_draft(source_prefix_editor):
+    page=source_prefix_editor
+    page.locator('#prefix-input').fill(' /Customer/private/ ')
+    page.locator('#prefix-input').press('Enter')
+    assert page.evaluate('sourcePrefixesDraft')==['Customer/private/']
+    assert page.locator('#prefix-input').input_value()==''
+    assert page.locator('#prefix-input').evaluate('(node)=>node===document.activeElement')
+    page.evaluate("setLanguage('en')")
+    assert page.locator('#prefix-list code').inner_text()=='Customer/private/'
+    assert page.evaluate('calls')==[]
+
+
+@pytest.mark.parametrize('reason', ['required','duplicate','overlap'])
+def test_source_prefix_validation_notices_are_live_and_preserve_input(source_prefix_editor, reason):
+    page=source_prefix_editor
+    page.evaluate("setSourcePrefixes(['Private/'])")
+    value={'required':'','duplicate':'Private/','overlap':'Private/child/'}[reason]
+    page.locator('#prefix-input').fill(value)
+    page.locator('#prefix-input').press('Enter')
+    for locale in ('en','pt'):
+        page.evaluate("locale=>setLanguage(locale)",locale)
+        expected=page.evaluate("reason=>t('migrationSourcePrefixes.'+reason,{prefix:'Private/child/',overlap:'Private/'})",reason)
+        assert page.evaluate('notices.at(-1)()')==expected
+    assert page.locator('#prefix-input').input_value()==value
+    assert page.locator('#prefix-input').evaluate('(node)=>node===document.activeElement')
+    assert page.evaluate('sourcePrefixesDraft')==['Private/']
+    assert page.evaluate('calls')==[]
+
+
+def test_source_prefix_locale_change_does_not_unlock_pending_save(source_prefix_editor):
+    page=source_prefix_editor
+    html=(STATIC/'index.html').read_text()
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('function setSourceMutationControls(')))
+    page.evaluate("setSourcePrefixes(['Private/']);setSourceMutationControls(true)")
+    button=page.locator('#prefix-list .prefix-remove')
+    page.evaluate("setLanguage('en')")
+    assert button.is_disabled()
+    page.evaluate('setSourceMutationControls(false)')
+    assert button.is_enabled()
+    assert page.evaluate('sourcePrefixesDraft')==['Private/']
+
+
+@pytest.fixture
 def source_lifecycle(shell):
     page=shell
     page.evaluate("""()=>{
