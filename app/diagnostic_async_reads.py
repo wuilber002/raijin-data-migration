@@ -17,6 +17,21 @@ def _error(value):
     return None if value is None else value if value in ERRORS else 'OTHER'
 
 
+def _reader_policies(connection, control):
+    """Include explicit project opt-outs even when no snapshot or job exists."""
+    flags = models.routes.c
+    families = (*models.panels.PROJECT_OPERATIONAL_PANELS, 'restore-monitor')
+    # The route journal is keyed by logical owner, route and scope. Bound the
+    # overrides separately: a truncated list cannot prove global inheritance.
+    limit = 300
+    rows = connection.execute(select(flags.route, flags.scope_id, flags.enabled).where(
+        flags.tenant_id == models.route_owner(control), flags.route.in_(families),
+        flags.scope_id > 0).order_by(flags.route, flags.scope_id).limit(limit+1)).all()
+    return dict(truncated=len(rows)>limit, items=[
+        dict(family=row.route, project_id=row.scope_id, policy='ON' if row.enabled else 'OFF')
+        for row in rows[:limit]])
+
+
 def _project_panels(connection, control, observed_at):
     # Two bounded metadata queries include missing snapshots and
     # projects with no queued job. Never fetch JSON bodies or inventory.
@@ -53,11 +68,12 @@ def snapshot(session):
         .where(models.control.c.id==1)).mappings().first()
     if control is None:
         return {'available':False,'reason':'READ_MODEL_CONTROL_UNAVAILABLE'}
-    owner=control['capture_tenant_id'] or control['tenant_id']
+    owner=models.route_owner(control)
+    global_routes=(*FAMILIES, 'restore-monitor')
     route_rows=connection.execute(select(models.routes.c.route,models.routes.c.enabled,
         models.routes.c.verified_version,models.routes.c.verified_at).where(
         models.routes.c.tenant_id==owner,models.routes.c.scope_id==0,
-        models.routes.c.route.in_(FAMILIES)).limit(len(FAMILIES))).mappings()
+        models.routes.c.route.in_(global_routes)).limit(len(global_routes))).mappings()
     routes={row['route']:row for row in route_rows}
     scope_names=['ui/'+family for family in FAMILIES]
     snapshot_rows=connection.execute(select(models.snapshots.c.scope_type,models.snapshots.c.generation,
@@ -85,7 +101,10 @@ def snapshot(session):
             snapshot_contract_matches=saved['contract_version']==models.CONTRACT_VERSION if saved else None,
             pending_job=None if job is None else dict(queued_at=job['queued_at'],due_at=job['due_at'],
                 attempts=job['attempts'],error_code=_error(job['error_code']),requested_version=job['requested_version'])))
+    monitor=routes.get('restore-monitor')
     return dict(available=True,observed_at=observed_at,project_panels=_project_panels(connection,control,observed_at),
+        project_route_overrides=_reader_policies(connection,control),
+        monitor_route_policy='UNSET' if monitor is None else 'ON' if monitor['enabled'] else 'OFF',
         control=dict(state=control['state'],capture_enabled=control['capture_enabled'],
         baseline_complete=control['baseline_complete'],version=control['version'],updated_at=control['updated_at'],
         consecutive_failures=control['consecutive_failures'],last_error_code=_error(control['last_error_code']),

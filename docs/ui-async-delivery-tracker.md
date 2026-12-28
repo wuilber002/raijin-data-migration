@@ -16,6 +16,13 @@ etapas originais, 1–3 e 5–7 têm evidência local; 4 e 8 seguem abertas.
 | F. Consultas síncronas residuais | Pendente | Rever prévias, custos, relatórios e encerramento por custo medido; não trocar HTTP longo por trabalho duplicado. |
 | G. Aceite VDI | Pendente | Executar o roteiro de aceite, comparar bundles e obter decisão do operador. Sem implantação ou alteração de rotas nesta retomada local. |
 
+Validação local: o comando de comparação rejeita recibos incompletos ou
+divergentes (04562b39). O diagnóstico delimita os projetos que herdariam
+uma política global e trata a política do monitor separadamente. Passaram
+26 testes do comparador, 5 de diagnóstico e 7 de monitor/reversão com
+PostgreSQL disponível. No bundle abaixo, faltam regras individuais: conferir
+os projetos 1–4 antes de alterar qualquer rota. Não houve promoção.
+
 Referência parcial: bundle 20261227T223918Z-d5605f50d02c (8ca7e216).
 O comparador encontrou leituras globais entre 22:33:16 e 22:39:19 UTC,
 sem HTTP 202 ou erros nos seis painéis. Operations persistida: 41 respostas

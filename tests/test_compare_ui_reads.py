@@ -4,7 +4,43 @@ from zipfile import ZipFile
 
 import pytest
 
-from scripts.compare_ui_reads import GLOBAL_PANELS, compare, global_evidence, load
+from scripts.compare_ui_reads import GLOBAL_PANELS, compare, global_evidence, load, project_impact
+
+
+def impact_bundle(tmp_path, *, more=False, truncated=False, monitor='UNSET'):
+    path = tmp_path/'impact.zip'
+    projects = [dict(id=i, name='private project') for i in (5, 4, 3, 2, 1)]
+    flags = [dict(project_id=i, family=name, policy=flag) for i, name, flag in [
+        (1, 'transfer-queue', 'ON'), (2, 'transfer-queue', 'OFF'),
+        (3, 'restore-monitor', 'OFF'), (4, 'restore-monitor', 'ON'),
+        (6, 'operations', 'ON')]]
+    data = dict(available=True, monitor_route_policy=monitor,
+                project_route_overrides=dict(truncated=truncated, items=flags))
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('projects.json', json.dumps(projects))
+        archive.writestr('dataset-coverage.json', json.dumps(dict(
+            tables=dict(migration_projects=dict(more=more, returned=len(projects))))))
+        archive.writestr('async-read-metadata.json', json.dumps(data))
+    return path
+
+
+@pytest.mark.parametrize('monitor', ['ON', 'OFF', 'UNSET'])
+def test_project_impact_keeps_independent_monitor_and_queue_overrides(tmp_path, monitor):
+    result = project_impact(impact_bundle(tmp_path, monitor=monitor))
+    assert result['state'] == 'OBSERVED'
+    assert result['panels']['transfer-queue'] == dict(inherits_global=[3,4,5], explicit_on=[1], explicit_off=[2])
+    assert result['global_monitor_follows_queue'] is (monitor == 'UNSET')
+    assert result['project_monitors_following_global_queue'] == ([5] if monitor == 'UNSET' else [])
+    assert result['overrides_outside_catalog'] == [6]
+    assert 'observability' not in result['panels']
+    assert 'private project' not in str(result)
+
+
+def test_project_impact_never_infers_inheritance_from_incomplete_metadata(tmp_path):
+    assert project_impact(impact_bundle(tmp_path, more=True)) == dict(state='INCOMPLETE_PROJECT_CATALOG')
+    for options in [dict(truncated=True), dict(monitor=None)]:
+        assert project_impact(impact_bundle(tmp_path, **options)) == dict(
+            state='INCOMPLETE_ROUTE_POLICIES', projects_to_check=[1,2,3,4,5])
 
 
 def test_global_evidence_separates_readers_and_metadata(tmp_path):
@@ -216,6 +252,15 @@ def test_dynamic_preview_refusal_is_classified_only_for_source_conflict(tmp_path
     assert rows[sample['path'], 'SOURCE']['modes'] == ['TOTALS_SKIPPED', 'UNCLASSIFIED']
     assert rows[sample['path'], 'UNKNOWN']['modes'] == ['UNCLASSIFIED']
     assert rows['/api/sources/:id/waves/preview', 'SOURCE']['modes'] == ['UNCLASSIFIED']
+
+
+@pytest.mark.parametrize('payload', ['null', '[]', '{"available":true,"available":false}'])
+def test_reject_malformed_policy_evidence(tmp_path, payload):
+    path = tmp_path/'invalid-policy.zip'
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('async-read-metadata.json', payload)
+    with pytest.raises(ValueError):
+        project_impact(path)
 
 
 def test_reject_missing_timing_capture(tmp_path):

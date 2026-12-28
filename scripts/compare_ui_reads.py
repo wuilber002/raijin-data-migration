@@ -183,11 +183,70 @@ def control_evidence(data, start, end, *, half_open=False):
                 last_error_in_http_window=(start <= at < end if half_open else start < at <= end) if at else None)
 
 
+def _metadata(archive, name, limit):
+    entries = [item for item in archive.infolist() if item.filename == name]
+    if not entries:
+        return None
+    if len(entries) != 1 or entries[0].file_size > limit:
+        raise ValueError('invalid metadata file')
+    data = json.loads(archive.read(entries[0]), object_pairs_hook=_unique_fields)
+    if name != 'projects.json' and not isinstance(data, dict):
+        raise ValueError('invalid metadata object')
+    return data
+
+
+def project_impact(path):
+    """List scope inheritance, not effective reads or authorization to promote."""
+    with zipfile.ZipFile(path) as archive:
+        data = _metadata(archive, 'async-read-metadata.json', 1024**2) or {}
+        coverage = _metadata(archive, 'dataset-coverage.json', 1024**2) or {}
+        projects = _metadata(archive, 'projects.json', 16*1024**2)
+    catalog = coverage.get('tables', {}).get('migration_projects', {})
+    if (not isinstance(projects, list) or len(projects) > 1000 or catalog.get('more') is not False
+            or type(catalog.get('returned')) is not int or catalog['returned'] != len(projects)):
+        return dict(state='INCOMPLETE_PROJECT_CATALOG')
+    ids = [row['id'] for row in projects]
+    if any(type(i) is not int or not 0 < i < 2**63 for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError('invalid project identifiers')
+    overrides = data.get('project_route_overrides') or {}
+    monitor = data.get('monitor_route_policy')
+    if (data.get('available') is not True or overrides.get('truncated') is not False
+            or not isinstance(overrides.get('items'), list) or len(overrides['items']) > 300
+            or monitor not in ('ON', 'OFF', 'UNSET')):
+        return dict(state='INCOMPLETE_ROUTE_POLICIES', projects_to_check=sorted(ids))
+    policies = {}
+    for row in overrides['items']:
+        key = (row['project_id'], row['family'])
+        if (type(key[0]) is not int or not 0 < key[0] < 2**63 or key in policies
+                or key[1] not in (*GLOBAL_PANELS, 'restore-monitor') or key[1] == 'observability'
+                or row['policy'] not in ('ON', 'OFF')):
+            raise ValueError('invalid project override')
+        policies[key] = row['policy']
+    panels = {}
+    for family in GLOBAL_PANELS:
+        if family == 'observability':  # global only
+            continue
+        groups = {'inherits_global': [], 'explicit_on': [], 'explicit_off': []}
+        for project in sorted(ids):
+            flag = policies.get((project, family))
+            groups[{None:'inherits_global', 'ON':'explicit_on', 'OFF':'explicit_off'}[flag]].append(project)
+        panels[family] = groups
+    # A project or global restore-monitor policy takes precedence over the
+    # queue, including an explicit OFF. A separate generation proof is needed.
+    affected = [p for p in panels['transfer-queue']['inherits_global']
+                if policies.get((p, 'restore-monitor'), monitor) == 'UNSET']
+    return dict(state='OBSERVED', panels=panels, global_monitor_follows_queue=monitor == 'UNSET',
+                project_monitors_following_global_queue=affected,
+                overrides_outside_catalog=sorted({project for project, _ in policies}.difference(ids)))
+
+
 def global_reports(paths, minutes):
+    paths = tuple(paths)
     reports = [global_evidence(path, minutes) for path in paths]
     seen = set()
     previous = None
-    for report in reports:
+    for path, report in zip(paths, reports):
+        report['project_impact'] = project_impact(path)
         control = report['control']
         if not control['available']:
             continue
@@ -229,10 +288,7 @@ def global_evidence(path, minutes, *, within=None, half_open=False):
                                      timing_metadata=timing_metadata, persisted_times=persisted_times,
                                      half_open=half_open)
     with zipfile.ZipFile(path) as archive:
-        entries = [i for i in archive.infolist() if i.filename == 'async-read-metadata.json']
-        if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):
-            raise ValueError('invalid async metadata')
-        data = json.loads(archive.read(entries[0]), object_pairs_hook=_unique_fields) if entries else {}
+        data = _metadata(archive, 'async-read-metadata.json', 1024**2) or {}
     observed_at = instant(data['observed_at']) if data.get('observed_at') else None
     retained_at = timing_metadata.get('oldest_retained_at')
     ring_may_have_truncated = retained_at is not None and instant(retained_at) > start

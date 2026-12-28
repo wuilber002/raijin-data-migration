@@ -72,9 +72,31 @@ def test_global_metadata_is_bounded_readonly_and_does_not_expose_payloads(monkey
     project, = result['project_panels']['items']
     assert (project['project_id'],project['family'],project['pending_seconds'])==(7,'deep-audits',27)
     assert project['snapshot_version']==19 and project['requested_version']==20
-    assert len(statements)==6 and all(sql.lstrip().startswith('select') for sql in statements)
+    assert result['monitor_route_policy']=='UNSET'
+    assert result['project_route_overrides']==dict(truncated=False,items=[
+        dict(project_id=7,family='deep-audits',policy='ON')])
+    assert len(statements)==7 and all(sql.lstrip().startswith('select') for sql in statements)
     assert not any('payload_json' in sql or ' from objects' in sql for sql in statements)
     assert all('limit' in sql for sql in statements[1:])
+    engine.dispose()
+
+
+def test_diagnostic_preserves_explicit_monitor_opt_outs_and_flags_truncated_overrides():
+    engine=create_engine('sqlite+pysqlite:///:memory:')
+    for table in (models.control,models.routes,models.snapshots,facts.panel_jobs):table.create(engine)
+    now=models.now()
+    with engine.begin() as c:
+        c.execute(models.control.insert().values(id=1,tenant_id='physical',capture_tenant_id='logical',
+            capture_enabled=True,baseline_complete=True,state='SHADOW',generation='a'*32,version=20,updated_at=now))
+        c.execute(models.routes.insert(),[
+            dict(tenant_id='logical',route='restore-monitor',scope_id=i,enabled=False,
+                 verified_version=0,verified_at=now) for i in range(302)])
+    with Session(engine) as session:
+        report=diagnostic.snapshot(session)
+    assert report['monitor_route_policy']=='OFF'
+    assert report['project_route_overrides']['truncated'] is True
+    assert report['project_route_overrides']['items']==[
+        dict(project_id=i,family='restore-monitor',policy='OFF') for i in range(1,301)]
     engine.dispose()
 
 

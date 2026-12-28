@@ -107,6 +107,23 @@ publicações atuais. Verificar as políticas existentes por escopo: o escopo
 0 pode ser herdado por projetos sem configuração explícita. A política de
 transfer-queue também pode controlar o monitor de waves.
 
+Antes da comparação, execute fora da VM:
+
+```sh
+python3 scripts/compare_ui_reads.py --global-panels --minutes 10 bundle.zip
+```
+
+Em `project_impact`, `inherits_global` lista os IDs sem regra própria,
+inclusive projetos sem snapshot. `explicit_on` e `explicit_off` são
+exceções locais. Observability só tem escopo global. O monitor segue a
+fila apenas na ausência de regra própria, inclusive global; confira
+`project_monitors_following_global_queue` e `global_monitor_follows_queue`.
+O relatório não comprova a geração do monitor nem a equivalência dos dados.
+Não avance se o catálogo estiver incompleto, houver exceções fora do
+catálogo ou faltarem as políticas. O bundle limita a coleta a 300 exceções
+de projeto e sinaliza truncamento. Um bundle anterior sem a informação
+não comprova que todos os projetos seguem a política global.
+
 Com autorização e capacidade disponível, executar **um por vez** no
 contêiner da API, a partir de /app. São comparações com o domínio real,
 não simples consultas de status. Podem ler todo o inventário.
