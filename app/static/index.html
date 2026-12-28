@@ -3026,7 +3026,7 @@ function storageClassSelectionChanged(){const value=storageClassValue();document
 async function previewWaveSet(targetId,sizeId,unitId,prefix=''){const target=$(targetId),draft=window.raijinWaveDraft?.capture(targetId);if(draft&&!draft.current())return;if(!selectedSource){target.textContent='Selecione uma origem para calcular a estimativa.';return}const maxBytes=waveBytes(sizeId,unitId);if(!maxBytes){target.textContent='Informe uma quantidade válida.';return}const path=`/api/sources/${selectedSource}/waves/preview?max_bytes=${maxBytes}&prefix=${encodeURIComponent(prefix)}&storage_class=${encodeURIComponent(storageClassValue())}`;const display=window.raijinWaveDraft.estimateDisplay(target,path,'Calculando estimativa local…');try{const d=await api(path);if(draft&&!draft.current())return;const render=()=>{const tr=(key,values={})=>escape(window.t('incrementalConfig.estimate.'+key,values));const over=d.oversized_objects?`<p class="warning">${tr('oversized',{count:fmt(d.oversized_objects),size:bytes(maxBytes)})}</p>`:'';const limit=d.estimated_waves>d.max_automatic_waves?`<p class="error">${tr('safety',{count:fmt(d.max_automatic_waves)})}</p>`:'';target.innerHTML=`<p>${tr('automatic',{objects:fmt(d.objects),size:bytes(d.bytes),waves:fmt(d.estimated_waves),limit:bytes(maxBytes)})}</p>${d.prefix?`<p>${tr('prefix')} <code>${escape(d.prefix)}</code></p>`:''}${over}${limit}`;};render();display.success(render)}catch(e){if(e.name==='AbortError'||(draft&&!draft.current()))return;display.failure('Não foi possível calcular a estimativa.');say(`Estimativa de ondas: ${e.message}`,true)}}
 function previewAutomaticWaves(){return previewWaveSet('#automatic-wave-preview','#automatic-wave-size','#automatic-wave-unit')}
 function previewPrefixWaves(){return previewWaveSet('#prefix-wave-preview','#prefix-wave-size','#prefix-wave-unit',$('#prefix-wave-prefix').value.trim())}
-function setDynamicWaveCreationBusy(busy,message='Enviando solicitação do pipeline contínuo…'){const action=$('#wave-create-submit'),method=$('#wave-creation-method'),preview=$('#dynamic-wave-preview');if(!action||!method)return;if(busy){if(!action.classList.contains('wave-create-busy'))action.dataset.idleText=action.textContent;action.textContent='Criando waves…';action.classList.add('wave-create-busy');action.disabled=true;action.setAttribute('aria-busy','true');method.disabled=true;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=true);if(preview)preview.innerHTML=`<span class="wave-creation-progress">${escape(message)}</span>`;return}action.textContent=action.dataset.idleText||'Criar onda';delete action.dataset.idleText;action.classList.remove('wave-create-busy');action.removeAttribute('aria-busy');method.disabled=false;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=false);syncSourceDependentControls()}
+function setDynamicWaveCreationBusy(busy,message=null){const copy=(key,fallback)=>window.t?.('incrementalConfig.creation.'+key)??fallback;const action=$('#wave-create-submit'),method=$('#wave-creation-method'),preview=$('#dynamic-wave-preview');if(!action||!method)return;if(busy){if(!action.classList.contains('wave-create-busy'))action.dataset.idleText=action.textContent;message??=()=>copy('sending','Enviando solicitação do pipeline contínuo…');action.waveCreationMessage=message;action.textContent=copy('busy','Criando waves…');action.classList.add('wave-create-busy');action.disabled=true;action.setAttribute('aria-busy','true');method.disabled=true;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=true);if(preview)preview.innerHTML=`<span class="wave-creation-progress">${escape(typeof message==='function'?message():window.uiText?.(message)??message)}</span>`;return}delete action.waveCreationMessage;action.textContent=action.dataset.idleText||'Criar onda';delete action.dataset.idleText;action.classList.remove('wave-create-busy');action.removeAttribute('aria-busy');method.disabled=false;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=false);syncSourceDependentControls()}
 let objectDetailController=null;
 for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{
   if(!$('#object-detail-modal').classList.contains('hidden'))closeObjectDetailModal();
@@ -5172,25 +5172,30 @@ previewDynamicWaves=async function(){
   }
 };
 async function submitDynamicWaves(){
+  const copy=(key,values={})=>window.t('incrementalConfig.creation.'+key,values);
   if($('#incremental-enabled')?.checked)return window.raijinIncrementalSubmit?.();
   const launchContext=dynamicPipelineWatchToken;
   const nameField=$('#dynamic-wave-base-name');
   const waveName=nameField?.value.trim()||'';
-  if($('#pipeline-filter-enabled').checked&&!window.pipelineFilter)return say('Recarregue a página para validar o filtro.',true);
+  if($('#pipeline-filter-enabled').checked&&!window.pipelineFilter)return say(()=>copy('reloadFilter'),true);
   if(window.pipelineFilter?.blocked())return;
   const prefixes=window.pipelineFilter?.prefixes();
   const sourceId=String(selectedSource||''),restoreDays=Number($('#dynamic-restore-days').value),maxBytes=dynamicWaveMaxBytes();
-  if(!sourceId)return say('Selecione uma origem antes de criar waves.',true);
-  if(!restoreDays)return say('Informe uma retenção válida.',true);
-  if(!maxBytes)return say('Informe um tamanho máximo válido, até 10 TB por wave.',true);
+  if(!sourceId)return say(()=>copy('source'),true);
+  if(!restoreDays)return say(()=>copy('retention'),true);
+  if(!maxBytes)return say(()=>copy('dynamicSize'),true);
   let submitting=false;
   try{
     const selectedClass=storageClassValue(),tier=$('#dynamic-restore-tier').value;
     const source=sources.find(item=>String(item.id)===sourceId);
     const count=source?.inventory_objects;
-    const inventoryHint=Number.isSafeInteger(count)&&count>=0&&!['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)
-      ?` O inventário da origem registra ${fmt(count)} objeto(s); a seleção elegível será validada pelo servidor.`:'';
-    if(!await ask(`Iniciar o pipeline contínuo com limite de ${bytes(maxBytes)} por wave?${prefixes?' Filtro: '+prefixes.length+' prefixo(s).':inventoryHint} O horizonte inicial terá até 2 waves.`,{confirmLabel:'Iniciar pipeline contínuo'}))return;
+    const prompt=()=>{
+      const selection=prefixes?copy('prefixCount',{count:fmt(prefixes.length)})
+        :Number.isSafeInteger(count)&&count>=0&&!['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)
+          ?copy('inventoryCount',{count:fmt(count)}):'';
+      return {message:copy('dynamicConfirm',{size:bytes(maxBytes),selection}),confirmLabel:copy('start')};
+    };
+    if(!await (typeof confirmLocalizedAction==='function'?confirmLocalizedAction(prompt):ask(prompt().message,{confirmLabel:prompt().confirmLabel})))return;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId||waveName!==(nameField?.value.trim()||''))return;
     if(window.pipelineFilter?.blocked()||JSON.stringify(prefixes)!==JSON.stringify(window.pipelineFilter?.prefixes())||$('#wave-creation-method').value!=='dynamic')return;
     setDynamicWaveCreationBusy(true);submitting=true;
@@ -5204,8 +5209,8 @@ async function submitDynamicWaves(){
     say(dynamicLaunchMessage(d.status==='QUEUED'?'noticeQueued':'noticeAccepted',{id:d.pipeline_run_id}));
     const token=++dynamicPipelineWatchToken;
     if(d.status!=='QUEUED')void watchInitialDynamicPipelineWave(sourceId,d.pipeline_run_id,token);
-    void loadSources().then(()=>Promise.all([loadSummary(),loadWaves(),loadPipelineHistory()])).catch(error=>say(`Atualização da tela: ${error.message}`,true));
-  }catch(error){say(`Pipeline contínuo: ${error.message}`,true)}
+    void loadSources().then(()=>Promise.all([loadSummary(),loadWaves(),loadPipelineHistory()])).catch(error=>say(()=>copy('dynamicRefreshFailed',{details:error.message}),true));
+  }catch(error){say(()=>copy('dynamicFailed',{details:error.message==='No discovered objects match this dynamic-wave selection'?copy('empty'):error.message}),true)}
   finally{if(submitting){setDynamicWaveCreationBusy(false);if(String(selectedSource)===sourceId)void previewDynamicWaves()}}
 }
 let automaticWaveContextRevision=0,automaticWavePending=false;

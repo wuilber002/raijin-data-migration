@@ -147,6 +147,100 @@ def test_accepted_dynamic_reset_keeps_first_wave_watch_visible(page):
     assert page.evaluate("JSON.parse(calls.find(c=>c.path.endsWith('/waves/dynamic')&&c.options.method==='POST').options.body).wave_name") == 'Genesys'
 
 
+@pytest.mark.parametrize('reason', ['retention','dynamicSize','reloadFilter','empty','unknown'])
+def test_dynamic_submission_validation_and_failure_notices_keep_live_locale(page, reason):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate("""reason=>{
+      document.querySelector('#wave-creation-method').value='dynamic';
+      document.querySelector('#dynamic-restore-days').value=reason==='retention'?'0':'3';
+      document.querySelector('#dynamic-wave-size').value=reason==='dynamicSize'?'0':'1';
+      if(reason==='reloadFilter'){
+        document.querySelector('#pipeline-filter-enabled').checked=true;delete window.pipelineFilter;
+      }
+      window.submissions=[];
+      window.api=async(path,options)=>{
+        submissions.push({path,options});
+        throw Error(reason==='empty'?'No discovered objects match this dynamic-wave selection':'Private diagnostic');
+      };
+      window.previewDynamicWaves=async()=>{};
+    }""",reason)
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function setDynamicWaveCreationBusy(')))
+    start=shell.index('async function submitDynamicWaves(){')
+    page.add_script_tag(content=shell[start:shell.index('let automaticWaveContextRevision=',start)])
+    page.evaluate('submitDynamicWaves()')
+    assert page.evaluate('submissions.length')==int(reason in ('empty','unknown'))
+    for locale in ('en-US','pt-BR'):
+        page.evaluate("locale=>{fixtureLocale=locale;document.dispatchEvent(new Event('raijin:language-changed'))}",locale)
+        expected=page.evaluate("""reason=>{
+          const copy=(key,values)=>t('incrementalConfig.creation.'+key,values);
+          return ['empty','unknown'].includes(reason)?copy('dynamicFailed',
+            {details:reason==='empty'?copy('empty'):'Private diagnostic'}):copy(reason);
+        }""",reason)
+        assert page.evaluate('notes.at(-1)()')==expected
+    assert page.evaluate('submissions.length')==int(reason in ('empty','unknown'))
+
+
+@pytest.mark.parametrize('selection', ['inventory','prefixes','unknown'])
+def test_dynamic_submission_localizes_confirmation_and_pending_state_without_extra_post(page, selection):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate("""selection=>{
+      document.querySelector('#wave-creation-method').value='dynamic';
+      document.querySelector('#dynamic-wave-base-name').value='Customer draft';
+      window.fmt=value=>new Intl.NumberFormat(fixtureLocale).format(value);
+      sources[0].inventory_objects=selection==='unknown'?null:12345;
+      window.pipelineFilter={blocked:()=>false,prefixes:()=>selection==='prefixes'?['Customer/private/','Other/']:undefined};
+      for(const name of ['loadWaves','loadSources','loadPipelineHistory','previewDynamicWaves'])window[name]=async()=>{};
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="active"></div><div id="confirm-modal-message"></div><button id="confirm-modal-submit"></button>');
+      window.ask=(message,options)=>{
+        document.querySelector('#confirm-modal-message').textContent=message;
+        document.querySelector('#confirm-modal-submit').textContent=options.confirmLabel;
+        return new Promise(resolve=>window.confirmDynamic=resolve);
+      };
+      window.dynamicPosts=[];
+      window.api=async(path,options)=>{
+        dynamicPosts.push({path,body:JSON.parse(options.body)});
+        return new Promise(resolve=>window.finishDynamic=()=>resolve({status:'QUEUED',pipeline_run_id:77}));
+      };
+    }""",selection)
+    for prefix,end in [('async function confirmLocalizedAction(', 'function openAwsSecretTemplateModal()'),
+                       ('let dynamicLaunchCopy=', 'previewDynamicWaves=async function()'),
+                       ('async function submitDynamicWaves(){', 'let automaticWaveContextRevision=')]:
+        start=shell.index(prefix)
+        page.add_script_tag(content=shell[start:shell.index(end,start)])
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function setDynamicWaveCreationBusy(')))
+    page.evaluate('window.pendingDynamic=submitDynamicWaves();void 0')
+    page.wait_for_function('!!window.confirmDynamic')
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    message=page.locator('#confirm-modal-message').inner_text()
+    assert 'Start the continuous pipeline' in message
+    if selection=='inventory':
+        assert '12,345 object(s)' in message
+    elif selection=='prefixes':
+        assert 'Filter: 2 prefix(es)' in message and 'Customer/private/' not in message
+    else:
+        assert 'source inventory' not in message
+    assert page.locator('#confirm-modal-submit').inner_text()=='Start continuous pipeline'
+    assert page.evaluate('dynamicPosts.length')==0
+    page.evaluate('confirmDynamic(true)')
+    page.wait_for_function('!!window.finishDynamic')
+    assert 'Submitting the continuous pipeline request' in page.locator('#dynamic-wave-preview').inner_text()
+    assert page.locator('#wave-create-submit').inner_text()=='Creating waves…'
+    assert page.locator('#wave-create-submit').is_disabled()
+    assert page.locator('#dynamic-wave-base-name').is_disabled()
+    page.evaluate("fixtureLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Enviando solicitação' in page.locator('#dynamic-wave-preview').inner_text()
+    assert page.locator('#wave-create-submit').inner_text()=='Criando waves…'
+    assert page.locator('#wave-create-submit').is_disabled()
+    assert page.locator('#dynamic-wave-base-name').is_disabled()
+    assert page.evaluate('dynamicPosts.length')==1
+    assert page.locator('#dynamic-wave-base-name').input_value()=='Customer draft'
+    page.evaluate('finishDynamic();pendingDynamic')
+    assert 'cadastrado em fila' in page.locator('#continuous-pipeline-launch-status').inner_text()
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'queued' in page.locator('#continuous-pipeline-launch-status').inner_text()
+    assert page.evaluate('dynamicPosts.length')==1
+
+
 def test_continuous_import_uses_same_optional_name_as_dynamic_pipeline(page):
     page.locator('#wave-creation-method').select_option('dynamic')
     page.locator('#dynamic-wave-base-name').fill('Genesys')

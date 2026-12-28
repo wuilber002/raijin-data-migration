@@ -1076,6 +1076,9 @@
     }
   }
   document.addEventListener('raijin:language-changed',()=>{
+    const creating=el('wave-create-submit');
+    if(creating?.classList.contains('wave-create-busy')&&typeof setDynamicWaveCreationBusy==='function')
+      setDynamicWaveCreationBusy(true,creating.waveCreationMessage);
     if(visible()&&sameSource()&&!el('wave-creation-card').classList.contains('hidden')){
       for(const id of ['dynamic-wave-preview','automatic-wave-preview','prefix-wave-preview']){
         const state=estimates.get(el(id));

@@ -58,7 +58,16 @@ covered. Recheck generated states and error paths before closing each area.
    Chromium checks duplicate names, no available files, missing source,
    unknown diagnostics, invalid size, successful creation and failed refresh,
    with live locale switches and no additional POST.
-7. Next: remaining configuration creation/validation errors, source actions
+7. Continuous pipeline submission: the initial confirmation, inventory and
+   prefix counts, start button, progress button and sending message now use
+   catalog interpolation. Changing language re-renders the pending controls
+   without reentering submission. Known empty-selection failures are
+   translated; unknown diagnostic text stays literal. Nine targeted Chromium
+   cases cover validation, rejected submission, accepted launch, inventory,
+   prefixes and unknown count. Two integrated console tests verify description
+   and configuration history retention; four catalog checks pass. Earlier
+   launch-receipt tests remain separate.
+8. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 
