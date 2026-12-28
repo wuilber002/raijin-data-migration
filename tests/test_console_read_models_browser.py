@@ -101,7 +101,7 @@ def test_project_waves_keep_table_on_refresh_and_failure_and_show_unknown_totals
     assert "const cell=row.cells[index];" not in shell
     assert "Total por onda disponível no relatório detalhado; a navegação não varre milhões de objetos." not in shell
     start = shell.index("async function loadProjectWaves(){")
-    function = shell[start:shell.index("\n", start)]
+    function = shell[start:shell.index("    let projectSummaryReadController=", start)]
     with playwright.sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -151,7 +151,7 @@ def test_project_waves_do_not_send_the_previous_projects_source_filter():
     playwright = pytest.importorskip('playwright.sync_api')
     shell = Path('app/static/index.html').read_text()
     start = shell.index('async function loadProjectWaves(){')
-    function = shell[start:shell.index('\n', start)]
+    function = shell[start:shell.index('    let projectSummaryReadController=', start)]
     with playwright.sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -300,6 +300,7 @@ def test_project_wave_notices_do_not_cancel_the_inflight_read():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content('<div id="project-waves"><p>Dados anteriores</p></div>')
+        install_freshness(page)
         page.add_script_tag(content='''
           const projectWaves=document.querySelector('#project-waves');
           let projectWavesReadController=null;

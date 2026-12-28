@@ -600,6 +600,11 @@
     if (!document.hidden) for (const [key,state] of catalogueRetries) scheduleCatalogueRetry(key,state);
   });
   function projectWavePage(panel,project,source,load){
+    const copy=(key,fallback,values={})=>{
+      const full='projectWaveUI.'+key,translated=window.t?.(full,values);
+      return translated&&translated!==full?translated:
+        fallback.replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));
+    };
     const scope=JSON.stringify([project,source]);
     const state=panel.wavePage?.scope===scope?panel.wavePage:{scope,trail:[null],number:1};
     const target=state.target||state, cursor=target.trail.at(-1);
@@ -651,24 +656,23 @@
       panel.wavePage={scope,source,trail:target.trail,number:target.number,totals};
       const current=panel.wavePage,next=data.next_page;
       const wrapper=panel.querySelector('.project-waves-table-wrap');
+      let warning=null;
       if(retained.size){
-        const locale=window.raijinLocale?.()||'pt-BR',english=locale==='en-US';
-        const warning=document.createElement('p');
+        warning=document.createElement('p');
         warning.className='warning';warning.setAttribute('role','status');
-        warning.textContent=(english?'Previous totals for marked waves; oldest reading: ':
-          'Totais anteriores nas ondas marcadas; leitura mais antiga em ')+
-          new Date(Math.min(...retained.values())).toLocaleString(locale)+'.';
         wrapper.before(warning);
       }
       if(scroll&&wrapper)[wrapper.scrollTop,wrapper.scrollLeft]=scroll;
+      let label=null;
+      const controls=[];
       if(next||cursor){
         const nav=document.createElement('div');nav.className='row project-wave-pages';
-        const label=document.createElement('span');label.textContent='Página '+current.number;
+        label=document.createElement('span');
         label.setAttribute('role','status');nav.append(label);
-        const button=(id,text,disabled,trail,number)=>{
+        const button=(id,disabled,trail,number)=>{
           const element=document.createElement('button');
           element.id='project-waves-'+id;element.className='secondary';element.type='button';
-          element.textContent=text;element.disabled=disabled;
+          element.disabled=disabled;controls.push({element,key:id});
           element.onclick=async()=>{
             if(panel.wavePage!==current||current.target)return;
             current.target={trail,number};
@@ -676,18 +680,35 @@
           };
           nav.append(element);
         };
-        button('first','Início',!cursor,[null],1);
-        button('previous','Anterior',current.trail.length<2,current.trail.slice(0,-1),current.number-1);
-        button('next','Próxima',!next,[...current.trail.slice(-19),next],current.number+1);
+        button('first',!cursor,[null],1);
+        button('previous',current.trail.length<2,current.trail.slice(0,-1),current.number-1);
+        button('next',!next,[...current.trail.slice(-19),next],current.number+1);
         wrapper.after(nav);
       }
+      current.localize=()=>{
+        const set=(node,text)=>{window.raijinExplicitLocale?.(node);if(node.textContent!==text)node.textContent=text;};
+        const locale=window.raijinLocale?.()||'pt-BR';
+        if(warning)set(warning,copy('retained','Previous totals for marked waves; oldest reading: {{date}}.',
+          {date:new Date(Math.min(...retained.values())).toLocaleString(locale)}));
+        if(label)set(label,copy('page','Page {{number}}',{number:new Intl.NumberFormat(locale).format(current.number)}));
+        const fallbacks={first:'First',previous:'Previous',next:'Next',
+          firstHelp:'Go to the first wave page for this filter.',
+          previousHelp:'Go to the previous wave page for this filter.',
+          nextHelp:'Open the next wave page for this filter.'};
+        for(const {element,key} of controls){
+          const title=copy(key,fallbacks[key]);
+          set(element,title);element.setAttribute('aria-label',title);
+          window.RaijinButtonTooltips?.set(element,{title,description:copy(key+'Help',fallbacks[key+'Help'])});
+        }
+      };
+      current.localize();
       if(focus)panel.querySelector('#'+CSS.escape(focus))?.focus({preventScroll:true});
     };
     const rollback=()=>{
       const filter=panel.querySelector('#project-waves-source-filter');
       if(filter&&panel.wavePage)filter.value=panel.wavePage.source;
     };
-    const marker=(id,field)=>retained.has(id+':'+field)?(window.raijinLocale?.()==='en-US'?' (previous)':' (anterior)'):'';
+    const marker=(id,field)=>retained.has(id+':'+field)?copy('marker',' (previous)'):'';
     return {query,validate,metrics,marker,commit,position,rollback};
   }
 

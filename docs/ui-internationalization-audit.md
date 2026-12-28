@@ -544,11 +544,33 @@ covered. Recheck generated states and error paths before closing each area.
     syntax and whitespace checks pass. The shared confirmation contract now
     counts live-localized delegates as well as direct modal calls and checks
     that the delegate still calls the same modal.
-43. Next: project-wave-header drain/resume controls and generated read errors,
-    then remaining configuration creation/validation errors, source actions
-    and Status/Queue generated states, followed by maintenance/update
-    substeps. AWS permission-report probes/certification also require a
-    separate dynamic review. Keep existing checked areas in regression.
+43. Project-wave-header drain/resume confirmations and receipts now follow the
+    selected locale. The existing endpoint, method and project ownership
+    checks are retained, including after a delayed response. Confirmed
+    control with failed refresh, backend admission holds and unknown task
+    counts are distinct. Four exact authored read/scope failures translate;
+    unknown diagnostic text stays literal. Loading, long-read progress,
+    retained-total notices, page labels and standard pager/button help use
+    the catalogs. Locale-only repaint no longer rebuilds the table or
+    commits page metrics: it preserves row/control/help identity, keyboard
+    focus, pending cursor/filter, scroll and original observation times.
+    Read errors stay visible until a successful read, even after changing
+    language. Source/wave names and IDs stay literal. The heading-help popup
+    updates live rather than retaining its initial language. Existing
+    one-line reader fixtures now extract the complete formatted function;
+    the slow-read fixture loads its real locale dependency. Data scope,
+    100-row bound, retained-metric rules and coalescing remain unchanged.
+    Validation: 329 cases pass (74 project-wave locale cases, 14 read-model
+    browser cases, all 218 frontend contracts, five catalog checks, 12
+    tooltip/sticky-table regressions and six complete-console cases).
+    JavaScript syntax and whitespace checks pass. Source-contract checks
+    now verify the scoped ownership guards and catalog-backed copy rather
+    than requiring the previous one-line implementation.
+44. Next: generated project-summary states/help and remaining AWS permission
+    report/probe/certification feedback. Remaining configuration validation,
+    source actions and Status/Queue generated states, then maintenance/update
+    substeps, still need closure against the scope matrix. Keep existing
+    checked areas in regression.
 
 Operational acceptance on the VDI remains separate from synthetic browser
 verification. No reader promotion, production writes or backend behavior
@@ -576,6 +598,7 @@ change is included in this localization release.
 | Wave monitoring controls | Checked | Shared compact pager, 390/1440 px, EN/PT, direct jumps, pending and failed reads. See test_restore_monitor_browser.py. |
 | Monitor removal confirmation and read/lane notices | Checked | test_restore_monitor_feedback_locale_browser.py checks both languages with the real shared confirmation helper and catalogs, cancel focus, one POST on acceptance, retained rows on failure, role recheck, unknown literal server details, standard keyboard help at 390 px and independent lane notices. Existing monitor and complete-console cases retain global scope, durable-list refresh and lane independence. No wave/history deletion or restore/transfer request is added. |
 | Global/source transfer drain and source-entry project resume | Checked | test_transfer_drain_locale_browser.py checks both locales, live confirmations and notices, source/project ownership, current-state labels, count formatting, unknown vs zero, provider literals, known scope errors, confirmed-write/failed-refresh distinction and reported admission holds. Keyboard popups retain focus at 390 px. Locale-only work does not reload the queue, reannounce completion or expose a control before its first lane snapshot. Existing source-action, tooltip and complete-console monitor cases remain in regression. Project-wave-header controls remain separate. |
+| Project-wave list, pager and project-header admission controls | Checked | test_project_wave_locale_browser.py checks both locales, 390/1440 px, retained table/row/control identity and focus, literal names/IDs, live keyboard popups, formatted metrics, pending page cursors, retained values and original observation times, known/unknown errors, first/slow reads, late/rejected catalogs, live confirmations, one mutation per approval, project-context changes, admission holds and confirmed-write/failed-refresh distinction. Existing read-model, sticky-table, tooltip and complete-console cases retain paging/filter/cancellation and independent lane behavior. No production or cloud operation is exercised. |
 | Header, Status and Queue | In review | Static labels, field hints and loading states in test_console_locale_audit_browser.py. Review generated panels separately. |
 | Queue transfer and file histories | Checked | test_console_locale_audit_browser.py checks both charts in EN/PT with real catalogs, live switches during load and after a failed refresh, keyboard selection, numbers, singular counts, partial intervals, warnings and no extra API calls. test_transfer_history_browser.py covers delayed responses, empty and invalid data, navigation and focus. |
 | Operational settings, AWS, OCI and cost | In review | Static operational labels, 19 hints and dialog headings covered. Check dynamic validation and confirmation separately. |

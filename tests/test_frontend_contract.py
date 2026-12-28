@@ -2675,7 +2675,8 @@ def test_reprocess_requires_a_second_explicit_confirmation_when_restore_cost_may
 def test_continuous_transfer_drain_has_global_and_source_controls_with_completion_notice():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "Parar novas transferências e drenar" in page
+    assert "copy(global.state==='RUNNING'?'globalStop':'resume')" in page
+    check_copy('transferDrain.globalStop', 'Parar novas transferências e drenar')
     assert "Parar e drenar transfers" in page
     assert "id='global-transfer-drain-button'" in page
     assert "queue-global-transfer-drain" in page
@@ -2689,19 +2690,20 @@ def test_continuous_transfer_drain_has_global_and_source_controls_with_completio
     assert 'class="secondary source-transfer-drain-action"' in page
     assert ".transfer-stop-icon{color:#ef4444" in page
     assert "transfer-drain-resume-attention" in page
-    assert "Retomar transferências globais" in page
+    assert "copy('resumeGlobal')" in page
+    check_copy('transferDrain.resumeGlobal', 'Retomar transferências globais')
     assert "${stopped?'secondary transfer-drain-resume-attention':'secondary'} queue-global-transfer-drain" in page
 
 
 def test_project_waves_are_aggregated_without_replacing_source_waves():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "Ondas do projeto" in page
+    check_copy('migrationDisplay.heading', 'Ondas do projeto')
     assert "t('migrationDisplay.filter')" in page
     check_copy('migrationDisplay.filter', 'Filtrar por source')
     assert "/api/migration-projects/${projectId}/waves" in page
     assert "/api/migration-projects/${projectId}/transfer/${stopped?'resume':'drain'}" in page
-    assert "Cópias já em execução serão concluídas" in page
+    check_copy('projectWaveUI.confirmDrain', 'Cópias já em execução serão concluídas')
     assert ".project-waves-filter>span{display:none}" in page
     assert ".project-waves-header{align-items:center;flex-wrap:nowrap}" in page
 
@@ -2825,11 +2827,14 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
     assert "projectSummaryReadController?.abort()" in page
     assert "projectWavesReadController?.abort()" in page
     assert "projectListReadController?.abort()" in page
-    assert "if(controller.signal.aborted||projectId!==selected())return;page.validate(data);localizeProjectWaves=" in page
-    assert "localizeProjectWaves=(languageOnly=false)=>{if(projectId!==selected())return" in page
+    start=page.index("async function loadProjectWaves(){")
+    waves=page[start:page.index("    let projectSummaryReadController=",start)]
+    assert "const current=()=>projectId===selected()&&projectWaves.dataset.projectId===String(projectId)" in waves
+    assert waves.index("if(controller.signal.aborted||!current())return false;") < waves.index("page.validate(data);")
+    assert "if(!current()||projectWaves.wavePage?.scope!==JSON.stringify([projectId,prior]))return;" in waves
     assert "projectWaves.dataset.renderSignature===signature&&projectWaves.querySelector('.project-waves-table-wrap')" in page
     assert "if(controller.signal.aborted||projectId!==selected())return;data=retainProjectSummaryValues(data,projectId);window.raijinSelectedProjectName=" in page
-    assert "if(projectId!==selected())return;try{const result=await api(" in page
+    assert waves.index("if(!current())return;",waves.index("transferButton.onclick=")) < waves.index("const result=await api(")
 
 
 def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
