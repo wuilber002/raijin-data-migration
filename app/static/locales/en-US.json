@@ -1,4 +1,6 @@
 {
+  "restoreObservation.inactive": "Reopen the report before approving a restore. This report read is no longer active.",
+  "restoreObservation.busy": "Waiting for confirmation or the approval result.",
   "waveReportStatusUI.failureRecorded": "Failure recorded at",
   "waveReportStatusUI.taskCreated": "Task created at",
   "waveTimelineUI.title": "Wave timeline",

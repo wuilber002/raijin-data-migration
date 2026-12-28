@@ -3686,42 +3686,98 @@ async function loadWaveSample(target,id,read,current,signal){
     done();
   }
 }
+const restoreObservationDefaults={
+  inactive: 'Reopen the report before approving a restore. This report read is no longer active.',
+  busy: 'Waiting for confirmation or the approval result.',
+  "recover": "Approve restore for this file",
+  "confirm": "Approve one restore request for {{name}}? The worker will first verify that it is still archived with no restore observed in progress.",
+  "approvalFailed": "Could not approve this restore. Refresh the report before trying again.",
+  "recovery.APPROVED": "Individual restore approved, awaiting recheck",
+  "recovery.UNKNOWN": "Submission outcome uncertain; no automatic resend",
+  "recovery.ACCEPTED": "Individual restore accepted",
+  "recovery.IN_PROGRESS": "AWS reports restore already in progress",
+  "recovery.REJECTED": "Individual request rejected by AWS",
+  "recovery.ACCESS_DENIED": "AWS denied the request. Check s3:RestoreObject permission for the source's migration role.",
+  "recovery.NO_LONGER_ARCHIVED": "Recheck did not confirm archived status without an active restore",
+  "recovery.NO_LONGER_ELIGIBLE": "Object no longer eligible",
+  "recovery.APPROVAL_EXPIRED": "Approval expired",
+  "recovery.IDENTITY_UNVERIFIED": "File identity could not be confirmed",
+  "recovery.RECHECK_UNAVAILABLE": "Could not recheck availability",
+  "title": "Independent S3 availability check",
+  "help": "Latest object observations; these do not replace Batch receipts.",
+  "AVAILABLE": "Available",
+  "IN_PROGRESS": "Restore in progress confirmed by S3",
+  "ARCHIVED": "Archived; no active restore observed",
+  "UNVERIFIED": "Could not verify availability",
+  "truncated": "Showing the first 20 observations, newest attempts first.",
+};
+function restoreObservationCopy(key,values={}){
+  return waveReportLocalized('restoreObservation.'+key,restoreObservationDefaults[key]||key,values);
+}
 function renderRestoreObservations(content,data,signal){
   if(!data.restore_observations?.length)return;
-  const node=document.createElement('section');
-  node.className='restore-object-observations';
-  const queued=new Set();
-  function draw(){
-    const copy=(key,values)=>escape(window.t('restoreObservation.'+key,values));
-    node.innerHTML=`<h3>${copy('title')}</h3><p class="hint">${copy('help')}</p><ul>${data.restore_observations.map(row=>
-      `<li><code>${escape(row.object_key)}</code> — <b>${copy(row.state)}</b> · ${escape(reportDate(row.observed_at))}${row.http_status?` · HTTP ${escape(row.http_status)}`:''}</li>`).join('')}</ul>${data.restore_observations_truncated?`<p class="hint">${copy('truncated')}</p>`:''}`;
-    node.querySelectorAll('li').forEach((item,index)=>{
-      const row=data.restore_observations[index];
-      const key=`${row.attempt_id}:${row.object_id}`;
-      if(row.recovery_state||queued.has(key)){
-        item.append(' · '+window.t('restoreObservation.recovery.'+(row.recovery_state||'APPROVED')));
-        return;
-      }
-      if(!row.can_recover||!['ADMIN','OPERATOR'].includes(window.raijinConsoleRole))return;
-      const button=document.createElement('button');button.type='button';button.className='secondary';
-      button.textContent=window.t('restoreObservation.recover');
-      button.onclick=async()=>{
-        if(button.disabled||signal.aborted)return;
-        button.disabled=true;
+  const node=document.createElement('section');node.className='restore-object-observations';
+  const queued=new Set(),paints=[];
+  function dynamic(parent,tag,read){
+    const element=waveReportNode(parent,tag);
+    paints.push(()=>{const value=String(read());if(element.textContent!==value)element.textContent=value});
+    return element;
+  }
+  dynamic(node,'h3',()=>restoreObservationCopy('title'));
+  dynamic(node,'p',()=>restoreObservationCopy('help')).className='hint';
+  const list=waveReportNode(node,'ul');
+  const localize=()=>paints.forEach(paint=>paint());
+  for(const row of data.restore_observations){
+    const item=waveReportNode(list,'li');
+    waveReportNode(item,'code',row.object_key);item.append(' — ');
+    dynamic(item,'b',()=>['AVAILABLE','IN_PROGRESS','ARCHIVED','UNVERIFIED'].includes(row.state)?
+      restoreObservationCopy(row.state):String(row.state??''));
+    item.append(' · ');dynamic(item,'span',()=>reportDate(row.observed_at));
+    if(row.http_status)item.append(' · HTTP '+row.http_status);
+    const key=row.attempt_id+':'+row.object_id;
+    const recovery=dynamic(item,'span',()=>{
+      const value=row.recovery_state||(queued.has(key)?'APPROVED':null);
+      if(!value)return '';
+      const own='recovery.'+value;
+      return ' · '+(Object.hasOwn(restoreObservationDefaults,own)?restoreObservationCopy(own):String(value));
+    });
+    let button=null,busy=false;
+    if(!row.recovery_state&&row.can_recover&&['ADMIN','OPERATOR'].includes(window.raijinConsoleRole)){
+      item.append(' ');
+      button=dynamic(item,'button',()=>restoreObservationCopy('recover'));
+      button.type='button';button.className='secondary';
+      paints.push(()=>{
+        button.hidden=queued.has(key);
+        button.style.display=button.hidden?'none':'';
+        button.disabled=busy||signal.aborted||button.hidden;
+        window.RaijinButtonTooltips?.set(button,{
+          title:restoreObservationCopy('recover'),description:restoreObservationCopy(
+            signal.aborted?'inactive':busy?'busy':'confirm',{name:row.object_key}),
+        });
+      });
+      button.addEventListener('click',async()=>{
+        if(button.disabled||signal.aborted||busy)return;
+        busy=true;localize();
         try{
-          if(!await ask(window.t('restoreObservation.confirm',{name:row.object_key}))||signal.aborted)return;
-          await api(`/api/waves/${data.wave_id}/restore-attempts/${row.attempt_id}/objects/${row.object_id}/recover`,
+          const render=()=>({message:restoreObservationCopy('confirm',{name:row.object_key}),
+            confirmLabel:restoreObservationCopy('recover')});
+          if(!await confirmLocalizedAction(render,false)||signal.aborted)return;
+          await api('/api/waves/'+data.wave_id+'/restore-attempts/'+row.attempt_id+'/objects/'+row.object_id+'/recover',
             {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true}),signal});
           queued.add(key);
-          if(!signal.aborted)draw();
-        }catch(error){if(!signal.aborted)say(window.t('restoreObservation.approvalFailed'),true)}
-        finally{button.disabled=false;}
-      };
-      item.append(' ',button);
-    });
+          if(!signal.aborted)localize();
+        }catch(error){
+          if(!signal.aborted)say(()=>restoreObservationCopy('approvalFailed'),true);
+        }finally{busy=false;if(node.isConnected)localize()}
+      });
+    }
+    recovery.style.overflowWrap='anywhere';
+    item.style.overflowWrap='anywhere';
   }
-  draw();content.prepend(node);
-  document.addEventListener('raijin:language-changed',draw,{signal});
+  if(data.restore_observations_truncated)dynamic(node,'p',()=>restoreObservationCopy('truncated')).className='hint';
+  registerWaveReportCopy(node,localize);
+  signal.addEventListener('abort',()=>{if(node.isConnected)localize()},{once:true});
+  content.prepend(node);
 }
 function addRestoreEvidenceResume(content,data,isCurrent,signal){
   const attempt=data.restore_attempts?.[0];

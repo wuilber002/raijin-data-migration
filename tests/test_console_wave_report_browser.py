@@ -48,7 +48,8 @@ def page():
             {items:[{key:'object-one',size_bytes:1,state:'RESTORE_REQUESTED'}]}};
         }''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
-        page.add_script_tag(content=base+'\n'+closing+'\n'+summary+'\n'+failure)
+        confirmation = source[source.index('async function confirmLocalizedAction('):source.index('function openAwsSecretTemplateModal(')]
+        page.add_script_tag(content=base+'\n'+confirmation+'\n'+closing+'\n'+summary+'\n'+failure)
         page.add_script_tag(path='app/static/s3-tier-chart.js')
         page.add_script_tag(path='app/static/wave-report-tiers.js')
         yield page
