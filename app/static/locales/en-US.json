@@ -2769,6 +2769,8 @@
   "migrationDiscovery.cancelAction": "Stop job",
   "migrationDiscovery.cancelled": "Discovery stopped. The worker will finish only an AWS request that was already in progress.",
   "migrationDiscovery.cancelError": "Stop discovery #{{id}}: {{details}}",
+  "migrationDiscovery.cancelUncertain": "Could not confirm that discovery #{{id}} was stopped. Check its current state before trying again. Details: {{details}}",
+  "migrationDiscovery.cancelRefreshFailed": "Stop request confirmed, but some displayed data could not be refreshed. Refresh the list to check progress.",
   "incrementalConfig.removal.confirm": "Remove configuration #{{id}} from the queue? Only configurations that have never started can be removed. Their reservations will be released.",
   "incrementalConfig.removal.action": "Remove from queue",
   "incrementalConfig.removal.removing": "Removing configuration #{{id}}… Attempt {{attempt}} of 3. The server will recheck eligibility.",

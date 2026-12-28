@@ -135,7 +135,8 @@ def test_discovery_history_translates_open_dialog_without_another_read(discovery
     assert page.evaluate('calls.length')==0
 
 
-def test_cancel_discovery_translates_warning_without_sending_action(discovery):
+@pytest.fixture
+def cancellation(discovery):
     page=discovery
     shell=Path('app/static/index.html').read_text()
     start=shell.index('async function confirmLocalizedAction(')
@@ -156,9 +157,56 @@ def test_cancel_discovery_translates_warning_without_sending_action(discovery):
       const button=document.createElement('button');button.dataset.cancelDiscoveryJob=64;
       window.pending=cancelDiscoveryFromQueue(button);
     }""",catalogs)
+    return page
+
+
+def test_cancel_discovery_translates_warning_without_sending_action(cancellation):
+    page=cancellation
     assert 'Interromper o discovery #64' in page.locator('#confirm-modal-message').inner_text()
     page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
     assert 'Committed checkpoints will be preserved' in page.locator('#confirm-modal-message').inner_text()
     assert page.locator('#confirm-modal-submit').inner_text()=='Stop job'
     page.evaluate('answer(false);pending')
     assert page.evaluate('calls.length')==0
+
+
+@pytest.mark.parametrize("outcome", ["confirmed", "refresh_failed", "uncertain"])
+@pytest.mark.parametrize("initial,target", [("pt-BR", "en-US"), ("en-US", "pt-BR")])
+def test_cancel_discovery_feedback_stays_live_without_repeating_action(cancellation, outcome, initial, target):
+    page=cancellation
+    page.evaluate("""({outcome,initial})=>{
+      locale=initial;document.dispatchEvent(new Event('raijin:language-changed'));
+      window.notices=[];window.reads=[];
+      window.say=(message,level)=>notices.push({message,level});
+      window.api=path=>{calls.push(path);return new Promise((resolve,reject)=>{
+        window.finishStop=()=>outcome==='uncertain'?reject(new Error('AWS RequestId-64')):resolve({});
+      })};
+      window.loadDiscoveryQueue=async()=>{reads.push('queue');if(outcome==='refresh_failed')throw new Error('offline')};
+      window.loadSources=async()=>{reads.push('sources')};
+      window.loadEvents=async()=>{reads.push('events')};
+      answer(true);
+    }""", {"outcome": outcome, "initial": initial})
+    page.wait_for_function("typeof finishStop==='function'")
+    page.evaluate("""target=>{
+      locale=target;document.dispatchEvent(new Event('raijin:language-changed'));finishStop();
+    }""", target)
+    page.evaluate("pending")
+    keys = {
+        "confirmed": ["cancelled"],
+        "refresh_failed": ["cancelled", "cancelRefreshFailed"],
+        "uncertain": ["cancelUncertain"],
+    }[outcome]
+    for language in (target, initial):
+        page.evaluate("""language=>{
+          locale=language;document.dispatchEvent(new Event('raijin:language-changed'));
+        }""", language)
+        assert page.evaluate("notices.every(n=>typeof n.message==='function')") is True
+        expected = page.evaluate(
+            "keys=>keys.map(key=>t('migrationDiscovery.'+key,{id:64,details:'AWS RequestId-64'}))", keys)
+        assert page.evaluate("notices.map(n=>n.message())") == expected
+    assert page.evaluate("calls") == ["/api/discovery-jobs/64/cancel"]
+    assert page.evaluate("reads") == (["queue"] if outcome == "uncertain" else ["queue", "sources", "events"])
+    if outcome == "refresh_failed":
+        assert page.evaluate("notices[1].level") == "warning"
+    if outcome == "uncertain":
+        assert page.evaluate("notices[0].level") is True

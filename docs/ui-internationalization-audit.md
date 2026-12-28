@@ -126,7 +126,13 @@ covered. Recheck generated states and error paths before closing each area.
     completion after replacement/cancel, and only the replacement content
     reaching preflight. Empty files show a completed validation notice, not
     a stale reading indicator. Existing discovery/consent policies are unchanged.
-15. Next: remaining configuration creation/validation errors, source actions
+15. Discovery cancellation feedback: confirmed stop requests and uncertain
+    responses retain localized notices after switching languages. A failed
+    list refresh is a warning separate from the confirmed action, not a
+    cancellation failure. Six browser cases cover both locale directions,
+    pending requests, confirmed/uncertain responses and refresh failures;
+    language changes never repeat the cancellation or its refresh reads.
+16. Next: remaining configuration creation/validation errors, source actions
    and dynamic Migrations reports, then Status/Queue generated states and
    maintenance/update substeps. Keep existing checked areas in regression.
 

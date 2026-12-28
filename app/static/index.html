@@ -4149,12 +4149,15 @@ async function cancelDiscoveryFromQueue(button){
   button.disabled=true;
   try{
     await api(`/api/discovery-jobs/${id}/cancel`,{method:'POST'});
-    say(t('migrationDiscovery.cancelled'));
-    await Promise.all([loadDiscoveryQueue(),loadSources(),loadEvents()]);
+    say(()=>t('migrationDiscovery.cancelled'));
   }catch(error){
-    say(t('migrationDiscovery.cancelError',{id,details:error.message}),true);
-    await loadDiscoveryQueue();
+    say(()=>t('migrationDiscovery.cancelUncertain',{id,details:error.message}),true);
+    await Promise.allSettled([loadDiscoveryQueue()]);
+    return;
   }
+  const refreshed=await Promise.allSettled([loadDiscoveryQueue(),loadSources(),loadEvents()]);
+  if(refreshed.some(result=>result.status==='rejected'))
+    say(()=>t('migrationDiscovery.cancelRefreshFailed'),'warning');
 }
 document.addEventListener('click',event=>void cancelDiscoveryFromQueue(event.target.closest?.('[data-cancel-discovery-job]')));
 $('#discovery-queue-lookup').addEventListener('submit',event=>{event.preventDefault();const jobId=Number($('#discovery-queue-job-id').value);if(Number.isSafeInteger(jobId)&&jobId>0)void loadDiscoveryQueue(jobId)});

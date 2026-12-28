@@ -2759,6 +2759,8 @@
   "migrationDiscovery.cancelAction": "Interromper job",
   "migrationDiscovery.cancelled": "Discovery interrompido. O worker concluirá apenas a chamada AWS que já estava em andamento.",
   "migrationDiscovery.cancelError": "Interromper discovery #{{id}}: {{details}}",
+  "migrationDiscovery.cancelUncertain": "Não foi possível confirmar a interrupção do discovery #{{id}}. Consulte o estado atual antes de tentar novamente. Detalhes: {{details}}",
+  "migrationDiscovery.cancelRefreshFailed": "Solicitação de interrupção confirmada, mas alguns dados da tela não puderam ser atualizados. Atualize a lista para acompanhar.",
   "incrementalConfig.removal.confirm": "Remover a configuração #{{id}} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.",
   "incrementalConfig.removal.action": "Remover da fila",
   "incrementalConfig.removal.removing": "Removendo a configuração #{{id}}… Tentativa {{attempt}} de 3. A elegibilidade será revalidada pelo servidor.",
