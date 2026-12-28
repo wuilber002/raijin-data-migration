@@ -993,6 +993,45 @@ def test_signed_failure_page_language_switch_keeps_actual_report_and_download(co
     assert not errors
 
 
+def test_legacy_failure_evidence_relocalizes_actual_report_without_translating_provider_data(console):
+    page,_,errors,_,_=console
+    page.evaluate("""async () => {
+      closeModal('#wave-configurations-modal');apiReadCache.clear();window.legacyReportReads=0;
+      const original=window.api;
+      window.legacyReportData={wave_id:64,status:'TRANSFER_DRAINING',objects:1234,bytes:100,
+        object_states:{COPY_FAILED:1234},tasks:[],restore_attempts:[],
+        integrity:{verified:0,failed:0,pending:1234},
+        object_sample:{reference:'APPLIED_REPORT_SAMPLE',order:'OBJECT_ID_ASC',total:1234,
+          limit:20,offset:0,items:[]},
+        transfer_failure_evidence:[{objects:1234,sample_queue_item_ids:['9007199254740993'],
+          evidence:{message:'Carregando…',aws:{operation:'HeadObject',source_bucket:'Salvar',
+            object_key_sha256:'abcd'.repeat(16)}}}]};
+      window.api=(path,options)=>{
+        if(path.split('?')[0]==='/api/waves/64/report'){
+          legacyReportReads++;return Promise.resolve(legacyReportData);
+        }
+        return original(path,options);
+      };
+      await report(64);
+    }""")
+    evidence=page.locator('.transfer-failure-evidence')
+    history=page.locator('.wave-error-history > summary')
+    history.click()
+    page.evaluate('window.retainedLegacyEvidence=document.querySelector(".transfer-failure-evidence")')
+    before=page.evaluate('JSON.stringify(legacyReportData)')
+    for locale,count in [('en','1,234'),('pt','1.234')]:
+        page.evaluate('(locale)=>setLanguage(locale)',locale)
+        assert evidence.evaluate('(node)=>node===retainedLegacyEvidence')
+        assert history.evaluate('(node)=>node===document.activeElement&&node.parentElement.open')
+        assert evidence.locator('h3').inner_text()==page.evaluate("t('waveFailureEvidence.title')")
+        assert evidence.locator('b').inner_text()==count
+        assert evidence.locator('dd').all_text_contents()==['HeadObject','Salvar','abcd'*16]
+        assert evidence.locator('p').nth(1).inner_text()=='Carregando…'
+        assert page.evaluate('legacyReportReads')==1
+        assert page.evaluate('JSON.stringify(legacyReportData)')==before
+    assert not errors
+
+
 def test_wave_overview_sorts_all_pages_and_keeps_last_good_list(console):
     p,_,errors,_,_=console
     p.set_default_timeout(7000)

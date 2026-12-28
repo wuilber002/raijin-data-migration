@@ -6253,6 +6253,66 @@ async function saveAwsConnectionRegion(event){
   // Failure evidence is deliberately loaded from the durable wave report,
   // rather than browser logs, so it survives worker restarts and is exportable.
   (() => {
+    const defaults = {
+      title:'Transfer failure evidence',
+      affected:'{{count}} object(s) affected · queue items: {{ids}}',
+      permanent:'Permanent transfer failure.',
+      legacy:'This failure was recorded by an earlier version without structured provider details.',
+      operation:'Operation',http:'HTTP',code:'AWS code',bucket:'Bucket',
+      providerMessage:'AWS message',requestId:'Request ID',keyHash:'Key (SHA-256 hash)',
+    };
+    const copy = (key,values={}) => window.t?.('waveFailureEvidence.'+key,values)
+      ?? defaults[key].replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    const presentations = new WeakMap();
+    const node = (parent,tag,text) => {
+      const element = document.createElement(tag);
+      window.raijinExplicitLocale?.(element);
+      if(text!==undefined)element.textContent=text;
+      parent.append(element);
+      return element;
+    };
+    function evidenceSection(group) {
+      const section = document.createElement('section');
+      section.className = 'transfer-failure-evidence';
+      section.style.minWidth='0';
+      section.style.overflowWrap='anywhere';
+      const title = node(section,'h3'), summary = node(section,'p');
+      const evidence = group.evidence || {}, aws = evidence.aws || {};
+      const message = node(section,'p',evidence.message||'');
+      const fields = [['operation',aws.operation],['http',aws.http_status],['code',aws.error_code],
+        ['bucket',aws.source_bucket],['providerMessage',aws.provider_message],
+        ['requestId',aws.request_id],['keyHash',aws.object_key_sha256]]
+        .filter(([,value])=>value!==undefined&&value!==null&&value!=='');
+      const labels = [];
+      if(fields.length){
+        const list = node(section,'dl');
+        for(const [key,value] of fields){
+          labels.push([node(list,'dt'),key]);
+          node(list,'dd',String(value));
+        }
+      }else{
+        const hint=node(section,'p');hint.className='hint';
+        labels.push([hint,'legacy']);
+      }
+      const localize = () => {
+        title.textContent=copy('title');
+        summary.innerHTML=copy('affected',{
+          count:'<b>'+escape(fmt(group.objects))+'</b>',
+          ids:escape((group.sample_queue_item_ids||[]).join(', ')||'—'),
+        });
+        if(!evidence.message)message.textContent=copy('permanent');
+        for(const [label,key] of labels)label.textContent=copy(key);
+      };
+      presentations.set(section,localize);
+      localize();
+      return section;
+    }
+    function localizeEvidence() {
+      for(const section of document.querySelectorAll('.transfer-failure-evidence'))
+        presentations.get(section)?.();
+    }
+    document.addEventListener('raijin:language-changed',localizeEvidence);
+    window.raijinI18nReady?.then(localizeEvidence,()=>{});
     const baseReport = report;
     report = async function(id) {
       const data = await baseReport(id);
@@ -6260,14 +6320,8 @@ async function saveAwsConnectionRegion(event){
       const evidenceRows = data.transfer_failure_evidence || [];
       const groups = window.raijinFailureSummary?.(evidenceRows) || evidenceRows;
       if (!groups.length || document.querySelector('#wave-report-content .transfer-failure-evidence')) return data;
-      const markup = groups.map(group => {
-        const evidence = group.evidence || {}, aws = evidence.aws || {};
-        const fields = [['Operação', aws.operation], ['HTTP', aws.http_status], ['Código AWS', aws.error_code], ['Bucket', aws.source_bucket], ['Mensagem AWS', aws.provider_message], ['Request ID', aws.request_id], ['Chave (hash SHA-256)', aws.object_key_sha256]]
-          .filter(([, value]) => value !== undefined && value !== null && value !== '')
-          .map(([label, value]) => `<dt>${escape(label)}</dt><dd>${escape(String(value))}</dd>`).join('');
-        return `<section class="transfer-failure-evidence"><h3>Evidência da falha de transferência</h3><p><b>${fmt(group.objects)}</b> objeto(s) afetado(s) · itens de fila: ${escape((group.sample_queue_item_ids || []).join(', ') || '—')}</p><p>${escape(evidence.message || 'Falha permanente de transferência.')}</p>${fields ? `<dl>${fields}</dl>` : '<p class="hint">Esta falha foi registrada por uma versão anterior sem detalhes estruturados do provedor.</p>'}</section>`;
-      }).join('');
-      document.querySelector('#wave-report-content .wave-error-history')?.insertAdjacentHTML('beforeend', markup);
+      const history = document.querySelector('#wave-report-content .wave-error-history');
+      if(history)for(const group of groups)history.append(evidenceSection(group));
       return data;
     };
   })();
