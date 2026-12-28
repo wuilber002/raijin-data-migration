@@ -42,6 +42,98 @@ def shell(browser):
     assert not errors
 
 
+@pytest.fixture
+def discovery_form(shell):
+    page=shell
+    html=(STATIC/'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=selector=>document.querySelector(selector);
+      window.openModal=id=>$(id).classList.remove('hidden');
+      window.closeModal=id=>$(id).classList.add('hidden');
+      window.selectedSource='17';
+      window.sources=[{id:17,discovery_generation:1,last_discovery_mode:'INVENTORY_FILE'}];
+      window.notices=[];window.calls=[];window.reads=[];
+      window.say=(message,level)=>notices.push({message,level});
+      window.notice=()=>notices.at(-1).message();
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
+      for(const fn of ['loadSources','loadSummary','loadEvents','loadHealth','loadDiscoveryQueue','loadInventory',
+                       'resetInventoryCursor','loadWaves','loadTasks','refreshMigration'])window[fn]=()=>reads.push(fn);
+      document.querySelectorAll('.view').forEach(node=>node.classList.remove('active'));
+      $('#view-migrations').classList.add('active');
+    }""")
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const fmt =')))
+    page.add_script_tag(content=html[html.index('function selectedSourceHasDiscovery('):html.index('const selectSourceBeforeRediscovery=')]
+                        +html[html.index('function openDiscoveryModal('):html.index('let discoveryChangesController=')])
+    for prefix in ("$('#discovery-form').addEventListener('submit'", "document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard')"):
+        page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith(prefix)))
+    page.evaluate("openDiscoveryModal()")
+    return page
+
+
+def test_rediscovery_preserves_reason_and_pending_manifest(discovery_form):
+    page=discovery_form
+    page.evaluate("setLanguage('en')")
+    assert page.inner_text('#discovery-modal-title')=='Run rediscovery'
+    assert page.inner_text('#source-discovery-action')=='Run rediscovery'
+    assert 'previous discovery used an inventory file' in page.inner_text('#rediscovery-method-warning')
+    page.click('#discovery-submit')
+    assert 'longer than 10' in page.evaluate('notice()')
+    page.fill('#rediscovery-justification','Confirm inventory updates')
+    page.check('#discovery-mode-file')
+    page.fill('#inventory-manifest-uri','s3://test/list/manifest.json')
+    page.click('#discovery-submit')
+    page.evaluate("setLanguage('pt')")
+    assert 'mais de 10' in page.evaluate('notice()')
+    assert page.inner_text('#discovery-submit')=='Executar re-discovery'
+    assert page.is_disabled('#discovery-submit')
+    assert page.input_value('#rediscovery-justification')=='Confirm inventory updates'
+    assert page.evaluate('reads')==[]
+    assert page.evaluate('calls.map(c=>[c.path,c.options.method,JSON.parse(c.options.body)])')==[
+        ['/api/sources/17/rediscovery/inventory/manifest','POST',
+         {'manifest_uri':'s3://test/list/manifest.json','justification':'Confirm inventory updates'}]]
+    page.evaluate("calls[0].resolve({job_id:137})")
+    assert 'job #137 na fila' in page.evaluate('notice()')
+    page.evaluate("setLanguage('en')")
+    assert 'Rediscovery via S3 Inventory queued as job #137' in page.evaluate('notice()')
+    assert page.evaluate('calls.length')==1
+
+
+def test_inventory_failure_keeps_file_and_localizes_row_numbers(discovery_form):
+    page=discovery_form
+    page.evaluate('sources[0].discovery_generation=0;openDiscoveryModal()')
+    page.check('#discovery-mode-file')
+    page.click('#discovery-submit')
+    assert 'Selecione o arquivo' in page.evaluate('notice()')
+    page.set_input_files('#inventory-file',{'name':'local.csv','mimeType':'text/csv','buffer':b'Key,Size\na,1\n'})
+    page.click('#discovery-submit')
+    page.evaluate("calls[0].reject(Error('Inventory row 1234 has negative size'))")
+    assert '1.234' in page.evaluate('notice()')
+    page.evaluate("setLanguage('en')")
+    assert 'Negative size on inventory row 1,234' in page.evaluate('notice()')
+    assert page.evaluate("$('#inventory-file').files[0].name")=='local.csv'
+    assert page.evaluate("calls[0].options.body.get('inventory_file').name")=='local.csv'
+    assert page.evaluate('calls.map(c=>c.path)')==['/api/sources/17/inventory/upload']
+    assert page.evaluate('reads')==[]
+    page.click('#discovery-submit')
+    page.evaluate('calls[1].resolve({inserted:1234})')
+    assert '1,234' in page.evaluate('notice()')
+    page.evaluate("setLanguage('pt')")
+    assert '1.234' in page.evaluate('notice()')
+    assert page.evaluate('calls.length')==2
+
+
+def test_discovery_distinguishes_queued_action_from_refresh_failure(discovery_form):
+    page=discovery_form
+    page.evaluate("()=>{sources[0].discovery_generation=0;openDiscoveryModal();loadSummary=async()=>{throw Error('offline')}}")
+    page.click('#discovery-submit')
+    page.evaluate('calls[0].resolve({job_id:1234})')
+    assert 'sem repetir o envio' in page.evaluate('notice()')
+    page.evaluate("setLanguage('en')")
+    assert 'Discovery queued as job #1234' in page.evaluate('notices[0].message()')
+    assert 'without resubmitting' in page.evaluate('notice()')
+    assert page.evaluate('calls.map(c=>c.path)')==['/api/sources/17/discovery']
+
+
 def test_aws_secret_locale_keeps_selection_rejections_and_cached_data(shell):
     page=shell
     html=(STATIC/'index.html').read_text()
