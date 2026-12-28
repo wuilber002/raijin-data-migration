@@ -60,7 +60,7 @@ def test_conflicting_refresh_does_not_show_stale_failure_as_current():
     while ctx.execute_pending_job(): pass
     ctx.eval('root.children[2].listeners.click()')
     while ctx.execute_pending_job(): pass
-    assert ctx.eval('root.children[5].textContent') == 'Outra consulta atualizou o catálogo'
+    assert ctx.eval('root.children[5].textContent') == 'O catálogo foi atualizado por outra consulta. Atualize a lista.'
 
 
 def test_catalog_counts_regions_and_preserves_previous_list_on_refresh_failure():
@@ -88,7 +88,7 @@ def test_catalog_counts_regions_and_preserves_previous_list_on_refresh_failure()
         if not ctx.execute_pending_job(): break
     before = json.loads(ctx.eval('''JSON.stringify({summary:root.children[3].textContent,
       rows:root.children[4].children.map(item=>item.textContent),hidden:root.children[4].hidden})'''))
-    assert '8 região(ões)' in before['summary'] and 'Última consulta bem-sucedida' in before['summary']
+    assert '8 regiões' in before['summary'] and 'Última consulta bem-sucedida' in before['summary']
     assert len(before['rows']) == 8 and before['rows'][0] == 'reg-0 — Região 0'
     assert before['hidden'] is False
     ctx.eval("root.children[2].listeners.click()")
@@ -98,7 +98,7 @@ def test_catalog_counts_regions_and_preserves_previous_list_on_refresh_failure()
       rows:root.children[4].children.map(item=>item.textContent),notice:root.children[5].textContent,
       disabled:root.children[2].disabled})'''))
     assert after['rows'] == before['rows'] and after['summary'] == before['summary']
-    assert after['notice'] == 'Falha na consulta' and after['disabled'] is False
+    assert 'última lista válida foi preservada' in after['notice'] and after['disabled'] is False
 
 
 def test_open_profile_shows_shell_before_loading_saved_catalog():

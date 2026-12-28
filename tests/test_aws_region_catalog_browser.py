@@ -104,7 +104,7 @@ def test_catalog_concurrent_refresh_displays_current_conflict_in_browser():
         page.add_script_tag(content=Path('app/static/aws-region-catalog.js').read_text())
         page.evaluate('RaijinAwsRegionCatalog.load()')
         page.get_by_role('button', name='Consultar Regiões AWS').click()
-        assert page.get_by_role('status').inner_text() == 'Outra consulta atualizou o catálogo'
+        assert page.get_by_role('status').inner_text() == 'O catálogo foi atualizado por outra consulta. Atualize a lista.'
         assert page.locator('.aws-region-list li').count() == 1
         browser.close()
 
@@ -128,7 +128,7 @@ def test_catalog_scroll_refresh_and_last_success_on_failure():
         }''')
         page.add_script_tag(content=Path('app/static/aws-region-catalog.js').read_text())
         page.evaluate('RaijinAwsRegionCatalog.load()')
-        assert page.get_by_text('8 região(ões)', exact=False).count() == 1
+        assert page.get_by_text('8 regiões', exact=False).count() == 1
         rows = page.locator('.aws-region-list li')
         assert rows.count() == 8 and '<unsafe 0>' in rows.first.inner_text()
         assert page.locator('.aws-region-list').evaluate('(e) => e.scrollHeight > e.clientHeight')
@@ -138,7 +138,7 @@ def test_catalog_scroll_refresh_and_last_success_on_failure():
         }''')
         page.evaluate('window.fail = true')
         page.get_by_role('button', name='Consultar Regiões AWS').click()
-        assert page.get_by_role('status').inner_text() == 'Falha na rede; lista preservada'
+        assert 'última lista válida foi preservada' in page.get_by_role('status').inner_text()
         assert rows.count() == 8
         browser.close()
 
@@ -149,15 +149,40 @@ def test_catalog_shows_last_attempt_separately_from_last_success():
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page(timezone_id='UTC')
-        page.set_content('<div id="aws-connections"></div>')
-        page.evaluate('''() => {window.api=async()=>({regions:[{code:'us-east-1',name:'Virginia'}],
-          last_attempt_at:'2026-12-12T15:30:00Z', last_success_at:'2026-12-11T12:00:00Z',last_error_code:'TIMEOUT'})}''')
+        setup_console(page,'<div id="aws-connections"></div>')
+        page.evaluate('''() => {
+          window.calls=[]; window.updates=0;
+          document.addEventListener('raijin:aws-region-catalog-updated',()=>updates++);
+          window.api=async(path,options={})=>{
+            calls.push(options.method||'GET');
+            if(options.method==='POST')return new Promise(resolve=>window.finish=resolve);
+            return {regions:[{code:'us-east-1',name:'Virginia'}],
+              last_attempt_at:'2026-12-12T15:30:00Z', last_success_at:'2026-12-11T12:00:00Z',last_error_code:'TIMEOUT'};
+          };
+        }''')
         page.add_script_tag(content=Path('app/static/aws-region-catalog.js').read_text())
         page.evaluate('RaijinAwsRegionCatalog.load()')
         summary = page.locator('.aws-region-catalog .hint').nth(1).inner_text()
         assert 'Última tentativa: 12/12/2026' in summary and '15:30' in summary
         assert 'Última consulta bem-sucedida: 11/12/2026' in summary and '12:00' in summary
         assert 'tempo de resposta esgotado' in page.get_by_role('status').inner_text()
+        page.evaluate("window.row=document.querySelector('.aws-region-list li')")
+        page.evaluate("setLanguage('en')")
+        summary=page.locator('.aws-region-catalog .hint').nth(1).inner_text()
+        assert '1 region · Last attempt:' in summary and '3:30:00 PM' in summary
+        assert 'Last successful check: 12/11/2026' in summary
+        assert 'request timed out (TIMEOUT)' in page.get_by_role('status').inner_text()
+        page.get_by_role('button',name='Check AWS regions').click()
+        page.evaluate("setLanguage('pt')")
+        assert page.get_by_role('button',name='Consultar Regiões AWS').is_disabled()
+        assert 'Consultando regiões' in page.get_by_role('status').inner_text()
+        assert page.evaluate('updates===1 && row.isConnected')
+        page.evaluate("finish({regions:[],last_attempt_at:'invalid'})")
+        page.evaluate("setLanguage('en')")
+        assert '0 regions · Last attempt: date unavailable' in page.locator('.aws-region-catalog').inner_text()
+        assert 'Region catalog updated' in page.get_by_role('status').inner_text()
+        assert page.evaluate('calls')==['GET','POST']
+        assert page.evaluate('updates')==2
         browser.close()
 
 
@@ -645,7 +670,7 @@ def test_catalog_appears_in_real_aws_settings_modal_with_local_responses():
         modal = page.locator('#settings-topic-modal')
         assert modal.get_by_role('button', name='Consultar Regiões AWS').is_visible()
         modal.get_by_text('us-east-1 — Norte').wait_for(state='visible')
-        assert modal.get_by_text('1 região(ões)', exact=False).is_visible()
+        assert modal.get_by_text('1 região ·', exact=False).is_visible()
         modal.get_by_role('button', name='Roles e perfis regionais').click()
         profile = page.locator('#aws-connection-profile-modal')
         assert not errors
