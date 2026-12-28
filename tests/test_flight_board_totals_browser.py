@@ -36,6 +36,40 @@ def board_page(browser):
     return page
 
 
+def test_timeline_progress_and_lane_origins_use_the_selected_locale(browser):
+    p = board_page(browser)
+    install_freshness(p)
+    p.evaluate("""()=>{
+      window.uiText=text=>t(text);
+      window.fmt=n=>Number(n).toLocaleString(raijinLocale());
+      const start_at='2026-12-01',end_at='2026-12-04',wave_name='Restaurando <b>raw</b>';
+      const data={timeline_start_at:start_at,timeline_end_at:end_at,
+        transfer_lane:{phases:['1234 segmento(s) observados na lane; #1: '+wave_name,
+          'projeção da fila pronta aguardando Raiju','prazo de referência já ultrapassado; backlog ainda pendente']
+          .map(entry_reason=>({kind:'TRANSFER',start_at,end_at,entry_reason}))},
+        waves:['Concluído','Transferindo','Restaurando','Entrega preservada'].map((phase,i)=>({
+          wave_id:i+1,wave_name,restore_requested_at:start_at,transfer_started_at:start_at,
+          work_progress:{phase,percent:50,label:'50% '+phase},phases:[{kind:'RESTORE',start_at,end_at}]
+        }))};
+      window.draw=locale=>{raijinLocale=()=>locale;renderFlightBoardModal(data,'Timeline','')};
+      draw('en-US');
+    }""")
+    labels = p.locator('.flight-board-progress-label')
+    lane = p.locator('.flight-board-transfer-lane .flight-board-phase')
+    assert labels.all_text_contents() == ['50% Restoring', '50% Transferring', '50% Completed']
+    assert '50% Preserved delivery' in p.locator('.flight-board-table').inner_text()
+    assert 'Observed lane segments: 1,234; #1: Restaurando <b>raw</b>' in lane.first.get_attribute('data-popup-text')
+    assert 'ready queue' in lane.nth(1).get_attribute('data-popup-text')
+    assert 'deadline exceeded' in lane.nth(2).get_attribute('data-popup-text')
+    assert p.locator('.flight-board-label b').count() == 0
+    p.evaluate("draw('pt-BR')")
+    assert labels.all_text_contents() == ['50% Restaurando', '50% Transferindo', '50% Concluído']
+    assert '50% Entrega preservada' in p.locator('.flight-board-table').inner_text()
+    assert 'Duração efetiva:' in p.locator('.flight-board-table').inner_text()
+    assert 'Segmentos observados na lane: 1.234' in lane.first.get_attribute('data-popup-text')
+    p.close()
+
+
 def test_timeline_localizes_restore_and_uses_raijin_popup(browser):
     p = board_page(browser)
     shell = Path('app/static/index.html').read_text()

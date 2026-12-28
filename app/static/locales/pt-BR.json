@@ -1,4 +1,11 @@
 {
+  "timelineControl.observedSegments": "Segmentos observados na lane: {{segments}}; {{waves}}",
+  "Transferindo": "Transferindo",
+  "Restaurando": "Restaurando",
+  "Entrega preservada": "Entrega preservada",
+  "projeção da fila pronta aguardando Raiju": "projeção da fila pronta aguardando Raiju",
+  "prazo de referência já ultrapassado; backlog ainda pendente": "prazo de referência já ultrapassado; backlog ainda pendente",
+  "Duração efetiva:": "Duração efetiva:",
   "Não há waves dinâmicas para exibir nesta source.": "Não há waves dinâmicas para exibir nesta source.",
   "Não há waves registradas nesta execução.": "Não há waves registradas nesta execução.",
   "timelineControl.globalLoading": "Verificando a linha do tempo global das waves.",
