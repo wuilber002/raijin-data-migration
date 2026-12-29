@@ -13,6 +13,45 @@ class Clock:
         return self.value
 
 
+@pytest.mark.parametrize('fail', [False, True])
+def test_slow_claim_attributes_sql_without_exposing_parameters_or_leaking_hooks(monkeypatch, fail):
+    from sqlalchemy import create_engine, event, text
+    clock, reports = Clock(), []
+    timing = TransferTiming(34, clock=clock)
+    monkeypatch.setattr(transfer_timing, '_emit_console', lambda point, **kw: reports.append(point))
+    with create_engine('sqlite://').connect() as conn:
+        def delay(*args):
+            clock.value += 244
+
+        def claim(connection):
+            transfer_timing.claim_stage('admission', connection)
+            clock.value += 1
+            transfer_timing.claim_stage('completion')
+            event.listen(connection, 'before_cursor_execute', delay)
+            try:
+                connection.execute(text('SELECT :param'), {'param': 'private'})
+            finally:
+                event.remove(connection, 'before_cursor_execute', delay)
+            if fail:
+                raise ValueError('private')
+            return 7
+
+        if fail:
+            with pytest.raises(ValueError, match='private'):
+                timing.call('claim', claim, conn)
+        else:
+            assert timing.call('claim', claim, conn) == 7
+        assert transfer_timing._claim.get() is None
+        assert not list(conn.dispatch.before_cursor_execute)
+        assert not list(conn.dispatch.after_cursor_execute)
+        assert timing.call('claim', lambda c: 8, conn) == 8
+        assert len(reports) == 1
+        assert reports[0]['slow_claim'] == dict(stage_ms={'admission': 1000, 'completion': 244000},
+            sql_calls=1, failed=fail, sql_ms=244000, max_sql_ms=244000,
+            max_sql_stage='completion', elapsed_ms=245000)
+        assert 'private' not in str(reports) and 'SELECT' not in str(reports)
+
+
 def test_shared_slot_starts_are_windowed_and_disabled_with_telemetry():
     clock, reports = Clock(), []
     timing = TransferTiming(31, clock=clock, emit=reports.append)

@@ -54,7 +54,7 @@ from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
 from app.transfer_timing import (
-    TransferTiming, clear_handoff, emit_replan_timing, emit_multipart_timing, emit_multipart_reservation_timing,
+    TransferTiming, claim_stage, clear_handoff, emit_replan_timing, emit_multipart_timing, emit_multipart_reservation_timing,
 )
 from app import raiju_multipart
 from sqlalchemy import and_, bindparam, case, delete, extract, func, or_, select, text, update
@@ -5067,7 +5067,9 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     in the lane it is a valid one-object batch; waiting to fill a 100-object
     or 1-GiB batch could let a temporary restored copy expire.
     """
-    if maintenance.locked_control(session.connection(), shared=True)["active"]:
+    connection = session.connection()
+    claim_stage('admission', connection)
+    if maintenance.locked_control(connection, shared=True)["active"]:
         return []
     from app.main import source_region_alignment
     if not source_region_alignment(source)["ready"]:
@@ -5089,6 +5091,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     # claim and repair their history immediately, including on a warm page.
     history_now = time.monotonic()
     check_history = window is None or window.history_at is None or not 0 <= history_now - window.history_at < 5
+    claim_stage('lease_recovery')
     recovered = recover_expired_continuous_item_leases(session, source, check_history=check_history)
     if window is not None and check_history:
         window.history_at = history_now
@@ -5097,10 +5100,12 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     observed_at = time.monotonic()
     # Preemption filters by persisted score, so refresh before applying that filter.
     reuse_page = window is not None and not recovered and minimum_priority is None and not window.due(observed_at)
+    claim_stage('priority_refresh')
     if not reuse_page:
         refresh_transfer_queue_priorities(session, source.id, now=priority_now, availability_cache=availability_cache)
         if window is not None:
             window.page_at = observed_at
+    claim_stage('restore_preference')
     ordinary_eligible = _continuous_item_query(source.id, claim_now, minimum_priority).where(
             or_(TransferQueueItem.restore_expires_at.is_(None),
                 TransferQueueItem.restore_expires_at > priority_now))
@@ -5108,6 +5113,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     candidate_limit = TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE
     if max_items is not None:
         candidate_limit = min(candidate_limit, max(1, int(max_items)))
+    claim_stage('express')
     express = None if minimum_priority is not None else express_priority.candidate(
         session, {source.id}, claim_now, claim=True)
     candidates = [express] if express is not None else []
@@ -5116,6 +5122,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     ordinary_turn = False
     protect_restore = False
     risk_key = None
+    claim_stage('expiry_risk')
     if _restored and express is None:
         # The normal page is ordered by expiry. Check a cached source-wide
         # bound before using an exact real-object slack probe so a large,
@@ -5202,10 +5209,12 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     if not candidates:
         ordinary_turn = minimum_priority is None and not protect_restore
         if ordinary_turn:
+            claim_stage('completion')
             finishing = wave_completion_preference.wave_ids(session, {source.id}, claim_now)
             finishing_active = wave_completion_preference.active_wave_ids(session, finishing, claim_now)
             tail, completion_turn = wave_completion_preference.restrict(
                 session, ordinary_eligible, finishing, active=finishing_active)
+            claim_stage('resume')
             candidates, preferred_id = transfer_resume_preference.ordinary_claim(
                 session, tail if completion_turn else ordinary_eligible,
                 tail if completion_turn else query, candidate_limit)
@@ -5216,11 +5225,13 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         else:
             candidates = list(session.scalars(query.execution_options(populate_existing=True)
                 .with_for_update(skip_locked=True).limit(candidate_limit)))
+        claim_stage('page_refresh')
         if reuse_page and candidates:
             from app.main import refresh_transfer_item_priorities
             refresh_transfer_item_priorities(session, candidates, runtime_settings(session), priority_now, window)
     if not candidates:
         return []
+    claim_stage('eligibility')
     critical = candidates[0].priority_score >= int(settings.continuous_transfer_critical_priority)
     object_limit = int(
         settings.continuous_transfer_critical_batch_max_objects
@@ -5275,6 +5286,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
             risk_bounds_cache.exact_entries.pop(source.id, None)
     lease_token = str(uuid4())
     lease_expires = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
+    claim_stage('lease_write')
     lead_priority_reason = (transfer_resume_preference.REASON if selected[0].id == preferred_id
                             else selected[0].decision_reason or "priority refresh")
     if completion_turn:

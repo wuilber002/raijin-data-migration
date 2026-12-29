@@ -9,6 +9,7 @@ import queue
 import threading
 import time
 from collections import OrderedDict
+from contextvars import ContextVar
 from functools import wraps
 
 BUCKETS_MS = (10, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 30000)
@@ -28,6 +29,9 @@ _last_cycle_end = OrderedDict()
 _lane_turn = threading.local()
 NO_CLAIM_REASONS = frozenset(('no_ready', 'no_capacity', 'source_yield', 'region_hold',
     'auth_hold', 'pending_completions', 'claim_empty', 'submit_rejected', 'drain', 'shutdown'))
+
+
+_claim = ContextVar('dispatch_claim', default=None)
 
 
 def clear_handoff():
@@ -83,6 +87,74 @@ def _best_effort(function):
         except Exception:
             return None
     return guarded
+
+
+@_best_effort
+def claim_stage(name, connection=None):
+    trace = _claim.get()
+    if trace is not None:
+        if connection is not None:
+            trace.attach(connection)
+            return
+        trace.advance(name)
+
+
+class _ClaimTrace:
+    """Measure one synchronous claim, including SQL, without retaining statements."""
+    def __init__(self, timing, start):
+        self.clock = timing.clock
+        self.source = timing.source_id
+        self.start = self.since = start
+        self.stage = 'admission'
+        self.times = {}
+        self.calls = 0
+        self.sql_start = None
+        self.sql_total = self.longest = 0
+        self.slowest_stage = None
+        self.listeners = []
+        self.token = _claim.set(self)
+
+    @_best_effort
+    def attach(self, conn):
+        from sqlalchemy import event
+        for name, callback in (('before_cursor_execute', self.before), ('after_cursor_execute', self.after)):
+            event.listen(conn, name, callback)
+            self.listeners.append((conn, name, callback))
+
+    @_best_effort
+    def before(self, *args):
+        self.calls += 1
+        self.sql_start = self.clock()
+
+    @_best_effort
+    def after(self, *args):
+        if self.sql_start is not None:
+            elapsed = self.clock() - self.sql_start
+            self.sql_start = None
+            self.sql_total += elapsed
+            if elapsed > self.longest:
+                self.longest, self.slowest_stage = elapsed, self.stage
+
+    def advance(self, name):
+        now = self.clock()
+        self.times[self.stage] = round((now - self.since) * 1000, 2)
+        self.since, self.stage = now, name
+
+    @_best_effort
+    def finish(self, failed):
+        _claim.reset(self.token)
+        for conn, name, callback in self.listeners:
+            from sqlalchemy import event
+            event.remove(conn, name, callback)
+        if self.clock() - self.start < 5:
+            return
+        self.after()
+        self.advance('done')
+        point = dict(stage_ms=self.times, sql_calls=self.calls, failed=failed,
+                     sql_ms=round(self.sql_total * 1000, 2), max_sql_ms=round(self.longest * 1000, 2),
+                     max_sql_stage=self.slowest_stage, elapsed_ms=round((self.since-self.start)*1000, 2))
+        _emit_console(dict(protocol=1, source_id=self.source, slow_claim=point),
+                      key=('slow-claim', self.source))
 
 
 @_best_effort
@@ -198,9 +270,15 @@ class TransferTiming:
             started = self.clock()
         except Exception:
             return fn(*args, **kwargs)
+        trace = _ClaimTrace(self, started) if name == 'claim' and args else None
+        failed = True
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            failed = False
+            return result
         finally:
+            if trace:
+                trace.finish(failed)
             try:
                 self.observe(name, max(0.0, self.clock() - started))
             except Exception:
