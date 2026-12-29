@@ -2367,7 +2367,7 @@ async function saveCostPricing(event,path,current){
   save.disabled=true;
   try{
     await api(path,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-    if(current()){say('Tarifas salvas. As estimativas das ondas usarão esta tabela.');closeCostPricingModal()}
+    if(current()){say(()=>t('Tarifas salvas. As estimativas das ondas usarão esta tabela.'));closeCostPricingModal()}
   }catch(e){if(current())say(()=>awsFormSaveError('rates',e),true)}
   finally{save.disabled=false}
 }

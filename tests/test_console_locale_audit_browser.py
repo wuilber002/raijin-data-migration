@@ -249,6 +249,30 @@ def test_oci_validation_outcomes_and_stale_counts_switch_in_place(shell):
     assert page.evaluate('calls.map(c=>c.path)')==['/api/sources/17/validate-destination']
 
 
+def test_aws_templates_preserve_clipboard_and_policy_during_switch(shell):
+    html=(STATIC/'index.html').read_text()
+    shell.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      window.say=msg=>window.feedback=msg;
+      window.copies=[];
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>copies.push(value)}});
+    }""")
+    shell.add_script_tag(content=html[html.index('async function copyAwsSecretTemplate('):html.index('function updateAwsConnectionRegistrationState(')])
+    shell.add_script_tag(content=html[html.index('let awsTemplateSession='):html.index('async function openAwsConnectionPermissionTemplates(')])
+    shell.evaluate("""()=>{
+      awsTemplateSession={label:'Salvar',role:'MIGRATION',phase:'ready',count:1,warnings:[]};
+      $('#aws-connection-permission-template-json').value='{"name":"Salvar"}';
+      return copyAwsSecretTemplate();
+    }""")
+    for lang, message, role in [('en','JSON template copied','Migration role'),('pt','Modelo JSON copiado','Role de migração')]:
+        shell.evaluate('lang=>setLanguage(lang)',lang)
+        assert message in shell.evaluate('feedback()')
+        assert role in shell.text_content('#aws-connection-permission-template-note')
+        assert shell.text_content('#aws-connection-permission-template-title').endswith('Salvar')
+        assert shell.input_value('#aws-connection-permission-template-json')=='{"name":"Salvar"}'
+        assert shell.evaluate('copies')==[shell.text_content('#aws-secret-json-template').strip()]
+
+
 def test_aws_secret_locale_keeps_selection_rejections_and_cached_data(shell):
     page=shell
     html=(STATIC/'index.html').read_text()

@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**99 de 165 itens revalidados nesta rodada.** Próximo: H09.
+**108 de 165 itens revalidados nesta rodada.** Próximo: H09.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | K01, K02, K05, K06, K07, K10, K11, K12, K13 | Validado | PT/EN · próximo: H09 | Integrações · admin: console_locale_audit, async_source_project e frontend_contract; Secret e política mantidos literalmente, cópia única, preços regionais e edição sem repetir gravação. Três casos específicos repetidos após o ajuste. |
 | 29/12/2026 | H01, H02, H03, H04, H05, H06, H07, H08 | Validado | PT/EN · próximo: H09 | Waves · operador: wave_configurations, wave_configuration_draft, layout, save_feedback, removal e automatic_wave_confirmation. 124 testes anteriores à confirmação + 8 após carregar o catálogo no teste isolado; identidade e bloqueio de reenvio preservados. |
 | 29/12/2026 | K08, K09 | Validado | PT/EN · próximo: H01 | Integrações · admin: import_pipeline_full_console (IAM), console_locale_audit e console_panel_reads. Verificados dados históricos, retenção após erro e remoção após 403, sem nova validação na troca de idioma. |
 | 29/12/2026 | F01, F02, F03, F04, F05, F06, F07, F08, F09 | Validado | PT/EN · próximo: H01 | Permissões · admin/operador · permission_*_locale, restore_certification_locale, tiering_probe_locale e import_pipeline_full_console: confirmações simuladas, histórico, CSV/JSON, teclado e troca de idioma. Após isolar o cenário de certificação, 127 testes passaram; 218 contratos do frontend passaram. |
@@ -219,19 +220,19 @@ Para cada item, conforme aplicável:
 
 ## K — Integrações e preços (13)
 
-- [ ] **K01** — Conexões, segredos, atualização, registro e rejeições · `settings-aws`
-- [ ] **K02** — Modelo JSON de segredo, cópia e instruções · `aws-secret-template-modal`
+- [x] **K01** — Conexões, segredos, atualização, registro e rejeições · `settings-aws`
+- [x] **K02** — Modelo JSON de segredo, cópia e instruções · `aws-secret-template-modal`
 - [ ] **K03** — Detalhes de conexão, roles, regiões e controles · `aws-connection-configuration-modal`
 - [ ] **K04** — Perfil regional, endpoints, certificados e validação · `aws-connection-profile-modal`
-- [ ] **K05** — Limites de API, concorrência e persistência · `aws-connection-limits-modal`
-- [ ] **K06** — Templates de permissão, seleção e download · `aws-connection-permission-template-modal`
-- [ ] **K07** — Inventário de buckets, cache e atualização · `settings-oci`
+- [x] **K05** — Limites de API, concorrência e persistência · `aws-connection-limits-modal`
+- [x] **K06** — Templates de permissão, seleção e download · `aws-connection-permission-template-modal`
+- [x] **K07** — Inventário de buckets, cache e atualização · `settings-oci`
 - [x] **K08** — Pré-validação IAM, grupo dinâmico, policy e erros · `oci-iam-preflight`
 - [x] **K09** — Prontidão das integrações e credenciais · `readiness`
-- [ ] **K10** — Ativação de estimativas, escopo e alertas · `settings-cost-estimation`
-- [ ] **K11** — Atualização de tarifas públicas, intervalo e status · `global-pricing-settings`
-- [ ] **K12** — Lista pública AWS por região e saída de dados · `public-pricing-modal`
-- [ ] **K13** — Preços contratuais, moeda, requisições, tráfego e OCI · `cost-pricing-modal`
+- [x] **K10** — Ativação de estimativas, escopo e alertas · `settings-cost-estimation`
+- [x] **K11** — Atualização de tarifas públicas, intervalo e status · `global-pricing-settings`
+- [x] **K12** — Lista pública AWS por região e saída de dados · `public-pricing-modal`
+- [x] **K13** — Preços contratuais, moeda, requisições, tráfego e OCI · `cost-pricing-modal`
 
 ## L — Manutenção e atualização (12)
 
