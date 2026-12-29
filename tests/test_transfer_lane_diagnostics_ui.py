@@ -1,6 +1,7 @@
 """Render the real lane decorator; no API/server/cloud operations."""
 
 from pathlib import Path
+import json
 import re
 
 import pytest
@@ -39,6 +40,11 @@ def test_failure_notice_preserves_actual_lane_decision_and_does_not_claim_global
         $('#transfer-queue').innerHTML='<div class="queue-operations-grid"><section class="lane-operation"></section></div>';
       };
     ''')
+    catalog = json.loads((ROOT/'app/static/locales/pt-BR.json').read_text())
+    page.evaluate(r"""catalog=>{
+      window.t=(key,values={})=>(catalog[key]||key)
+        .replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    }""", catalog)
     page.add_script_tag(content=script)
     lane = dict(available_items=452524, available_bytes=559540000, failed_items=2,
         failed_bytes=1410, bytes=559541410, items=452526, backlog_eta_seconds=4,
@@ -73,6 +79,8 @@ def test_failure_notice_preserves_actual_lane_decision_and_does_not_claim_global
         assert page.locator('.lane-drain-eta b').inner_text() == ('PENDÊNCIAS' if case == 'failed-only' else 'PARCIAL')
     if case in {'mixed', 'zero-byte', 'healthy'}:
         assert 'Próxima decisão: despacho elegível.' in text and 'netskope / #67' in text
+    elif case == 'retry':
+        assert catalog['transferLane.idleMessage.RETRY_WAIT'] in text
     else:
         assert lane['idle_diagnosis']['message'] in text
     if case == 'mixed':

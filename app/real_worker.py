@@ -42,6 +42,7 @@ from app import discovery_statistics
 from app import copy_retry
 from app import express_priority
 from app import transfer_resume_preference
+from app import wave_completion_preference
 from app.object_rate import ObjectRate
 from app import forecast_cache
 from app.transfer_finalizer import Completion, Delivery, LaneFinalizer
@@ -5094,6 +5095,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         session, {source.id}, claim_now, claim=True)
     candidates = [express] if express is not None else []
     preferred_id = None
+    completion_turn = False
     ordinary_turn = False
     protect_restore = False
     risk_key = None
@@ -5183,8 +5185,17 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     if not candidates:
         ordinary_turn = minimum_priority is None and not protect_restore
         if ordinary_turn:
+            finishing = wave_completion_preference.wave_ids(session, {source.id}, claim_now)
+            finishing_active = wave_completion_preference.active_wave_ids(session, finishing, claim_now)
+            tail, completion_turn = wave_completion_preference.restrict(
+                session, ordinary_eligible, finishing, active=finishing_active)
             candidates, preferred_id = transfer_resume_preference.ordinary_claim(
-                session, ordinary_eligible, query, candidate_limit)
+                session, tail if completion_turn else ordinary_eligible,
+                tail if completion_turn else query, candidate_limit)
+            if not candidates and completion_turn:
+                completion_turn = False
+                candidates, preferred_id = transfer_resume_preference.ordinary_claim(
+                    session, ordinary_eligible, query, candidate_limit)
         else:
             candidates = list(session.scalars(query.execution_options(populate_existing=True)
                 .with_for_update(skip_locked=True).limit(candidate_limit)))
@@ -5249,6 +5260,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     lease_expires = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
     lead_priority_reason = (transfer_resume_preference.REASON if selected[0].id == preferred_id
                             else selected[0].decision_reason or "priority refresh")
+    if completion_turn:
+        lead_priority_reason = wave_completion_preference.REASON + "; " + lead_priority_reason
     dispatch_batch = TransferDispatchBatch(
         source_id=source.id,
         wave_id=selected[0].wave_id,
@@ -5275,7 +5288,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         item.attempts = int(item.attempts or 0) + 1
         item.dispatch_batch_id = dispatch_batch.id
         item.decision_reason = (
-            (transfer_resume_preference.REASON + "; " if item.id == preferred_id else "")
+            (wave_completion_preference.REASON + "; " if completion_turn else "")
+            + (transfer_resume_preference.REASON + "; " if item.id == preferred_id else "")
             + f"claimed by Raiju as {'critical' if critical else 'normal'} batch "
             f"({len(selected)} object(s), {total_bytes} bytes)"
         )
@@ -5356,6 +5370,13 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     competing = session.scalar(eligible.where(TransferQueueItem.source_id.in_(runnable_sources)).limit(1))
     if competing is None:
         return False
+    # Retain an executable finishing tail even against safe restored work.
+    # The selector still checks actual expiry risk and P0 admission first.
+    if wave_completion_preference.wave_ids(session, {source_id}, reference):
+        finishing = select_global_transfer_lane_candidate(session, runnable_sources | {source_id},
+            reference, record_decision=False, completion_only=True, risk_bounds_cache=risk_bounds_cache)
+        if finishing is not None and finishing.source_id == source_id:
+            return False
     _, restored = prefer_restored_transfer_query(session,
         eligible.where(TransferQueueItem.source_id == source_id), source_id)
     # Enumerate only the small source catalog. The existing selector probes
@@ -5441,6 +5462,11 @@ def running_guest_needs_spare_slots(session, owner_id, guest_id, now, *,
     express = express_priority.candidate(session, pair, now)
     if express is not None:
         return express.source_id == guest_id
+    finishing = (select_global_transfer_lane_candidate(session, pair, now,
+        record_decision=False, completion_only=True, risk_bounds_cache=risk_bounds_cache)
+        if wave_completion_preference.wave_ids(session, pair, now) else None)
+    if finishing is not None:
+        return finishing.source_id == guest_id
     winner = select_global_transfer_lane_candidate(session, pair, now,
         record_decision=False, restored_only=guest_has_active_copy,
         urgent_only=guest_has_active_copy, risk_bounds_cache=risk_bounds_cache)

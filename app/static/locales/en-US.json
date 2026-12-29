@@ -1,4 +1,5 @@
 {
+  "transferLane.completionPreference": "Wave completion golden rule: fewer than 5% of files and bytes remain. At-risk restores still take precedence.",
   "permissionReportRead.opening": "Opening report…",
   "permissionReportRead.help": "Opens the current permission report. Opening it does not run AWS permission checks.",
   "permissionReportRead.openingHelp": "Wait for the current report. Changing the language does not start another read.",

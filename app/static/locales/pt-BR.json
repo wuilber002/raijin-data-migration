@@ -1,4 +1,5 @@
 {
+  "transferLane.completionPreference": "Regra de ouro para finalização da wave: faltam menos de 5% dos arquivos e dos bytes. Restores em risco continuam tendo prioridade.",
   "permissionReportRead.opening": "Abrindo relatório…",
   "permissionReportRead.help": "Abre o relatório atual de permissões. A abertura não executa testes de permissões na AWS.",
   "permissionReportRead.openingHelp": "Aguarde o relatório atual. Mudar o idioma não inicia outra leitura.",

@@ -8304,7 +8304,8 @@ async function saveAwsConnectionRegion(event){
       const latestTarget=Number(latestDispatch.worker_target||0);
       const latestAt=latestDispatch.at?new Date(latestDispatch.at).toLocaleTimeString(raijinLocale()):'—';
       const betweenEfetivoDispatches=active===0&&ready>0&&latestTarget>0;
-      const reasonLabel=value=>({'Viable transfer slack remains':laneCopy('viable'),
+      const reasonLabel=value=>String(value||'').startsWith('Wave completion golden rule:')
+        ?laneCopy('completionPreference'):({'Viable transfer slack remains':laneCopy('viable'),
         'FIFO work elevated only by age, availability and source order':laneCopy('fifo')}[String(value||'')]||escape(value||'—'));
       const dispatchStateLabel=value=>laneCopy('dispatch.'+value, {}, value||'—');
       const laneHelp=key=>`<span class="help" tabindex="0" data-popup-text="${laneCopy('help.'+key)}">i</span>`;

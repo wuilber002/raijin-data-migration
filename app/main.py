@@ -4450,7 +4450,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                                           restored_only: bool = False,
                                           risk_bounds_cache: TransferRiskBoundsCache | None = None,
                                           urgent_only: bool = False,
-                                          resume_only: bool = False) -> TransferQueueItem | None:
+                                          resume_only: bool = False,
+                                          completion_only: bool = False) -> TransferQueueItem | None:
     """Choose the next source-owned lane task under one physical link budget.
 
     The selected item is still executed through its source's durable task and
@@ -4459,8 +4460,9 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     A handoff probe uses the identical ordering without recording a selection
     or changing fairness. It does not claim or reserve the returned item.
     Restored-only probes never fetch/sort an ordinary source's backlog.
-    Resume-only probes report an ordinary turn changed by recovery preference;
-    urgent-only probes ignore safe restored work.
+    Resume-only probes report an ordinary turn changed by recovery or completion
+    preference; completion-only probes require a winning finishing tail.
+    Urgent-only probes ignore safe restored work.
     """
     if not source_ids:
         return None
@@ -4632,8 +4634,28 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             selected = express
     if urgent_only and not conservative_risk_bound and selected is not express and candidate_order(selected)[0] != 0:
         return None
+    completion_winner = False
     if (not urgent_only and not restored_only and not conservative_risk_bound and selected is not express
             and candidate_order(selected)[0] != 0):
+        from app import wave_completion_preference as completion
+        finishing = completion.wave_ids(session, source_ids, reference)
+        finishing_active = completion.active_wave_ids(session, finishing, reference)
+        tails = []
+        for query in eligible_queries.values():
+            tail, preferred = completion.restrict(session, query, finishing, active=finishing_active)
+            if preferred:
+                item = session.scalar(tail.order_by(TransferQueueItem.restore_expires_at.is_(None),
+                    TransferQueueItem.restore_expires_at, TransferQueueItem.priority_score.desc(),
+                    TransferQueueItem.available_at, TransferQueueItem.id).limit(1))
+                if item is not None:
+                    tails.append(item)
+        if tails:
+            selected = min(tails, key=lambda item: (item.wave_id not in finishing_active, candidate_order(item)))
+            completion_winner = True
+            if all(item.id != selected.id for item in candidates):
+                candidates.append(selected)
+    if (not urgent_only and not restored_only and not conservative_risk_bound and selected is not express
+            and not completion_winner and candidate_order(selected)[0] != 0):
         if not transfer_resume_preference.fresh_due(session):
             retries = [retry for query in eligible_queries.values()
                        if (retry := transfer_resume_preference.candidate(
@@ -4651,7 +4673,9 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                 fresh_choice = min(fresh, key=candidate_order)
                 fresh_winner = selected.id != fresh_choice.id or selected.state != TransferQueueState.READY
                 selected = fresh_choice
-    if resume_only and not (resume_winner or fresh_winner):
+    if completion_only and not completion_winner:
+        return None
+    if resume_only and not (resume_winner or fresh_winner or completion_winner):
         return None
     # A profile can change while candidates are inspected. Do not persist a
     # stale decision; the next scheduling turn will choose again.
@@ -4666,12 +4690,15 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         "priority": int(item.priority_score or 0), "expiry": item.restore_expires_at.isoformat()
         if item.restore_expires_at else None,
         "restored": item.id in restored_candidates,
+        "completion_preferred": completion_winner and item.id == selected.id,
     } for item in candidates]
     reason = selected.decision_reason or "global lane priority ordering"
     if conservative_risk_bound:
         reason = "Source selected by restore deadline risk or unknown duration; " + reason
     elif selected is express:
         reason = "Express P0 within protected restore capacity; " + reason
+    elif completion_winner:
+        reason = completion.REASON + "; " + reason
     elif resume_winner:
         reason = transfer_resume_preference.REASON + "; " + reason
     elif fresh_winner:
