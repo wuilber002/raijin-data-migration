@@ -63,7 +63,7 @@ from app.duration_format import format_duration
 from app.throughput import planning_mbps
 from app.oci_runtime import resolve_object_storage_namespace
 from app.main import DynamicReplanEvidenceChanged, WaveRecoverySnapshot, WaveAvailabilityCache, TransferRiskBoundsCache, RuntimeSettings
-from app.main import _ensure_replan_evidence_fresh
+from app.main import _ensure_replan_evidence_fresh, REPLAN_ACTIVE_WAVE_STATES
 from app.main import prefer_restored_transfer_query
 from app.main import CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
 from app.main import (
@@ -7340,7 +7340,9 @@ def replan_controller_sources(session, *, maintenance_checkpoint=None):
     try:
         identities = list(session.scalars(select(DynamicPipelineRun.source_id).where(
             DynamicPipelineRun.scheduled_restores.is_(True),
-            DynamicPipelineRun.status.not_in(('COMPLETED', 'HISTORICAL')))
+            DynamicPipelineRun.status.not_in(('COMPLETED', 'HISTORICAL')),
+            select(Wave.id).where(Wave.pipeline_run_id == DynamicPipelineRun.id,
+                Wave.status.in_(REPLAN_ACTIVE_WAVE_STATES)).exists())
             .distinct().order_by(DynamicPipelineRun.source_id)))
         session.commit()
         changed = 0
@@ -7375,7 +7377,8 @@ def replan_controller_sources(session, *, maintenance_checkpoint=None):
                         finished = time.monotonic()
                         emit_replan_timing({'protocol': 1, 'source_id': identity,
                             'outcome': 'deferred',
-                            'reason': 'publication_timeout' if isinstance(error, DBAPIError) else 'evidence_changed',
+                            'reason': ('publication_timeout' if isinstance(error, DBAPIError)
+                                       else getattr(error, 'reason', 'evidence_changed')),
                             **_replan_sample(records, finished),
                             'unit_ms': round((finished - unit_started) * 1000, 3),
                             'planning_ms': round((rollback_started - planning_started) * 1000, 3),

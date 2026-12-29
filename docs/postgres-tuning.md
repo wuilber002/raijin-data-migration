@@ -40,6 +40,21 @@ não são zero. O snapshot de SQL usa apenas identificadores e métricas.
 Ten valid intervals / dez intervalos válidos (40–100 s, último ponto até
 180 s, mesmo boot e instância, CPU da VM <55%, RAM <60%, sem OOM no banco):
 
+At replacement, the policy searches bounded ten-interval windows within the
+latest hour, not only the idle minutes at the end of backup/drain. The latest
+sample must still be fresh (180 s), with current host headroom and the same
+database instance/reset counters. This is a once-per-replacement decision,
+not a live container autoscaler. Missing evidence retains the original budget.
+
+Na substituição completa, a política considera carga sustentada na última
+hora: a ociosidade do backup não apaga a pressão recente. A última amostra
+ainda precisa estar fresca, com folga atual da VM e mesma instância. Não há
+reinício nem ajuste contínuo automático. O bundle inclui
+`container_evidence.postgres_tuning`, com a política autorizada e as janelas
+que a justificam, sem SQL ou configuração privada. Confirme os parâmetros
+efetivamente aplicados em `postgres-diagnostics.json`; limites, marcador de
+reversão e configurações do administrador continuam prevalecendo.
+
 - CPU: ≥10% throttled periods / períodos limitados em ≥6 intervalos
   (≥100 períodos cada). RAM: ≥6 intervalos com crescimento simultâneo de
   memory.events.max, refaults e leituras do banco.

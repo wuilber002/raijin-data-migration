@@ -10,6 +10,29 @@ class ForecastCache:
         self.limit = limit
         self.reuse_seconds = reuse_seconds
         self.lock = Lock()
+        self.deferrals = OrderedDict()
+
+    def read_allowed(self, key, guard, now):
+        with self.lock:
+            prior = self.deferrals.get(key)
+            if prior and prior['guard'] != guard:
+                self.deferrals.pop(key)
+                prior = None
+            return not prior or now >= prior['until']
+
+    def defer_read(self, key, guard, now):
+        """Bound failed history reads, never transfer admission."""
+        with self.lock:
+            prior = self.deferrals.pop(key, None)
+            attempts = min(5, prior['attempts']+1) if prior and prior['guard'] == guard else 1
+            self.deferrals[key] = dict(guard=deepcopy(guard), attempts=attempts,
+                                      until=now+min(300, 15*2**attempts))
+            while len(self.deferrals) > self.limit:
+                self.deferrals.popitem(last=False)
+
+    def read_succeeded(self, key):
+        with self.lock:
+            self.deferrals.pop(key, None)
 
     def previous(self, key, now):
         with self.lock:

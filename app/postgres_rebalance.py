@@ -11,10 +11,12 @@ from app.postgres_profile import DISABLE
 # Keep the decision OUTSIDE the worker-writable status mount.
 DECISION = Path('/run/raijin-postgres-budget.json')
 HISTORY = Path('/run/raijin-data-migration/status-history.json')
+EVIDENCE = Path('/run/raijin-postgres-budget-evidence.json')
 BASE = dict(cpu=False, memory=False, vacuum=False, analyze=False)
+LOOKBACK_SECONDS = 3600
 
 
-def choose(history, now, boot_id):
+def _choose_window(history, now, boot_id):
     """Require 10 consecutive fresh intervals; missing evidence never grants capacity."""
     # The last tick may already see the database stopped during replacement.
     samples = history[-13:]
@@ -54,7 +56,46 @@ def choose(history, now, boot_id):
     return dict(cpu=throttled >= 6, memory=pressure >= 6, vacuum=vacuum >= 8, analyze=analyze >= 8)
 
 
-def select(path=HISTORY, disable=DISABLE):
+def choose(history, now, boot_id, details=None):
+    """Keep sustained pre-drain load visible without granting live adjustments."""
+    samples = history[-120:]
+    while samples and not (samples[-1].get('container_evidence') or {}).get('postgres'):
+        samples = samples[:-1]
+    if len(samples) < 11 or not boot_id:
+        return BASE
+    latest = samples[-1]
+    evidence, resources = latest['container_evidence'], latest['resources']
+    pg = evidence['postgres']
+    group = next(c for c in evidence['containers'] if c['name'] == 'raijin-postgres')['cgroup']
+    if (not latest['available'] or evidence['boot_id'] != boot_id
+            or not 0 <= now-pg['observed'] <= 180
+            or not 0 <= resources['cpu_percent'] < 55 or not 0 <= resources['memory_percent'] < 60
+            or group['memory.events']['oom'] or group['memory.events']['oom_kill']):
+        return BASE
+    result = BASE.copy()
+    if details is not None:
+        details.update(latest_sample_at=pg['observed'], windows_evaluated=0, selected_windows={})
+    for end in range(len(samples), 10, -1):
+        window = samples[end-11:end]
+        last = (window[-1].get('container_evidence') or {}).get('postgres')
+        first = (window[0].get('container_evidence') or {}).get('postgres')
+        if not last or not first or not 0 <= pg['observed']-last['observed'] <= LOOKBACK_SECONDS:
+            continue
+        if not 0 <= pg['observed']-first['observed'] <= LOOKBACK_SECONDS:
+            continue
+        if any(last.get(k) != pg.get(k) for k in ('started', 'reset', 'io_reset')):
+            continue
+        plan = _choose_window(window, last['observed'], boot_id)
+        if details is not None:
+            details['windows_evaluated'] += 1
+        for key, value in plan.items():
+            if value and not result[key] and details is not None:
+                details['selected_windows'][key] = last['observed']
+            result[key] |= value
+    return result
+
+
+def select(path=HISTORY, disable=DISABLE, details=None):
     if os.path.lexists(str(disable)):
         return BASE
     try:
@@ -62,7 +103,7 @@ def select(path=HISTORY, disable=DISABLE):
             return BASE
         with path.open(encoding='utf-8') as stream:
             history = json.loads(stream.read(8 * 1024**2))
-        return choose(history, time.time(), Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+        return choose(history, time.time(), Path('/proc/sys/kernel/random/boot_id').read_text().strip(), details)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration, OverflowError, RecursionError):
         return BASE
 
@@ -77,8 +118,14 @@ def current(path=DECISION):
 
 
 if __name__ == '__main__':
-    plan = select()
+    details = {}
+    plan = select(details=details)
     with tempfile.NamedTemporaryFile('w', dir=str(DECISION.parent), delete=False) as out:
         json.dump(plan, out)
     os.replace(out.name, str(DECISION))
+    receipt = dict(protocol=1, evaluated_at=time.time(), lookback_seconds=LOOKBACK_SECONDS,
+                   policy=plan, **details)
+    with tempfile.NamedTemporaryFile('w', dir=str(EVIDENCE.parent), delete=False) as out:
+        json.dump(receipt, out)
+    os.replace(out.name, str(EVIDENCE))
     print('PostgreSQL budget:', plan)

@@ -5,6 +5,7 @@ The API consumes only the resulting read-only file; it gets no Podman access.
 """
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -19,6 +20,36 @@ FIELDS = {'name': '.Name', 'state': '.State.Status', 'started_at': '.State.Start
           'exit_code': '.State.ExitCode', 'pid': '.State.Pid',
           'restart_count': '.RestartCount', 'memory_limit_bytes': '.HostConfig.Memory',
           'memory_swap_limit_bytes': '.HostConfig.MemorySwap'}
+
+
+def postgres_tuning_evidence(path=Path('/run/raijin-postgres-budget-evidence.json')):
+    """Only a small fixed-schema receipt, never configuration or SQL text."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 4096:
+            raise ValueError('Decision unavailable')
+        value = json.loads(path.read_text(encoding='ascii'))
+        if (not isinstance(value, dict) or value.get('protocol') != 1
+                or set(value)-{'protocol', 'evaluated_at', 'lookback_seconds', 'policy',
+                              'latest_sample_at', 'windows_evaluated', 'selected_windows'}
+                or set(value.get('policy', {})) != {'cpu', 'memory', 'vacuum', 'analyze'}
+                or any(type(v) is not bool for v in value['policy'].values())):
+            raise ValueError('Invalid decision')
+        numbers = [value.get('evaluated_at')]
+        if 'latest_sample_at' in value:
+            numbers.append(value['latest_sample_at'])
+        windows = value.get('selected_windows', {})
+        if (value.get('lookback_seconds') != 3600 or not isinstance(windows, dict)
+                or set(windows)-set(value['policy'])
+                or type(value.get('windows_evaluated', 0)) is not int
+                or not 0 <= value.get('windows_evaluated', 0) <= 120):
+            raise ValueError('Invalid decision coverage')
+        numbers.extend(windows.values())
+        if any(type(number) not in (int, float) or not 0 <= number <= 2**53
+               or (type(number) is float and not math.isfinite(number)) for number in numbers):
+            raise ValueError('Invalid decision timestamp')
+        return dict(available=True, **value)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return dict(available=False, reason='POSTGRES_TUNING_EVIDENCE_UNAVAILABLE')
 
 
 def kernel_memory_events(run):
@@ -125,6 +156,7 @@ def snapshot(run=subprocess.run, proc=Path('/proc'), cgroups=Path('/sys/fs/cgrou
     evidence = {'available': True, 'generated_at': now.isoformat(),
                 'local_time': now.astimezone().isoformat(), 'containers': [], 'errors': {}}
     evidence['kernel_memory_events']=kernel_memory_events(run)
+    evidence['postgres_tuning']=postgres_tuning_evidence()
     try:
         clock = run(['timedatectl', 'show', '--property=Timezone', '--property=NTPSynchronized',
                      '--property=NTP'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

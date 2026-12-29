@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -130,3 +131,50 @@ def test_autovacuum_requires_sustained_churn_and_preserves_local_settings(tmp_pa
     assert settings(8)['autovacuum_analyze_scale_factor'] == '0.05'
     (tmp_path/'postgresql.conf').write_text('autovacuum_vacuum_scale_factor = 0.08')
     assert 'autovacuum_vacuum_scale_factor' not in settings(8)
+def recent_workload(quiet=15):
+    rows = window()
+    last = rows[-1]
+    for i in range(quiet):
+        value = deepcopy(last)
+        value['container_evidence']['postgres']['observed'] += (i+1)*60
+        value['container_evidence']['postgres']['blks_read'] += i+1
+        value['container_evidence']['containers'][0]['cgroup']['cpu.stat']['nr_periods'] += (i+1)*600
+        rows.append(value)
+    return rows
+
+
+def test_recent_pressure_survives_idle_drain_but_requires_fresh_headroom():
+    rows = recent_workload()
+    now = rows[-1]['container_evidence']['postgres']['observed']+20
+    assert policy._choose_window(rows[-11:], now, 'a') == policy.BASE
+    details = {}
+    assert policy.choose(rows, now, 'a', details) == dict(policy.BASE, cpu=True, memory=True)
+    assert details['selected_windows']['memory'] == 840
+    assert details['windows_evaluated'] <= 120
+    assert policy.choose(rows, now+181, 'a') == policy.BASE
+    rows[-1]['resources']['memory_percent'] = 80
+    assert policy.choose(rows, now, 'a') == policy.BASE
+
+
+def test_pressure_is_not_reused_after_database_restart_or_lookback():
+    rows = recent_workload(quiet=71)
+    now = rows[-1]['container_evidence']['postgres']['observed']+20
+    assert policy.choose(rows, now, 'a') == policy.BASE
+    rows = recent_workload()
+    for value in rows[-11:]:
+        value['container_evidence']['postgres']['started'] = 42
+    now = rows[-1]['container_evidence']['postgres']['observed']+20
+    assert policy.choose(rows, now, 'a') == policy.BASE
+
+
+def test_tuning_receipt_rejects_unknown_or_unbounded_content(tmp_path):
+    path = tmp_path/'receipt.json'
+    value = dict(protocol=1, policy=policy.BASE, evaluated_at=1000, lookback_seconds=3600,
+                 latest_sample_at=990, windows_evaluated=1, selected_windows={})
+    path.write_text(json.dumps(value))
+    assert host.postgres_tuning_evidence(path) == dict(available=True, **value)
+    for bad in [dict(value, password='never expose'), dict(value, selected_windows={'cpu':'private'}),
+                dict(value, windows_evaluated=99999), dict(value, evaluated_at=float('nan')),
+                dict(value, evaluated_at=10**500)]:
+        path.write_text(json.dumps(bad))
+        assert not host.postgres_tuning_evidence(path)['available']

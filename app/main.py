@@ -67,6 +67,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, extract, false, func, insert, inspect, or_, select, text, update
 from sqlalchemy.engine import URL, make_url
+from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, selectinload, sessionmaker
 
@@ -21550,12 +21551,27 @@ class DynamicReplanEvidenceChanged(RuntimeError):
     """A wave changed while its forecast inputs were being read; retry later."""
 
 
+class DynamicReplanReadBudgetExceeded(DynamicReplanEvidenceChanged):
+    reason = 'history_timeout'
+
+
+class DynamicReplanReadDeferred(DynamicReplanEvidenceChanged):
+    reason = 'history_backoff'
+
+
 REPLAN_EVIDENCE_MAX_AGE_SECONDS = 30.0
 # Repacking scans the entire eligible inventory (including prefix filters)
 # and rewrites assignments. Above this budget only adjust the calendar;
 # new waves still use the adaptive packing model at materialization.
 REPLAN_REPACK_MAX_ROWS = 5000
 REPLAN_PUBLICATION_BUDGET_SECONDS = 5.0
+REPLAN_READ_BUDGET_SECONDS = 20.0
+REPLAN_READ_STATEMENT_MS = 3000
+REPLAN_ACTIVE_WAVE_STATES = frozenset({
+    'RESTORE_SCHEDULED', 'READY_FOR_RESTORE', 'RESTORE_REQUESTED',
+    'RESTORE_REQUEST_ACCEPTED', 'RESTORING', 'RESTORED', 'TRANSFERRING',
+    'TRANSFER_DRAINING', 'RESTORE_DRAINING',
+})
 
 
 def _replan_guard(row) -> tuple:
@@ -21571,11 +21587,25 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
     Cached summaries retain the original age; operational facts and active
     wave histories are always read from the new snapshot.
     """
+    lookup = {}
+
+    def check_budget(*_args):
+        started = lookup.get('started')
+        if started is not None and time.monotonic()-started > REPLAN_READ_BUDGET_SECONDS:
+            raise DynamicReplanReadBudgetExceeded('Historical forecast read budget exhausted')
+
     def collect(reader: Session) -> dict:
         captured_at = utcnow()
         started = time.monotonic()
+        lookup['started'] = started
+        current.info['replan_evidence'] = [dict(captured_at=captured_at, started=started,
+            read_started=started, publication_started=started)]
         if reader.get_bind().dialect.name == 'postgresql':
             reader.execute(text('SET TRANSACTION READ ONLY'))
+            reader.execute(text("""SELECT set_config('statement_timeout',
+                LEAST(NULLIF(setting::int, 0), :ceiling)::text, true)
+                FROM pg_settings WHERE name='statement_timeout'"""),
+                {'ceiling': REPLAN_READ_STATEMENT_MS})
         # Read the operational identities first, in the very same snapshot.
         waves = list(reader.scalars(select(Wave).where(Wave.pipeline_run_id == run_id).order_by(Wave.id)))
         guards = {wave.id: _replan_guard(wave) for wave in waves}
@@ -21585,6 +21615,10 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
         cache = current.info.get('forecast_cache') if reader is not current else None
         key = (current.get_bind().engine, source_id, run_id, configuration,
                multipart_part_size_mib, max_throughput_mbps)
+        read_guard = (configuration, tuple(guards.items()))
+        lookup.update(cache=cache, key=key, guard=read_guard)
+        if cache and not cache.read_allowed(key, read_guard, started):
+            raise DynamicReplanReadDeferred('Historical forecast read is backing off')
         prior = cache.previous(key, started) if cache else None
         phases = {wave.id: wave.status for wave in waves}
         if prior and prior['phases'] != phases:
@@ -21636,8 +21670,11 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
                 'lane_profile': lane_profile, 'source_end': source_end, 'configuration': configuration,
                 'packing_lane': packing_lane, 'calendar_only': calendar_only,
                 'wave_guards': guards, 'histories': histories, 'restore_times': restore_times}
+        check_budget()
         if cache and not prior and len(waves) <= 1024:
             cache.remember(key, evidence)
+        if cache:
+            cache.read_succeeded(key)
         return evidence
 
     bind = current.get_bind()
@@ -21646,8 +21683,23 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
         return collect(current)
     engine = bind.engine
     with engine.connect().execution_options(isolation_level='REPEATABLE READ') as connection:
-        with Session(bind=connection) as reader:
-            return collect(reader)
+        event.listen(connection, 'before_cursor_execute', check_budget)
+        try:
+            with Session(bind=connection) as reader:
+                return collect(reader)
+        except (DBAPIError, DynamicReplanReadBudgetExceeded) as error:
+            if isinstance(error, DBAPIError) and getattr(error.orig, 'sqlstate', None) != '57014':
+                raise
+            records = current.info.get('replan_evidence')
+            if records:
+                records[0]['publication_started'] = time.monotonic()
+            if lookup.get('cache'):
+                lookup['cache'].defer_read(lookup['key'], lookup['guard'], time.monotonic())
+            if isinstance(error, DBAPIError):
+                raise DynamicReplanReadBudgetExceeded('Historical forecast query exceeded its budget') from error
+            raise
+        finally:
+            event.remove(connection, 'before_cursor_execute', check_budget)
 
 
 def _ensure_replan_evidence_fresh(evidence: dict) -> None:
@@ -21708,6 +21760,9 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
             continue
         project = run.source.migration_project
         if run.source.archived_at or (project and project.status == "PAUSED"):
+            continue
+        if session.scalar(select(Wave.id).where(Wave.pipeline_run_id == run.id,
+                Wave.status.in_(REPLAN_ACTIVE_WAVE_STATES)).limit(1)) is None:
             continue
         guards = (_replan_guard(run.source), _replan_guard(run), project.status if project else None)
         evidence = _read_replan_evidence(session, run.id, run.source_id,
