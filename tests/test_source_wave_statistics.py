@@ -8,6 +8,35 @@ from app import main as m, source_wave_statistics as stats
 from test_restored_transfer_priority import session, queued
 
 
+def test_small_wave_ignores_large_terminal_queue_history(session):
+    source, wave, obj, _ = queued(session, 'terminal-queue-history')
+    # Old queue receipts may remain after their objects moved out of the wave.
+    # They must not consume the bounded active-queue envelope or force a sort.
+    session.execute(m.ObjectRecord.__table__.insert(), [
+        dict(id=1000+i, source_id=source.id, object_key=f'history-{i}', size_bytes=1,
+             state='TRANSFERRED', storage_class='STANDARD')
+        for i in range(stats.SMALL_WAVE_LIMIT+1)])
+    session.execute(m.TransferQueueItem.__table__.insert(), [
+        dict(source_id=source.id, project_id=source.migration_project_id, wave_id=wave.id,
+             object_id=1000+i, size_bytes=1, state='TRANSFERRED')
+        for i in range(stats.SMALL_WAVE_LIMIT+1)])
+    session.commit()
+    statements = []
+    def capture(_c, _cursor, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(session.bind, 'before_cursor_execute', capture)
+    try:
+        with session.bind.connect() as connection:
+            point = stats.measure(connection, wave)
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', capture)
+    assert point['objects'] == 1 and point['available'] == 1
+    query = next(sql for sql in statements if 'from transfer_queue_items' in sql)
+    assert 'transfer_queue_items.state in' in query
+    assert 'order by transfer_queue_items.state, transfer_queue_items.id' in query
+    assert 'limit' in query and 'count(' not in query and 'sum(' not in query
+
+
 def test_background_point_and_pending_expiry(session):
     source, wave, obj, item = queued(session, "operational", restored=True)
     now = m.utcnow()

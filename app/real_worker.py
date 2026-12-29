@@ -6491,6 +6491,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         task.lease_expires_at = expiry
         if guest_task is not None and guest_task.state == TaskState.RUNNING and guest_task.worker_id == WORKER_ID:
             guest_task.lease_expires_at = expiry
+        maintenance.worker_pulse(session)
 
     def finish_guest():
         nonlocal guest_task, guest_client, guest_cache, guest_timing, guest_yield

@@ -8,13 +8,17 @@ unacknowledged/crashed operation is deliberately NOT expired by a heartbeat.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from contextvars import ContextVar
+from contextlib import nullcontext
 from functools import wraps
 import json
 import os
 import re
 import uuid
+import time
 
 from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, delete, insert, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 
 PROTOCOL_VERSION = 1
@@ -58,6 +62,9 @@ operations = Table("maintenance_operations", metadata,
     Column("started_at", DateTime(timezone=True), nullable=False),
 )
 PROCESS_ID = uuid.uuid4().hex
+WORKER_PULSE_SECONDS = 15
+_worker_execution = ContextVar('maintenance_worker_execution', default=None)
+_pulse_clock = time.monotonic
 
 
 class MaintenanceActive(RuntimeError):
@@ -157,6 +164,48 @@ def finish(engine, token: str, component: str, *, worker=False):
                 connection.execute(update(participants).where(participants.c.component.in_(names)).values(state="IDLE"))
 
 
+def worker_pulse(session):
+    """Refresh only the admitted BUSY owner's timestamp at a live loop boundary.
+
+    This never grants admission, renews a lease, acknowledges a generation or
+    expires an operation. It commits with the caller's transaction. No timer
+    thread can mask a stalled coordinator, and a locked participant is skipped.
+    """
+    execution = _worker_execution.get()
+    if not execution or session.get_bind().engine is not execution['engine']:
+        return False
+    tick = _pulse_clock()
+    if tick < execution['next_at']:
+        return False
+    execution['next_at'] = tick + WORKER_PULSE_SECONDS
+    component = execution['component']
+    names = COMPONENTS if component == 'all' else (component,)
+    if not set(names) <= set(COMPONENTS):
+        return False
+    owner = participants.alias('pulse_owner')
+    stamp = now()
+    tracked = select(operations.c.id).where(
+        operations.c.id == execution['token'], operations.c.process_id == PROCESS_ID,
+        operations.c.component == component, operations.c.generation == owner.c.generation
+    ).correlate(owner).exists()
+    selected = select(owner.c.component).where(
+        owner.c.component.in_(names), owner.c.process_id == PROCESS_ID,
+        owner.c.protocol == PROTOCOL_VERSION, owner.c.state == 'BUSY',
+        owner.c.last_seen_at < stamp, tracked).with_for_update(skip_locked=True)
+    connection = session.connection()
+    try:
+        # SQLite's legacy driver can commit an outermost SAVEPOINT on release.
+        # Its single UPDATE already joins the caller's transaction directly.
+        with (connection.begin_nested() if connection.dialect.name == 'postgresql' else nullcontext()):
+            result = connection.execute(update(participants).where(
+                participants.c.component.in_(selected)).values(last_seen_at=stamp))
+        return result.rowcount > 0
+    except DBAPIError as error:
+        if (getattr(error.orig, 'sqlstate', None) or getattr(error.orig, 'pgcode', None)) not in ('55P03', '57014'):
+            raise
+        return False
+
+
 def guarded_worker(function):
     @wraps(function)
     def wrapped(*args, **kwargs):
@@ -168,11 +217,14 @@ def guarded_worker(function):
         token = admit(engine, component, worker=True)
         if token is None:
             return None
+        context = _worker_execution.set(dict(engine=engine, token=token, component=component,
+            next_at=_pulse_clock()+WORKER_PULSE_SECONDS))
         try:
             return function(*args, **kwargs)
         except WorkerCheckpoint:
             return None
         finally:
+            _worker_execution.reset(context)
             # If final acknowledgement fails, keep the operation registered.
             # Unknown work is not silently reclaimed just to permit an update.
             finish(engine, token, component, worker=True)

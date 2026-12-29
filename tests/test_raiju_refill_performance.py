@@ -169,7 +169,22 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, is
     monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_: ('test', None))
     cap = 3 if guest_still_running else 2
     monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_: SimpleNamespace(effective_cap=cap, factor=1, reason='test'))
-    worker.transfer_continuous(session, task, settings)
+    pulses = []
+    real_pulse = worker.maintenance.worker_pulse
+    ticks = iter(range(0, 100000, 16))
+    monkeypatch.setattr(worker.maintenance, '_pulse_clock', lambda: next(ticks))
+    monkeypatch.setitem(globals(), 'SessionLocal', factory)
+    def observed_pulse(current):
+        refreshed = real_pulse(current)
+        if refreshed:
+            pulses.append(True)
+        return refreshed
+    monkeypatch.setattr(worker.maintenance, 'worker_pulse', observed_pulse)
+    @worker.maintenance.guarded_worker
+    def dispatch(role='raiju'):
+        return worker.transfer_continuous(session, task, settings)
+    dispatch()
+    assert pulses, 'The real long-running dispatcher must refresh its BUSY participation'
     session.expire_all()
     if guest_still_running:
         assert order[0] == extra_id and set(order) == {extra_id, tiny_id, big_id}

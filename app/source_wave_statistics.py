@@ -26,6 +26,7 @@ QUIET = ("PAUSED", "FAILED", "VERIFIED", "COMPLETED", "TRANSFERRED", "TRANSFERRE
 SMALL_WAVE_LIMIT = 2000
 CELL_LIMIT = 512
 CELL_BYTES = 8192
+ACTIVE_QUEUE = ('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME', 'LEASED')
 
 
 class StatisticsPending(RuntimeError):
@@ -165,8 +166,9 @@ def measure(connection, wave):
         .order_by(obj.id).limit(SMALL_WAVE_LIMIT+1)).all()
     if len(rows) > SMALL_WAVE_LIMIT or any(row.source_id != wave.source_id for row in rows):
         raise StatisticsPending('Large wave awaits complete prepared counters')
-    queued = connection.execute(select(item.source_id, item.state).where(item.wave_id == wave.id)
-        .order_by(item.id).limit(SMALL_WAVE_LIMIT+1)).all()
+    queued = connection.execute(select(item.source_id, item.state).where(
+        item.wave_id == wave.id, item.state.in_(ACTIVE_QUEUE))
+        .order_by(item.state, item.id).limit(SMALL_WAVE_LIMIT+1)).all()
     if len(queued) > SMALL_WAVE_LIMIT or any(row.source_id != wave.source_id for row in queued):
         raise StatisticsPending('Large wave queue awaits complete prepared counters')
     copied = [row for row in rows if row.state in ('TRANSFERRED', 'VERIFIED')]
