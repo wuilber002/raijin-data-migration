@@ -1355,6 +1355,9 @@ def test_restore_poll_uses_archive_evidence_even_after_delivery(inventory, monke
         w.poll_restore(db, task, inv.settings)
         db.expire_all()
         assert task.state == 'READY'
+        assert task.failure_count == 0 and task.error is None
+        assert db.scalar(select(m.Event.kind).where(m.Event.wave_id == inv.wave.id)
+                         .order_by(m.Event.id.desc()).limit(1)) == 'RESTORE_POLL_SCHEDULED'
         assert m.utc_timestamp(task.available_at) == at + expected
         details = m.restore_queue_details(inv.wave, task, at, session=db)
         assert details['availability_poll_interval_seconds'] == expected.total_seconds()

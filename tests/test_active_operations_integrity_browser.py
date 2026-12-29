@@ -88,6 +88,28 @@ def test_language_switch_preserves_loaded_task_without_another_request(page):
     assert page.evaluate('calls.length')==before
 
 
+def test_restore_check_is_not_a_transfer_or_retry(page):
+    catalogs = {lang: json.loads(Path(f'app/static/locales/{lang}.json').read_text())
+                for lang in ('en-US', 'pt-BR')}
+    page.evaluate("""catalogs=>{
+      window.lang='en-US';window.t=key=>catalogs[lang][key]||key;
+      Object.assign(data.items[0],{task_kind:'POLL_RESTORE',owner:'Raikō::Sei'});
+      window.api=async path=>{calls.push(path);return path==='/api/active-operations'?data:
+        {id:407,state:'RUNNING',kind:'POLL_RESTORE',attempts:99,source_name:'source',wave_id:150}};
+    }""", catalogs)
+    assert page.evaluate('refreshActiveOperations()')
+    page.locator('[data-active-task]').click()
+    detail = page.locator('#active-operation-detail')
+    page.wait_for_function("document.querySelector('#active-operation-detail').textContent.includes('Check cycles')")
+    assert 'Checking S3, not starting a transfer' in page.locator('tbody').inner_text()
+    assert 'Attempts' not in detail.inner_text()
+    before = page.evaluate('calls.length')
+    page.evaluate("lang='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'sem iniciar cópia' in page.locator('tbody').inner_text()
+    assert 'Ciclos de consulta: 99' in detail.inner_text()
+    assert page.evaluate('calls.length') == before
+
+
 def test_recreated_target_does_not_claim_previous_data_are_still_visible(page):
     page.evaluate('''()=>{
       window.currentValue='known';window.api=async()=>{if(currentValue==='failure')throw Error('offline');return currentValue};

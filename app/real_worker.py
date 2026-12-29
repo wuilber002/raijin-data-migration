@@ -1946,6 +1946,16 @@ def retry_classification(task: Task, error: Exception | str) -> str:
     return "UNCLASSIFIED_TRANSIENT"
 
 
+def schedule_restore_check(session, task, delay):
+    """Normal monitoring is not a failed attempt. Preserve prior failure history."""
+    task.state, task.lease_expires_at = TaskState.READY, None
+    task.available_at = utcnow() + timedelta(seconds=delay)
+    task.error = None
+    event(session, "RESTORE_POLL_SCHEDULED",
+          f"Task {task.id}: next restore check in {format_duration(delay)}", wave_id=task.wave_id)
+    session.commit()
+
+
 def retry(session, task: Task, error: Exception | str, seconds: int | None = None) -> None:
     delay = seconds if seconds is not None else min(1800, max(60, task.attempts * 60))
     task.state, task.lease_expires_at = TaskState.READY, None
@@ -3043,6 +3053,7 @@ def poll_restore(session, task: Task, settings) -> None:
         s3, s3control, account_id = aws_clients(settings, source.aws_region, source)
     attempt = attempts[-1] if attempts else None
     waiting_message = None
+    evidence_error = None
     incomplete_attempts = []
     for current_attempt in attempts:
         reread_pending = pending_evidence_failure(current_attempt.failure_summary)
@@ -3122,7 +3133,7 @@ def poll_restore(session, task: Task, settings) -> None:
                 return
             # A readable report is not proof that its membership is complete.
             # Keep polling the accepted job; never infer zero or resubmit it.
-            waiting_message = (f'Batch completion evidence is incomplete: {observed}/'
+            evidence_error = (f'Batch completion evidence is incomplete: {observed}/'
                 f'{current_attempt.expected_objects} object outcome(s); accepted job preserved')
             continue
         partial_evidence = (diagnosis['pending_evidence'] > 0
@@ -3163,11 +3174,14 @@ def poll_restore(session, task: Task, settings) -> None:
               f"{diagnosis['accepted_equivalent']} already in progress; all {current_attempt.expected_objects} "
               "archive objects accepted with per-object evidence",
               source_id=source.id, wave_id=wave.id)
-    if waiting_message:
+    if waiting_message or evidence_error:
         wave.status = "RESTORING"
         wave.last_poll_at, wave.poll_count = utcnow(), wave.poll_count + 1
-        session.commit()
-        retry(session, task, waiting_message, min(1800, 300 + wave.poll_count * 60))
+        delay = min(1800, 300 + wave.poll_count * 60)
+        if evidence_error:
+            retry(session, task, evidence_error, delay)
+        else:
+            schedule_restore_check(session, task, delay)
         return
     if attempts:
         wave.status = "RESTORING" if incomplete_attempts else "RESTORE_REQUEST_ACCEPTED"
@@ -3378,7 +3392,10 @@ def poll_restore(session, task: Task, settings) -> None:
         )
         if incomplete_attempts and not observed:
             delay = max(delay, min(3600, 60 * 2 ** min(6, int(task.failure_count or 0))))
-        retry(session, task, f"{pending} object(s) still unavailable after restore; checked with {poll_method}; next availability poll in {format_duration(delay)}", delay)
+        if incomplete_attempts:
+            retry(session, task, f"{pending} pending object(s); incomplete Batch evidence", delay)
+        else:
+            schedule_restore_check(session, task, delay)
         return
     wave.status = "RESTORED"
     for current_attempt in attempts:

@@ -9754,7 +9754,7 @@ def active_operations(session: Session = Depends(get_session),
             task.kind, (task.kind.replace("_", " ").title(), "Raikō::Shin", "Acompanhar tarefa")
         )
         items.append({
-            "kind": "TASK", "id": task.id, "source_id": source.id,
+            "kind": "TASK", "task_kind": task.kind, "id": task.id, "source_id": source.id,
             "source_name": source.name, "wave_id": wave.id, "wave_name": wave.name,
             "stage": stage, "owner": owner, "started_at": task.created_at,
             "elapsed_seconds": elapsed(task.created_at),

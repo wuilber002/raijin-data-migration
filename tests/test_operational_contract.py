@@ -2596,6 +2596,7 @@ def test_active_operations_shows_durable_work_and_respects_project_scope():
         assert probe["owner"] == "Raikō::Kō"
         assert (probe["progress_current"], probe["progress_total"]) == (5, 12)
         restore = next(item for item in result["items"] if item["kind"] == "TASK")
+        assert restore["task_kind"] == "POLL_RESTORE"
         assert restore["owner"] == "Raikō::Sei"
         assert restore["wave_id"] == wave.id
         assert restore["last_event_kind"] == "RESTORE_POLL"
