@@ -530,10 +530,10 @@ def test_operator_can_configure_and_request_backup_without_sending_namespace():
         modal = page.locator('#postgres-backup-modal')
         page.wait_for_function("document.querySelector('[data-scheduler]').textContent.includes('ativo')")
         assert modal.locator('[name=region]').is_disabled()
-        assert modal.locator('[name=bucket] option[value="in-use"]').is_disabled()
+        assert modal.locator('[name=bucket] option[value="in-use"]').evaluate('option=>option.disabled')
         assert 'Projeto A' in modal.locator('[name=bucket] option[value="in-use"]').inner_text()
         assert modal.locator('[name=bucket] option').evaluate_all('(nodes) => nodes.slice(1).map(n => n.value)') == ['alpha', 'raijin-backups', 'in-use', 'unknown', 'z-used']
-        assert modal.locator('[name=bucket] option[value="unknown"]').is_disabled()
+        assert modal.locator('[name=bucket] option[value="unknown"]').evaluate('option=>option.disabled')
         assert 'estado desconhecido' in modal.locator('[name=bucket] option[value="unknown"]').inner_text()
         modal.locator('[name=bucket]').select_option('raijin-backups')
         assert modal.locator('[name=region]').is_enabled()

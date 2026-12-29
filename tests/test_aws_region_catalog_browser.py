@@ -65,12 +65,13 @@ def test_individual_csv_is_distinct_safe_and_not_duplicated():
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
-        page.set_content('<div><button id="project-aws-permissions-download"></button></div><div id="project-aws-permissions-content"></div>')
+        page.set_content('<div id="project-aws-permissions-modal"><button id="project-aws-permissions-download"></button><div id="project-aws-permissions-content"></div></div>')
+        page.add_script_tag(path='app/static/permission-individual-export.js')
         page.evaluate('''() => {window.$=s=>document.querySelector(s);window.openAwsPermissionReport=()=>{};window.selected=()=>7;window.say=()=>{};
           window.api=async()=>({items:[{scope:'SOURCE',source_id:2,permission:'s3:ListBucket',prefix:'=unsafe',state:'COMPLETED'}]});
           URL.createObjectURL=blob=>{window.csvBlob=blob;return 'blob:test'};URL.revokeObjectURL=()=>{};
           HTMLAnchorElement.prototype.click=function(){};}''')
-        page.add_script_tag(content=wrapper)
+        page.add_script_tag(content=wrapper.split('    // Keep the explanatory emoji')[0])
         page.evaluate('openAwsPermissionReport({project_id:7,connections:[],sources:[]});openAwsPermissionReport({project_id:7,connections:[],sources:[]})')
         assert page.locator('#project-aws-permissions-individual-download').count() == 1
         page.locator('#project-aws-permissions-individual-download').click()

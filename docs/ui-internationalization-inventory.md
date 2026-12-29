@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**108 de 165 itens revalidados nesta rodada.** Próximo: H09.
+**121 de 165 itens revalidados nesta rodada.** Próximo: H09.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | J01, J02, J03, J04, J05, J06, J07, J08, J09, J10, J11, K03, K04 | Validado | PT/EN · próximo: H09 | Configurações · admin/operador: console_locale_audit, console_sessions, backup_settings, aws_configuration_local, aws_region_catalog, aws_regional_layout, s3_endpoint_rollout. 200 casos conjuntos com manutenção e diagnóstico, dois testes corrigidos e repetidos: opção bloqueada e download CSV seguro. |
 | 29/12/2026 | K01, K02, K05, K06, K07, K10, K11, K12, K13 | Validado | PT/EN · próximo: H09 | Integrações · admin: console_locale_audit, async_source_project e frontend_contract; Secret e política mantidos literalmente, cópia única, preços regionais e edição sem repetir gravação. Três casos específicos repetidos após o ajuste. |
 | 29/12/2026 | H01, H02, H03, H04, H05, H06, H07, H08 | Validado | PT/EN · próximo: H09 | Waves · operador: wave_configurations, wave_configuration_draft, layout, save_feedback, removal e automatic_wave_confirmation. 124 testes anteriores à confirmação + 8 após carregar o catálogo no teste isolado; identidade e bloqueio de reenvio preservados. |
 | 29/12/2026 | K08, K09 | Validado | PT/EN · próximo: H01 | Integrações · admin: import_pipeline_full_console (IAM), console_locale_audit e console_panel_reads. Verificados dados históricos, retenção após erro e remoção após 403, sem nova validação na troca de idioma. |
@@ -206,24 +207,24 @@ Para cada item, conforme aplicável:
 
 ## J — Configurações e administração (11)
 
-- [ ] **J01** — Navegação entre tópicos e restrições por perfil · `view-settings`
-- [ ] **J02** — Transferência, multipart, restore, limites, buffers e telemetria · `settings-operational`
-- [ ] **J03** — Políticas de senha, acesso, timeline e endpoint · `console-general-section`
-- [ ] **J04** — Mudança de endpoint, manutenção, confirmação e reversão · `console-web-bind-workflow-modal`
-- [ ] **J05** — Usuários locais, pesquisa, permissões, ações e restrições · `console-users-section`
-- [ ] **J06** — Criação, senha temporária e resultado · `console-create-user-modal`
-- [ ] **J07** — Edição, perfis, MFA, bloqueios e redefinições · `console-edit-user-modal`
-- [ ] **J08** — Redefinir senha, confirmação e feedback · `console-reset-user-password-modal`
-- [ ] **J09** — Sessões atuais e anteriores, paginação e revogação · `console-session-history`
-- [ ] **J10** — Auditoria de autenticação, filtros e eventos · `console-audit-section`
-- [ ] **J11** — Destino OCI, agendamento, validação e falha de backup · `postgres-backup-modal`
+- [x] **J01** — Navegação entre tópicos e restrições por perfil · `view-settings`
+- [x] **J02** — Transferência, multipart, restore, limites, buffers e telemetria · `settings-operational`
+- [x] **J03** — Políticas de senha, acesso, timeline e endpoint · `console-general-section`
+- [x] **J04** — Mudança de endpoint, manutenção, confirmação e reversão · `console-web-bind-workflow-modal`
+- [x] **J05** — Usuários locais, pesquisa, permissões, ações e restrições · `console-users-section`
+- [x] **J06** — Criação, senha temporária e resultado · `console-create-user-modal`
+- [x] **J07** — Edição, perfis, MFA, bloqueios e redefinições · `console-edit-user-modal`
+- [x] **J08** — Redefinir senha, confirmação e feedback · `console-reset-user-password-modal`
+- [x] **J09** — Sessões atuais e anteriores, paginação e revogação · `console-session-history`
+- [x] **J10** — Auditoria de autenticação, filtros e eventos · `console-audit-section`
+- [x] **J11** — Destino OCI, agendamento, validação e falha de backup · `postgres-backup-modal`
 
 ## K — Integrações e preços (13)
 
 - [x] **K01** — Conexões, segredos, atualização, registro e rejeições · `settings-aws`
 - [x] **K02** — Modelo JSON de segredo, cópia e instruções · `aws-secret-template-modal`
-- [ ] **K03** — Detalhes de conexão, roles, regiões e controles · `aws-connection-configuration-modal`
-- [ ] **K04** — Perfil regional, endpoints, certificados e validação · `aws-connection-profile-modal`
+- [x] **K03** — Detalhes de conexão, roles, regiões e controles · `aws-connection-configuration-modal`
+- [x] **K04** — Perfil regional, endpoints, certificados e validação · `aws-connection-profile-modal`
 - [x] **K05** — Limites de API, concorrência e persistência · `aws-connection-limits-modal`
 - [x] **K06** — Templates de permissão, seleção e download · `aws-connection-permission-template-modal`
 - [x] **K07** — Inventário de buckets, cache e atualização · `settings-oci`
