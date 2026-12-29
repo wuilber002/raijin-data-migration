@@ -1728,6 +1728,45 @@ def test_create_account_keeps_role_code_and_does_not_translate_temporary_passwor
     assert page.evaluate("calls.filter(([,m])=>m==='POST').length") == 2
 
 
+def test_global_readiness_switch_retains_checks_without_repeating_validation(shell):
+    page = shell
+    html = (STATIC/'index.html').read_text()
+    page.add_script_tag(path=str(STATIC/'console-panel-reads.js'))
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('function readinessHelp(')))
+    page.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      $('#view-dashboard').classList.add('active');
+      window.checkClass=()=>'';window.say=()=>{};
+      window.projectScopedPath=path=>path;
+      window.calls=[];
+      window.api=()=>new Promise((resolve,reject)=>calls.push({resolve,reject}));
+    }""")
+    page.add_script_tag(content=html[html.index('const makeReadinessReader='):html.index('function sourceOperationalInfo(')])
+    panel = page.locator('#readiness-dashboard')
+    page.evaluate('()=>{window.done=runReadiness()}')
+    page.wait_for_function('calls.length===1')
+    page.evaluate("setLanguage('en')")
+    assert 'Running OCI and AWS' in panel.text_content()
+    page.evaluate("""()=>{calls[0].resolve({ready:true,checks:[
+      {name:'Bucket OCI Salvar',status:'READY',detail:'leitura autorizada'},
+      {name:'AWS connection Excluir',status:'VALIDATED',detail:'account 123; 2 regional control bucket(s) validated'}
+    ]});return done}""")
+    assert 'OCI bucket Salvar' in panel.text_content()
+    assert 'AWS connection Excluir' in panel.text_content()
+    assert 'Read access granted' in panel.text_content()
+    assert 'regional control buckets validated: 2' in panel.text_content()
+    page.evaluate("setLanguage('pt')")
+    assert 'Bucket OCI Salvar' in panel.text_content()
+    assert 'leitura autorizada' in panel.text_content()
+    page.evaluate('()=>{window.done=runReadiness(false)}')
+    page.wait_for_function('calls.length===2')
+    page.evaluate("()=>{calls[1].reject(Object.assign(Error('failed'),{status:503}));return done}")
+    page.evaluate("setLanguage('en')")
+    assert 'Pre-check failed. Previous result from' in panel.text_content()
+    assert 'Read access granted' in panel.text_content()
+    assert page.evaluate('calls.length') == 2
+
+
 def test_settings_topic_language_and_keyboard_return(shell):
     page = shell
     html = (STATIC / 'index.html').read_text()

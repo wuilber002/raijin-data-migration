@@ -2414,7 +2414,23 @@ async function removeAwsConnection(id,sources){
 const makeReadinessReader=(global)=>{
   const targets=[$(global?'#readiness-dashboard':'#readiness')].filter(Boolean);
   const initial=targets.map(node=>node.textContent);
-  const scope=()=>JSON.stringify([global?'':String(window.raijinSelectedProjectId||''),window.raijinLocale?.()||'pt-BR']);
+  const scope=()=>global?'':String(window.raijinSelectedProjectId||'');
+  const tr=(text,values)=>window.t?.(text,values)||text;
+  function label(name){
+    if(name.startsWith('Bucket OCI '))return tr('Bucket OCI')+name.slice(10);
+    if(name.startsWith('AWS connection '))return tr('Conexão AWS')+name.slice(14);
+    return name==='AWS connections'?tr('Conexões AWS'):tr(name);
+  }
+  function detail(value){
+    const prefix='valor preenchido, mas autenticação PostgreSQL falhou:';
+    const suffix='(descoberto automaticamente pela identidade da instância)';
+    const account=/^account (\d+); (\d+) regional control bucket\(s\) validated$/.exec(value);
+    if(account)return tr('readiness.account',{account:account[1],count:Number(account[2])});
+    if(value.startsWith(prefix))return tr(prefix)+value.slice(prefix.length);
+    if(value.endsWith(suffix))return value.slice(0,-suffix.length)+tr(suffix);
+    return ['leitura autorizada','OCID ausente','placeholder ainda não substituído','senha do Vault autenticada no PostgreSQL local',
+      'register an AWS connection before operating sources'].includes(value)?tr(value):value;
+  }
   let active=null,context=scope(),confirmed=null;
   function reset(){
     const prior=active;
@@ -2424,14 +2440,33 @@ const makeReadinessReader=(global)=>{
       node.textContent=initial[index];node.removeAttribute('aria-busy');
     });
   }
-  for(const event of ['raijin:project-changed','raijin:language-changed'])
-    document.addEventListener(event,()=>{if(context!==scope())reset()});
+  document.addEventListener('raijin:project-changed',()=>{if(context!==scope())reset()});
+  document.addEventListener('raijin:language-changed',()=>{
+    if(context!==scope())return reset();
+    if(confirmed)confirmed.html=markup(confirmed.data);
+    for(const node of targets){
+      const note=node.querySelector('[data-readiness-status]');
+      if(confirmed){
+        const grid=node.querySelector('.service-grid');
+        const focus=[...(grid?.querySelectorAll('.help')||[])].indexOf(document.activeElement);
+        const progress=node.querySelector('[data-panel-read-progress]');
+        node.innerHTML=confirmed.html;
+        if(note)node.prepend(note);
+        if(progress)node.append(progress);
+        if(focus>=0)node.querySelectorAll('.service-grid .help')[focus]?.focus({preventScroll:true});
+      }
+      if(note)note.textContent=statusText(note.dataset.readinessStatus);
+    }
+  });
+  function statusText(message){
+    return tr(message)+(confirmed?' '+tr('Resultado anterior de')+' '+confirmed.at.toLocaleString(window.raijinLocale?.()||'pt-BR')+'.':'');
+  }
   function markup(d){
       if(typeof d?.ready!=='boolean'||!Array.isArray(d.checks)||(!d.checks.length&&!d.evidence)||
           d.checks.some(item=>['name','status','detail'].some(key=>typeof item?.[key]!=='string')))
         throw Error('Resposta do pré-check incompatível.');
-      const cards=d.checks.map(c=>`<div class="service ${checkClass(c.status)}"><span class="with-help">${escape(c.name)}<span class="help" tabindex="0" data-help="${escape(readinessHelp(c.name))}">i</span></span><b>${escape(c.status)}</b><small>${escape(c.detail)}</small></div>`).join('');
-      return `${RaijinPanelReads.validationNotice(d)}<p class="${d.ready?'ok':'warning'}">${d.ready?'Aprovado na coleta indicada.':'Sem aprovação ou sem resultado.'}</p><p class="hint">Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.</p><div class="service-grid">${cards}</div>`;
+      const cards=d.checks.map(c=>`<div class="service ${checkClass(c.status)}"><span class="with-help">${escape(label(c.name))}<span class="help" tabindex="0" data-help="${escape(tr(readinessHelp(c.name)))}">i</span></span><b>${escape(c.status)}</b><small>${escape(detail(c.detail))}</small></div>`).join('');
+      return `${RaijinPanelReads.validationNotice(d)}<p class="${d.ready?'ok':'warning'}">${tr(d.ready?'Aprovado na coleta indicada.':'Sem aprovação ou sem resultado.')}</p><p class="hint">${tr('Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.')}</p><div class="service-grid">${cards}</div>`;
   }
   return function runReadiness(validate=true){
     if(context!==scope())reset();
@@ -2449,7 +2484,8 @@ const makeReadinessReader=(global)=>{
           node.prepend(note);
         }
         note.className=failed?'warning':'hint';
-        note.textContent=message+(confirmed?' Resultado anterior de '+confirmed.at+'.':'');
+        note.dataset.readinessStatus=message;
+        note.textContent=statusText(message);
       }
     }
     targets.forEach(node=>node.setAttribute('aria-busy','true'));
@@ -2462,11 +2498,11 @@ const makeReadinessReader=(global)=>{
           if(confirmed?.html!==html)node.innerHTML=html;
           else node.querySelector('[data-readiness-status]')?.remove();
         }
-        confirmed={html,at:new Date().toLocaleString(window.raijinLocale?.()||'pt-BR')};
+        confirmed={html,data,at:new Date()};
       }).catch(error=>{
         if(!current()||signal.aborted)return;
         status('Falha no pré-check.',true);
-        say(`Prontidão: ${error.message}`,true);
+        say(()=>tr('Falha no pré-check.'),true);
       }).finally(()=>{
         finish.forEach(done=>done());
         if(active===request){
