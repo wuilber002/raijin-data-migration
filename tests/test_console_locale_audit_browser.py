@@ -1728,6 +1728,27 @@ def test_create_account_keeps_role_code_and_does_not_translate_temporary_passwor
     assert page.evaluate("calls.filter(([,m])=>m==='POST').length") == 2
 
 
+def test_history_keeps_literal_evidence_and_translates_only_ui(shell):
+    html = (STATIC/'index.html').read_text()
+    shell.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      window.selectedSource=1;
+      $('#operational-history-modal').classList.remove('hidden');
+    }""")
+    shell.add_script_tag(content=html[html.index('const eventPanelContext='):html.index('const eventPanelReader=')]+
+                         html[html.index("document.addEventListener('raijin:language-changed'",html.index('const eventPanelReader=')):
+                              html.index('const loadEventPanel=')])
+    shell.evaluate("""renderOperationalHistory([{created_at:'2026-12-29T05:00:00Z',
+        source_id:1,wave_id:2,kind:'Salvar',source_name:'Excluir',wave_name:'Editar',message:'Fechar'}])""")
+    for lang, heading in [('en','Event'), ('pt','Evento'), ('en','Event')]:
+        shell.evaluate('lang=>setLanguage(lang)', lang)
+        assert shell.locator('#events th').nth(1).text_content() == heading
+        assert [s.strip() for s in shell.locator('#events td').all_text_contents()[1:]] == [
+            'Salvar','Excluir #1','Editar #2','Fechar']
+    shell.evaluate('renderOperationalHistory([])')
+    assert shell.locator('#events td').text_content() == 'No events recorded.'
+
+
 def test_status_indicator_accessible_actions(shell):
     shell.evaluate("()=>{window.$=s=>document.querySelector(s);window.fmt=String}")
     shell.add_script_tag(content=next(line for line in (STATIC/'index.html').read_text().splitlines()

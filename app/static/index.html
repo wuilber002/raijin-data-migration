@@ -4952,6 +4952,9 @@ function renderOperationalHistory(rows){
   const entries=rows.map(e=>`<tr><td data-event-timestamp="${escape(e.created_at||'')}">${e.created_at?new Date(e.created_at).toLocaleString(raijinLocale()):'—'}</td><td>${escape(e.kind)}</td><td>${identity(e.source_name,e.source_id)}</td><td>${identity(e.wave_name,e.wave_id)}</td><td>${escape(e.message)}</td></tr>`).join('');
   const headings=['when','event','source','wave','detail'].map(key=>`<th data-event-label="${key}">${copy(key)}</th>`).join('');
   $('#events').innerHTML=`<table><thead><tr>${headings}</tr></thead><tbody>${entries||`<tr><td colspan="5" data-event-label="empty">${copy('empty')}</td></tr>`}</tbody></table>`;
+  // Provider events and customer names are evidence, not UI translation keys.
+  for(const cell of $('#events').querySelectorAll('tbody td:not([data-event-label])'))
+    window.raijinExplicitLocale?.(cell);
   lastOperationalHistory=eventPanelContext();
 }
 const eventPanelReader=window.RaijinPanelReads.create({

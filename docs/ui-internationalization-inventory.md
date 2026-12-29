@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**30 de 165 itens revalidados nesta rodada.** Próximo: D01.
+**45 de 165 itens revalidados nesta rodada.** Próximo: D09.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | D01, D02, D03, D04, D05, D06, D07, D08, D12, D14, D15, D16, D17, D18, D19 | Validado | PT/EN · próximo: D09 | Queue · operador/admin: console_health_panels, operational_locale_refresh, transfer_history, restore_statistics, wave_completion_preference, active_operations_integrity, console_flight_board, deep_audit_queue_locale, console_locale_audit, async_operational_modals, aws_auth_blocker. Dados literais preservados no histórico. |
 | 29/12/2026 | C06 | Validado | PT/EN · próximo: D01 | Operador · test_status_indicator_accessible_actions e operational_locale_catalogs: 8 casos; seis indicadores com dica e nome acessível, gravidade preservada. |
 | 29/12/2026 | C01, C02, C03, C04, C05, C09, C10, C11 | Validado | PT/EN · próximo: C06 | Status · console_health_panels, status_uptime, console_sessions, console_locale_audit e console_panel_reads: operador/admin, leituras lentas e indisponíveis, relógios, backups, notificações, credenciais e sessões. active-transfers é contêiner vazio; resumo ativo em Queue. |
 | 29/12/2026 | B02, B03, B04, B05, B06, B07, B08, B09, B10, B11, B12 | Validado | PT/EN · próximo: C01 | Admin e operador · Chromium: console_locale_audit, update_release_notes, action_menu, button_tooltips, list_pagination, console_freshness_locale; título e foco do menu corrigidos, confirmação, alertas, teclado, navegação e Sobre. |
@@ -88,25 +89,25 @@ Para cada item, conforme aplicável:
 
 ## D — Queue (19)
 
-- [ ] **D01** — Entrada, atualizações manual e automática, intervalo e bloqueios · `view-queue`
-- [ ] **D02** — Cartões de atividade, limites, taxas e carregamento após reinício · `activity`
-- [ ] **D03** — Histórico de taxa: gráfico, amostras, datas e navegação por teclado · `transfer-history-modal`
-- [ ] **D04** — Histórico de arquivos por minuto e hora, vazio e amostras inválidas · `transfer-history.js`
-- [ ] **D05** — Transferência contínua, consumo recente e motivos de decisão · `index.html`
-- [ ] **D06** — Raijus ativos e ociosos, prioridades, P0, waves e sources · `priority-badge.js`
-- [ ] **D07** — Operações em andamento e detalhe: polling, transferência e evidência · `active-operations`
-- [ ] **D08** — Fila de transferência, estoque, previsões, admissão e drenagem · `transfer-queue`
+- [x] **D01** — Entrada, atualizações manual e automática, intervalo e bloqueios · `view-queue`
+- [x] **D02** — Cartões de atividade, limites, taxas e carregamento após reinício · `activity`
+- [x] **D03** — Histórico de taxa: gráfico, amostras, datas e navegação por teclado · `transfer-history-modal`
+- [x] **D04** — Histórico de arquivos por minuto e hora, vazio e amostras inválidas · `transfer-history.js`
+- [x] **D05** — Transferência contínua, consumo recente e motivos de decisão · `index.html`
+- [x] **D06** — Raijus ativos e ociosos, prioridades, P0, waves e sources · `priority-badge.js`
+- [x] **D07** — Operações em andamento e detalhe: polling, transferência e evidência · `active-operations`
+- [x] **D08** — Fila de transferência, estoque, previsões, admissão e drenagem · `transfer-queue`
 - [ ] **D09** — Monitor de waves: estados, legenda, expiração, contadores e remoção · `monitor-overview-open`
 - [ ] **D10** — Tabela de waves: ordenação, tiers, expirações e regras de inclusão · `monitor-overview`
 - [ ] **D11** — Motivos de retry e retomada, filtro, horários e paginação · `transfer-retry-report`
-- [ ] **D12** — Inventário de bordo, projeções, linhas do tempo e sobreposições · `flight-board-modal`
+- [x] **D12** — Inventário de bordo, projeções, linhas do tempo e sobreposições · `flight-board-modal`
 - [ ] **D13** — Fila de discovery, busca de job, checkpoint, progresso e cancelamento · `discovery-queue`
-- [ ] **D14** — Auditorias profundas, pausar, retomar, expandir e erros · `deep-audits`
-- [ ] **D15** — Tarefas recentes e links para histórico · `daily-queue`
-- [ ] **D16** — Eventos recentes e evidência operacional · `daily-events`
-- [ ] **D17** — Fila durável, filtros, recuperação, tarefas vencidas e confirmações · `durable-queue-modal`
-- [ ] **D18** — Histórico operacional, source, evento e detalhe · `operational-history-modal`
-- [ ] **D19** — Autenticação AWS bloqueada, motivo, revalidação e recuperação · `aws-auth-blocks-modal`
+- [x] **D14** — Auditorias profundas, pausar, retomar, expandir e erros · `deep-audits`
+- [x] **D15** — Tarefas recentes e links para histórico · `daily-queue`
+- [x] **D16** — Eventos recentes e evidência operacional · `daily-events`
+- [x] **D17** — Fila durável, filtros, recuperação, tarefas vencidas e confirmações · `durable-queue-modal`
+- [x] **D18** — Histórico operacional, source, evento e detalhe · `operational-history-modal`
+- [x] **D19** — Autenticação AWS bloqueada, motivo, revalidação e recuperação · `aws-auth-blocks-modal`
 
 ## E — Migrações e projetos (14)
 
