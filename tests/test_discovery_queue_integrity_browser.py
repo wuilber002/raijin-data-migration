@@ -43,6 +43,15 @@ def test_incomplete_response_preserves_previous_queue(page, bad):
     assert 'Nenhum discovery remoto' in page.locator('#discovery-queue').inner_text()
 
 
+def test_missing_catalog_preserves_focused_queue_and_relocalizes(page):
+    page.evaluate("window.focusedDiscoveryJobId=7;window.t=key=>key;window.raijinLocale=()=> 'en-US'")
+    assert page.evaluate('raijinRefreshDiscoveryQueuePanel()')
+    assert 'Discovery #7' in page.inner_text('#discovery-queue')
+    assert 'discoveryQueue.' not in page.inner_text('#discovery-queue')
+    page.evaluate("window.raijinLocale=()=> 'pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Pesquisa #7' in page.inner_text('#discovery-queue')
+
+
 def test_five_jobs_are_accepted(page):
     page.evaluate('''()=>window.data=Array.from({length:5},(_,i)=>({id:i+1,source_id:i+1,
        source_name:'origem',mode:'REMOTE_LIST',state:'RUNNING',attempts:1}))''')

@@ -2,10 +2,32 @@
 (() => {
   const context = () => JSON.stringify([focusedDiscoveryJobId]);
   const columns = ['lastRun','source','method','state','checkpoint','activeTime','attempts','messages','action'];
-  const copy = (key, values) => window.t('discoveryQueue.'+key, values);
+  // A delayed catalog must not turn a valid queue snapshot into a failed read.
+  const fallback = {
+    lastRun:'Última execução', source:'Origem', method:'Método', state:'Estado atual',
+    checkpoint:'Checkpoint', activeTime:'Tempo ativo', attempts:'Tentativas', messages:'Mensagens',
+    action:'Ação', focus:'Pesquisa #{{id}}', showQueue:'Ver fila atual',
+    missing:'O job #{{id}} não foi encontrado na fila de discovery.',
+    empty:'Nenhum discovery remoto na fila.', stop:'Interromper',
+    stopHelp:'Interrompe este job. Checkpoints confirmados são preservados.',
+    incomplete:'Resposta da fila de discovery incompleta.'
+  };
+  const english = {
+    lastRun:'Last run', source:'Source', method:'Method', state:'Current state',
+    checkpoint:'Checkpoint', activeTime:'Active time', attempts:'Attempts', messages:'Messages',
+    action:'Action', focus:'Discovery #{{id}}', showQueue:'View current queue',
+    missing:'Discovery job #{{id}} was not found.', empty:'No remote discovery jobs in the queue.',
+    stop:'Stop', stopHelp:'Stop this job. Committed checkpoints are preserved.',
+    incomplete:'Incomplete discovery queue response.'
+  };
+  const copy = (key, values) => {
+    const id='discoveryQueue.'+key, label=window.t?.(id, values);
+    const defaults=window.raijinLocale?.()==='en-US'?english:fallback;
+    return label && label!==id ? label : defaults[key].replace('{{id}}',values?.id??'');
+  };
   const mode = value => {
-    const key = 'discoveryQueue.mode.'+value, label = window.t(key);
-    return escape(label === key ? (value || '—') : label);
+    const key = 'discoveryQueue.mode.'+value, label = window.t?.(key);
+    return escape(!label || label === key ? (value || '—') : label);
   };
   let displayed = null;
   const root = () => document.querySelector('#discovery-queue');
