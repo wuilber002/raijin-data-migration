@@ -784,6 +784,16 @@ covered. Recheck generated states and error paths before closing each area.
     scope matrix. Retained summary cards do not close the separate first-read/
     progress-message audit. Keep existing checked areas in regression.
 
+### Delivery 56 — 29 December 2026 (independent of delivery 55)
+
+Intelligent-Tiering controls and feedback listed above have now been checked.
+The permission report uses current-locale labels, regional scope, request cost,
+confirmation, queued/reused jobs, links and failure feedback. Chromium checks
+two regions on one connection, one simulated submission, language changes,
+missing pricing, historical read-only controls and retained job information
+after refresh failure. No AWS call was made. Next: top-alert layout and
+pointer access to report controls. Pause here until requested.
+
 Operational acceptance on the VDI remains separate from synthetic browser
 verification. No reader promotion, production writes or backend behavior
 change is included in this localization release.

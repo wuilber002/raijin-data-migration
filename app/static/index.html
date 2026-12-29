@@ -9738,55 +9738,126 @@ async function saveAwsConnectionRegion(event){
     const openAwsPermissionReportWithOperationalProgress=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithOperationalProgress(report);if(report.no_history)return;const content=$('#project-aws-permissions-content');(report.connections||[]).forEach((connection,connectionIndex)=>{const heading=content.querySelectorAll('h3[data-permission-connection-index]')[connectionIndex],chain=heading?.nextElementSibling;if(!chain?.classList.contains('permission-operational-chain'))return;const certified=connection.checks?.some(check=>check.method==='BATCH_COMPLETION_REPORT'),wave=connection.restore_test,state=certified?'PASSED':wave?.existing_wave_id?'EM ANDAMENTO':'UNKNOWN';chain.querySelectorAll('li').forEach(item=>item.insertAdjacentHTML('afterbegin',`<span class="permission-step-state permission-step-${state.toLowerCase().replaceAll(' ','-')}">${state}</span> `));if(wave?.existing_wave_id){const status=chain.querySelector('p');status?.insertAdjacentHTML('beforeend',` <button type="button" class="secondary" data-permission-certification-wave data-source-id="${escape(wave.source_id||'')}" data-wave-id="${escape(wave.existing_wave_id)}">Acompanhar wave #${escape(wave.existing_wave_id)}</button>`)}})};
     const openAwsPermissionReportWithPermanentWaveLink=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithPermanentWaveLink(report);if(report.no_history)return;const content=$('#project-aws-permissions-content');(report.connections||[]).forEach((connection,connectionIndex)=>{const heading=content.querySelectorAll('h3[data-permission-connection-index]')[connectionIndex],chain=heading?.nextElementSibling,wave=connection.restore_test,status=chain?.querySelector('p');if(!status)return;if(!wave?.existing_wave_id){status.innerHTML=`Wave: Ainda não iniciada: execute “Testar Role Batch Operations” para criar uma wave produtiva de certificação.<br>Source: <b>${escape(wave?.source_name||'nenhuma source elegível')}</b>${wave?.eligible?'':` — ${escape(wave?.reason||'aguardando objeto elegível para restore.')}`}`;return}status.innerHTML=`Wave: <a href="#" class="permission-wave-link" data-permission-certification-wave data-source-id="${escape(wave.source_id||'')}" data-wave-id="${escape(wave.existing_wave_id)}">${escape(wave.wave_name||`#${wave.existing_wave_id}`)}</a><span class="permission-wave-status">${escape(String(wave.status||'UNKNOWN').replaceAll('_',' '))}</span><br>Source: <b>${escape(wave.source_name||'não identificada')}</b>`})};
     const openAwsPermissionReportWithIntelligentTieringProbe=openAwsPermissionReport;
+    const tierCopy=(key,args={})=>{
+      const id='tierProbe.'+key,value=window.t?.(id,args);
+      return value&&value!==id?value:key==='scope'?'Pesquisa compartilhada entre as regiões desta conexão: considera somente sources com rota regional válida.':key;
+    };
+    const tierReasons=new Map([
+      ['A conexão AWS não está configurada para esta source.','reason0'],
+      ['Pesquisa HeadObject em execução.','reason1'],
+      ['Há objetos Intelligent-Tiering ainda sem subtier observado.','reason2'],
+      ['A pesquisa HeadObject está sendo finalizada.','reason3'],
+      ['Não há objeto Intelligent-Tiering pendente de observação nesta conexão.','reason4'],
+      ['Nenhuma source ativa desta conexão AWS pertence ao projeto','reason5'],
+      ['Não há objeto Intelligent-Tiering disponível para pesquisa','reason6'],
+      ['Confirmação explícita é necessária para iniciar a pesquisa HeadObject','reason7'],
+      ['Não foi possível confirmar a versão do worker de discovery (Raikō::Kō). Verifique se ele está ativo e atualizado antes de iniciar a pesquisa.','reason8'],
+      ['O worker de discovery (Raikō::Kō) não está pronto ou seu heartbeat está desatualizado. Aguarde a atualização do worker antes de tentar novamente.','reason9'],
+      ['O worker de discovery (Raikō::Kō) está em uma versão anterior e não suporta a pesquisa de subtier Intelligent-Tiering. Atualize a plataforma, incluindo o worker, antes de criar outro job.','reason10'],
+    ]);
+    const tierReason=raw=>tierReasons.has(raw)?tierCopy(tierReasons.get(raw)):raw;
+    function tierCost(requestCost={}){
+      if(!(requestCost?.requests_remaining>0))return '';
+      const amount=requestCost.full_scan_estimate_usd;
+      if(amount==null||!Number.isFinite(Number(amount)))return tierCopy('unknownCost');
+      const rates=new Set((requestCost.regions||[]).map(item=>item.rate_source));
+      const basis=rates.has('connection')?(rates.has('aws_public')?'mixed':'contract'):'public';
+      return tierCopy('cost',{count:fmt(requestCost.requests_remaining),basis:tierCopy(basis),
+        amount:Number(amount).toLocaleString(raijinLocale(),{minimumFractionDigits:6,maximumFractionDigits:9})});
+    }
+    function renderTierProbe(area){
+      const {probe,phase,result,error,refreshError}=area.probeView;
+      const button=area.querySelector('button'),detail=area.querySelector('small');
+      const pending=phase==='sending',active=probe.active||result;
+      const label=tierCopy(pending?'busy':active?'running':error||probe.error&&probe.available?'retry':'start');
+      area.scopeNode.textContent=tierCopy('scope');
+      button.disabled=Boolean(area.probeView.readonly||pending||active||!probe.available);
+      button.setAttribute('aria-label',label);
+      button.innerHTML=typeof tierLabelMarkup==='function'?tierLabelMarkup(label):escape(label);
+      const reason=tierReason(probe.reason)||tierCopy('unavailable');
+      const description=area.probeView.readonly?permissionHistoryText('readOnly'):
+        !result&&!pending&&button.disabled?reason:tierCopy('scope');
+      window.RaijinButtonTooltips?.set(button,{title:label,description});
+      const count=value=>value==null?'—':fmt(value);
+      const cost=tierCost(probe.request_cost);
+      let text=pending?tierCopy('sending'):result?tierCopy(result.reused?'reused':'created',{id:result.job_id}):
+        error?tierCopy('error',{error:tierReason(error)}):
+        probe.active?tierCopy('examined',{count:count(probe.objects_examined)}):
+        probe.error?tierCopy('failed',{id:probe.job_id??'—',error:tierReason(probe.error),count:count(probe.objects_remaining)}):
+        probe.available?tierCopy('remaining',{count:count(probe.objects_remaining)}):reason;
+      if(refreshError)text+=' '+tierCopy('refresh',{error:tierReason(refreshError)});
+      detail.classList.toggle('error',Boolean(error));
+      detail.textContent=text;
+      if(!pending&&!result&&cost)detail.append(document.createElement('br'),cost);
+      const job=result||probe;
+      if(job.job_id){
+        let link=area.querySelector('[data-discovery-queue-link]');
+        if(!link){
+          link=document.createElement('a');link.dataset.discoveryQueueLink='';
+          button.after(' ',link);
+        }
+        link.dataset.discoveryJobId=job.job_id;
+        link.href='?view=queue#discovery-job-'+encodeURIComponent(job.job_id);
+        link.textContent=tierCopy('follow',{id:job.job_id})+' ';
+        const state=document.createElement('b');state.textContent=job.state||'UNKNOWN';link.append(state);
+      }
+    }
+    document.addEventListener('raijin:language-changed',()=>{
+      document.querySelectorAll('.permission-tiering-probe').forEach(area=>{if(area.probeView)renderTierProbe(area)});
+    });
     openAwsPermissionReport=report=>{
       openAwsPermissionReportWithIntelligentTieringProbe(report);
       if(report.no_history)return;
       const content=$('#project-aws-permissions-content');
-      (report.connections||[]).forEach((connection,connectionIndex)=>{
-        const heading=content.querySelectorAll('h3[data-permission-connection-index]')[connectionIndex];
-        const chain=heading?.nextElementSibling,status=chain?.querySelector('p'),probe=connection.intelligent_tiering_archive_probe;
+      (report.connections||[]).forEach((connection,index)=>{
+        const heading=content.querySelectorAll('h3[data-permission-connection-index]')[index];
+        const status=heading?.nextElementSibling?.querySelector('p'),probe=connection.intelligent_tiering_archive_probe;
         if(!status||!probe)return;
-        const active=Boolean(probe.active),enabled=Boolean(probe.available&&!active);
-        const label=active?'Pesquisa HeadObject em execução…':probe.error&&enabled?'Tentar pesquisa novamente':'Pesquisar Intelligent-Tiering arquivado';
-        const requestCost=probe.request_cost||{},estimatedCost=requestCost.full_scan_estimate_usd;
-        const rateSources=new Set((requestCost.regions||[]).map(item=>item.rate_source));
-        const priceBasis=rateSources.has('connection')&&rateSources.has('aws_public')?'tarifas contratuais e públicas em cache':rateSources.has('connection')?'tarifa contratual':'tarifa pública em cache';
-        const costText=Number(requestCost.requests_remaining||0)>0?(estimatedCost==null?
-          'Custo não estimado: tarifa S3 GET/HEAD ausente para uma ou mais regiões.':
-          `Uma passagem pelos ${fmt(requestCost.requests_remaining)} candidato(s) restantes: ~US$ ${Number(estimatedCost).toLocaleString(raijinLocale(),{minimumFractionDigits:6,maximumFractionDigits:9})} (${priceBasis}), sem retries; pode terminar antes.`):'';
-        const detail=active?`${fmt(probe.objects_examined||0)} objeto(s) já observados.`:
-          probe.error?`Pesquisa #${escape(probe.job_id||'—')} falhou: ${escape(probe.error)} ${fmt(probe.objects_remaining||0)} objeto(s) ainda pendente(s).`:
-          probe.available?`${fmt(probe.objects_remaining||0)} objeto(s) ainda podem estar em Archive Access.`:
-          tierLabelMarkup(probe.reason||'Nenhum objeto Intelligent-Tiering pendente.');
-        status.insertAdjacentHTML('beforeend','<br><small class="hint">Pesquisa compartilhada entre as regiões desta conexão: considera somente sources com rota regional válida.</small>');
-        status.insertAdjacentHTML('beforeend',`<br><span class="permission-tiering-probe"><button type="button" class="secondary" data-intelligent-tiering-archive-probe data-connection-id="${escape(connection.connection_id||'')}" data-probe-cost-text="${escape(costText)}" ${enabled?'':`disabled title="${escape(probe.reason||'Não há pesquisa disponível agora.')}"`}>${tierLabelMarkup(label)}</button> <small class="hint">${detail}${costText?`<br>${escape(costText)}`:''}</small></span>`);
+        const area=document.createElement('span');
+        area.className='permission-tiering-probe';
+        area.probeView={probe,project:report.project_id,readonly:report.historical};
+        area.scopeNode=document.createElement('small');area.scopeNode.className='hint';
+        area.innerHTML='<button type="button" class="secondary" data-intelligent-tiering-archive-probe></button> <small class="hint" aria-live="polite"></small>';
+        area.querySelector('button').dataset.connectionId=connection.connection_id||'';
+        status.append(document.createElement('br'),area.scopeNode,document.createElement('br'),area);
+        window.raijinExplicitLocale?.(area);window.raijinExplicitLocale?.(area.scopeNode);
+        renderTierProbe(area);
       });
     };
     document.addEventListener('click',async event=>{
       const button=event.target.closest?.('[data-intelligent-tiering-archive-probe]');
-      if(!button)return;
-      const connectionId=Number(button.dataset.connectionId),projectId=selected(),area=button.closest('.permission-tiering-probe'),detail=area?.querySelector('small');
-      if(!connectionId||!projectId)return;
-      const confirmed=await ask(`Pesquisar subtiers arquivados de Intelligent-Tiering?\n\nA pesquisa abrange todas as regiões desta conexão que tenham sources com rota regional válida, não apenas a região exibida neste quadro.\n\nO Raijin enriquecerá o discovery existente com chamadas HeadObject, objeto por objeto, começando pelo menor objeto ainda não observado e seguindo até encontrar o primeiro em Archive Access ou Deep Archive Access.\n\nEsta pesquisa não lê conteúdo, não solicita restore e não cria wave. Ela exige s3:GetObject/HeadObject e pode gerar cobranças de requisições S3.\n\n${button.dataset.probeCostText||'Custo não estimado: confirme a tarifa S3 GET/HEAD da conexão antes de iniciar.'}`,{confirmLabel:'Iniciar pesquisa HeadObject'});
-      if(!confirmed)return;
-      button.disabled=true;button.textContent='Pesquisando…';
-      if(detail)detail.textContent='Enfileirando pesquisa na fila de discovery…';
+      if(!button||button.disabled)return;
+      const connectionId=Number(button.dataset.connectionId),projectId=selected(),area=button.closest('.permission-tiering-probe');
+      const view=area.probeView;
+      const current=()=>area.isConnected&&!area.closest('.modal.hidden')&&String(selected())===String(projectId);
+      if(!connectionId||!projectId||!current()||view.project!=null&&String(view.project)!==String(projectId))return;
+      const confirmed=await confirmLocalizedAction(()=>({
+        message:tierCopy('confirm',{cost:tierCost(view.probe.request_cost)||tierCopy('verify')}),
+        confirmLabel:tierCopy('submit')
+      }),false);
+      if(!confirmed||!current()||button.disabled)return;
+      const peers=[...area.closest('#project-aws-permissions-content').querySelectorAll('.permission-tiering-probe')]
+        .filter(node=>node.probeView&&node.querySelector('button').dataset.connectionId===button.dataset.connectionId);
+      const update=changes=>peers.forEach(node=>{Object.assign(node.probeView,changes);renderTierProbe(node)});
+      update({phase:'sending',error:null});
+      let result;
       try{
-        const result=await api(`/api/migration-projects/${projectId}/aws-connections/${connectionId}/intelligent-tiering-archive-probe`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
-        button.textContent='Pesquisa HeadObject em execução…';
-        if(detail)detail.textContent=`Job #${result.job_id} criado na fila de discovery.`;
-        area?.querySelector('[data-discovery-queue-link]')?.remove();
-        button.insertAdjacentHTML('afterend',` <a href="?view=queue#discovery-job-${escape(result.job_id)}" data-discovery-queue-link data-discovery-job-id="${escape(result.job_id)}">Acompanhar pesquisa #${escape(result.job_id)} <b>${escape(result.state||'READY')}</b></a>`);
-        try{const report=await loadCurrentAwsPermissionReport(projectId,{refresh:true});openAwsPermissionReport(report)}catch(refreshError){if(detail)detail.textContent+=` O relatório não atualizou: ${refreshError.message}`;}
-        void Promise.allSettled([loadTasks(),loadEvents(),loadDiscoveryQueue(result.job_id)]);
+        result=await api(`/api/migration-projects/${projectId}/aws-connections/${connectionId}/intelligent-tiering-archive-probe`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
       }catch(error){
-        button.disabled=false;button.innerHTML=tierLabelMarkup('Pesquisar Intelligent-Tiering arquivado');
-        if(detail){detail.textContent=`Não foi possível iniciar: ${error.message}`;detail.classList.add('error')}
-        say(`Pesquisa Intelligent-Tiering: ${error.message}`,true);
+        if(!current())return;
+        update({phase:'failed',error:error.message});
+        say(()=>tierCopy('error',{error:tierReason(error.message)}),true);
+        return;
       }
+      if(!current())return;
+      update({phase:'accepted',result});
+      try{
+        const report=await loadCurrentAwsPermissionReport(projectId,{refresh:true});
+        if(current())openAwsPermissionReport(report);
+      }catch(error){if(current())update({refreshError:error.message})}
+      if(String(selected())===String(projectId))void Promise.allSettled([loadTasks(),loadEvents(),loadDiscoveryQueue(result.job_id)]);
     });
     const openAwsPermissionReportWithLeds=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithLeds(report);if(report.no_history)return;const content=$('#project-aws-permissions-content'),groups=[...(report.connections||[]).map(item=>item.checks||[]),...(report.sources||[]).map(item=>item.checks||[])],led=state=>{const kind=state==='PASSED'?'passed':state==='FAILED'?'failed':'unknown',node=window.RaijinStatusLed.create({state:kind==='passed'?'success':kind==='failed'?'error':'muted',label:state});node.classList.add('permission-led',`permission-led-${kind}`);return node.outerHTML};[...content.querySelectorAll('table')].forEach((table,index)=>{const header=table.tHead?.rows[0],checks=groups[index]||[];if(!header||header.dataset.permissionLedsApplied)return;header.dataset.permissionLedsApplied='true';header.cells[3]?.remove();[...table.tBodies].forEach(body=>[...body.rows].forEach((row,rowIndex)=>{row.cells[3]?.remove();const capability=row.cells[0];if(!capability)return;capability.innerHTML=`<span class="permission-capability-with-led">${led(String(checks[rowIndex]?.status||'UNKNOWN'))}<span>${capability.innerHTML}</span></span>`}))});content.querySelectorAll('.permission-operational-chain .permission-step-state').forEach(tag=>{const state=tag.textContent.trim();tag.outerHTML=led(state)})};
-    const openAwsPermissionReportWithProbeQueueLink=openAwsPermissionReport;openAwsPermissionReport=report=>{openAwsPermissionReportWithProbeQueueLink(report);if(report.no_history)return;const content=$('#project-aws-permissions-content');(report.connections||[]).forEach((connection,connectionIndex)=>{const probe=connection.intelligent_tiering_archive_probe;if(!probe?.job_id)return;const heading=content.querySelectorAll('h3[data-permission-connection-index]')[connectionIndex],chain=heading?.nextElementSibling,probeArea=chain?.querySelector('.permission-tiering-probe');if(!probeArea||probeArea.querySelector('[data-discovery-queue-link]'))return;const state=escape(probe.state||'UNKNOWN');probeArea.querySelector('button')?.insertAdjacentHTML('afterend',` <a href="?view=queue#discovery-job-${escape(probe.job_id)}" data-discovery-queue-link data-discovery-job-id="${escape(probe.job_id)}">Acompanhar pesquisa #${escape(probe.job_id)} <b>${state}</b></a>`)});};
     document.addEventListener('click',async event=>{const link=event.target.closest?.('[data-discovery-queue-link]');if(!link)return;event.preventDefault();const jobId=Number(link.dataset.discoveryJobId);if(!jobId)return;focusedDiscoveryJobId=jobId;closeModal('#project-aws-permissions-modal');showView('queue');await loadDiscoveryQueue(jobId)});
     const certificationNavigationDefaults={
       linkHelp:'Open the source to monitor certification wave #{{id}}. This does not request a new restore.',
