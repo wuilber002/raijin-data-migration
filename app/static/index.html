@@ -188,9 +188,17 @@
     @media(min-width:1101px){
       #health.platform-health-grid{grid-template-columns:repeat(20,minmax(0,1fr))}
       #health .platform-health-metric{grid-column:span 4}
-      #health .platform-health-metric:nth-child(n+6){grid-column:span 5}
+      #health [data-status-metric="uptime"]{grid-row:span 2}
     }
-    #health [data-status-metric="uptime"] .platform-health-number{font-size:clamp(1rem,1.6vw,1.85rem)}
+    #health .status-uptime-value{align-items:center!important}
+    #health .status-uptime-list{display:grid;gap:.12rem;width:100%;padding:.1rem 0}
+    #health .status-uptime-row{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:.1rem .3rem;min-width:0;line-height:1.25;font-size:.75rem}
+    #health .status-uptime-label,#health .status-uptime-time{white-space:nowrap;font-size:inherit;font-weight:750}
+    #health .status-uptime-separator{color:#94a3b8}
+    #health [data-uptime-stale="true"] .status-uptime-time{color:#fbbf24}
+    #health .status-uptime-row:focus-visible{outline:2px solid #60a5fa;border-radius:3px}
+    #health .status-uptime-loading{display:inline-block;width:.7em;height:.7em;border:2px solid #94a3b855;border-top-color:#93c5fd;border-radius:50%;animation:console-update-check-spin .8s linear infinite}
+    @media(prefers-reduced-motion:reduce){#health .status-uptime-loading{animation:none}}
     #health .platform-health-number{overflow-wrap:anywhere;white-space:normal}
     #services .worker-primary-value,#services .worker-secondary{display:block;text-align:center}
     #status-backups .table-wrap{overflow-x:auto}
@@ -203,7 +211,7 @@
     .service-grid .service{min-height:76px;padding:.75rem .85rem;justify-content:flex-start}
     .worker-status-grid .worker-status{min-height:122px;padding:.72rem .85rem}
     .worker-status .worker-primary-value{font-size:2rem}
-    @media(max-width:1100px){#health.platform-health-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+    @media(max-width:1100px){#health.platform-health-grid{grid-template-columns:repeat(3,minmax(0,1fr))}#health [data-status-metric="uptime"]{grid-column:1/-1}#health .status-uptime-list{grid-template-columns:repeat(auto-fit,minmax(185px,1fr))}}
     @media(max-width:650px){#health.platform-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.worker-status-grid{grid-template-columns:minmax(0,1fr)}}
     @media(max-width:430px){#health.platform-health-grid{grid-template-columns:minmax(0,1fr)}}
 
@@ -5197,7 +5205,7 @@ function renderTransferQueue(queue){const waves=queue.waves||[];const active=wav
 renderActivity=function(activity,resources={}){const cpu=Number(resources.cpu_percent);const total=Number(resources.memory_total_bytes);const used=Number(resources.memory_used_bytes);const memory=Number(resources.memory_percent);const logical=Boolean(activity.legacy_logical_metrics),rateLabel=logical?'Taxa atual':'Taxa atual',completedLabel=logical?'Transferência concluída (5 min)':'Transferência concluída (5 min)',rateHelp=logical?'Taxa observada nos arquivos em cópia e nas conclusões recentes.':'Taxa observada nos arquivos em cópia e nas conclusões recentes.',completedHelp=logical?'Média de dados concluídos na janela recente de até cinco minutos.':'Média de dados concluídos na janela recente de até cinco minutos.';const card=(title,value,unit,secondary,help,extra='')=>`<div class="metric activity-metric ${extra}" data-card-kind="activity"><span class="with-help">${escape(title)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit?`<span class="activity-primary-unit">${escape(unit)}</span>`:''}</b><small class="activity-secondary">${secondary?escape(secondary):'&nbsp;'}</small></div>`;const cpuValue=Number.isFinite(cpu)?fmt(cpu):'—',memoryValue=total&&Number.isFinite(memory)?fmt(memory):'—';$('#activity').innerHTML=[card('CPU da VM',cpuValue,Number.isFinite(cpu)?'%':'','', 'Utilização média de CPU de toda a VM entre as coletas do timer de estado.'),card('Memória da VM',memoryValue,total?'%':'',total?`${bytes(used)} de ${bytes(total)}`:'','Memória efetivamente ocupada na VM.'),card(`${rateLabel} (${duration(activity.transfer_live_window_seconds||15)})`,fmt(activity.transfer_live_mbps),'Mbps','',rateHelp),card(completedLabel,fmt(activity.transfer_mbps),'Mbps','',completedHelp),card('Arquivos transferidos',fmt(activity.transferred_per_minute),'/min',`${fmt(activity.transferred_per_hour)} /h`,'Ritmo de arquivos concluídos na janela recente.'),card('Restores',fmt(activity.restore_available_total),'disponíveis',`${fmt(activity.restore_requested_total)} solicitados`,'Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.','activity-restores')].join('')}
 const renderActivityWithCapacity=renderActivity;renderActivity=(activity,resources={})=>{renderActivityWithCapacity(activity,resources);const cards=[...document.querySelectorAll('#activity .activity-metric')],cpu=Number(resources.cpu_percent),cpuCount=Number(resources.cpu_count),limit=Number(activity.transfer_limit_mbps);if(Number.isFinite(cpu)&&cpuCount>0){cards[0]?.querySelector('.activity-secondary')?.replaceChildren(`${fmt(cpu*cpuCount/100)} de ${fmt(cpuCount)} vCPU`)}if(Number.isFinite(limit)){cards[2]?.querySelector('.activity-secondary')?.replaceChildren(limit>0?`Limite configurado: ${fmt(limit)} Mbps`:'Limite configurado: sem limite')}}
 function splitPlatformMeasure(value){const text=String(value||'—').trim(),match=text.match(/^(.+?)\s+([^\s]+)$/),binaryUnit={KB:'KiB',MB:'MiB',GB:'GiB',TB:'TiB',PB:'PiB'};return match?[match[1],binaryUnit[match[2]]||match[2]]:[text,'']}
-function renderPlatformHealthMetrics(operations, resources={}){
+function renderPlatformHealthMetrics(operations, resources={}, platform={}){
   resources ||= {};
   const en=window.raijinLocale?.()==='en-US', text=(english,pt)=>en?english:pt;
   const measure=RaijinHostSignals.measure;
@@ -5211,9 +5219,7 @@ function renderPlatformHealthMetrics(operations, resources={}){
   const seconds=measure(uptime?.seconds);
   const stamp=value=>new Date(value).toLocaleString(window.raijinLocale());
   const cause=['UPDATE','WEB_BIND','MANUAL'].includes(uptime?.cause)?uptime.cause:'UNKNOWN';
-  const clock=seconds==null?'—':[Math.floor(seconds/3600)%24,Math.floor(seconds/60)%60,Math.floor(seconds)%60]
-    .map(part=>String(part).padStart(2,'0')).join(':');
-  const elapsed=seconds>=86400?fmt(Math.floor(seconds/86400))+' d '+clock:clock;
+  const elapsed=window.RaijinUptime?.format(seconds)||'—';
   const uptimeHelp=[window.t('uptime.help'),
     uptime?.started_at && window.t('uptime.started',{time:stamp(uptime.started_at)}),
     uptime && window.t('uptime.'+cause),
@@ -5236,6 +5242,7 @@ function renderPlatformHealthMetrics(operations, resources={}){
   const target=$('#health');
   target.classList.add('platform-health-grid');
   target.innerHTML=cards.map(([key,label,[value,unit],help,secondary])=>`<div class="metric platform-health-metric" data-status-metric="${key}" data-card-kind="platform-health"><span class="with-help">${escape(label)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><b class="platform-health-value"><span class="platform-health-number">${escape(value)}</span>${unit?`<span class="platform-health-unit">${escape(unit)}</span>`:''}</b><small class="platform-health-secondary">${escape(secondary||'')}</small></div>`).join('');
+  window.RaijinUptime?.mount(target.querySelector('[data-status-metric="uptime"]'),uptime,platform);
 }
 function renderCompactWorkerStatus(operations,platform){const target=$('#workers-status');if(!target)return;const english=window.raijinLocale?.()==='en-US',activeLabel=english?'Active':'Ativos',busyLabel=english?'Busy':'Ocupados',idleLabel='Idle',rows=workerState(operations,platform),help=english?'Shows workers active by function and their current occupancy.':'Mostra os workers ativos por função e sua ocupação atual.';target.innerHTML=`<h3>Workers <span class="help" tabindex="0" data-help="${escape(help)}">i</span></h3><div class="worker-status-grid">${rows.map(row=>`<div class="worker-status" data-card-kind="worker"><span class="worker-status-heading">${raikouServiceTag(row.service)}<span class="help" tabindex="0" data-help="${escape(row.help)}">i</span></span><b class="worker-primary"><span class="worker-primary-value">${RaijinHostSignals.display(row.active)}</span><span class="worker-primary-unit">${activeLabel.toLowerCase()}</span></b><small class="worker-secondary">${busyLabel}: ${RaijinHostSignals.display(row.busy)} · ${idleLabel}: ${RaijinHostSignals.display(row.idle)}</small></div>`).join('')}</div>`}
 const renderTransferQueueWithLookahead=renderTransferQueue;renderTransferQueue=function(queue){renderTransferQueueWithLookahead(queue);const planned=queue.planned_lookahead||[];if(!planned.length)return;const body=planned.map(w=>`<tr><td><b>${escape(w.source_name)}</b><br>${escape(w.wave_name)} <small>#${w.wave_id}</small></td><td>Planejada</td><td>${flightBoardDate(w.planned_restore_at)}</td><td>${flightBoardDate(w.planned_transfer_start_at)}</td></tr>`).join('');$('#transfer-queue').insertAdjacentHTML('beforeend',`<section class="queue-lookahead"><h3>Previsão do pipeline</h3><p class="hint">Estas waves fazem parte do horizonte dinâmico, mas ainda não possuem tarefa de restore. Permanecem replanejáveis e não geram chamadas ou custo na AWS.</p><table class="queue-list"><thead><tr><th>Fonte / wave</th><th>Estado</th><th>Restore previsto</th><th>Transferência prevista</th></tr></thead><tbody>${body}</tbody></table></section>`)};
@@ -10642,7 +10649,8 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/source-waves.js"></script>
 <link rel="stylesheet" href="/static/source-waves.css">
 <script src="/static/transfer-retry-report.js?v=height-pages-1"></script>
-<script src="/static/console-health-panels.js?v=20261225-activity-cards"></script>
+<script src="/static/status-uptime.js"></script>
+<script src="/static/console-health-panels.js?v=20261229-process-uptime"></script>
 <script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-observability-panel.js"></script>
 <script src="/static/console-discovery-panel.js"></script>

@@ -144,8 +144,10 @@
     const data = globalOperations || {};
     const {projects, sources, objects, bytes: inventory, disk, console_presence: presence} = data;
     const resources = platform?.available ? platform.resources : null;
-    paint('#health', [locale(), projects, sources, objects, inventory, disk?.free, presence, resources, data.raijin_uptime], () => {
-      renderPlatformHealthMetrics(data, resources);
+    const uptime = platform?.raijin_uptime || data.raijin_uptime;
+    paint('#health', [locale(), projects, sources, objects, inventory, disk?.free, presence, resources, uptime,
+      platform?.process_uptimes,platform?.available], () => {
+      renderPlatformHealthMetrics({...data,raijin_uptime:uptime}, resources, platform);
       if (presence) renderConsolePresence(presence);
       document.querySelector('#active-transfers')?.replaceChildren();
     });
@@ -153,7 +155,7 @@
   const services = () => {
     const data = platform;
     if (!data) return;
-    const {age_seconds, resources, postgres_backup_inventory, ...serviceData} = data;
+    const {age_seconds, resources, postgres_backup_inventory, raijin_uptime, ...serviceData} = data;
     const workers = new Map(workerState(globalOperations, data).map(row => [row.service, row]));
     paint('#services', [locale(), serviceData, [...workers.values()]], node => {
       if (!data.available) {

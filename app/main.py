@@ -84,7 +84,7 @@ from app.oci_runtime import (
     resolve_object_storage_namespace,
 )
 from app.runtime_context import RAIJIN_BUILD_REVISION, RAIJIN_SERVICE_VERSION, boot_identity, load_runtime_context
-from app import platform_uptime
+from app import platform_uptime, process_uptime
 from app.production_migrations import migrate as migrate_production_schema
 from app.web_auth import ConsoleRole, PasswordHasher, generate_csrf_token, generate_session_token, hash_opaque_token, load_web_auth_settings, normalize_username, read_password_file, validate_password
 
@@ -8788,6 +8788,7 @@ def diagnostics_page() -> HTMLResponse:
 @app.get("/api/platform/status")
 def platform_status() -> dict:
     """Read host service state from an unprivileged, read-only status file."""
+    api_clock = platform_uptime.snapshot(app)
     try:
         with open(platform_status_file, encoding="utf-8") as status_file:
             status = json.load(status_file)
@@ -8812,6 +8813,7 @@ def platform_status() -> dict:
                 "resources": {},
                 "services": {},
                 "last_postgres_backup": None,
+                **({"raijin_uptime": api_clock} if api_clock is not None else {}),
             }
         services = status.get("services") or {}
         common_service_names = (
@@ -8838,6 +8840,13 @@ def platform_status() -> dict:
         status["age_seconds"] = age_seconds
         status["last_postgres_backup"] = selected_backup
         status.pop("last_postgres_backups", None)
+        process_clocks = process_uptime.read_snapshot(
+            Path(platform_status_file).with_name('runtime-diagnostics.json'),
+            now=utcnow(), max_age=PLATFORM_STATUS_MAX_AGE_SECONDS)
+        if process_clocks is not None:
+            status['process_uptimes'] = process_clocks
+        if api_clock is not None:
+            status['raijin_uptime'] = api_clock
         return status
     except (FileNotFoundError, json.JSONDecodeError, OSError) as error:
         return {
@@ -8848,6 +8857,7 @@ def platform_status() -> dict:
             "resources": {},
             "services": {},
             "last_postgres_backup": None,
+            **({"raijin_uptime": api_clock} if api_clock is not None else {}),
         }
 
 

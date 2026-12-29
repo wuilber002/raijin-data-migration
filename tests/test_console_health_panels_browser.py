@@ -180,6 +180,14 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     data = health.evaluate("({ops,host,obs})")
     data["ops"]["raijin_uptime"] = dict(seconds=90125,started_at="2026-12-26T12:00:00Z",
         requested_by="Ana Silva",requested_at="2026-12-26T11:59:13Z",cause="MANUAL",host_rebooted=False)
+    names = ['raikou_shin_worker','raikou_sei_worker','raikou_ko_worker','raikou_kai_worker',
+        'raikou_kei_worker','transfer_worker','postgres_container','app_container','migration_systemd',
+        'postgres_backup_timer','platform_status_timer']
+    data['host']['process_uptimes'] = dict(protocol=1,observed_at='2026-12-26T12:58:37Z',
+        age_seconds=1,valid_for_seconds=180,boot_id='boot-test',stale=False,
+        items=[dict(id=name,state='running',seconds=31536000+index*60,
+            started_at='2025-12-26T12:00:00Z',basis='container' if index<8 else 'unit',
+            instance='instance-'+str(index)) for index,name in enumerate(names)])
     data["ops"]["read_model"] = {"availability": "AVAILABLE", "computed_at": "2026-12-26T12:58:37Z", "version": 73}
     errors, catalog_requests, unknown, operations_requests = [], [], [], []
     operational_requests = []
@@ -263,7 +271,24 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert health.locator("#workers-status").count() == 0
     assert health.locator("#health [data-status-metric]").count() == 9
     uptime=health.locator('#health [data-status-metric="uptime"]')
-    assert '1 d 01:02:05' in uptime.inner_text()
+    assert '1d 1h 2m 5s' in uptime.inner_text()
+    assert uptime.locator('[data-process-uptime]').count() == 11
+    assert '1y 0d 0h 0m' in uptime.locator('[data-process-uptime="raikou_shin_worker"]').inner_text()
+    for width in (1467, 1101, 1024, 768, 430, 320):
+        health.set_viewport_size(dict(width=width,height=1050))
+        health.evaluate('()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+        assert uptime.evaluate('''card=>card.scrollWidth<=card.clientWidth+1 &&
+          [...card.querySelectorAll('.status-uptime-time')].every(node=>{
+            const outer=card.getBoundingClientRect(),inner=node.getBoundingClientRect();
+            return inner.left>=outer.left && inner.right<=outer.right;
+          })''')
+        if width == 1467:
+            assert uptime.evaluate('''card=>Math.abs(card.getBoundingClientRect().bottom-
+              document.querySelector('#health [data-status-metric="memory"]').getBoundingClientRect().bottom)<2''')
+    health.set_viewport_size(dict(width=1467,height=1050))
+    assert 'Aplicação web' in uptime.locator('[data-process-uptime="app_container"]').inner_text()
+    assert 'Tempo ativo da unidade systemd' in uptime.locator('[data-process-uptime="platform_status_timer"]').get_attribute('data-popup-text')
+    health.locator('#health').screenshot(path='.pytest_cache/uptime-pt-BR.png')
     assert 'Reinício manual' in uptime.inner_text()
     uptime.locator('.operational-card-info').hover(timeout=5000)
     assert 'Solicitado por Ana Silva' in health.locator('.operational-card-tooltip').inner_text()
@@ -276,6 +301,8 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     }""")
     assert operational_requests == before_language
+    assert 'Web application' in uptime.locator('[data-process-uptime="app_container"]').inner_text()
+    assert 'Active time of the systemd unit' in uptime.locator('[data-process-uptime="platform_status_timer"]').get_attribute('data-popup-text')
     consoles.focus()
     assert consoles.get_attribute('aria-label') == 'About Active consoles'
     assert 'last 2 minutes' in health.locator('.operational-card-tooltip').inner_text()

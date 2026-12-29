@@ -295,6 +295,11 @@ def main():
             temporary = Path(stream.name)
             evidence = snapshot()
             evidence['postgres'] = postgres_sample()
+            if __package__:
+                from app import process_uptime
+            else:
+                import process_uptime
+            evidence['process_uptimes'] = process_uptime.collect(evidence)
             json.dump(evidence, stream, separators=(',', ':'))
         os.chmod(str(temporary), 0o644)
         os.replace(str(temporary), str(output))

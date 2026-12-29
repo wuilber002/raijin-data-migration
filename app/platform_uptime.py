@@ -112,4 +112,5 @@ def snapshot(app):
     info = getattr(app.state, "raijin_start", None)
     if info is None:
         return None
-    return {**info, "seconds": max(0, int(time.monotonic() - app.state.raijin_started))}
+    return {**info, "seconds": max(0, int(time.monotonic() - app.state.raijin_started)),
+            "observed_at": datetime.now(timezone.utc).isoformat()}
