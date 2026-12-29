@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**91 de 165 itens revalidados nesta rodada.** Próximo: H01.
+**99 de 165 itens revalidados nesta rodada.** Próximo: H09.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | H01, H02, H03, H04, H05, H06, H07, H08 | Validado | PT/EN · próximo: H09 | Waves · operador: wave_configurations, wave_configuration_draft, layout, save_feedback, removal e automatic_wave_confirmation. 124 testes anteriores à confirmação + 8 após carregar o catálogo no teste isolado; identidade e bloqueio de reenvio preservados. |
 | 29/12/2026 | K08, K09 | Validado | PT/EN · próximo: H01 | Integrações · admin: import_pipeline_full_console (IAM), console_locale_audit e console_panel_reads. Verificados dados históricos, retenção após erro e remoção após 403, sem nova validação na troca de idioma. |
 | 29/12/2026 | F01, F02, F03, F04, F05, F06, F07, F08, F09 | Validado | PT/EN · próximo: H01 | Permissões · admin/operador · permission_*_locale, restore_certification_locale, tiering_probe_locale e import_pipeline_full_console: confirmações simuladas, histórico, CSV/JSON, teclado e troca de idioma. Após isolar o cenário de certificação, 127 testes passaram; 218 contratos do frontend passaram. |
 | 29/12/2026 | G01, G02, G03, G04, G05, G06, G07, G08, G09, G10, G11, G12, G13, G14, G15, G16, G17 | Validado | PT/EN · próximo: F01 | Sources · operador/admin: console_locale_audit, source_selector, async_source_catalog, source_region, source_reconciliation, async_discovery_changes, async_inventory, async_object_detail, console_source_completion_publication e source_editor_layout. 78 casos + 25 de gráfico, catálogos e relatório. G12 coberto por console_discovery_panel. |
@@ -166,14 +167,14 @@ Para cada item, conforme aplicável:
 
 ## H — Configuração de waves (18)
 
-- [ ] **H01** — Lista, totais, estados, carregamento e atualização · `wave-configurations-modal`
-- [ ] **H02** — Parâmetros salvos, descrição e métodos · `wave-configuration-parameters-modal`
-- [ ] **H03** — Editar, validar, salvar, conflitos e remoção · `wave-configuration-editor`
-- [ ] **H04** — Nova configuração, método, restrições, descrição e envio · `wave-creation-card`
-- [ ] **H05** — Wave manual, classes, estratégia e limites · `wave-method-manual`
-- [ ] **H06** — Automática, prévia, avisos e erro · `wave-method-automatic`
-- [ ] **H07** — Por prefixo, prévia, validações e limites · `wave-method-prefix`
-- [ ] **H08** — Importação prioritária, leitura e resultado · `wave-method-priority-import`
+- [x] **H01** — Lista, totais, estados, carregamento e atualização · `wave-configurations-modal`
+- [x] **H02** — Parâmetros salvos, descrição e métodos · `wave-configuration-parameters-modal`
+- [x] **H03** — Editar, validar, salvar, conflitos e remoção · `wave-configuration-editor`
+- [x] **H04** — Nova configuração, método, restrições, descrição e envio · `wave-creation-card`
+- [x] **H05** — Wave manual, classes, estratégia e limites · `wave-method-manual`
+- [x] **H06** — Automática, prévia, avisos e erro · `wave-method-automatic`
+- [x] **H07** — Por prefixo, prévia, validações e limites · `wave-method-prefix`
+- [x] **H08** — Importação prioritária, leitura e resultado · `wave-method-priority-import`
 - [ ] **H09** — Pipeline contínua, estimativa, duração e proteção da janela · `wave-method-dynamic`
 - [ ] **H10** — Filtros de pipeline, seleção e múltiplos prefixos · `pipeline-filter`
 - [ ] **H11** — Pipeline por arquivo, validação, prioridade normal e P0 · `wave-method-import-pipeline`

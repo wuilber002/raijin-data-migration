@@ -1,4 +1,5 @@
 """Confirmation must only submit the source and parameters that were previewed."""
+import json
 import os
 from pathlib import Path
 
@@ -25,10 +26,14 @@ def page():
           window.waveBytes=(size,unit)=>Number($(size).value)*1000;window.storageClassValue=()=>'';
           window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
           window.ask=()=>new Promise(resolve=>window.confirmWave=resolve);
-          window.say=message=>messages.push(message);window.fmt=String;window.bytes=String;
+          window.say=message=>messages.push(typeof message==='function'?message():message);window.fmt=String;window.bytes=String;
           for(const name of ['loadSummary','loadInventory','loadWaves','loadTasks','loadHealth','loadEvents',
             'previewPrefixWaves','previewAutomaticWaves'])window[name]=async()=>{};
         }''')
+        catalog=json.loads(Path('app/static/locales/pt-BR.json').read_text())
+        page.evaluate(r"""catalog=>{
+          window.t=(key,values={})=>catalog[key].replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""",catalog)
         shell = Path('app/static/index.html').read_text()
         start = shell.index('let automaticWaveContextRevision=')
         end = shell.index("$('#wave-form').addEventListener", start)
@@ -39,7 +44,8 @@ def page():
 
 def preview(page):
     page.evaluate('''()=>calls[0].resolve({objects:5,bytes:100,estimated_waves:2,max_automatic_waves:10000})''')
-    page.wait_for_function('typeof confirmWave === "function"')
+    page.wait_for_function('typeof confirmWave === "function" || messages.length')
+    assert page.evaluate('typeof confirmWave === "function"'), page.evaluate('messages')
 
 
 @pytest.mark.parametrize('prefix', [False, True])
