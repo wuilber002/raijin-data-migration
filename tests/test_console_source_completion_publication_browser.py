@@ -1,4 +1,5 @@
 """Real source modal: dated point, cancellation, preserved views and text parts."""
+import json
 import os
 from pathlib import Path
 import re
@@ -68,6 +69,20 @@ def test_real_modal_reads_only_on_demand_dates_stale_point_and_keeps_notice_in_f
     page.set_viewport_size({'width':390,'height':844})
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.screenshot(path=str(tmp_path/'source-completion-mobile.png'),full_page=True)
+
+
+def test_completion_metrics_relocalize_without_rereading(page):
+    catalogs={key:json.loads(Path(f'app/static/locales/{key}.json').read_text()) for key in ('pt-BR','en-US')}
+    page.evaluate(r"""async catalogs=>{
+      window.locale='en-US';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      await showSourceCompletion();
+    }""",catalogs)
+    assert 'durable delivery evidence' in page.text_content('[data-result-metric=accepted]')
+    assert 'configured link' in page.text_content('[data-result-metric=forecast]')
+    page.evaluate("locale='pt-BR';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'evidência durável' in page.text_content('[data-result-metric=accepted]')
+    assert page.evaluate('calls.length')==1
 
 
 def test_open_source_publication_notice_changes_language_without_reading(page):
