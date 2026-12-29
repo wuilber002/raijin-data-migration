@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**63 de 165 itens revalidados nesta rodada.** Próximo: F01.
+**80 de 165 itens revalidados nesta rodada.** Próximo: F01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | G01, G02, G03, G04, G05, G06, G07, G08, G09, G10, G11, G12, G13, G14, G15, G16, G17 | Validado | PT/EN · próximo: F01 | Sources · operador/admin: console_locale_audit, source_selector, async_source_catalog, source_region, source_reconciliation, async_discovery_changes, async_inventory, async_object_detail, console_source_completion_publication e source_editor_layout. 78 casos + 25 de gráfico, catálogos e relatório. G12 coberto por console_discovery_panel. |
 | 29/12/2026 | E01, E02, E03, E04, E05, E06, E07, E08, E09, E10, E11, E12, E13, E14 | Validado | PT/EN · próximo: F01 | Projetos · admin/operador: console_locale_audit, project_summary_locale, project_wave_locale, transfer_drain_locale, executive_*, console_exports e async_project_closure; 263 casos na bateria de projetos, mais 8 após localizar gates, contagens e emissão. |
 | 29/12/2026 | D13 | Validado | PT/EN · próximo: E01 | Discovery · console_discovery_panel e discovery_queue_integrity: seleção, cancelamento, retorno incompleto, catálogo atrasado; 11 casos de integridade passaram. |
 | 29/12/2026 | D09, D10, D11 | Validado | PT/EN · próximo: D13 | Operador/visualizador · restore_monitor, restore_monitor_popup_locale, restore_monitor_dismiss_layout, import_pipeline_full_console e restore_statistics: posição do botão corrigida em 390/709/1440 px, paginação, ordenação, filtros e retry. |
@@ -143,23 +144,23 @@ Para cada item, conforme aplicável:
 
 ## G — Sources e descoberta (17)
 
-- [ ] **G01** — Seleção de source, contexto, ações e pesquisa vazia · `source-combobox`
-- [ ] **G02** — Resumo, inventário, cartões, alertas e atualização · `source-summary`
-- [ ] **G03** — Nova source e edição, conexão, região, prioridade e validações · `source-modal`
-- [ ] **G04** — Prefixos, lista de inclusão, rejeições e remoção · `source-prefix-control`
-- [ ] **G05** — Destino OCI, bucket, prefixo e identidade · `source-destination-prefix-field`
-- [ ] **G06** — Troca de projeto, elegibilidade e confirmação · `source-migration-project`
-- [ ] **G07** — Aplicação de alteração e retorno de operação · `source-mutation-modal`
-- [ ] **G08** — Pausa, reativação, remoção e impedimentos · `source-lifecycle-action`
-- [ ] **G09** — Validação OCI, divergências e reconciliação · `source-validate-destination`
-- [ ] **G10** — Discovery remoto, redescoberta, justificativa e alertas de custo · `discovery-modal`
-- [ ] **G11** — Discovery por arquivo e manifesto S3, validação e envio · `inventory-file-field`
-- [ ] **G12** — Histórico de discovery e resultado por execução · `discovery-history-modal`
-- [ ] **G13** — Alterações detectadas, contagens e navegação · `discovery-changes-modal`
-- [ ] **G14** — Inventário, filtros, tiers, estados, paginação e CSV · `discovered-objects-modal`
-- [ ] **G15** — Detalhe do objeto, integridade, metadados e tags · `object-detail-modal`
-- [ ] **G16** — Resultado da migração, fechamento, evidências e totais · `source-completion-modal`
-- [ ] **G17** — Gráficos da source, desempenho, ociosidade, telemetria e overhead · `source-throughput-chart`
+- [x] **G01** — Seleção de source, contexto, ações e pesquisa vazia · `source-combobox`
+- [x] **G02** — Resumo, inventário, cartões, alertas e atualização · `source-summary`
+- [x] **G03** — Nova source e edição, conexão, região, prioridade e validações · `source-modal`
+- [x] **G04** — Prefixos, lista de inclusão, rejeições e remoção · `source-prefix-control`
+- [x] **G05** — Destino OCI, bucket, prefixo e identidade · `source-destination-prefix-field`
+- [x] **G06** — Troca de projeto, elegibilidade e confirmação · `source-migration-project`
+- [x] **G07** — Aplicação de alteração e retorno de operação · `source-mutation-modal`
+- [x] **G08** — Pausa, reativação, remoção e impedimentos · `source-lifecycle-action`
+- [x] **G09** — Validação OCI, divergências e reconciliação · `source-validate-destination`
+- [x] **G10** — Discovery remoto, redescoberta, justificativa e alertas de custo · `discovery-modal`
+- [x] **G11** — Discovery por arquivo e manifesto S3, validação e envio · `inventory-file-field`
+- [x] **G12** — Histórico de discovery e resultado por execução · `discovery-history-modal`
+- [x] **G13** — Alterações detectadas, contagens e navegação · `discovery-changes-modal`
+- [x] **G14** — Inventário, filtros, tiers, estados, paginação e CSV · `discovered-objects-modal`
+- [x] **G15** — Detalhe do objeto, integridade, metadados e tags · `object-detail-modal`
+- [x] **G16** — Resultado da migração, fechamento, evidências e totais · `source-completion-modal`
+- [x] **G17** — Gráficos da source, desempenho, ociosidade, telemetria e overhead · `source-throughput-chart`
 
 ## H — Configuração de waves (18)
 

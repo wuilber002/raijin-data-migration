@@ -2451,10 +2451,10 @@ def test_final_report_throughput_chart_resolves_its_id_as_a_css_selector():
     assert "Raijus ativos" in page
     assert "throughput-footer" in page
     assert ">Throughput</strong>" in page
-    assert "<b>Util:</b> ${limit?`${fmt(averageRate*100/limit)}%`:'— (sem limite)'}" in page
+    assert "<b>Util:</b> ${limit?`${fmt(averageRate*100/limit)}%`:tr('unlimited')}" in page
     assert "A utilização é a média de throughput em relação ao limite configurado." not in page
     assert 'id="source-throughput-chart-action"' in page
-    assert "status.textContent='Carregando throughput e Raijus ativos…'" in page
+    assert "status.textContent=sourceChartText('loading')" in page
     assert "if(preserve||button)target.append(status);else target.replaceChildren(status)" in page
     assert "target.querySelector('.source-throughput-publication-note button, #source-throughput-chart-action')" in page
     assert """if(current()){
@@ -2481,7 +2481,7 @@ def test_final_report_correlates_link_occupancy_with_active_raijus():
     assert "raiju-workers-observed" in page
     assert "Tracejado: histórico reconstruído" in page
     assert "Sólido: medido" in page
-    assert "<b>Raijus:</b> mín." in page
+    assert "<b>Raijus:</b> ${tr('min')}." in page
 
 
 def test_discovery_queue_renders_at_most_five_items():

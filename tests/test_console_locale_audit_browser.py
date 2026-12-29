@@ -1728,6 +1728,25 @@ def test_create_account_keeps_role_code_and_does_not_translate_temporary_passwor
     assert page.evaluate("calls.filter(([,m])=>m==='POST').length") == 2
 
 
+def test_source_chart_switches_units_and_keeps_points(shell):
+    html=(STATIC/'index.html').read_text()
+    shell.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<div id="source-throughput-chart"></div>');
+      window.fmt=String;window.$=s=>document.querySelector(s);
+    }""")
+    shell.add_script_tag(content=html[html.index('  function sourceChartText('):html.index('  async function loadSourceThroughputChart(')])
+    shell.evaluate("""renderSourceThroughputChart($('#source-throughput-chart'),{points:[
+      {at:'2026-12-29T01:00:00Z',average_mbps:10,average_active_raijus:2,provenance:'MEASURED'},
+      {at:'2026-12-29T02:00:00Z',average_mbps:12,average_active_raijus:3,provenance:'RECONSTRUCTED'}]})""")
+    chart=shell.locator('#source-throughput-chart')
+    for lang, title, limit, label in [('en','Active Raijus','unlimited','reconstructed'),
+                                      ('pt','Raijus ativos','sem limite','reconstruído')]:
+        shell.evaluate('lang=>setLanguage(lang)',lang)
+        assert title in chart.text_content() and limit in chart.text_content()
+        assert chart.locator('circle title').last.text_content().endswith(label)
+        assert chart.locator('circle title').count()==2
+
+
 def test_history_keeps_literal_evidence_and_translates_only_ui(shell):
     html = (STATIC/'index.html').read_text()
     shell.evaluate("""()=>{
