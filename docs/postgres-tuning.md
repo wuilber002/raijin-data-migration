@@ -67,6 +67,12 @@ reversão e configurações do administrador continuam prevalecendo.
   ≥5% em tabelas monitoradas com ≥1 milhão de registros. Limite do container
   ≥7 GiB. Ajustes independentes e globais de vacuum (0,10) e analyze (0,05);
   opções por tabela prevalecem. Não aumenta o número de workers.
+- Em `postgres-diagnostics.json`, `queries.temp_statement_fingerprints`
+  lista até 20 identificadores por volume de blocos temporários escritos,
+  com bytes e média por chamada. Os contadores são acumulados por consulta
+  na base atual, não apenas durante o período dos logs. Compare somente
+  identificadores presentes em ambas as coletas, sem reset ou descarte de
+  estatísticas. Ausência da seção não indica zero; a extensão é opcional.
 - Settings / configurações manuais de memória ou includes preservam o perfil
   do administrador. Nenhuma mudança de work_mem, WAL, fsync ou permissões.
 

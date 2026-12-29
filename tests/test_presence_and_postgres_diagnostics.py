@@ -129,6 +129,7 @@ def test_query_fingerprints_use_discovered_schema_and_supported_columns(legacy):
     snapshot = main.postgres_diagnostic_snapshot(session)
     assert snapshot["optional"]["statement_fingerprints"] == {"available": True, "reason": "AVAILABLE"}
     assert snapshot["queries"]["statement_fingerprints"][0]["query_id"] == "123"
+    assert "temp_statement_fingerprints" not in snapshot["queries"]
     assert not snapshot["errors"]
 
 
@@ -209,7 +210,7 @@ def test_real_postgres_fingerprint_sql_is_bounded_and_schema_qualified(postgres,
             SELECT oid AS dbid, n::bigint AS queryid, n::bigint AS calls,
                    n::float AS {timings[0]}, 1::float AS {timings[1]},
                    2::float AS {timings[2]}, n::bigint AS rows,
-                   'SECRET literal in SQL'::text AS query
+                   (30-n)::bigint AS temp_blks_written, 'SECRET literal in SQL'::text AS query
             FROM pg_database CROSS JOIN generate_series(1, 30) n
             WHERE datname = current_database()
         """))
@@ -227,5 +228,10 @@ def test_real_postgres_fingerprint_sql_is_bounded_and_schema_qualified(postgres,
         rows = snapshot["queries"]["statement_fingerprints"]
         assert len(rows) == 20 and rows[0]["query_id"] == "30"
         assert rows[0]["total_exec_time"] == 30
+        spills = snapshot["queries"]["temp_statement_fingerprints"]
+        assert len(spills) == 20 and spills[0]["query_id"] == "1"
+        assert spills[0]["temp_blocks"] == 29
+        assert float(spills[0]["temp_bytes"]) == float(spills[0]["temp_bytes_per_call"]) == (
+            29 * int(execute(text("SHOW block_size")).scalar()))
         assert all("query" not in row for row in rows)
         assert "SECRET" not in str(snapshot)

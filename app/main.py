@@ -7661,6 +7661,21 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
             """)
             status.update(available=rows is not None, reason="AVAILABLE" if rows is not None else
                           snapshot["error_details"]["statement_fingerprints"]["reason"])
+            # Fast but spill-heavy queries can be absent from the time ranking.
+            # Keep this optional and numeric; never request SQL, user or params.
+            if rows is not None and 'temp_blks_written' in names:
+                collect("temp_statement_fingerprints", f"""
+                    SELECT queryid::text AS query_id, sum(calls)::bigint AS calls,
+                           sum(temp_blks_written)::bigint AS temp_blocks,
+                           sum(temp_blks_written) * current_setting('block_size')::bigint AS temp_bytes,
+                           round(sum(temp_blks_written) * current_setting('block_size')::bigint
+                                 / nullif(sum(calls), 0), 2) AS temp_bytes_per_call
+                    FROM {relation}
+                    WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                      AND queryid IS NOT NULL
+                    GROUP BY queryid HAVING sum(temp_blks_written) > 0
+                    ORDER BY sum(temp_blks_written) DESC, queryid LIMIT 20
+                """)
         elif columns is not None:
             status["reason"] = "VIEW_UNAVAILABLE" if not names else "UNSUPPORTED_COLUMNS"
         else:
