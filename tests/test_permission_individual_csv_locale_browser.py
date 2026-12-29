@@ -31,6 +31,20 @@ def install_export(page,language):
     return page
 
 
+def test_individual_csv_localizes_authored_message_only(shell):
+    page=install_export(shell,'pt')
+    start_export(page)
+    page.evaluate("""()=>{
+      setLanguage('en');
+      exportPage.items[0].result.checks[0].evidence.message='Ainda não testado.';
+      calls[0].resolve(exportPage);
+    }""")
+    page.wait_for_function('downloads.length===1')
+    content=page.evaluate('exportBlobs[0].text()')
+    assert 'Not tested yet.' in content and '"Scope"' in content and '"Resource"' in content
+    assert page.evaluate('calls.length')==1
+
+
 def start_export(page):
     page.locator('#project-aws-permissions-individual-download').click()
     page.wait_for_function('calls.length===1')

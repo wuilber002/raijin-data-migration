@@ -9293,7 +9293,7 @@ async function saveAwsConnectionRegion(event){
           permissionProbeText('individual'),state,
           check.permission!==button.dataset.permission&&permissionProbeText('prerequisite',{permission:check.permission}),
           detail.aws_code&&'AWS: '+detail.aws_code,detail.http_status&&'HTTP '+detail.http_status,
-          detail.decision&&'IAM: '+detail.decision,detail.message,
+          detail.decision&&'IAM: '+detail.decision,window.RaijinAwsPermissionReportLocale?.evidenceMessage?.(detail)??detail.message,
           detail.request_id&&'Request ID: '+detail.request_id].filter(Boolean).join(' · '):
           permissionProbeText('noResult',{reason:permissionProbeReason(item.result?.reason)});
         const led=row?.querySelector('.permission-led');

@@ -1,6 +1,7 @@
 """Permission report tables and CSV reuse snapshots, not cloud reads."""
 import csv
 import io
+import json
 import os
 from pathlib import Path
 
@@ -93,6 +94,27 @@ def test_dates_headers_evidence_and_identities_repaint_in_place(shell,initial,ta
             }""",value)
     assert page.locator('h3[data-permission-source-index="0"]').inner_text()=='Fechar Salvar'
     assert page.evaluate('[calls.length,streams.length]')==[0,0]
+
+
+def test_authored_evidence_switches_without_changing_provider_data(shell):
+    raw = 'Ainda não testado.'
+    page = install_table(shell, 'pt', message=raw)
+    cell = page.locator('#project-aws-permissions-content tbody tr').first.locator('td').nth(3)
+    for lang, expected in [('pt', raw), ('en', 'Not tested yet.'), ('pt', raw)]:
+        page.evaluate('(lang)=>setLanguage(lang)', lang)
+        assert cell.inner_text().endswith(expected)
+        assert expected in page.evaluate('RaijinAwsPermissionReportLocale.csv(tableReport)')
+        assert page.evaluate('tableCheck.evidence.message') == raw
+        catalog = json.loads(Path('app/static/locales/pt-BR.json').read_text())
+        target = json.loads(Path('app/static/locales/en-US.json').read_text()) if lang == 'en' else catalog
+        cases = {v:target[k] for k,v in catalog.items() if k.startswith('permissionReportTable.evidence.')}
+        assert len(cases) >= 16
+        assert page.evaluate("""cases=>cases.every(([message,expected])=>{
+          const render=RaijinAwsPermissionReportLocale.evidenceMessage;
+          return render({message})===expected && render({message,exception:'ClientError'})===message
+            && render({message:message+'X'})===message+'X';
+        })""", list(cases.items()))
+    assert page.evaluate('[calls.length,streams.length]') == [0,0]
 
 
 @pytest.mark.parametrize('language',['en','pt'])

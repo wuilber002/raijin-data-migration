@@ -166,7 +166,18 @@
     return key ? ['authError.' + key] : null;
   };
   window.uiText = text => language === 'en' ? translate(text) : text;
-  window.setLanguage = async value => { language = value === 'en' ? 'en' : 'pt'; localStorage.setItem(STORAGE_KEY, language); await window.raijinI18nReady; await window.i18next.changeLanguage(localeFor(language)); applyLanguage(); document.querySelector('#language-menu-options')?.classList.add('hidden'); document.querySelector('#language-trigger')?.setAttribute('aria-expanded', 'false'); document.dispatchEvent(new CustomEvent('raijin:language-changed')); };
+  const applySelection = async value => {
+    language = value === 'en' ? 'en' : 'pt';
+    localStorage.setItem(STORAGE_KEY, language);
+    await window.raijinI18nReady;
+    await window.i18next.changeLanguage(localeFor(language));
+    applyLanguage();
+    document.querySelector('#language-menu-options')?.classList.add('hidden');
+    document.querySelector('#language-trigger')?.setAttribute('aria-expanded', 'false');
+    document.dispatchEvent(new CustomEvent('raijin:language-changed'));
+  };
+  window.raijinLanguageReady = window.raijinI18nReady;
+  window.setLanguage = value => (window.raijinLanguageReady = applySelection(value));
   window.toggleLanguageMenu = event => { event?.stopPropagation(); const menu = document.querySelector('#language-menu-options'), trigger = document.querySelector('#language-trigger'); if (!menu || !trigger) return; const open = menu.classList.contains('hidden'); if (open) window.closeRaijinMenus(menu); menu.classList.toggle('hidden', !open); trigger.setAttribute('aria-expanded', String(open)); };
   window.addEventListener('DOMContentLoaded', () => {
     applyLanguage();

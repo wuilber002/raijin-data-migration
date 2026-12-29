@@ -5,12 +5,11 @@ production markup and the browser fixtures for both directions, including
 open hints, partially entered values and API-backed updates. Do not translate
 customer data, IDs, storage classes, protocol codes or log contents.
 
-## Active tracking — 28 December 2026
+## Active tracking — 29 December 2026
 
 Internal task: UI-I18N-FULL-AUDIT. Continue in small independently tested
 branches; publish validated changes to main, not to the production VM.
-Execution paused at the user's explicit request after delivery 54. Do not
-start the next audit area until the user asks to resume. The remaining scope
+Resumed for delivery 55 only. Await direction before the next area. The remaining scope
 below is not complete; the pause does not imply full UI or VDI acceptance.
 The matrix below is historical evidence, not a claim that every path is
 covered. Recheck generated states and error paths before closing each area.
@@ -774,8 +773,13 @@ covered. Recheck generated states and error paths before closing each area.
     Validation: 325 local tests passed (294 opening/overview/reader/catalog/
     frontend checks and 31 complete-console permission cases). JavaScript
     syntax checks passed. No production deployment or VDI acceptance.
-55. Next: Authored backend-evidence messages and Intelligent-Tiering
-    search controls/feedback remain separate. Complete-console
+55. Permission-report evidence: 16 exact application messages are localized
+    for tables, individual results and both CSV paths. Unknown messages and
+    provider exceptions stay literal. The individual CSV waits for a pending
+    locale switch before formatting. Chromium covers live switching, the
+    export race, raw data preservation and request counts. This is local
+    validation, not production acceptance.
+56. Next: Intelligent-Tiering search controls and feedback. Complete-console
     download tests use keyboard activation: the synthetic unhealthy-worker
     alert ribbon can intercept the report header's pointer path; assess this
     in the top-alert layout review, not as proof of pointer acceptance here.

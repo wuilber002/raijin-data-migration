@@ -42,7 +42,7 @@
       const check=checks?.[0]||{},evidence=check.evidence||{};
       rows.push([item.scope,item.source_id,item.permission,item.prefix,item.state,
         check.status||item.result?.reason,check.method,check.resource,evidence.aws_code,evidence.http_status,
-        evidence.request_id,evidence.decision,evidence.message,timestamp(item.updated_at)]);
+        evidence.request_id,evidence.decision,window.RaijinAwsPermissionReportLocale?.evidenceMessage?.(evidence)??evidence.message,timestamp(item.updated_at)]);
     }
     const quote=input=>{
       let value=String(input??'');
@@ -82,6 +82,12 @@
         attached()&&String(currentProject()||'')===scope;
       try{
         const data=await read('/api/migration-projects/'+scope+'/aws-permission-probes',{signal:controller.signal});
+        // The selected locale changes before its catalog has finished loading.
+        let selection;
+        do {
+          selection=window.raijinLanguageReady;
+          await selection;
+        } while(current() && selection!==window.raijinLanguageReady);
         if(!current())return;
         const blob=new Blob([csv(data)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
         try{

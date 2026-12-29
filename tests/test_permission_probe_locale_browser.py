@@ -55,6 +55,20 @@ def install_probe(page,language,permission='s3:ListBucket',scope='SOURCE'):
     return page
 
 
+def test_live_evidence_uses_authored_message_without_replaying_probe(shell):
+    page=install_probe(shell,'pt')
+    page.add_script_tag(path='app/static/aws-permission-report-locale.js')
+    start_probe(page)
+    page.evaluate("calls[0].resolve({id:'job1'})")
+    page.wait_for_function('streams.length===1')
+    page.evaluate("sample.result.checks[0].evidence.message='Ainda não testado.';streams[0].send(sample)")
+    page.wait_for_function("!document.querySelector('[data-permission-retry]').disabled")
+    for lang, message in [('en','Not tested yet.'),('pt','Ainda não testado.')]:
+        page.evaluate('(lang)=>setLanguage(lang)',lang)
+        assert message in page.locator('#evidence').inner_text()
+    assert page.evaluate('[calls.length,streams.length]') == [1,1]
+
+
 def start_probe(page):
     page.locator('[data-permission-retry]').click()
     page.wait_for_function('calls.length===1')

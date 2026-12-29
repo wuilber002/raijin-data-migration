@@ -126,10 +126,35 @@
     for(const child of [...parent.childNodes])if(child.nodeType===Node.TEXT_NODE)child.remove();
     parent.prepend(label);bind(label,render);
   }
+  const authoredEvidence=new Map([
+    ['A source não possui conexão AWS.','noConnection'],
+    ['Uma ou mais sources não possuem conexão AWS.','missingConnections'],
+    ['Região da source e perfil regional ativo não estão alinhados.','wrongRegion'],
+    ['A sessão compartilhada da conexão AWS não pôde ser criada; consulte a seção da conexão.','sessionFailed'],
+    ['Não há objeto versionado disponível para leitura segura neste inventário.','noVersion'],
+    ['Requer certificação Batch produtiva e confirmação explícita.','needsBatch'],
+    ['Objeto de teste criado e mantido no bucket de controle; nenhum job Batch foi criado.','testWritten'],
+    ['Objeto já existente ou conflito; não é possível comprovar a gravação desta tentativa.','writeConflict'],
+    ['O resultado anterior era apenas uma simulação; é necessária certificação Batch real.','simulationOnly'],
+    ['Ainda não testado.','notTested'],
+    ['A evidência Batch anterior não comprova o perfil regional atual.','oldProfile'],
+    ['Não foi encontrada amostra segura nas primeiras 25 chaves listadas neste prefixo; a ausência de amostra não indica falha de permissão.','noSafeKey'],
+    ['Os objetos descobertos neste escopo exigem restore antes da leitura; não há amostra segura para testar GetObject agora. Isso não indica falha de permissão.','archivedOnly'],
+    ['Nenhum objeto foi encontrado no discovery deste escopo. A permissão é necessária para a source, mas o Raijin não inventa uma chave para testar GetObject; execute novo discovery quando houver um objeto para obter uma evidência real.','noObjects'],
+    ['Simulação de política IAM; não confirma acesso real nem políticas do endpoint ou do recurso.','iamSimulation'],
+    ['Simulação de política IAM; não confirma acesso real nem políticas do endpoint ou do recurso. Existem condições de contexto não fornecidas.','iamContext'],
+  ]);
+  function evidenceMessage(evidence){
+    const raw=evidence?.message;
+    if(evidence?.exception || !authoredEvidence.has(raw))return raw;
+    const key='permissionReportTable.evidence.'+authoredEvidence.get(raw);
+    const value=window.t?.(key);
+    return value && value!==key ? value : raw;
+  }
   const evidenceText=(evidence,includeDecision=false)=>[
     evidence?.aws_code&&'AWS: '+evidence.aws_code,
     evidence?.http_status&&'HTTP '+evidence.http_status,
-    includeDecision&&evidence?.decision&&'IAM: '+evidence.decision,evidence?.message
+    includeDecision&&evidence?.decision&&'IAM: '+evidence.decision,evidenceMessage(evidence)
   ].filter(Boolean).join(' · ');
   const number=value=>{
     const valid=typeof value==='string'&&/^\d+$/.test(value)?BigInt(value):value;
@@ -330,8 +355,8 @@
         const cell=row.cells[0],label=cell.querySelector('.permission-capability-with-led > span:not(.permission-led)');
         directLabel(label||cell,()=>capability(check.capability)||'—');
         mountTableHelp(row,check);
-        const evidence=row.cells[3],text=evidenceText(check.evidence,true);
-        directLabel(evidence,()=>text||(check.status==='PASSED'?copy('authorized'):copy('unconfirmed')));
+        directLabel(row.cells[3],()=>evidenceText(check.evidence,true)||
+          (check.status==='PASSED'?copy('authorized'):copy('unconfirmed')));
         const time=row.cells[5],value=check.validated_at,parsed=date(value);
         // Probe replacements own their nodes; detached report bindings never overwrite them.
         const timeLabel=document.createElement('span');timeLabel.className='permission-validation-time';
@@ -363,5 +388,5 @@
   const localize=()=>bindings.forEach(update=>update());
   document.addEventListener('raijin:language-changed',localize);
   window.raijinI18nReady?.then(localize,()=>{});
-  window.RaijinAwsPermissionReportLocale={mount,csv,copy,capability};
+  window.RaijinAwsPermissionReportLocale={mount,csv,copy,capability,evidenceMessage};
 })();
