@@ -124,6 +124,9 @@ def test_route_and_age_rotate_client(clients, monkeypatch):
 
 
 def test_direct_copy_atomic_evidence_and_retry(session, clients, monkeypatch):
+    from app import raiju_throughput
+    fresh = raiju_throughput.Sampler()
+    monkeypatch.setattr(raiju_throughput, "sampler", fresh)
     created, _ = clients
     src, _, first, _ = queued(session, 'direct')
     _, _, second, _ = queued(session, 'empty', source=src)
@@ -148,6 +151,7 @@ def test_direct_copy_atomic_evidence_and_retry(session, clients, monkeypatch):
             assert receipt == worker.Delivery(obj.id, obj.size_bytes, main.utc_timestamp(obj.transferred_at))
 
         copy(first)
+        assert sum(size for _, _, size in fresh.events) == len(payload)
         assert len(commits) == 2
         assert first.state == main.ObjectState.TRANSFERRED
         assert first.transfer_progress_bytes == len(payload)

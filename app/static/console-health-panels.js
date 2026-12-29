@@ -63,7 +63,22 @@
     });
   };
   const metricObserver = new ResizeObserver(fitMetrics);
+  const syncRates = () => {
+    const data = globalOperations?.activity;
+    if (!data?.transfer_worker_rates) return;
+    const fresh = Date.parse(data.transfer_sample_valid_until) > Date.now();
+    for (const card of document.querySelectorAll('.raiju-card.copying[data-sample-key]')) {
+      const line = card.querySelector('.raiju-speed')?.parentElement;
+      if (!line) continue;
+      const rate = fresh ? data.transfer_worker_rates[card.dataset.sampleKey] : null;
+      const value = Number.isFinite(rate) ? fmt(rate)+' Mbps' : '—';
+      line.lastChild.textContent = value;
+      line.classList.toggle('long-rate', value.length >= 13);
+      line.setAttribute('aria-label', line.getAttribute('aria-label').split(':')[0]+': '+value);
+    }
+  };
   const activity = () => {
+    syncRates();
     const data = globalOperations?.activity || {}, resources = platform?.available ? platform.resources || {} : {};
     const cpu = number(resources.cpu_percent), count = number(resources.cpu_count), memory = number(resources.memory_percent);
     const total = number(resources.memory_total_bytes), used = number(resources.memory_used_bytes);
@@ -74,6 +89,7 @@
     const rateHelp = [window.t?.('transferHistory.rateHelp'), window.t?.('transferHistory.rateScope'),
       Number.isFinite(measuredAt) && window.t?.('transferHistory.sampledAt', {
         time: new Date(measuredAt).toLocaleString(locale()),
+        age: fmt(Math.max(0, Math.floor((Date.now()-measuredAt)/1000))),
       }), rate == null && window.t?.(measuring ? 'activityMeasure.waiting' : 'transferHistory.noSample')].filter(Boolean).join('\n');
     const files = number(data.transferred_per_minute), hourly = number(data.transferred_per_hour);
     const restored = number(data.restore_available_total), requested = number(data.restore_requested_total);
@@ -230,6 +246,11 @@
     if (dashboard) window.OperationalShell?.enhanceCards({root: dashboard, observe:false});
   };
   const acceptOperations = data => {
+    const prior = globalOperations?.activity;
+    if (prior?.transfer_worker_rates && Date.parse(prior.transfer_sample_valid_until) >
+        (Date.parse(data.activity?.transfer_sample_valid_until) || 0)) {
+      data = {...data, activity:{...data.activity, ...frameFields(prior)}};
+    }
     const busy = number(data.workers?.raiju?.busy) > 0;
     if (!busy || data.raijin_uptime?.started_at !== startedAt)
       firstSampleUntil = null;
@@ -267,6 +288,31 @@
       return data;
     }, render: acceptHost, after: () => recovered('host'), onError: () => failed('host')});
   const queueVisible = () => Boolean(document.querySelector('#view-queue.active'));
+  const frameFields = data => Object.fromEntries(['transfer_live_mbps','transfer_live_window_seconds',
+    'transfer_sample_at','transfer_sample_valid_until','transfer_worker_rates'].map(key=>[key,data[key]]));
+  // Refresh only the indexed frame, not the inventory or the complete Queue.
+  let readingFrame = false;
+  const liveQueue = () => queueVisible() && !document.hidden &&
+    document.querySelector('#activity-auto-refresh')?.checked;
+  setInterval(async () => {
+    if (!globalOperations || !liveQueue() || readingFrame) return;
+    readingFrame = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(()=>controller.abort(), 4500);
+    try {
+      const frame = await RaijinPanelReads.fetchLong('/api/transfer-throughput-history/current',
+        {signal:controller.signal, visible:liveQueue, globalRead:true});
+      if (!liveQueue() || !frame?.transfer_worker_rates ||
+          Date.parse(frame.transfer_sample_valid_until) < Date.parse(globalOperations.activity?.transfer_sample_valid_until)) return;
+      globalOperations = {...globalOperations, activity:{...globalOperations.activity,...frameFields(frame)}};
+      if (frame.transfer_sample_at) firstSampleUntil = 0;
+      clearTimeout(rateExpiryTimer);
+      const remaining = Date.parse(frame.transfer_sample_valid_until)-Date.now();
+      if (remaining > 0) rateExpiryTimer = setTimeout(activity,remaining+1);
+      activity();
+    } catch { /* Keep the last frame only until its existing expiry. */ }
+    finally { clearTimeout(timeout); readingFrame = false; }
+  }, 5000);
   const presentTasks = rows => paint('#daily-queue', [window.raijinLocale?.(), rows], node => {
       node.innerHTML = `<h3>${text('Fila', 'Queue')}</h3><p>${rows.length ? rows.map(item => `#${item.id} · <span data-daily-literal>${escape(item.kind)}</span> · <b data-daily-literal>${escape(item.state)}</b>`).join('<br>') : text('Fila vazia.', 'Empty queue.')}</p>`;
       node.querySelectorAll('[data-daily-literal]').forEach(item => window.raijinExplicitLocale?.(item));
@@ -308,7 +354,7 @@
     if (dailyTasks !== null) presentTasks(dailyTasks);
     if (dailyEvents !== null) presentEvents(dailyEvents);
   });
-  window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived,
+  window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived, syncRates,
     refreshDaily: options => Promise.allSettled([taskFeed.load(options), eventFeed.load(options)]),
     refreshHost: options => hostReader.load(options)};
 })();

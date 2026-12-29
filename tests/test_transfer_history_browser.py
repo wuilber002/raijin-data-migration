@@ -105,7 +105,7 @@ def test_history_footer_translates_without_replacing_focused_button(page):
       document.dispatchEvent(new Event('raijin:language-changed'));
     }""", catalogs)
     assert button.inner_text() == 'View history · 6h'
-    assert 'at least 20 seconds' in page.locator('#transfer-history-modal .modal-panel > p').inner_text()
+    assert 'rolling 15-second window' in page.locator('#transfer-history-modal .modal-panel > p').inner_text()
     assert button.get_attribute('data-popup-text') == 'View transferred file history for the last 6 hours'
     assert button.evaluate('node => node === document.activeElement')
     assert page.evaluate('calls') == []

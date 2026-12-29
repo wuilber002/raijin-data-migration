@@ -82,6 +82,7 @@ def objects(view, identities):
             from app.console_read_models import ProjectionUnavailable
             raise ProjectionUnavailable("Progresso do objeto ainda em consolidação.")
         result[row["id"]] = SimpleNamespace(**row, state=payload["t"], source_id=payload["s"],
+            transfer_started_at=facts.timestamp(payload.get("fact_started_at")),
             wave_id=payload.get("w"), size_bytes=int(payload.get("b") or 0), storage_class=payload.get("k"),
             transfer_progress_bytes=int(payload.get("p") or 0), transfer_rate_mbps=float(payload.get("v") or 0),
             transfer_elapsed_seconds=float(payload.get("e") or 0), transfer_progress_at=facts.timestamp(payload.get("last_progress_at")))

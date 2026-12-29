@@ -203,7 +203,12 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         assert [row.id for row in claimed] == [item.id]
         gate = worker.express_dispatch_options(db, claimed[0], active)['express_window']
     s3.get_object.side_effect = read
+    # A restarted observer must not count the reconciled part or full receipt.
+    from app import raiju_throughput
+    fresh = raiju_throughput.Sampler()
+    monkeypatch.setattr(raiju_throughput, "sampler", fresh)
     assert copy().object_id == item.object_id
+    assert sum(size for _, _, size in fresh.events) == len(DATA) - 4
     assert sorted(sent) == [1, 2, 3]
     assert b''.join(remote[n][0] for n in sorted(remote)) == DATA
     dest.create_multipart_upload.assert_not_called()

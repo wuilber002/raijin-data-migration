@@ -15,6 +15,35 @@ def sample(at, rate):
     return main.RuntimeLaneMeasurement(observed_at=at, aggregate_mbps=rate, active_workers=5)
 
 
+def test_window_rotation_and_exact_boundary(session, monkeypatch):
+    clock = [0]
+    series = main.raiju_throughput.Sampler(lambda: clock[0])
+    series.begin('1:1')
+    clock[0] = 5
+    series.accepted('1:1', 15_000_000)
+    assert series.sample() is None
+    clock[0] = 10
+    series.begin('2:1')
+    series.accepted('2:1', 30_000_000)
+    clock[0] = 15
+    row = series.sample()
+    row['observed_at'] = NOW
+    session.add_all([sample(NOW - timedelta(seconds=10), 123), sample(NOW, 999)])
+    main.raiju_throughput.persist(session, row)
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    frame = main.current_transfer_frame(session)
+    assert frame['transfer_worker_rates'] == {'1:1': 8, '2:1': 16}
+    assert frame['transfer_live_mbps'] == 24
+    assert [p['mbps'] for p in main.transfer_throughput_history(session)['points']] == [123, 24]
+    assert main.current_lane_rate(session, NOW + timedelta(seconds=15))['transfer_live_mbps'] is None
+    series.finish('2:1')
+    series.begin('2:2')
+    clock[0] = 20
+    assert series.sample()['mbps'] == 16
+    clock[0] = 25
+    assert series.sample()['mbps'] == 0
+
+
 def test_card_uses_latest_real_history_point_and_expires_without_inventing_zero(session, monkeypatch):
     monkeypatch.setattr(main, 'utcnow', lambda: NOW)
     assert main.current_lane_rate(session,NOW)['transfer_live_mbps'] is None
@@ -50,7 +79,8 @@ def test_fixed_six_hour_window_and_read_only_indexed_query(session, monkeypatch)
         statements.append(statement)
     with event_listener(session.bind, record):
         data = main.transfer_throughput_history(session)
-    assert len(statements) == 1
+    assert len(statements) == 2
+    assert 'raiju_display_samples' in statements.pop(0)
     assert 'runtime_lane_measurements' in statements[0]
     assert 'ORDER BY' in statements[0] and 'LIMIT' in statements[0]
     assert all(name not in statements[0] for name in ('objects', 'transfer_queue_items', 'runtime_settings'))
@@ -100,6 +130,7 @@ def test_invalid_samples_are_not_silently_changed_to_zero(session, monkeypatch):
 
 
 def test_endpoint_and_assets_require_viewer_access():
+    assert main.auth_route_requirement('/api/transfer-throughput-history/current', 'GET') == main.ConsoleRole.VIEWER
     assert main.auth_route_requirement('/api/transfer-file-history', 'GET') == main.ConsoleRole.VIEWER
     assert main.auth_route_requirement('/api/transfer-throughput-history', 'GET') == main.ConsoleRole.VIEWER
     assert main.auth_route_requirement('/static/transfer-history.js', 'GET') == main.ConsoleRole.VIEWER
@@ -126,7 +157,7 @@ def test_postgres_history_uses_timestamp_index_not_the_old_history(session, monk
     with event_listener(session.bind, record):
         result = main.transfer_throughput_history(session)
     assert len(result['points']) == 1080 and not result['truncated']
-    statement, parameters = recorded[0]
+    statement, parameters = recorded[1]
     plan = session.connection().exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + statement, parameters).scalar()[0]['Plan']
     def nodes(node):
         yield node

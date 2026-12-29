@@ -29,6 +29,20 @@ def test_shared_lane_rate_expires_without_refresh(health,locale,help_text):
     assert not card.get_by_role('status').count()
 
 
+def test_frame_updates_worker_and_total_together(health):
+    health.evaluate("""async()=>{
+      document.querySelector('#view-queue').insertAdjacentHTML('beforeend',
+        '<input type="checkbox" checked id="activity-auto-refresh"><div class="raiju-card copying" data-sample-key="1:2"><span aria-label="Speed: —"><svg class="raiju-speed"></svg>—</span></div>');
+      await RaijinHealthPanels.refreshCore();
+      RaijinPanelReads.fetchLong=async()=>({transfer_live_mbps:81,transfer_worker_rates:{'1:2':81},
+        transfer_live_window_seconds:15,transfer_sample_at:new Date().toISOString(),
+        transfer_sample_valid_until:new Date(Date.now()+15000).toISOString()});
+    }""")
+    health.get_by_text('81 Mbps', exact=True).first.wait_for(timeout=9000)
+    assert health.locator('.raiju-card.copying').inner_text() == '81 Mbps'
+    assert health.locator('[data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == '81'
+
+
 def test_busy_raijus_wait_for_sample_without_restarting_on_refresh_or_locale_change(health):
     import re
     shell = Path('app/static/index.html').read_text()
@@ -299,6 +313,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/transfer-file-history": {
                     "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
                     "points": [{"at": "2026-12-03T19:59:00Z", "files": 12}], "total_files": 12},
+                "/api/transfer-throughput-history/current": data["ops"]["activity"],
                 "/api/transfer-throughput-history": {
                     "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
                     "points": [{"at": "2026-12-03T19:59:00Z", "mbps": 150}], "gap_seconds": 60},

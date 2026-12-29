@@ -50,6 +50,7 @@ from app import cost_quantities, cost_estimator
 from app import copy_retry
 from app import transfer_resume_preference
 from app import transfer_planning_rate
+from app import raiju_throughput
 from app import executive_copy_estimate
 from app import source_wave_statistics
 from app.maintenance_routes import MaintenanceRoute
@@ -386,6 +387,7 @@ class Base(DeclarativeBase):
 maintenance.register_tables(Base.metadata)
 transfer_resume_preference.turn.to_metadata(Base.metadata)
 transfer_planning_rate.summary.to_metadata(Base.metadata)
+raiju_throughput.points.to_metadata(Base.metadata)
 source_wave_statistics.points.to_metadata(Base.metadata)
 for _estimate_table in executive_copy_estimate.metadata.sorted_tables:
     _estimate_table.to_metadata(Base.metadata)
@@ -10641,6 +10643,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         # historical worker_slot for the flight board and reports.
         "slot": index,
         "state": "TRANSFERRING",
+        "sample_key": (raiju_throughput.identity(obj.id, utc_timestamp(obj.transfer_started_at))
+                       if getattr(obj, "transfer_started_at", None) else None),
         "source_id": source.id,
         "source_name": source.name,
         "wave_id": wave.id,
@@ -12482,7 +12486,18 @@ def _valid_lane_rate(rate):
 
 
 def current_lane_rate(session, now):
-    """Read a bounded tail of the worker series, never sum rolling file rates."""
+    """Read a single display frame. Legacy points apply only before rollout."""
+    table = raiju_throughput.points
+    row = session.execute(select(table).where(table.c.observed_at <= now)
+                          .order_by(table.c.observed_at.desc()).limit(1)).first()
+    if row:
+        at = utc_timestamp(row.observed_at)
+        until = at + timedelta(seconds=raiju_throughput.WINDOW)
+        valid = now < until and _valid_lane_rate(row.mbps)
+        return dict(transfer_live_mbps=row.mbps if valid else None,
+                    transfer_live_window_seconds=raiju_throughput.WINDOW,
+                    transfer_sample_at=at if valid else None, transfer_sample_valid_until=until,
+                    transfer_worker_rates=json.loads(row.rates) if valid else {})
     gap = timedelta(seconds=transfer_planning_rate.MAX_GAP_SECONDS)
     for at, rate in session.execute(_lane_samples(now - gap, now, 8)):
         at = utc_timestamp(at)
@@ -12493,11 +12508,16 @@ def current_lane_rate(session, now):
                 transfer_sample_at=None, transfer_sample_valid_until=None)
 
 
+@app.get("/api/transfer-throughput-history/current")
+def current_transfer_frame(session: Session = Depends(get_session)):
+    return current_lane_rate(session, utcnow())
+
+
 @app.get("/api/transfer-throughput-history")
 def transfer_throughput_history(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Read only the indexed, persisted shared-lane samples; never the inventory.
 
-    The writer normally emits at most one sample per 20 seconds. A defensive
+    The writer normally emits one sample every five seconds. A defensive
     cap also bounds abnormal/duplicate telemetry without claiming full coverage.
     Missing samples are unknown, not evidence of an idle (zero-rate) lane.
     """
@@ -12505,7 +12525,14 @@ def transfer_throughput_history(session: Session = Depends(get_session), managed
         return console_read_admission.pending()
     end = utcnow()
     start = end - timedelta(hours=6)
-    rows = list(session.execute(_lane_samples(start, end, TRANSFER_HISTORY_MAX_SAMPLES + 1)))
+    table = raiju_throughput.points
+    rows = list(session.execute(select(table.c.observed_at, table.c.mbps)
+                .where(table.c.observed_at.between(start, end))
+                .order_by(table.c.observed_at.desc()).limit(TRANSFER_HISTORY_MAX_SAMPLES + 1)))
+    # Keep pre-update history without interleaving scheduler samples.
+    cutoff = utc_timestamp(rows[-1][0]) - timedelta(microseconds=1) if rows else end
+    if len(rows) <= TRANSFER_HISTORY_MAX_SAMPLES and cutoff >= start:
+        rows.extend(session.execute(_lane_samples(start, cutoff, TRANSFER_HISTORY_MAX_SAMPLES + 1 - len(rows))))
     truncated = len(rows) > TRANSFER_HISTORY_MAX_SAMPLES
     points = []
     invalid_samples = 0

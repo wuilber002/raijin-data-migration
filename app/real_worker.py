@@ -3644,6 +3644,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         obj.transfer_progress_at, obj.transfer_rate_mbps = obj.transfer_started_at, 0
         worker_session.commit()
 
+        from app.raiju_throughput import identity, sampler
+        sample_key = identity(object_id, _utc_timestamp(obj.transfer_started_at))
+        sampler.begin(sample_key)
+        final_window.callback(sampler.finish, sample_key)
         args = {"Bucket": source_bucket, "Key": obj.object_key}
         if obj.version_id:
             args["VersionId"] = obj.version_id
@@ -3710,6 +3714,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             obj.transfer_rate_mbps = recent_rate.record(size, now)
             transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
             worker_session.commit()
+            sampler.accepted(sample_key, size)
 
         if not direct or direct_clients is None:
             signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
@@ -4175,6 +4180,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             if not direct and hasattr(express_window, "stage_delivery"):
                 raise ExpressReceiptUnconfirmed(receipt, delivery_checksum) from exc
             raise
+        if direct:
+            sampler.accepted(sample_key, receipt.size)
         if not direct and commit_started is not None:
             recorded = True
         return receipt

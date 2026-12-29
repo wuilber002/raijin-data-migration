@@ -37,6 +37,7 @@ def test_request_reads_global_planning_singleton_and_latest_lane_sample(monkeypa
     engine = create_engine("sqlite://")
     samples = main.RuntimeLaneMeasurement.__table__
     samples.create(engine)
+    main.raiju_throughput.points.create(engine)
     planning.summary.create(engine)
     monkeypatch.setattr(main, "utcnow", lambda: NOW)
     payload = {"activity": {"transfer_live_mbps": 700}}
@@ -59,15 +60,16 @@ def test_request_reads_global_planning_singleton_and_latest_lane_sample(monkeypa
         rate = response["activity"]["transfer_planning_rate"]
         assert rate["status"] == "AVAILABLE" and rate["seconds_per_tb"] == 10_000
         assert rate["valid_until"] == NOW + timedelta(seconds=280)
-        assert len(queries) == 2 and "runtime_transfer_planning_rate" in queries[0]
-        assert "runtime_lane_measurements" in queries[1] and "LIMIT" in queries[1]
+        assert len(queries) == 3 and "runtime_transfer_planning_rate" in queries[0]
+        assert "raiju_display_samples" in queries[1] and "LIMIT" in queries[1]
+        assert "runtime_lane_measurements" in queries[2] and "LIMIT" in queries[2]
         assert main.operations_route(None, session, project_id=3) == payload
-        assert len(queries) == 2
+        assert len(queries) == 3
         assert planning.read(session, rate["valid_until"])["status"] == "STALE"
         waiting = Response(status_code=202)
         monkeypatch.setattr(main, "operations_overview", lambda *args: waiting)
         assert main.operations_route(None, session) is waiting
-        assert len(queries) == 3
+        assert len(queries) == 4
 
 
 def test_additive_migration_upgrades_existing_schema():
