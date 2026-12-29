@@ -66,9 +66,4 @@
 .queue-operation-panel.restore-operation .raijin-list-viewport .queue-restore-statistics :is(th, td) {
   padding-block: .15rem;
 }
-.restore-operation .raijin-list-viewport .restore-monitor-dismiss {
-  margin-top: .15rem;
-  white-space: nowrap;
-  max-width: none;
-}
 .restore-operation .restore-monitor-navigation { margin-top: 0; }

@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**45 de 165 itens revalidados nesta rodada.** Próximo: D09.
+**48 de 165 itens revalidados nesta rodada.** Próximo: D13.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | D09, D10, D11 | Validado | PT/EN · próximo: D13 | Operador/visualizador · restore_monitor, restore_monitor_popup_locale, restore_monitor_dismiss_layout, import_pipeline_full_console e restore_statistics: posição do botão corrigida em 390/709/1440 px, paginação, ordenação, filtros e retry. |
 | 29/12/2026 | D01, D02, D03, D04, D05, D06, D07, D08, D12, D14, D15, D16, D17, D18, D19 | Validado | PT/EN · próximo: D09 | Queue · operador/admin: console_health_panels, operational_locale_refresh, transfer_history, restore_statistics, wave_completion_preference, active_operations_integrity, console_flight_board, deep_audit_queue_locale, console_locale_audit, async_operational_modals, aws_auth_blocker. Dados literais preservados no histórico. |
 | 29/12/2026 | C06 | Validado | PT/EN · próximo: D01 | Operador · test_status_indicator_accessible_actions e operational_locale_catalogs: 8 casos; seis indicadores com dica e nome acessível, gravidade preservada. |
 | 29/12/2026 | C01, C02, C03, C04, C05, C09, C10, C11 | Validado | PT/EN · próximo: C06 | Status · console_health_panels, status_uptime, console_sessions, console_locale_audit e console_panel_reads: operador/admin, leituras lentas e indisponíveis, relógios, backups, notificações, credenciais e sessões. active-transfers é contêiner vazio; resumo ativo em Queue. |
@@ -97,9 +98,9 @@ Para cada item, conforme aplicável:
 - [x] **D06** — Raijus ativos e ociosos, prioridades, P0, waves e sources · `priority-badge.js`
 - [x] **D07** — Operações em andamento e detalhe: polling, transferência e evidência · `active-operations`
 - [x] **D08** — Fila de transferência, estoque, previsões, admissão e drenagem · `transfer-queue`
-- [ ] **D09** — Monitor de waves: estados, legenda, expiração, contadores e remoção · `monitor-overview-open`
-- [ ] **D10** — Tabela de waves: ordenação, tiers, expirações e regras de inclusão · `monitor-overview`
-- [ ] **D11** — Motivos de retry e retomada, filtro, horários e paginação · `transfer-retry-report`
+- [x] **D09** — Monitor de waves: estados, legenda, expiração, contadores e remoção · `monitor-overview-open`
+- [x] **D10** — Tabela de waves: ordenação, tiers, expirações e regras de inclusão · `monitor-overview`
+- [x] **D11** — Motivos de retry e retomada, filtro, horários e paginação · `transfer-retry-report`
 - [x] **D12** — Inventário de bordo, projeções, linhas do tempo e sobreposições · `flight-board-modal`
 - [ ] **D13** — Fila de discovery, busca de job, checkpoint, progresso e cancelamento · `discovery-queue`
 - [x] **D14** — Auditorias profundas, pausar, retomar, expandir e erros · `deep-audits`
