@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**49 de 165 itens revalidados nesta rodada.** Próximo: E01.
+**63 de 165 itens revalidados nesta rodada.** Próximo: F01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | E01, E02, E03, E04, E05, E06, E07, E08, E09, E10, E11, E12, E13, E14 | Validado | PT/EN · próximo: F01 | Projetos · admin/operador: console_locale_audit, project_summary_locale, project_wave_locale, transfer_drain_locale, executive_*, console_exports e async_project_closure; 263 casos na bateria de projetos, mais 8 após localizar gates, contagens e emissão. |
 | 29/12/2026 | D13 | Validado | PT/EN · próximo: E01 | Discovery · console_discovery_panel e discovery_queue_integrity: seleção, cancelamento, retorno incompleto, catálogo atrasado; 11 casos de integridade passaram. |
 | 29/12/2026 | D09, D10, D11 | Validado | PT/EN · próximo: D13 | Operador/visualizador · restore_monitor, restore_monitor_popup_locale, restore_monitor_dismiss_layout, import_pipeline_full_console e restore_statistics: posição do botão corrigida em 390/709/1440 px, paginação, ordenação, filtros e retry. |
 | 29/12/2026 | D01, D02, D03, D04, D05, D06, D07, D08, D12, D14, D15, D16, D17, D18, D19 | Validado | PT/EN · próximo: D09 | Queue · operador/admin: console_health_panels, operational_locale_refresh, transfer_history, restore_statistics, wave_completion_preference, active_operations_integrity, console_flight_board, deep_audit_queue_locale, console_locale_audit, async_operational_modals, aws_auth_blocker. Dados literais preservados no histórico. |
@@ -113,20 +114,20 @@ Para cada item, conforme aplicável:
 
 ## E — Migrações e projetos (14)
 
-- [ ] **E01** — Entrada, seletor de projetos, carregamento e catálogo vazio · `view-migrations`
-- [ ] **E02** — Criar projeto, nome duplicado e falha · `migration-project-create-modal`
-- [ ] **E03** — Renomear projeto e conflitos · `migration-project-rename-modal`
-- [ ] **E04** — Resumo, cartões, legenda e atualização incompleta · `migration-project-summary`
-- [ ] **E05** — Prévia de arquivamento, impedimentos e confirmação · `migration-project-archive`
-- [ ] **E06** — Waves do projeto, filtro de source, status e paginação · `migration-project-waves`
-- [ ] **E07** — Drenagem, pausa e retomada do projeto · `project-transfer-drain`
-- [ ] **E08** — Resumo executivo, estimativas, tabela por source e exportação · `project-executive-summary-modal`
-- [ ] **E09** — CSV executivo, geração, download e política de reutilização · `executive-exports-modal`
-- [ ] **E10** — Automação de CSV, cron, PAR e prévia · `executive-automation-modal`
-- [ ] **E11** — Relatórios multiprojeto, histórico, menu e exclusão · `executive-reports-modal`
-- [ ] **E12** — Editor de relatórios, projetos, agendamento e credenciais · `executive-report-editor`
-- [ ] **E13** — Gates de encerramento, justificativa, prévia PDF e emissão · `project-closure-modal`
-- [ ] **E14** — Exportações de projeto, source, wave, tarefas e eventos; cancelar e remover · `console-exports-modal`
+- [x] **E01** — Entrada, seletor de projetos, carregamento e catálogo vazio · `view-migrations`
+- [x] **E02** — Criar projeto, nome duplicado e falha · `migration-project-create-modal`
+- [x] **E03** — Renomear projeto e conflitos · `migration-project-rename-modal`
+- [x] **E04** — Resumo, cartões, legenda e atualização incompleta · `migration-project-summary`
+- [x] **E05** — Prévia de arquivamento, impedimentos e confirmação · `migration-project-archive`
+- [x] **E06** — Waves do projeto, filtro de source, status e paginação · `migration-project-waves`
+- [x] **E07** — Drenagem, pausa e retomada do projeto · `project-transfer-drain`
+- [x] **E08** — Resumo executivo, estimativas, tabela por source e exportação · `project-executive-summary-modal`
+- [x] **E09** — CSV executivo, geração, download e política de reutilização · `executive-exports-modal`
+- [x] **E10** — Automação de CSV, cron, PAR e prévia · `executive-automation-modal`
+- [x] **E11** — Relatórios multiprojeto, histórico, menu e exclusão · `executive-reports-modal`
+- [x] **E12** — Editor de relatórios, projetos, agendamento e credenciais · `executive-report-editor`
+- [x] **E13** — Gates de encerramento, justificativa, prévia PDF e emissão · `project-closure-modal`
+- [x] **E14** — Exportações de projeto, source, wave, tarefas e eventos; cancelar e remover · `console-exports-modal`
 
 ## F — Permissões AWS por projeto (9)
 

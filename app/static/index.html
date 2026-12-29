@@ -8790,9 +8790,31 @@ async function saveAwsConnectionRegion(event){
       previewFailed:'Não foi possível carregar a avaliação: {{detail}}',
       historyFailed:'Não foi possível carregar as revisões: {{detail}}',
       ready:"Projeto apto para encerramento",notReady:"Projeto ainda não pode ser encerrado",revision:"Próxima revisão R{{number}}",deliveredObjects:"Objetos entregues",deliveredBytes:"Dados entregues",checks:"Gates obrigatórios",passed:"Inventário, entrega, integridade, destino, waves, tarefas e fila estão conformes.",noBlocker:"Nenhum impedimento detalhado foi informado.",audit:"A auditoria profunda é opcional e não altera os gates, o status ou a emissão deste pacote.",revisionsHint:"Cada emissão final cria uma revisão preservada. A prévia não cria revisão; para entrega, utilize sempre a revisão mais recente.",noRevisions:"Nenhuma revisão final foi emitida.",official:"“Resultado final” da source permanece um diagnóstico operacional. Este pacote é o documento oficial consolidado do projeto.",revisionColumn:"Revisão",issued:"Emissão",sha:"SHA-256 do pacote",
+      reasonRequired:'Informe o motivo da nova revisão.',success:'Pacote final {{id}} R{{revision}} emitido.',
+      invalidPreview:'Resposta de avaliação incompatível.',invalidHistory:'Resposta de revisões incompatível.',
       immutable:'Revisões imutáveis',pdfUnavailable:'A prévia PDF será liberada após a avaliação do projeto.'
     };
-    return window.t?.('migrationClosure.'+key,values) || fallback[key].replace('{{detail}}',values.detail||'');
+    return window.t?.('migrationClosure.'+key,values) || fallback[key].replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+  }
+  function closureBlocker(item){
+    const text=String(item.description||'');
+    if(!window.t)return text;
+    const patterns={
+      NO_SOURCES:/^O projeto não possui sources\.$/,
+      INVENTORY_MISSING:/inventário final ausente\.$/,
+      DISCOVERY_NOT_FINAL:/discovery final não concluído\.$/,
+      FAILED_OBJECTS:/(\d+) objeto\(s\) permanecem com falha\.$/,
+      DELIVERY_INCOMPLETE:/entrega\/integridade incompleta \((\d+)\/(\d+)\)\.$/,
+      DESTINATION_NOT_VALID:/destino OCI ainda não está reconciliado como VALID\.$/,
+      DESTINATION_VALIDATION_STALE:/validação OCI é anterior ao último discovery ou à última entrega\.$/,
+      PENDING_TASKS:/^Há (\d+) tarefa\(s\) operacional\(is\) pendente\(s\)\.$/,
+      PENDING_WAVES:/^Há (\d+) wave\(s\) ainda não concluída\(s\)\.$/,
+      PENDING_TRANSFERS:/^Há (\d+) item\(ns\) pendente\(s\) na lane contínua\.$/
+    };
+    const match=Object.hasOwn(patterns,item.code)&&patterns[item.code].exec(text);
+    if(!match)return text;
+    const translated=closureText(item.code,{amount:match[1],total:match[2]});
+    return translated==='migrationClosure.'+item.code?text:text.slice(0,match.index)+translated;
   }
   function closeProjectClosureModal(){projectClosureView.token++;projectClosureView.controller?.abort();projectClosureView.controller=null;closeModal('#project-closure-modal')}
   document.addEventListener('raijin:project-changed',()=>{if(!$('#project-closure-modal')?.classList.contains('hidden'))closeProjectClosureModal()});
@@ -8812,7 +8834,7 @@ async function saveAwsConnectionRegion(event){
     const localize=(renderReady=false)=>{
       if(!current())return;
       for(const node of content.querySelectorAll('[data-closure-copy]'))
-        node.textContent=closureText(node.dataset.closureCopy,{detail:node.dataset.detail});
+        node.textContent=closureText(node.dataset.closureCopy,{detail:node.dataset.invalid?closureText(node.dataset.invalid):node.dataset.detail});
       if(!previewLink.hasAttribute('href'))previewLink.dataset.popupText=closureText('pdfUnavailable');
       if(renderReady)for(const {target,data,render} of views.values())render(target,data);
     };
@@ -8828,6 +8850,8 @@ async function saveAwsConnectionRegion(event){
       catch(error){if(current()){
         const message=document.createElement('p');message.className='error';
         message.dataset.closureCopy=kind==='preview'?'previewFailed':'historyFailed';message.dataset.detail=error.message;
+        if(error.message==='Resposta de avaliação incompatível.')message.dataset.invalid='invalidPreview';
+        if(error.message==='Resposta de revisões incompatível.')message.dataset.invalid='invalidHistory';
         target.replaceChildren(message);localize();
       }}
       finally{clearTimeout(slow);clearTimeout(pending)}
@@ -8835,7 +8859,7 @@ async function saveAwsConnectionRegion(event){
     const preview=load('preview',`/api/migration-projects/${projectId}/closure-preview`,(target,data)=>{
       if(typeof data?.ready!=='boolean'||!Number.isSafeInteger(data.next_revision)||data.next_revision<1||!Array.isArray(data.blockers)||data.ready&&data.blockers.length)throw new Error('Resposta de avaliação incompatível.');
       const inv=data.project?.inventory||{}, number=value=>value==null?'—':fmt(value), size=value=>value==null?'—':bytes(value);
-      const blockers=(data.blockers||[]).map(item=>`<div class="closure-gate"><b>${escape(item.code)}</b><br>${escape(item.description)}</div>`).join('');
+      const blockers=(data.blockers||[]).map(item=>`<div class="closure-gate"><b>${escape(item.code)}</b><br>${escape(closureBlocker(item))}</div>`).join('');
       target.innerHTML=`<p class="${data.ready?'ok':'warning'}"><b>${escape(closureText(data.ready?'ready':'notReady'))}</b> · ${escape(closureText('revision',{number:number(data.next_revision)}))}</p><div class="project-closure-summary"><div class="metric"><small>${escape(closureText('deliveredObjects'))}</small><b>${number(inv.transferred_objects)} / ${number(inv.objects)}</b></div><div class="metric"><small>${escape(closureText('deliveredBytes'))}</small><b>${size(inv.transferred_bytes)} / ${size(inv.bytes)}</b></div></div><h3>${escape(closureText('checks'))}</h3>${blockers||(data.ready?`<div class="closure-gate closure-ok">${escape(closureText('passed'))}</div>`:`<div class="closure-gate">${escape(closureText('noBlocker'))}</div>`)}<p class="hint">${escape(closureText('audit'))}</p>`;
       reason.closest('.field').style.display=Number(data.next_revision)>1?'grid':'none';issue.disabled=data.ready!==true;issue.dataset.projectId=String(projectId);issue.dataset.revision=String(data.next_revision);
       previewLink.href=`/api/migration-projects/${projectId}/closure-preview.pdf`;
@@ -8854,12 +8878,12 @@ async function saveAwsConnectionRegion(event){
     if(event.target?.id!=='project-closure-issue'||event.target.disabled)return;
     const button=event.target,projectId=Number(button.dataset.projectId),revision=Number(button.dataset.revision),reason=$('#project-closure-reason').value.trim(),token=projectClosureView.token;
     if(!Number.isSafeInteger(projectId)||projectId<1||!Number.isSafeInteger(revision)||revision<1||projectId!==Number(window.raijinSelectedProjectId))return;
-    if(revision>1&&!reason)return say('Informe o motivo da nova revisão.',true);
+    if(revision>1&&!reason)return say(()=>closureText('reasonRequired'),true);
     button.disabled=true;
     const current=()=>token===projectClosureView.token&&projectId===Number(window.raijinSelectedProjectId)&&!$('#project-closure-modal').classList.contains('hidden');
     try{
       const result=await api(`/api/migration-projects/${projectId}/closure-reports`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reason:reason||null,generated_by:'operator'})});
-      say(`Pacote final ${result.report_id} R${result.revision} emitido.`);
+      say(()=>closureText('success',{id:result.report_id,revision:result.revision}));
       if(current())await openProjectClosureModal();
     }catch(error){say(error.message,true);if(current())button.disabled=false}
   });

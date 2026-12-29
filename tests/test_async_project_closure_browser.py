@@ -52,6 +52,12 @@ def test_closure_history_preview_and_context_are_independent():
           document.dispatchEvent(new CustomEvent('raijin:language-changed'));
         }""",catalogs)
         assert 'Project ready for closure' in page.locator('[data-closure-preview]').inner_text()
+        assert page.evaluate("""closureBlocker({code:'DELIVERY_INCOMPLETE',
+            description:'Source Salvar: entrega/integridade incompleta (7/11).'})""") == 'Source Salvar: Delivery or integrity incomplete (7/11).'
+        assert page.evaluate("""closureBlocker({code:'PENDING_TASKS',
+            description:'Há 12 tarefa(s) operacional(is) pendente(s).'})""") == 'Pending operational tasks: 12.'
+        assert page.evaluate("closureBlocker({code:'UNKNOWN',description:'Salvar'})") == 'Salvar'
+        assert page.evaluate("closureText('reasonRequired')") == 'Enter a reason for the new revision.'
         assert 'No final revision has been issued' in page.locator('[data-closure-history]').inner_text()
         assert page.locator('#project-closure-reason').input_value()=='Nova revisão'
         assert page.evaluate('calls.length')==2
