@@ -1,0 +1,252 @@
+# Raijin — inventário da interface para revisão em inglês
+
+[Plano de internacionalização e histórico](ui-internationalization-audit.md) · UI-I18N-FULL-AUDIT
+· Base: `0426fdd8` · 29/12/2026
+
+## Retomada
+
+**0 de 165 itens revalidados nesta rodada.** Começar por C07 e C08, depois B01
+(sobreposição de alertas nos controles de relatório) e seguir os demais IDs em ordem.
+As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
+Uma caixa aberta não significa defeito confirmado.
+
+| Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
+| --- | --- | --- | --- | --- |
+| 29/12/2026 | C07 | A verificar | Abrir evidências em inglês e mudar de página | Candidatos: “Página …”, “Exibindo as … evidências mais recentes.” |
+| 29/12/2026 | C08 | A verificar | Abrir texto de tarefa preenchido, vazio e truncado | Candidatos: “Texto operacional atual, consultado em …”, “Nenhum texto persistido.” e aviso de limite |
+
+Candidatos identificados em `app/static/console-observability-details.js`.
+Confirmar o texto renderizado antes de registrar uma falha: o catálogo pode tratar o literal.
+
+Ao parar, atualizar o ponto de retomada, o contador e a tabela. Registrar ID, perfil,
+idioma, cenário, última ação, próximo passo e, se houver, texto residual ou bloqueio.
+Usar **Em revisão**, **Correção pendente**, **Bloqueado** ou **Validado**.
+Marcar somente itens validados com evidência de teste. Manter IDs estáveis;
+novas superfícies entram ao fim do grupo. Progresso = caixas marcadas / total de caixas.
+
+## Escopo e método
+
+Levantamento estático das rotas em `app/main.py` e de 3 HTML e 59 JS próprios
+na raiz de `app/static`. Entradas: `/login`, `/` e `/diagnostics`.
+O console inclui Status, Queue, Migrations, Settings e About.
+O inventário cobre 35 modais identificados na marcação e 22 superfícies adicionais
+criadas em JavaScript. Os 165 itens são cenários de revisão, não páginas distintas:
+uma tela pode ter vários fluxos. Cada referência é um ID ou arquivo relativo a
+`app/static`. Não inclui bibliotecas externas, documentação automática da API ou PDFs.
+
+Para cada item, conforme aplicável:
+
+1. Abrir diretamente em inglês, recarregar e verificar persistência. Trocar PT → EN
+   e EN → PT → EN com a tela aberta, preservando filtros, foco e rascunhos.
+2. Conferir títulos, campos, opções, placeholders, botões, tabelas, paginação,
+   dicas, popups, nomes acessíveis, datas, unidades, plurais e textos dinâmicos.
+3. Exercitar carregamento, vazio, sucesso, validação, erro, atraso, bloqueio por
+   permissão e recuperação. Checar teclado e largura reduzida.
+4. Usar dados simulados para ações com efeitos externos. A troca de idioma não deve
+   repetir requisições nem disparar ações. Preservar nomes de clientes, chaves,
+   logs brutos, códigos técnicos e respostas literais de provedores.
+5. Registrar o resultado no diário acima e testar novamente após qualquer correção.
+
+## A — Acesso e conta (7)
+
+- [ ] **A01** — Login: credenciais, mostrar senha, idioma, erros e sessão expirada · `login`
+- [ ] **A02** — Troca obrigatória e confirmação de senha · `login.js`
+- [ ] **A03** — MFA: desafio, recomendação, adiamento e recuperação · `login.js`
+- [ ] **A04** — MFA: inscrição, QR, chave manual, códigos de recuperação e conclusão · `login.js`
+- [ ] **A05** — Menu do usuário, permissões, sair e bloqueios por perfil · `console-user-menu`
+- [ ] **A06** — Perfil, senha, autenticadores, remoção e alertas · `console-profile-modal`
+- [ ] **A07** — Inscrição MFA no console e confirmação dos códigos · `console-mfa-enrollment-modal`
+
+## B — Console compartilhado (12)
+
+- [ ] **B01** — Faixa de alertas, sobreposição com botões de modal e avisos de segurança · `alerts`
+- [ ] **B02** — Navegação, relógio, presença, conexão e idioma · `banner-clock`
+- [ ] **B03** — Menu de configurações, itens administrativos e descrições · `settings-menu-options`
+- [ ] **B04** — Abertura de tópicos, títulos, fechar, retorno e foco · `settings-topic-modal`
+- [ ] **B05** — Rodapé, ações de migração e mensagens rotativas · `operational-statusbar`
+- [ ] **B06** — Avisos transitórios, erro de API, timeout e ação de recuperação · `notification-stack`
+- [ ] **B07** — Confirmação comum, ações destrutivas, cancelar e teclado · `confirm-modal`
+- [ ] **B08** — Ajuda de campo e botão, ícones, atributos acessíveis e atalhos · `button-tooltips.js`
+- [ ] **B09** — Menus de ação, indisponibilidade, teclado e foco · `action-menu.js`
+- [ ] **B10** — Paginação, primeira e última página, contagens e limites · `list-pagination.js`
+- [ ] **B11** — Preparação, dados preservados, atraso, nova tentativa e falha de leitura · `console-freshness.js`
+- [ ] **B12** — Sobre, versão, princípios, imagens e presença anônima · `view-about`
+
+## C — Status (11)
+
+- [ ] **C01** — Entrada, atualização de cartões e ausência de dados · `view-dashboard`
+- [ ] **C02** — Saúde, uptime, CPU, memória, disco, sessões e totais · `health`
+- [ ] **C03** — Serviços, workers, timers, reinícios e detalhes · `services`
+- [ ] **C04** — Resumo de transferências em execução · `active-transfers`
+- [ ] **C05** — Backups PostgreSQL, validação, inventário, paginação e falhas · `status-backups`
+- [ ] **C06** — Indicadores operacionais, gravidade, unidades e encerramento de alertas · `observability`
+- [ ] **C07** — Evidências por indicador, paginação e retorno · `observability-details`
+- [ ] **C08** — Detalhe de tarefa, texto completo, navegação por trecho e recuperação · `console-observability-details.js`
+- [ ] **C09** — Notificações persistidas, filtros, paginação e mensagens do servidor · `notification-center`
+- [ ] **C10** — Credenciais, integrações e estados de prontidão · `readiness-dashboard`
+- [ ] **C11** — Sessões autenticadas: navegação, revogar e permissões · `console-active-sessions-modal`
+
+## D — Queue (19)
+
+- [ ] **D01** — Entrada, atualizações manual e automática, intervalo e bloqueios · `view-queue`
+- [ ] **D02** — Cartões de atividade, limites, taxas e carregamento após reinício · `activity`
+- [ ] **D03** — Histórico de taxa: gráfico, amostras, datas e navegação por teclado · `transfer-history-modal`
+- [ ] **D04** — Histórico de arquivos por minuto e hora, vazio e amostras inválidas · `transfer-history.js`
+- [ ] **D05** — Transferência contínua, consumo recente e motivos de decisão · `index.html`
+- [ ] **D06** — Raijus ativos e ociosos, prioridades, P0, waves e sources · `priority-badge.js`
+- [ ] **D07** — Operações em andamento e detalhe: polling, transferência e evidência · `active-operations`
+- [ ] **D08** — Fila de transferência, estoque, previsões, admissão e drenagem · `transfer-queue`
+- [ ] **D09** — Monitor de waves: estados, legenda, expiração, contadores e remoção · `monitor-overview-open`
+- [ ] **D10** — Tabela de waves: ordenação, tiers, expirações e regras de inclusão · `monitor-overview`
+- [ ] **D11** — Motivos de retry e retomada, filtro, horários e paginação · `transfer-retry-report`
+- [ ] **D12** — Inventário de bordo, projeções, linhas do tempo e sobreposições · `flight-board-modal`
+- [ ] **D13** — Fila de discovery, busca de job, checkpoint, progresso e cancelamento · `discovery-queue`
+- [ ] **D14** — Auditorias profundas, pausar, retomar, expandir e erros · `deep-audits`
+- [ ] **D15** — Tarefas recentes e links para histórico · `daily-queue`
+- [ ] **D16** — Eventos recentes e evidência operacional · `daily-events`
+- [ ] **D17** — Fila durável, filtros, recuperação, tarefas vencidas e confirmações · `durable-queue-modal`
+- [ ] **D18** — Histórico operacional, source, evento e detalhe · `operational-history-modal`
+- [ ] **D19** — Autenticação AWS bloqueada, motivo, revalidação e recuperação · `aws-auth-blocks-modal`
+
+## E — Migrações e projetos (14)
+
+- [ ] **E01** — Entrada, seletor de projetos, carregamento e catálogo vazio · `view-migrations`
+- [ ] **E02** — Criar projeto, nome duplicado e falha · `migration-project-create-modal`
+- [ ] **E03** — Renomear projeto e conflitos · `migration-project-rename-modal`
+- [ ] **E04** — Resumo, cartões, legenda e atualização incompleta · `migration-project-summary`
+- [ ] **E05** — Prévia de arquivamento, impedimentos e confirmação · `migration-project-archive`
+- [ ] **E06** — Waves do projeto, filtro de source, status e paginação · `migration-project-waves`
+- [ ] **E07** — Drenagem, pausa e retomada do projeto · `project-transfer-drain`
+- [ ] **E08** — Resumo executivo, estimativas, tabela por source e exportação · `project-executive-summary-modal`
+- [ ] **E09** — CSV executivo, geração, download e política de reutilização · `executive-exports-modal`
+- [ ] **E10** — Automação de CSV, cron, PAR e prévia · `executive-automation-modal`
+- [ ] **E11** — Relatórios multiprojeto, histórico, menu e exclusão · `executive-reports-modal`
+- [ ] **E12** — Editor de relatórios, projetos, agendamento e credenciais · `executive-report-editor`
+- [ ] **E13** — Gates de encerramento, justificativa, prévia PDF e emissão · `project-closure-modal`
+- [ ] **E14** — Exportações de projeto, source, wave, tarefas e eventos; cancelar e remover · `console-exports-modal`
+
+## F — Permissões AWS por projeto (9)
+
+- [ ] **F01** — Entrada, resumo, carregamento, atualização e avisos de histórico · `project-aws-permissions-modal`
+- [ ] **F02** — Execuções salvas, paginação e modo somente leitura · `permission-report-history`
+- [ ] **F03** — Tabelas, capacidades, evidências, ajuda, região e tempos · `aws-permission-report-locale.js`
+- [ ] **F04** — Verificações individuais, confirmação, andamento, falha e reconexão · `permission-watch.js`
+- [ ] **F05** — Verificações em lote por escopo, confirmação e resultado · `data-permission-run`
+- [ ] **F06** — Certificação operacional, custos, permissões, etapas e navegação · `data-connection-restore-test`
+- [ ] **F07** — Intelligent-Tiering, escopo regional, preço, job novo ou reutilizado · `data-intelligent-tiering-archive-probe`
+- [ ] **F08** — CSV de testes individuais e mensagens de geração · `permission-individual-export.js`
+- [ ] **F09** — Ações de download do relatório CSV e JSON, erros e ajuda · `permission-report-download-json`
+
+## G — Sources e descoberta (17)
+
+- [ ] **G01** — Seleção de source, contexto, ações e pesquisa vazia · `source-combobox`
+- [ ] **G02** — Resumo, inventário, cartões, alertas e atualização · `source-summary`
+- [ ] **G03** — Nova source e edição, conexão, região, prioridade e validações · `source-modal`
+- [ ] **G04** — Prefixos, lista de inclusão, rejeições e remoção · `source-prefix-control`
+- [ ] **G05** — Destino OCI, bucket, prefixo e identidade · `source-destination-prefix-field`
+- [ ] **G06** — Troca de projeto, elegibilidade e confirmação · `source-migration-project`
+- [ ] **G07** — Aplicação de alteração e retorno de operação · `source-mutation-modal`
+- [ ] **G08** — Pausa, reativação, remoção e impedimentos · `source-lifecycle-action`
+- [ ] **G09** — Validação OCI, divergências e reconciliação · `source-validate-destination`
+- [ ] **G10** — Discovery remoto, redescoberta, justificativa e alertas de custo · `discovery-modal`
+- [ ] **G11** — Discovery por arquivo e manifesto S3, validação e envio · `inventory-file-field`
+- [ ] **G12** — Histórico de discovery e resultado por execução · `discovery-history-modal`
+- [ ] **G13** — Alterações detectadas, contagens e navegação · `discovery-changes-modal`
+- [ ] **G14** — Inventário, filtros, tiers, estados, paginação e CSV · `discovered-objects-modal`
+- [ ] **G15** — Detalhe do objeto, integridade, metadados e tags · `object-detail-modal`
+- [ ] **G16** — Resultado da migração, fechamento, evidências e totais · `source-completion-modal`
+- [ ] **G17** — Gráficos da source, desempenho, ociosidade, telemetria e overhead · `source-throughput-chart`
+
+## H — Configuração de waves (18)
+
+- [ ] **H01** — Lista, totais, estados, carregamento e atualização · `wave-configurations-modal`
+- [ ] **H02** — Parâmetros salvos, descrição e métodos · `wave-configuration-parameters-modal`
+- [ ] **H03** — Editar, validar, salvar, conflitos e remoção · `wave-configuration-editor`
+- [ ] **H04** — Nova configuração, método, restrições, descrição e envio · `wave-creation-card`
+- [ ] **H05** — Wave manual, classes, estratégia e limites · `wave-method-manual`
+- [ ] **H06** — Automática, prévia, avisos e erro · `wave-method-automatic`
+- [ ] **H07** — Por prefixo, prévia, validações e limites · `wave-method-prefix`
+- [ ] **H08** — Importação prioritária, leitura e resultado · `wave-method-priority-import`
+- [ ] **H09** — Pipeline contínua, estimativa, duração e proteção da janela · `wave-method-dynamic`
+- [ ] **H10** — Filtros de pipeline, seleção e múltiplos prefixos · `pipeline-filter`
+- [ ] **H11** — Pipeline por arquivo, validação, prioridade normal e P0 · `wave-method-import-pipeline`
+- [ ] **H12** — Objetos ausentes, consentimento, relatório e download · `import-missing-reports.js`
+- [ ] **H13** — Incremental, rotas, frequência e escopo inicial · `incremental-fields`
+- [ ] **H14** — Discovery direcionado por chaves exatas, consentimento, progresso e nova tentativa · `import-discovery.js`
+- [ ] **H15** — P0 por objeto, seleção, verificação local, S3 e revogação · `express-preparation`
+- [ ] **H16** — Autorização, capacidade, expiração e bloqueios P0 · `express-dispatch`
+- [ ] **H17** — Recibo de criação, espera, processamento e falhas · `continuous-pipeline-launch-status`
+- [ ] **H18** — Histórico de pipeline, recuperação e liberação de restore · `pipeline-history`
+
+## I — Waves, relatórios e restore (14)
+
+- [ ] **I01** — Lista da source, paginação, ações, enfileirar todas e progresso · `waves`
+- [ ] **I02** — Menu de wave, ações desabilitadas, pausar, retomar e reprocessar · `source-waves.js`
+- [ ] **I03** — Resumo, estado, distribuição e progresso por tier · `wave-report-modal`
+- [ ] **I04** — Atualização do relatório, avisos e dados preservados · `wave-report-publication.js`
+- [ ] **I05** — Histórico, timeline, tempos e evidências · `wave-report-history-pages.js`
+- [ ] **I06** — Arquivos em archive, amostras e paginação · `wave-report-archive-pages.js`
+- [ ] **I07** — Diagnóstico de restore, motivos AWS e recibos ausentes · `wave-report-reason-pages.js`
+- [ ] **I08** — Falhas de cópia, exemplos e recuperação · `wave-report-failure-pages.js`
+- [ ] **I09** — Acompanhamento do restore, totais por tier e progresso · `wave-restore-modal`
+- [ ] **I10** — Job Batch, fila, polling, navegação, horários e tentativas · `queued-restore.js`
+- [ ] **I11** — Janelas de expiração, observações S3 e aprovações de recuperação · `restore-monitor.js`
+- [ ] **I12** — Repetir cópias, escopo, confirmação e resultado · `copy-retry-modal`
+- [ ] **I13** — Auditoria SHA-256, custos, consentimento e início · `audit-modal`
+- [ ] **I14** — Custo estimado, componentes, unidades e preços indisponíveis · `wave-cost-modal`
+
+## J — Configurações e administração (11)
+
+- [ ] **J01** — Navegação entre tópicos e restrições por perfil · `view-settings`
+- [ ] **J02** — Transferência, multipart, restore, limites, buffers e telemetria · `settings-operational`
+- [ ] **J03** — Políticas de senha, acesso, timeline e endpoint · `console-general-section`
+- [ ] **J04** — Mudança de endpoint, manutenção, confirmação e reversão · `console-web-bind-workflow-modal`
+- [ ] **J05** — Usuários locais, pesquisa, permissões, ações e restrições · `console-users-section`
+- [ ] **J06** — Criação, senha temporária e resultado · `console-create-user-modal`
+- [ ] **J07** — Edição, perfis, MFA, bloqueios e redefinições · `console-edit-user-modal`
+- [ ] **J08** — Redefinir senha, confirmação e feedback · `console-reset-user-password-modal`
+- [ ] **J09** — Sessões atuais e anteriores, paginação e revogação · `console-session-history`
+- [ ] **J10** — Auditoria de autenticação, filtros e eventos · `console-audit-section`
+- [ ] **J11** — Destino OCI, agendamento, validação e falha de backup · `postgres-backup-modal`
+
+## K — Integrações e preços (13)
+
+- [ ] **K01** — Conexões, segredos, atualização, registro e rejeições · `settings-aws`
+- [ ] **K02** — Modelo JSON de segredo, cópia e instruções · `aws-secret-template-modal`
+- [ ] **K03** — Detalhes de conexão, roles, regiões e controles · `aws-connection-configuration-modal`
+- [ ] **K04** — Perfil regional, endpoints, certificados e validação · `aws-connection-profile-modal`
+- [ ] **K05** — Limites de API, concorrência e persistência · `aws-connection-limits-modal`
+- [ ] **K06** — Templates de permissão, seleção e download · `aws-connection-permission-template-modal`
+- [ ] **K07** — Inventário de buckets, cache e atualização · `settings-oci`
+- [ ] **K08** — Pré-validação IAM, grupo dinâmico, policy e erros · `oci-iam-preflight`
+- [ ] **K09** — Prontidão das integrações e credenciais · `readiness`
+- [ ] **K10** — Ativação de estimativas, escopo e alertas · `settings-cost-estimation`
+- [ ] **K11** — Atualização de tarifas públicas, intervalo e status · `global-pricing-settings`
+- [ ] **K12** — Lista pública AWS por região e saída de dados · `public-pricing-modal`
+- [ ] **K13** — Preços contratuais, moeda, requisições, tráfego e OCI · `cost-pricing-modal`
+
+## L — Manutenção e atualização (12)
+
+- [ ] **L01** — Iniciar e liberar manutenção, participantes, bloqueios e recuperação · `console-maintenance-section`
+- [ ] **L02** — Aviso global de manutenção, idade e ações permitidas · `raijin-maintenance-banner`
+- [ ] **L03** — Manutenção regional, etapas, reconexão e resultado · `regional-maintenance-session`
+- [ ] **L04** — Verificar atualizações, revisões, schema, impacto e rejeições · `console-update-section`
+- [ ] **L05** — Commits disponíveis, intervalo e truncamento · `console-update-commits-modal`
+- [ ] **L06** — Notas instaladas, vazio e falhas de leitura · `console-release-notes-modal`
+- [ ] **L07** — Confirmação de instalação, backup, cancelamento e encerramento · `console-update-workflow-modal`
+- [ ] **L08** — Progresso principal, diagnósticos, ação de cancelar e conexão · `raijin-update-session`
+- [ ] **L09** — Painel lateral: checkpoints, tempos e operações bloqueantes · `update-session.js`
+- [ ] **L10** — Painel lateral: dump, catálogo, upload OCI, validação e tamanho · `update-session.js`
+- [ ] **L11** — Painel lateral: instalação, host, containers e reinício · `update-session.js`
+- [ ] **L12** — Painel lateral: prontidão da API, banco, workers, falha e retorno ao login · `update-session.js`
+
+## M — Logs e diagnóstico (8)
+
+- [ ] **M01** — Logs: filtros, período personalizado, leitura e download · `console-application-logs-section`
+- [ ] **M02** — Bundle, período, envio, recibo, cópia e tamanho · `console-diagnostic-bundle`
+- [ ] **M03** — Configurar PAR, prefixo, validação e avisos · `console-diagnostic-par-modal`
+- [ ] **M04** — Substituir PAR, confirmação e falha · `console-diagnostic-par-replace-modal`
+- [ ] **M05** — Diálogo de telemetria, ajuda e mensagens de coleta · `console-diagnostic-telemetry`
+- [ ] **M06** — Diagnóstico independente, idioma, período e estado da PAR · `diagnostics.html`
+- [ ] **M07** — Gerar, repetir, enviar, recibo, dados indisponíveis e erros · `diagnostics.js`
+- [ ] **M08** — Diagnóstico independente: editar PAR, salvar e atualizar · `par-form`
