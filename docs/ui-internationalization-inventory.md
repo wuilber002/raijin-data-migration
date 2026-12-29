@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**3 de 165 itens revalidados nesta rodada.** Próximo: A01.
+**10 de 165 itens revalidados nesta rodada.** Próximo: B02.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | A01, A02, A03, A04, A05, A06, A07 | Validado | PT/EN · próximo: B02 | test_console_export_login_browser.py e test_console_locale_audit_browser.py: credenciais, senha, desafio, inscrição, conta, perfil e foco; 9 casos Chromium |
 | 29/12/2026 | B01 | Validado | PT/EN · próximo: A01 | test_import_pipeline_full_console_browser.py e test_console_locale_audit_browser.py: clique CSV, teclado JSON, alertas operacionais e segurança (4 casos) |
 
 Ao parar, atualizar o ponto de retomada, o contador e a tabela. Registrar ID, perfil,
@@ -45,13 +46,13 @@ Para cada item, conforme aplicável:
 
 ## A — Acesso e conta (7)
 
-- [ ] **A01** — Login: credenciais, mostrar senha, idioma, erros e sessão expirada · `login`
-- [ ] **A02** — Troca obrigatória e confirmação de senha · `login.js`
-- [ ] **A03** — MFA: desafio, recomendação, adiamento e recuperação · `login.js`
-- [ ] **A04** — MFA: inscrição, QR, chave manual, códigos de recuperação e conclusão · `login.js`
-- [ ] **A05** — Menu do usuário, permissões, sair e bloqueios por perfil · `console-user-menu`
-- [ ] **A06** — Perfil, senha, autenticadores, remoção e alertas · `console-profile-modal`
-- [ ] **A07** — Inscrição MFA no console e confirmação dos códigos · `console-mfa-enrollment-modal`
+- [x] **A01** — Login: credenciais, mostrar senha, idioma, erros e sessão expirada · `login`
+- [x] **A02** — Troca obrigatória e confirmação de senha · `login.js`
+- [x] **A03** — MFA: desafio, recomendação, adiamento e recuperação · `login.js`
+- [x] **A04** — MFA: inscrição, QR, chave manual, códigos de recuperação e conclusão · `login.js`
+- [x] **A05** — Menu do usuário, permissões, sair e bloqueios por perfil · `console-user-menu`
+- [x] **A06** — Perfil, senha, autenticadores, remoção e alertas · `console-profile-modal`
+- [x] **A07** — Inscrição MFA no console e confirmação dos códigos · `console-mfa-enrollment-modal`
 
 ## B — Console compartilhado (12)
 
