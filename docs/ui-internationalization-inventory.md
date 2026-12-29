@@ -5,13 +5,19 @@
 
 ## Retomada
 
-**155 de 165 itens revalidados nesta rodada.** Próximo: H09.
+**165 de 165 itens revisados nesta rodada.** Nenhum item aberto.
+Revisão por cenário com inspeção de código, catálogos e testes automatizados em Chromium.
+As evidências são agrupadas por fluxo; não representam todas as combinações de
+perfis, resoluções e estados nem um aceite manual em produção.
+Na revisão complementar G16–G17 (`8bbc4dd1`), a bateria com o relatório preenchido,
+os catálogos e os contratos do frontend passou em 241 casos.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | H09, H10, H11, H12, H13, H14, H15, H16, H17, H18 | Validado | PT/EN · próximo: fim da rodada | Operador/admin · pipeline_prefix, import_missing_reports, incremental_configuration_locale, import_discovery, express_authorization, express_dispatch, import_configuration_feedback, console_pipeline_history: 170 casos. Sem operações reais na nuvem. |
 | 29/12/2026 | M01, M02, M03, M04, M05, M06, M07, M08 | Validado | PT/EN · próximo: H09 | Admin/operador · console_locale_audit, diagnostic_telemetry, diagnostic_context e diagnostics. Histórico literal, configuração PAR, upload simulado, cópia, falha, telemetria e acesso no bloqueio de atualização. |
 | 29/12/2026 | L01, L02, L03, L04, L05, L06, L07, L08, L09, L10, L11, L12 | Validado | PT/EN · próximo: H09 | Admin · maintenance, maintenance_banner_independent, regional_maintenance, update_session, update_release_notes, update_confirmation_layout e console_locale_audit. Sessão simulada, checkpoints, backup, instalação, validação, reconexão e cancelamento. |
 | 29/12/2026 | I01, I02, I03, I04, I05, I06, I07, I08, I09, I10, I11, I12, I13, I14 | Validado | PT/EN · próximo: H09 | Waves · operador: wave_action_menu, wave_control, wave_tier, wave_report_*, restore_diagnosis, wave_failure, queued_restore_live, restore_observation, copy_retry, source_deep_audit_context e console_cost_modal (417 casos). Paginação, histórico, publicação e lista: 76 casos adicionais. |
@@ -180,16 +186,16 @@ Para cada item, conforme aplicável:
 - [x] **H06** — Automática, prévia, avisos e erro · `wave-method-automatic`
 - [x] **H07** — Por prefixo, prévia, validações e limites · `wave-method-prefix`
 - [x] **H08** — Importação prioritária, leitura e resultado · `wave-method-priority-import`
-- [ ] **H09** — Pipeline contínua, estimativa, duração e proteção da janela · `wave-method-dynamic`
-- [ ] **H10** — Filtros de pipeline, seleção e múltiplos prefixos · `pipeline-filter`
-- [ ] **H11** — Pipeline por arquivo, validação, prioridade normal e P0 · `wave-method-import-pipeline`
-- [ ] **H12** — Objetos ausentes, consentimento, relatório e download · `import-missing-reports.js`
-- [ ] **H13** — Incremental, rotas, frequência e escopo inicial · `incremental-fields`
-- [ ] **H14** — Discovery direcionado por chaves exatas, consentimento, progresso e nova tentativa · `import-discovery.js`
-- [ ] **H15** — P0 por objeto, seleção, verificação local, S3 e revogação · `express-preparation`
-- [ ] **H16** — Autorização, capacidade, expiração e bloqueios P0 · `express-dispatch`
-- [ ] **H17** — Recibo de criação, espera, processamento e falhas · `continuous-pipeline-launch-status`
-- [ ] **H18** — Histórico de pipeline, recuperação e liberação de restore · `pipeline-history`
+- [x] **H09** — Pipeline contínua, estimativa, duração e proteção da janela · `wave-method-dynamic`
+- [x] **H10** — Filtros de pipeline, seleção e múltiplos prefixos · `pipeline-filter`
+- [x] **H11** — Pipeline por arquivo, validação, prioridade normal e P0 · `wave-method-import-pipeline`
+- [x] **H12** — Objetos ausentes, consentimento, relatório e download · `import-missing-reports.js`
+- [x] **H13** — Incremental, rotas, frequência e escopo inicial · `incremental-fields`
+- [x] **H14** — Discovery direcionado por chaves exatas, consentimento, progresso e nova tentativa · `import-discovery.js`
+- [x] **H15** — P0 por objeto, seleção, verificação local, S3 e revogação · `express-preparation`
+- [x] **H16** — Autorização, capacidade, expiração e bloqueios P0 · `express-dispatch`
+- [x] **H17** — Recibo de criação, espera, processamento e falhas · `continuous-pipeline-launch-status`
+- [x] **H18** — Histórico de pipeline, recuperação e liberação de restore · `pipeline-history`
 
 ## I — Waves, relatórios e restore (14)
 
