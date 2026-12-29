@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**2 de 165 itens revalidados nesta rodada.** Próximo: B01.
+**3 de 165 itens revalidados nesta rodada.** Próximo: A01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | B01 | Validado | PT/EN · próximo: A01 | test_import_pipeline_full_console_browser.py e test_console_locale_audit_browser.py: clique CSV, teclado JSON, alertas operacionais e segurança (4 casos) |
 
 Ao parar, atualizar o ponto de retomada, o contador e a tabela. Registrar ID, perfil,
 idioma, cenário, última ação, próximo passo e, se houver, texto residual ou bloqueio.
@@ -54,7 +55,7 @@ Para cada item, conforme aplicável:
 
 ## B — Console compartilhado (12)
 
-- [ ] **B01** — Faixa de alertas, sobreposição com botões de modal e avisos de segurança · `alerts`
+- [x] **B01** — Faixa de alertas, sobreposição com botões de modal e avisos de segurança · `alerts`
 - [ ] **B02** — Navegação, relógio, presença, conexão e idioma · `banner-clock`
 - [ ] **B03** — Menu de configurações, itens administrativos e descrições · `settings-menu-options`
 - [ ] **B04** — Abertura de tópicos, títulos, fechar, retorno e foco · `settings-topic-modal`

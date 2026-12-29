@@ -10628,6 +10628,8 @@ async function saveAwsConnectionRegion(event){
   /* Transient feedback must remain above nested application modals. The
      full-screen update lock deliberately retains its higher safety layer. */
   #alerts,#notification-stack{z-index:2147483000}
+  /* The operational ribbon belongs to the page, not the modal. */
+  body.modal-open #alerts{visibility:hidden;pointer-events:none}
   #notification-stack{max-height:calc(100dvh - 110px);overflow-y:auto;pointer-events:auto}
   body.modal-open .console-update-failure-banner,body.modal-open .console-admin-mfa-alert{visibility:hidden;pointer-events:none}
 </style>

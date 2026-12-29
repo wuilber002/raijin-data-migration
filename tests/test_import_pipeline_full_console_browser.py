@@ -365,9 +365,10 @@ def test_complete_permission_tables_and_downloads_use_live_locale_without_reread
     assert page.locator('h3[data-permission-source-index="0"]').inner_text()=='Fechar us-east-1'
     csv_button=page.locator('#project-aws-permissions-download')
     assert csv_button.inner_text()==page.evaluate("t('permissionReportTable.downloadCsv')")
-    # Keyboard activation also works while this fixture's unhealthy-worker alert ribbon is displayed.
+    # The operational ribbon must not intercept pointer access to report controls.
+    assert not page.locator('#alerts').is_visible()
     with page.expect_download() as downloaded:
-        csv_button.focus();csv_button.press('Enter')
+        csv_button.click()
     rows=list(csv.reader(io.StringIO(Path(downloaded.value.path()).read_text(encoding='utf-8-sig')),delimiter=';'))
     assert len(rows)==2 and all(len(row)==12 for row in rows)
     assert rows[0][0]==page.evaluate("t('permissionReportTable.scope')")
