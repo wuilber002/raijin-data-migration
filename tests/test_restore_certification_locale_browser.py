@@ -43,7 +43,8 @@ def install_certification(page,language,mode='create',live=False):
     start=html.index('    const openAwsPermissionReportWithTableActions=')
     page.add_script_tag(content=html[start:html.index('    const permissionBatchDefaults=',start)])
     start=html.index("    document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-connection-restore-test]')")
-    page.add_script_tag(content=html[start:html.index('    awsPermissionsButton.onclick=',start)])
+    # The report launcher has its own fixture and requires the project toolbar.
+    page.add_script_tag(content=html[start:html.index('    const permissionReportReadDefaults=',start)])
     if live:
         start=html.index('    const operationalCertificationStreams=')
         end=html.index("    document.addEventListener('click',async event=>{\n      const button=event.target.closest?.('[data-probe-batch-source]')",start)

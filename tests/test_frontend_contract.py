@@ -1157,7 +1157,8 @@ def test_migration_activity_cards_separate_primary_values_units_and_context():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     panels = (ROOT / "app/static/console-health-panels.js").read_text(encoding="utf-8")
     assert 'class="metric activity-metric" data-card-kind="activity"' in panels
-    assert 'class="activity-primary-value"' in panels
+    assert "activity-primary-value${placeholder ? ' activity-placeholder' : ''}" in panels
+    assert "unit && !placeholder" in panels
     assert 'class="activity-primary-unit"' in panels
     assert 'class="activity-secondary"' in panels
     assert "'cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores'" in panels

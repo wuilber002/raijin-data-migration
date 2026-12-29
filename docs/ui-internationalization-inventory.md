@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**80 de 165 itens revalidados nesta rodada.** Próximo: F01.
+**89 de 165 itens revalidados nesta rodada.** Próximo: H01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | F01, F02, F03, F04, F05, F06, F07, F08, F09 | Validado | PT/EN · próximo: H01 | Permissões · admin/operador · permission_*_locale, restore_certification_locale, tiering_probe_locale e import_pipeline_full_console: confirmações simuladas, histórico, CSV/JSON, teclado e troca de idioma. Após isolar o cenário de certificação, 127 testes passaram; 218 contratos do frontend passaram. |
 | 29/12/2026 | G01, G02, G03, G04, G05, G06, G07, G08, G09, G10, G11, G12, G13, G14, G15, G16, G17 | Validado | PT/EN · próximo: F01 | Sources · operador/admin: console_locale_audit, source_selector, async_source_catalog, source_region, source_reconciliation, async_discovery_changes, async_inventory, async_object_detail, console_source_completion_publication e source_editor_layout. 78 casos + 25 de gráfico, catálogos e relatório. G12 coberto por console_discovery_panel. |
 | 29/12/2026 | E01, E02, E03, E04, E05, E06, E07, E08, E09, E10, E11, E12, E13, E14 | Validado | PT/EN · próximo: F01 | Projetos · admin/operador: console_locale_audit, project_summary_locale, project_wave_locale, transfer_drain_locale, executive_*, console_exports e async_project_closure; 263 casos na bateria de projetos, mais 8 após localizar gates, contagens e emissão. |
 | 29/12/2026 | D13 | Validado | PT/EN · próximo: E01 | Discovery · console_discovery_panel e discovery_queue_integrity: seleção, cancelamento, retorno incompleto, catálogo atrasado; 11 casos de integridade passaram. |
@@ -132,15 +133,15 @@ Para cada item, conforme aplicável:
 
 ## F — Permissões AWS por projeto (9)
 
-- [ ] **F01** — Entrada, resumo, carregamento, atualização e avisos de histórico · `project-aws-permissions-modal`
-- [ ] **F02** — Execuções salvas, paginação e modo somente leitura · `permission-report-history`
-- [ ] **F03** — Tabelas, capacidades, evidências, ajuda, região e tempos · `aws-permission-report-locale.js`
-- [ ] **F04** — Verificações individuais, confirmação, andamento, falha e reconexão · `permission-watch.js`
-- [ ] **F05** — Verificações em lote por escopo, confirmação e resultado · `data-permission-run`
-- [ ] **F06** — Certificação operacional, custos, permissões, etapas e navegação · `data-connection-restore-test`
-- [ ] **F07** — Intelligent-Tiering, escopo regional, preço, job novo ou reutilizado · `data-intelligent-tiering-archive-probe`
-- [ ] **F08** — CSV de testes individuais e mensagens de geração · `permission-individual-export.js`
-- [ ] **F09** — Ações de download do relatório CSV e JSON, erros e ajuda · `permission-report-download-json`
+- [x] **F01** — Entrada, resumo, carregamento, atualização e avisos de histórico · `project-aws-permissions-modal`
+- [x] **F02** — Execuções salvas, paginação e modo somente leitura · `permission-report-history`
+- [x] **F03** — Tabelas, capacidades, evidências, ajuda, região e tempos · `aws-permission-report-locale.js`
+- [x] **F04** — Verificações individuais, confirmação, andamento, falha e reconexão · `permission-watch.js`
+- [x] **F05** — Verificações em lote por escopo, confirmação e resultado · `data-permission-run`
+- [x] **F06** — Certificação operacional, custos, permissões, etapas e navegação · `data-connection-restore-test`
+- [x] **F07** — Intelligent-Tiering, escopo regional, preço, job novo ou reutilizado · `data-intelligent-tiering-archive-probe`
+- [x] **F08** — CSV de testes individuais e mensagens de geração · `permission-individual-export.js`
+- [x] **F09** — Ações de download do relatório CSV e JSON, erros e ajuda · `permission-report-download-json`
 
 ## G — Sources e descoberta (17)
 
