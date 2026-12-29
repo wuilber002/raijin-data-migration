@@ -28,7 +28,8 @@ _cycle_lock = threading.Lock()
 _last_cycle_end = OrderedDict()
 _lane_turn = threading.local()
 NO_CLAIM_REASONS = frozenset(('no_ready', 'no_capacity', 'source_yield', 'region_hold',
-    'auth_hold', 'pending_completions', 'claim_empty', 'submit_rejected', 'drain', 'shutdown'))
+    'auth_hold', 'pending_completions', 'claim_empty', 'submit_rejected', 'drain', 'shutdown',
+    'guest_sql_timeout'))
 
 
 _claim = ContextVar('dispatch_claim', default=None)

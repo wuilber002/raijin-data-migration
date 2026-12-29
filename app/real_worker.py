@@ -51,7 +51,7 @@ from sqlalchemy.engine import Engine
 from app import aws_auth_blocker
 from app import wave_configurations
 from app import import_pipeline_pool
-from app import host_resources
+from app import guest_claim, host_resources
 from app import database_activity
 from app.transfer_timing import (
     TransferTiming, claim_stage, clear_handoff, emit_replan_timing, emit_multipart_timing, emit_multipart_reservation_timing,
@@ -6051,6 +6051,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     guest_items = set()
     guest_started_at = 0.0
     guest_admissions = 0
+    guest_retry_after = 0.0
     guest_yield = False
     # target item id -> (reserved critical item id, Raiju slot).  The
     # successor is leased durably but is not submitted to the executor
@@ -6573,6 +6574,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         """Fill spare slots while either source has an active copy."""
         nonlocal guest_task, guest_client, guest_cache, guest_timing
         nonlocal guest_started_at, guest_admissions, guest_yield, yielding_to_other_source
+        nonlocal guest_retry_after
+        if time.monotonic() < guest_retry_after:
+            return
         if not futures or worker_pause_requested():
             return
         space = min(target, allocation['effective_worker_cap'], RAIJU_MAX_WORKERS) - len(futures)
@@ -6681,9 +6685,20 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         slots = [s for s in range(1, RAIJU_MAX_WORKERS + 1) if s not in occupied][:space]
         guest_timing.set_enabled(timing.enabled)
         guest_timing.flush()
-        items = guest_timing.call('claim', claim_continuous_transfer_batch,
-            session, owner, settings, guest_task, max_items=len(slots),
-            availability_cache=guest_cache, risk_bounds_cache=risk_bounds_cache)
+        try:
+            items = guest_claim.bounded(session, lambda: guest_timing.call(
+                'claim', claim_continuous_transfer_batch, session, owner, settings, guest_task,
+                max_items=len(slots), availability_cache=guest_cache, risk_bounds_cache=risk_bounds_cache))
+        except guest_claim.GuestClaimTimeout:
+            # Discard all in-memory hints from the rolled-back guest claim.
+            # Do not mark the task successful, release live copies or bypass
+            # the priority checks in share_spare_slots.
+            guest_cache = DispatchPriorityWindow()
+            risk_bounds_cache.entries.clear()
+            risk_bounds_cache.exact_entries.clear()
+            guest_retry_after = time.monotonic() + 15
+            guest_timing.decision('guest_sql_timeout')
+            return
         if not items:
             finish_guest()
             return
