@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**121 de 165 itens revalidados nesta rodada.** Próximo: H09.
+**135 de 165 itens revalidados nesta rodada.** Próximo: H09.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | I01, I02, I03, I04, I05, I06, I07, I08, I09, I10, I11, I12, I13, I14 | Validado | PT/EN · próximo: H09 | Waves · operador: wave_action_menu, wave_control, wave_tier, wave_report_*, restore_diagnosis, wave_failure, queued_restore_live, restore_observation, copy_retry, source_deep_audit_context e console_cost_modal (417 casos). Paginação, histórico, publicação e lista: 76 casos adicionais. |
 | 29/12/2026 | J01, J02, J03, J04, J05, J06, J07, J08, J09, J10, J11, K03, K04 | Validado | PT/EN · próximo: H09 | Configurações · admin/operador: console_locale_audit, console_sessions, backup_settings, aws_configuration_local, aws_region_catalog, aws_regional_layout, s3_endpoint_rollout. 200 casos conjuntos com manutenção e diagnóstico, dois testes corrigidos e repetidos: opção bloqueada e download CSV seguro. |
 | 29/12/2026 | K01, K02, K05, K06, K07, K10, K11, K12, K13 | Validado | PT/EN · próximo: H09 | Integrações · admin: console_locale_audit, async_source_project e frontend_contract; Secret e política mantidos literalmente, cópia única, preços regionais e edição sem repetir gravação. Três casos específicos repetidos após o ajuste. |
 | 29/12/2026 | H01, H02, H03, H04, H05, H06, H07, H08 | Validado | PT/EN · próximo: H09 | Waves · operador: wave_configurations, wave_configuration_draft, layout, save_feedback, removal e automatic_wave_confirmation. 124 testes anteriores à confirmação + 8 após carregar o catálogo no teste isolado; identidade e bloqueio de reenvio preservados. |
@@ -190,20 +191,20 @@ Para cada item, conforme aplicável:
 
 ## I — Waves, relatórios e restore (14)
 
-- [ ] **I01** — Lista da source, paginação, ações, enfileirar todas e progresso · `waves`
-- [ ] **I02** — Menu de wave, ações desabilitadas, pausar, retomar e reprocessar · `source-waves.js`
-- [ ] **I03** — Resumo, estado, distribuição e progresso por tier · `wave-report-modal`
-- [ ] **I04** — Atualização do relatório, avisos e dados preservados · `wave-report-publication.js`
-- [ ] **I05** — Histórico, timeline, tempos e evidências · `wave-report-history-pages.js`
-- [ ] **I06** — Arquivos em archive, amostras e paginação · `wave-report-archive-pages.js`
-- [ ] **I07** — Diagnóstico de restore, motivos AWS e recibos ausentes · `wave-report-reason-pages.js`
-- [ ] **I08** — Falhas de cópia, exemplos e recuperação · `wave-report-failure-pages.js`
-- [ ] **I09** — Acompanhamento do restore, totais por tier e progresso · `wave-restore-modal`
-- [ ] **I10** — Job Batch, fila, polling, navegação, horários e tentativas · `queued-restore.js`
-- [ ] **I11** — Janelas de expiração, observações S3 e aprovações de recuperação · `restore-monitor.js`
-- [ ] **I12** — Repetir cópias, escopo, confirmação e resultado · `copy-retry-modal`
-- [ ] **I13** — Auditoria SHA-256, custos, consentimento e início · `audit-modal`
-- [ ] **I14** — Custo estimado, componentes, unidades e preços indisponíveis · `wave-cost-modal`
+- [x] **I01** — Lista da source, paginação, ações, enfileirar todas e progresso · `waves`
+- [x] **I02** — Menu de wave, ações desabilitadas, pausar, retomar e reprocessar · `source-waves.js`
+- [x] **I03** — Resumo, estado, distribuição e progresso por tier · `wave-report-modal`
+- [x] **I04** — Atualização do relatório, avisos e dados preservados · `wave-report-publication.js`
+- [x] **I05** — Histórico, timeline, tempos e evidências · `wave-report-history-pages.js`
+- [x] **I06** — Arquivos em archive, amostras e paginação · `wave-report-archive-pages.js`
+- [x] **I07** — Diagnóstico de restore, motivos AWS e recibos ausentes · `wave-report-reason-pages.js`
+- [x] **I08** — Falhas de cópia, exemplos e recuperação · `wave-report-failure-pages.js`
+- [x] **I09** — Acompanhamento do restore, totais por tier e progresso · `wave-restore-modal`
+- [x] **I10** — Job Batch, fila, polling, navegação, horários e tentativas · `queued-restore.js`
+- [x] **I11** — Janelas de expiração, observações S3 e aprovações de recuperação · `restore-monitor.js`
+- [x] **I12** — Repetir cópias, escopo, confirmação e resultado · `copy-retry-modal`
+- [x] **I13** — Auditoria SHA-256, custos, consentimento e início · `audit-modal`
+- [x] **I14** — Custo estimado, componentes, unidades e preços indisponíveis · `wave-cost-modal`
 
 ## J — Configurações e administração (11)
 
