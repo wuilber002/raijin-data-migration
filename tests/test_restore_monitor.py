@@ -298,6 +298,8 @@ def test_postgres_lifecycle_page_query_uses_real_window_order_and_clamps(postgre
     # an isolated test schema, never a cloud/provider resource.
     with postgres.begin() as connection:
         connection.execute(text('DROP TABLE tasks, transfer_queue_items'))
+        # The maintenance fixture creates a minimal settings table.
+        connection.execute(text('ALTER TABLE runtime_settings ADD COLUMN dynamic_restore_max_slots INTEGER DEFAULT 3'))
     main.Base.metadata.create_all(postgres)
     from sqlalchemy.orm import Session
     with Session(postgres) as session:
@@ -309,6 +311,7 @@ def test_postgres_lifecycle_page_query_uses_real_window_order_and_clamps(postgre
         session.add(main.Task(id=100,wave_id=8,kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1))
         session.commit()
         first=main.restore_monitor(session,page=1)
+        assert first['restore_max_slots']==3
         assert [row['wave_id'] for row in first['items']]==[5,6,2,4,1]
         assert first['total_items']==6 and first['total_pages']==2
         assert (first['restoring_waves'], first['available_waves'])==(2,0)

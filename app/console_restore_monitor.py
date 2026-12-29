@@ -99,7 +99,13 @@ FINISHED = ('COMPLETED', 'VERIFIED')
 READY = ('AVAILABLE', 'READY', 'MULTIPART_RESUME')
 
 
-def policy(wave, *, tenant=None, overview=False):
+def _priority(status, transferable):
+    return case((transferable, 0), (status.in_(TRANSFERRING), 1),
+        (status.in_(RESTORING), 2), (status.in_(SCHEDULED), 3),
+        (status.in_(FINISHED), 4), else_=5)
+
+
+def policy(wave, *, tenant=None, overview=False, navigation_inputs=False):
     """Same lifecycle rules over original receipts or indexed applied facts.
 
     The original branch is only for the legacy reader/admin comparison. The
@@ -146,9 +152,9 @@ def policy(wave, *, tenant=None, overview=False):
     # still matters when another file in the same wave can move.
     deadline = select(expires).where(*scope, expires.is_not(None),
         items.c.state.in_(READY + ('LEASED', 'RETRY_WAIT'))).order_by(expires).limit(1).correlate(wave)
-    priority = case((transferable, 0), (wave.c.status.in_(TRANSFERRING), 1),
-        (wave.c.status.in_(RESTORING), 2), (wave.c.status.in_(SCHEDULED), 3),
-        (wave.c.status.in_(FINISHED), 4), else_=5)
+    if navigation_inputs:
+        return eligible, case((active, ready), else_=False), case((active, copying), else_=False), deadline
+    priority = _priority(wave.c.status, transferable)
     return eligible, priority, case((transferable, deadline.scalar_subquery())), and_(active, ready)
 
 
@@ -156,17 +162,25 @@ def navigation(project, tenant=None, *, overview=False):
     """Rank the entire visible set before paging, without reading object inventory."""
     from app import main
     wave, source = main.Wave.__table__, main.Source.__table__
-    eligible, priority, deadline, available = policy(wave, tenant=tenant, overview=overview)
-    restoring = wave.c.status.in_(('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED',
+    eligible, ready, copying, deadline = policy(wave, tenant=tenant, overview=overview, navigation_inputs=True)
+    # Share readiness across ranking, expiry and totals. Keep the original
+    # independent policy for administrative comparisons. Never materialize
+    # queue rows, historical receipts or inventory here.
+    flags = select(wave.c.id, wave.c.status, ready.label('ready'), copying.label('copying')
+        ).select_from(wave).join(source, source.c.id == wave.c.source_id).where(
+            source.c.migration_project_id == project if project is not None else True,
+            eligible).cte('monitor_flags').prefix_with('MATERIALIZED', dialect='postgresql')
+    transferable = or_(flags.c.ready, flags.c.copying)
+    priority = _priority(flags.c.status, transferable)
+    restoring = flags.c.status.in_(('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED',
                                    'RESTORING', 'RESTORE_DRAINING'))
-    order = (priority, deadline.asc().nulls_last(), wave.c.id)
-    return select(wave.c.id.label('wave_id'), func.row_number().over(order_by=order).label('position'),
+    expiry = case((transferable, deadline.scalar_subquery()))
+    order = (priority, expiry.asc().nulls_last(), flags.c.id)
+    return select(flags.c.id.label('wave_id'), func.row_number().over(order_by=order).label('position'),
         func.count().over().label('total'),
         func.count(case((restoring, 1))).over().label('restoring_waves'),
-        func.count(case((available, 1))).over().label('available_waves')
-    ).select_from(wave).join(source, source.c.id == wave.c.source_id).where(
-        source.c.migration_project_id == project if project is not None else True,
-        eligible).cte('monitor_navigation')
+        func.count(case((flags.c.ready, 1))).over().label('available_waves')
+    ).select_from(flags.join(wave, wave.c.id == flags.c.id)).cte('monitor_navigation')
 
 
 def page_rows(connection, project, tenant, page, limit, *, overview=False):
