@@ -19,8 +19,9 @@ def check_copy(key, portuguese=""):
 
 def test_tiering_probe_confirmation_describes_connection_wide_scope():
     page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
-    dialog = page.split('const confirmed=await ask(`Pesquisar subtiers arquivados de Intelligent-Tiering?', 1)[1]
-    dialog = dialog.split("{confirmLabel:'Iniciar pesquisa HeadObject'}", 1)[0]
+    assert "message:tierCopy('confirm',{cost:tierCost(view.probe.request_cost)" in page
+    dialog = json.loads((ROOT / 'app/static/locales/pt-BR.json').read_text())['tierProbe.confirm']
+    check_copy('tierProbe.confirm', '{{cost}}')
     assert 'todas as regiões desta conexão' in dialog
     assert 'não apenas a região exibida neste quadro' in dialog
     assert 'rota regional válida' in dialog
@@ -236,10 +237,10 @@ def test_source_summary_marks_old_or_incomplete_inventory_without_blocking_work(
 def test_archive_probe_displays_price_only_when_regional_rate_is_available():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "requestCost.full_scan_estimate_usd" in page
-    assert "tarifa S3 GET/HEAD ausente" in page
-    assert "sem retries; pode terminar antes" in page
-    assert "data-probe-cost-text" in page
-    assert "button.dataset.probeCostText" in page
+    check_copy('tierProbe.unknownCost', 'tarifa S3 GET/HEAD ausente')
+    check_copy('tierProbe.cost', 'sem retries; pode terminar antes')
+    assert "tierCost(probe.request_cost)" in page
+    assert "tierCost(view.probe.request_cost)" in page
 
 
 def test_raijin_uses_the_shared_operational_card_contract():
@@ -1130,17 +1131,17 @@ def test_aws_connection_profiles_are_editable_from_settings():
 
 def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert 'data-discovery-job-id="${escape(result.job_id)}"' in page
-    assert 'Não foi possível iniciar: ${error.message}' in page
-    assert 'Job #${result.job_id} criado na fila de discovery.' in page
+    assert 'link.dataset.discoveryJobId=job.job_id' in page
+    check_copy('tierProbe.error', '{{error}}')
+    check_copy('tierProbe.created', 'Job #{{id}} criado na fila de discovery.')
     assert 'id="discovery-queue-lookup"' in page
     assert 'focusedDiscoveryJobId=jobId;closeModal' in page
     discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
     assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
     assert "copy('missing',{id:focus})" in discovery
     check_copy('discoveryQueue.missing', '{{id}}')
-    assert "Pesquisa #${escape(probe.job_id||'—')} falhou:" in page
-    assert 'Tentar pesquisa novamente' in page
+    check_copy('tierProbe.failed', 'Pesquisa #{{id}} falhou:')
+    check_copy('tierProbe.retry', 'Tentar pesquisa novamente')
 
 
 def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_reused():

@@ -9,7 +9,7 @@ customer data, IDs, storage classes, protocol codes or log contents.
 
 Internal task: UI-I18N-FULL-AUDIT. Continue in small independently tested
 branches; publish validated changes to main, not to the production VM.
-Resumed for delivery 55 only. Await direction before the next area. The remaining scope
+Deliveries 55 and 56 integrated. Await direction before the next area. The remaining scope
 below is not complete; the pause does not imply full UI or VDI acceptance.
 The matrix below is historical evidence, not a claim that every path is
 covered. Recheck generated states and error paths before closing each area.
@@ -779,7 +779,7 @@ covered. Recheck generated states and error paths before closing each area.
     locale switch before formatting. Chromium covers live switching, the
     export race, raw data preservation and request counts. This is local
     validation, not production acceptance.
-56. Next: Intelligent-Tiering search controls and feedback. Complete-console
+    Complete-console
     download tests use keyboard activation: the synthetic unhealthy-worker
     alert ribbon can intercept the report header's pointer path; assess this
     in the top-alert layout review, not as proof of pointer acceptance here.
@@ -787,6 +787,16 @@ covered. Recheck generated states and error paths before closing each area.
     states, then maintenance/update substeps, still need closure against the
     scope matrix. Retained summary cards do not close the separate first-read/
     progress-message audit. Keep existing checked areas in regression.
+
+### Delivery 56 — 29 December 2026 (independent of delivery 55)
+
+Intelligent-Tiering controls and feedback listed above have now been checked.
+The permission report uses current-locale labels, regional scope, request cost,
+confirmation, queued/reused jobs, links and failure feedback. Chromium checks
+two regions on one connection, one simulated submission, language changes,
+missing pricing, historical read-only controls and retained job information
+after refresh failure. No AWS call was made. Next: top-alert layout and
+pointer access to report controls. Pause here until requested.
 
 Operational acceptance on the VDI remains separate from synthetic browser
 verification. No reader promotion, production writes or backend behavior

@@ -252,7 +252,8 @@ def test_permissions_report_keeps_regions_and_shared_leds_independent():
     source = Path('app/static/index.html').read_text()
     lines = source.splitlines()
     base = next(line for line in lines if line.strip().startswith('function openAwsPermissionReport(report)'))
-    controls = next(line for line in lines if line.strip().startswith('const openAwsPermissionReportBase='))
+    controls = source[source.index('    const restoreCertificationDefaults='):
+                      source.index('    const openAwsPermissionReportWithConnectionControls=')]
     leds = next(line for line in lines if line.strip().startswith('const openAwsPermissionReportWithLeds='))
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
