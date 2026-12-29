@@ -5,13 +5,15 @@
 
 ## Retomada
 
-**135 de 165 itens revalidados nesta rodada.** Próximo: H09.
+**155 de 165 itens revalidados nesta rodada.** Próximo: H09.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | M01, M02, M03, M04, M05, M06, M07, M08 | Validado | PT/EN · próximo: H09 | Admin/operador · console_locale_audit, diagnostic_telemetry, diagnostic_context e diagnostics. Histórico literal, configuração PAR, upload simulado, cópia, falha, telemetria e acesso no bloqueio de atualização. |
+| 29/12/2026 | L01, L02, L03, L04, L05, L06, L07, L08, L09, L10, L11, L12 | Validado | PT/EN · próximo: H09 | Admin · maintenance, maintenance_banner_independent, regional_maintenance, update_session, update_release_notes, update_confirmation_layout e console_locale_audit. Sessão simulada, checkpoints, backup, instalação, validação, reconexão e cancelamento. |
 | 29/12/2026 | I01, I02, I03, I04, I05, I06, I07, I08, I09, I10, I11, I12, I13, I14 | Validado | PT/EN · próximo: H09 | Waves · operador: wave_action_menu, wave_control, wave_tier, wave_report_*, restore_diagnosis, wave_failure, queued_restore_live, restore_observation, copy_retry, source_deep_audit_context e console_cost_modal (417 casos). Paginação, histórico, publicação e lista: 76 casos adicionais. |
 | 29/12/2026 | J01, J02, J03, J04, J05, J06, J07, J08, J09, J10, J11, K03, K04 | Validado | PT/EN · próximo: H09 | Configurações · admin/operador: console_locale_audit, console_sessions, backup_settings, aws_configuration_local, aws_region_catalog, aws_regional_layout, s3_endpoint_rollout. 200 casos conjuntos com manutenção e diagnóstico, dois testes corrigidos e repetidos: opção bloqueada e download CSV seguro. |
 | 29/12/2026 | K01, K02, K05, K06, K07, K10, K11, K12, K13 | Validado | PT/EN · próximo: H09 | Integrações · admin: console_locale_audit, async_source_project e frontend_contract; Secret e política mantidos literalmente, cópia única, preços regionais e edição sem repetir gravação. Três casos específicos repetidos após o ajuste. |
@@ -238,26 +240,26 @@ Para cada item, conforme aplicável:
 
 ## L — Manutenção e atualização (12)
 
-- [ ] **L01** — Iniciar e liberar manutenção, participantes, bloqueios e recuperação · `console-maintenance-section`
-- [ ] **L02** — Aviso global de manutenção, idade e ações permitidas · `raijin-maintenance-banner`
-- [ ] **L03** — Manutenção regional, etapas, reconexão e resultado · `regional-maintenance-session`
-- [ ] **L04** — Verificar atualizações, revisões, schema, impacto e rejeições · `console-update-section`
-- [ ] **L05** — Commits disponíveis, intervalo e truncamento · `console-update-commits-modal`
-- [ ] **L06** — Notas instaladas, vazio e falhas de leitura · `console-release-notes-modal`
-- [ ] **L07** — Confirmação de instalação, backup, cancelamento e encerramento · `console-update-workflow-modal`
-- [ ] **L08** — Progresso principal, diagnósticos, ação de cancelar e conexão · `raijin-update-session`
-- [ ] **L09** — Painel lateral: checkpoints, tempos e operações bloqueantes · `update-session.js`
-- [ ] **L10** — Painel lateral: dump, catálogo, upload OCI, validação e tamanho · `update-session.js`
-- [ ] **L11** — Painel lateral: instalação, host, containers e reinício · `update-session.js`
-- [ ] **L12** — Painel lateral: prontidão da API, banco, workers, falha e retorno ao login · `update-session.js`
+- [x] **L01** — Iniciar e liberar manutenção, participantes, bloqueios e recuperação · `console-maintenance-section`
+- [x] **L02** — Aviso global de manutenção, idade e ações permitidas · `raijin-maintenance-banner`
+- [x] **L03** — Manutenção regional, etapas, reconexão e resultado · `regional-maintenance-session`
+- [x] **L04** — Verificar atualizações, revisões, schema, impacto e rejeições · `console-update-section`
+- [x] **L05** — Commits disponíveis, intervalo e truncamento · `console-update-commits-modal`
+- [x] **L06** — Notas instaladas, vazio e falhas de leitura · `console-release-notes-modal`
+- [x] **L07** — Confirmação de instalação, backup, cancelamento e encerramento · `console-update-workflow-modal`
+- [x] **L08** — Progresso principal, diagnósticos, ação de cancelar e conexão · `raijin-update-session`
+- [x] **L09** — Painel lateral: checkpoints, tempos e operações bloqueantes · `update-session.js`
+- [x] **L10** — Painel lateral: dump, catálogo, upload OCI, validação e tamanho · `update-session.js`
+- [x] **L11** — Painel lateral: instalação, host, containers e reinício · `update-session.js`
+- [x] **L12** — Painel lateral: prontidão da API, banco, workers, falha e retorno ao login · `update-session.js`
 
 ## M — Logs e diagnóstico (8)
 
-- [ ] **M01** — Logs: filtros, período personalizado, leitura e download · `console-application-logs-section`
-- [ ] **M02** — Bundle, período, envio, recibo, cópia e tamanho · `console-diagnostic-bundle`
-- [ ] **M03** — Configurar PAR, prefixo, validação e avisos · `console-diagnostic-par-modal`
-- [ ] **M04** — Substituir PAR, confirmação e falha · `console-diagnostic-par-replace-modal`
-- [ ] **M05** — Diálogo de telemetria, ajuda e mensagens de coleta · `console-diagnostic-telemetry`
-- [ ] **M06** — Diagnóstico independente, idioma, período e estado da PAR · `diagnostics.html`
-- [ ] **M07** — Gerar, repetir, enviar, recibo, dados indisponíveis e erros · `diagnostics.js`
-- [ ] **M08** — Diagnóstico independente: editar PAR, salvar e atualizar · `par-form`
+- [x] **M01** — Logs: filtros, período personalizado, leitura e download · `console-application-logs-section`
+- [x] **M02** — Bundle, período, envio, recibo, cópia e tamanho · `console-diagnostic-bundle`
+- [x] **M03** — Configurar PAR, prefixo, validação e avisos · `console-diagnostic-par-modal`
+- [x] **M04** — Substituir PAR, confirmação e falha · `console-diagnostic-par-replace-modal`
+- [x] **M05** — Diálogo de telemetria, ajuda e mensagens de coleta · `console-diagnostic-telemetry`
+- [x] **M06** — Diagnóstico independente, idioma, período e estado da PAR · `diagnostics.html`
+- [x] **M07** — Gerar, repetir, enviar, recibo, dados indisponíveis e erros · `diagnostics.js`
+- [x] **M08** — Diagnóstico independente: editar PAR, salvar e atualizar · `par-form`
