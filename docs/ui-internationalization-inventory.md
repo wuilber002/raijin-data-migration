@@ -5,18 +5,13 @@
 
 ## Retomada
 
-**0 de 165 itens revalidados nesta rodada.** Começar por C07 e C08, depois B01
-(sobreposição de alertas nos controles de relatório) e seguir os demais IDs em ordem.
+**2 de 165 itens revalidados nesta rodada.** Próximo: B01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
-| 29/12/2026 | C07 | A verificar | Abrir evidências em inglês e mudar de página | Candidatos: “Página …”, “Exibindo as … evidências mais recentes.” |
-| 29/12/2026 | C08 | A verificar | Abrir texto de tarefa preenchido, vazio e truncado | Candidatos: “Texto operacional atual, consultado em …”, “Nenhum texto persistido.” e aviso de limite |
-
-Candidatos identificados em `app/static/console-observability-details.js`.
-Confirmar o texto renderizado antes de registrar uma falha: o catálogo pode tratar o literal.
+| 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
 
 Ao parar, atualizar o ponto de retomada, o contador e a tabela. Registrar ID, perfil,
 idioma, cenário, última ação, próximo passo e, se houver, texto residual ou bloqueio.
@@ -80,8 +75,8 @@ Para cada item, conforme aplicável:
 - [ ] **C04** — Resumo de transferências em execução · `active-transfers`
 - [ ] **C05** — Backups PostgreSQL, validação, inventário, paginação e falhas · `status-backups`
 - [ ] **C06** — Indicadores operacionais, gravidade, unidades e encerramento de alertas · `observability`
-- [ ] **C07** — Evidências por indicador, paginação e retorno · `observability-details`
-- [ ] **C08** — Detalhe de tarefa, texto completo, navegação por trecho e recuperação · `console-observability-details.js`
+- [x] **C07** — Evidências por indicador, paginação e retorno · `observability-details`
+- [x] **C08** — Detalhe de tarefa, texto completo, navegação por trecho e recuperação · `console-observability-details.js`
 - [ ] **C09** — Notificações persistidas, filtros, paginação e mensagens do servidor · `notification-center`
 - [ ] **C10** — Credenciais, integrações e estados de prontidão · `readiness-dashboard`
 - [ ] **C11** — Sessões autenticadas: navegação, revogar e permissões · `console-active-sessions-modal`

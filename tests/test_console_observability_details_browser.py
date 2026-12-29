@@ -63,6 +63,26 @@ def test_poll_history_preserves_counter_without_claiming_aws_failure(page,locale
     assert labels['pollEvidence.next'] in body
 
 
+def test_open_evidence_switches_languages_without_replaying_reads(page):
+    install(page)
+    page.evaluate("""()=>{window.switchTo=locale=>{
+        window.raijinLocale=()=>locale;
+        document.dispatchEvent(new CustomEvent('raijin:language-changed'));
+    };return showObservabilityDetails('failed_tasks')}""")
+    page.locator('[data-task-id]').focus()
+    page.evaluate("switchTo('en-US')")
+    assert page.locator('h3').inner_text()=='Failed tasks'
+    assert page.locator('thead th').all_text_contents()==['Time','Source','Wave','Type','Current status','Evidence']
+    assert page.evaluate('document.activeElement.textContent')=='Open task #17 · 2 attempt(s)'
+    page.locator('[data-task-id]').click()
+    page.wait_for_function("document.querySelector('h3').textContent==='Task #17' && document.body.innerText.includes('Recorded failures:')")
+    for locale,label in [('pt-BR','Falhas registradas:'),('en-US','Recorded failures:')]:
+        page.evaluate('locale=>switchTo(locale)',locale)
+        assert label in page.locator('#observability-details-body').inner_text()
+        assert 'task evidence' in page.locator('#observability-details-body').inner_text()
+    assert page.evaluate('calls.length')==2
+
+
 def test_task_links_are_bound_to_the_same_row_without_a_second_read(page):
     install(page)
     page.evaluate('''()=>{rows=[...rows,{...rows[0],task_id:19,source:'another',attempts:7}];
@@ -195,6 +215,29 @@ def test_persisted_pages_use_same_coordinator_and_back_from_task_keeps_page(page
     assert page.evaluate('calls.map(call=>call.path)')==[
         '/api/observability/details/failed_tasks','/api/observability/details/failed_tasks?after=bound-cursor',
         '/api/task-details/17','/api/observability/details/failed_tasks?after=bound-cursor','/api/observability/details/failed_tasks']
+
+
+def test_english_initial_paging_and_chunk_language_switch_keep_cursor(page):
+    install_pages(page)
+    page.set_viewport_size({'width':390,'height':844})
+    page.evaluate("""()=>{window.switchTo=locale=>{
+        window.raijinLocale=()=>locale;
+        document.dispatchEvent(new CustomEvent('raijin:language-changed'));
+    };switchTo('en-US');return showObservabilityDetails('failed_tasks')}""")
+    page.get_by_role('button',name='Next',exact=True).click()
+    page.wait_for_function("document.body.innerText.includes('Page 2')")
+    page.get_by_role('button',name='Read full text').click()
+    page.wait_for_selector('pre')
+    page.get_by_role('button',name='Next section').click()
+    page.wait_for_function("document.querySelector('pre').textContent==='second <script>'")
+    for lang,title in [('pt-BR','Texto da evidência'),('en-US','Evidence text')]:
+        page.evaluate('lang=>switchTo(lang)',lang)
+        assert page.locator('h3').inner_text()==title
+        assert page.locator('pre').inner_text()=='second <script>'
+    assert page.evaluate('calls.length')==4
+    page.get_by_role('button',name='Back').click()
+    page.wait_for_function("document.body.innerText.includes('Page 2')")
+    assert page.evaluate('calls.length')==5
 
 
 def test_complete_text_chunks_escape_content_disclose_current_reference_and_restore_table(page):

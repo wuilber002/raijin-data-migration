@@ -3,12 +3,14 @@
 (() => {
   const target=document.querySelector('#observability-details');
   if(!target)return;
+  const labelFor=(key,values)=>window.t('evidencePanel.'+key,values);
+  let retained=null,failedContext=null;
   const taskIndicators=new Set(['failed_tasks','retrying_tasks','repeated_failures']);
   const identity=value=>Number.isSafeInteger(value)&&value>0;
   const count=value=>Number.isSafeInteger(value)&&value>=0;
   let selection=null,taskId=null,visit=0,open=false,returnFocus=null,renderedContext=null;
   let after='',trail=[],textView=null,textTrail=[];
-  const context=()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',selection,taskId,after,textView,visit]);
+  const context=()=>JSON.stringify([selection,taskId,after,textView,visit]);
   const textIdentity=value=>typeof value==='string'&&/^\/api\/observability\/text\/(tasks|events)\/[1-9][0-9]*$/.test(value);
   const rowText=row=>taskIndicators.has(selection)&&identity(row.task_id)?`/api/observability/text/tasks/${row.task_id}`:
     selection==='failures_24h'&&identity(row.event_id)?`/api/observability/text/events/${row.event_id}`:null;
@@ -25,45 +27,45 @@
       const controls=document.createElement('div');controls.className='row';controls.dataset.evidenceControls='';
       header.append(title,controls);
       const body=document.createElement('div');body.id='observability-details-body';
-      body.textContent='Carregando evidências…';
+      body.textContent=labelFor('loading');
       target.replaceChildren(header,body);
     }
-    target.querySelector('h3').textContent=textView?'Texto da evidência':taskId?`Tarefa #${taskId}`:observabilityTitles[selection];
+    target.querySelector('h3').textContent=textView?labelFor('text'):taskId?labelFor('task',{id:taskId}):labelFor(selection);
     const controls=target.querySelector('[data-evidence-controls]');controls.replaceChildren();
-    if(textView)controls.append(button('Voltar',()=>{textView=null;textTrail=[];void load()}));
-    else if(taskId)controls.append(button('Voltar',()=>{taskId=null;void load()}));
-    else if(after)controls.append(button('Primeira página',()=>{after='';trail=[];void load()}));
-    const refresh=button('Atualizar',()=>void load());refresh.id='observability-details-refresh';controls.append(refresh);
-    controls.append(button('Fechar',close));
+    if(textView)controls.append(button(labelFor('back'),()=>{textView=null;textTrail=[];void load()}));
+    else if(taskId)controls.append(button(labelFor('back'),()=>{taskId=null;void load()}));
+    else if(after)controls.append(button(labelFor('first'),()=>{after='';trail=[];void load()}));
+    const refresh=button(labelFor('refresh'),()=>void load());refresh.id='observability-details-refresh';controls.append(refresh);
+    controls.append(button(labelFor('close'),close));
     target.dataset.evidenceContext=context();
   }
   function table(data){
     const rows=data.rows,body=document.querySelector('#observability-details-body');
-    body.innerHTML=rows.length?`<div class="table-wrap"><table><thead><tr><th>Momento</th><th>Source</th><th>Wave</th><th>Tipo</th><th>Situação atual</th><th>Evidência</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${escape(date(row.occurred_at))}</td><td>${escape(row.source||'—')}</td><td>${escape(row.wave||'—')}</td><td>${escape(row.type||'—')}</td><td>${escape(row.status||row.state||'—')}${row.recovered_at?`<br><small>em ${escape(date(row.recovered_at))}</small>`:''}</td><td>${escape(row.message||'—')}${row.size_bytes!=null?`<br><small>${bytes(row.progress_bytes||0)} / ${bytes(row.size_bytes)}</small>`:''}${row.free_bytes!=null?`<br><small>${bytes(row.free_bytes)} livres de ${bytes(row.total_bytes)}</small>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<p class="hint">Nenhuma evidência atual para este indicador.</p>';
+    body.innerHTML=rows.length?`<div class="table-wrap"><table><thead><tr><th>${escape(labelFor('time'))}</th><th>Source</th><th>Wave</th><th>${escape(labelFor('type'))}</th><th>${escape(labelFor('status'))}</th><th>${escape(labelFor('evidence'))}</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${escape(date(row.occurred_at))}</td><td>${escape(row.source||'—')}</td><td>${escape(row.wave||'—')}</td><td>${escape(row.type||'—')}</td><td>${escape(row.status||row.state||'—')}${row.recovered_at?`<br><small>${escape(labelFor('at',{time:date(row.recovered_at)}))}</small>`:''}</td><td>${escape(row.message||'—')}${row.size_bytes!=null?`<br><small>${bytes(row.progress_bytes||0)} / ${bytes(row.size_bytes)}</small>`:''}${row.free_bytes!=null?`<br><small>${escape(labelFor('free',{free:bytes(row.free_bytes),total:bytes(row.total_bytes)}))}</small>`:''}</td></tr>`).join('')}</tbody></table></div>`:`<p class="hint">${escape(labelFor('empty'))}</p>`;
     // Link identities/order come from the same response, not a second GET.
     if(taskIndicators.has(selection))rows.forEach((row,index)=>{
       if(!identity(row.task_id))return;
       const cell=body.querySelector('tbody').rows[index].cells[5];
       const repeated=selection==='repeated_failures';
-      const link=button(`Abrir tarefa #${row.task_id} · ${fmt(repeated?row.failure_count||0:row.attempts||0)} ${repeated?'falha(s)':'tentativa(s)'}`,
+      const link=button(labelFor(repeated?'failures':'attempts',{id:row.task_id,number:fmt(repeated?row.failure_count||0:row.attempts||0)}),
         ()=>void task(row.task_id,selection));
       link.dataset.taskId=String(row.task_id);cell.append(document.createElement('br'),link);
     });
     rows.forEach((row,index)=>{
       if(!row.message_truncated||!textIdentity(row.text_url))return;
       body.querySelector('tbody').rows[index].cells[5].append(document.createElement('br'),
-        button('Ler texto completo',()=>void readText(row.text_url)));
+        button(labelFor('full'),()=>void readText(row.text_url)));
     });
     if(Object.hasOwn(data,'next_cursor')){
       const controls=document.createElement('div');controls.className='row';controls.dataset.evidencePages='';
       controls.style.justifyContent='center';
-      const previous=button('Anterior',()=>{after=trail.pop()||'';void load()});previous.disabled=!trail.length;
-      const label=document.createElement('span');label.textContent=`Página ${trail.length+1}`;
-      const next=button('Próxima',()=>{trail.push(after);after=data.next_cursor;void load()});next.disabled=!data.next_cursor;
+      const previous=button(labelFor('previous'),()=>{after=trail.pop()||'';void load()});previous.disabled=!trail.length;
+      const label=document.createElement('span');label.textContent=labelFor('page',{number:fmt(trail.length+1)});
+      const next=button(labelFor('next'),()=>{trail.push(after);after=data.next_cursor;void load()});next.disabled=!data.next_cursor;
       controls.append(previous,label,next);body.append(controls);
     }else if(data.truncated){
       const note=document.createElement('p');note.className='warning';
-      note.textContent=`Exibindo as ${rows.length} evidências mais recentes.`;body.append(note);
+      note.textContent=labelFor('recent',{number:fmt(rows.length)});body.append(note);
     }
     if(data.read_model){
       const info=document.createElement('span');
@@ -74,29 +76,29 @@
   function taskBody(value){
     const body=document.querySelector('#observability-details-body');
     const poll=value.kind==='POLL_RESTORE';
-    const historical=poll?window.t('pollEvidence.history'):'Falhas registradas:';
-    const next=poll?window.t('pollEvidence.next'):'Próxima tentativa:';
-    body.innerHTML=`<p><b>Source:</b> ${escape(value.source_name)} · <b>Wave:</b> ${escape(value.wave_name)} #${value.wave_id}</p><p><b>Tipo:</b> ${escape(value.kind)} · <b>Estado:</b> ${escape(value.state)} · <b>Tentativas:</b> ${fmt(value.attempts)} · <b>${escape(historical)}</b> ${fmt(value.failure_count||0)}</p><p><b>Criada:</b> ${escape(date(value.created_at))} · <b>${escape(next)}</b> ${escape(date(value.available_at))} · <b>Lease:</b> ${escape(date(value.lease_expires_at))}</p><p><b>Worker:</b> ${escape(value.worker_id||'—')}</p><p class="${value.error?'warning':'hint'}"><b>Último erro:</b> ${escape(value.error||'Nenhum erro persistido.')}</p>`;
+    const historical=poll?window.t('pollEvidence.history'):labelFor('history');
+    const next=poll?window.t('pollEvidence.next'):labelFor('retry');
+    body.innerHTML=`<p><b>Source:</b> ${escape(value.source_name)} · <b>Wave:</b> ${escape(value.wave_name)} #${value.wave_id}</p><p><b>${escape(labelFor('type'))}:</b> ${escape(value.kind)} · <b>${escape(labelFor('state'))}</b> ${escape(value.state)} · <b>${escape(labelFor('tries'))}</b> ${fmt(value.attempts)} · <b>${escape(historical)}</b> ${fmt(value.failure_count||0)}</p><p><b>${escape(labelFor('created'))}</b> ${escape(date(value.created_at))} · <b>${escape(next)}</b> ${escape(date(value.available_at))} · <b>Lease:</b> ${escape(date(value.lease_expires_at))}</p><p><b>Worker:</b> ${escape(value.worker_id||'—')}</p><p class="${value.error?'warning':'hint'}"><b>${escape(labelFor('last'))}</b> ${escape(value.error||labelFor('noError'))}</p>`;
     if(poll&&value.failure_count){
       const note=document.createElement('p');note.className='hint';
       note.textContent=window.t('pollEvidence.explanation');body.append(note);
     }
-    body.append(button('Abrir relatório da wave',()=>report(value.wave_id)));
-    if(value.error_truncated&&textIdentity(value.text_url))body.append(button('Ler erro completo',()=>void readText(value.text_url)));
+    body.append(button(labelFor('report'),()=>report(value.wave_id)));
+    if(value.error_truncated&&textIdentity(value.text_url))body.append(button(labelFor('readError'),()=>void readText(value.text_url)));
   }
   function textBody(value){
     const body=document.querySelector('#observability-details-body');body.replaceChildren();
     const note=document.createElement('p');note.className='hint';
-    note.textContent=`Texto operacional atual, consultado em ${date(value.observed_at)}. Pode mudar entre trechos; esta visualização não é um snapshot de exportação.`;
+    note.textContent=labelFor('current',{time:date(value.observed_at)});
     const content=document.createElement('pre');content.style.whiteSpace='pre-wrap';content.style.overflowWrap='anywhere';
-    content.textContent=value.text??'Nenhum texto persistido.';
+    content.textContent=value.text??labelFor('none');
     const controls=document.createElement('div');controls.className='row';
-    const previous=button('Trecho anterior',()=>{textView={...textView,offset:textTrail.pop()};void load()});previous.disabled=!textTrail.length;
-    const next=button('Próximo trecho',()=>{textTrail.push(textView.offset);textView={...textView,offset:value.next_offset};void load()});
+    const previous=button(labelFor('prevChunk'),()=>{textView={...textView,offset:textTrail.pop()};void load()});previous.disabled=!textTrail.length;
+    const next=button(labelFor('nextChunk'),()=>{textTrail.push(textView.offset);textView={...textView,offset:value.next_offset};void load()});
     next.disabled=value.next_offset===null;
     controls.append(previous,next);body.append(note,content,controls);
     if(value.offset_limit_reached){const warning=document.createElement('p');warning.className='warning';
-      warning.textContent='Limite de navegação alcançado. Use a exportação CSV para consultar o texto integral.';body.append(warning)}
+      warning.textContent=labelFor('limit');body.append(warning)}
   }
   function readText(url){
     if(!textIdentity(url))return Promise.resolve(false);
@@ -136,11 +138,30 @@
           ||data.has_more!==(data.next_cursor!==null)||data.truncated!==data.has_more))throw Error('Página de evidências incompatível.');
       return data;
     },
-    render:data=>{textView?textBody(data):taskId?taskBody(data):table(data);renderedContext=context()},
+    render:data=>{paint(data);retained=data;renderedContext=context();failedContext=null},
     onError:()=>{
+      failedContext=context();
       if(renderedContext!==context())document.querySelector('#observability-details-body').textContent=
-        'Evidências indisponíveis no momento. Use Atualizar para tentar novamente.';
+        labelFor('unavailable');
     },
+  });
+  function paint(data){
+    textView?textBody(data):taskId?taskBody(data):table(data);
+  }
+  document.addEventListener('raijin:language-changed',()=>{
+    if(!open)return;
+    const buttons=()=>Array.from(target.querySelectorAll('button'));
+    const focus=buttons().indexOf(document.activeElement);
+    const body=target.querySelector('#observability-details-body');
+    const scroll=body?.querySelector('.table-wrap')?.scrollLeft;
+    delete target.dataset.evidenceContext;
+    shell();
+    target.querySelector('#observability-details-refresh').disabled=target.getAttribute('aria-busy')==='true';
+    if(retained&&renderedContext===context())paint(retained);
+    else if(body)body.textContent=labelFor(failedContext===context()?'unavailable':'loading');
+    const wrapper=body?.querySelector('.table-wrap');
+    if(wrapper&&scroll!=null)wrapper.scrollLeft=scroll;
+    if(focus>=0)buttons()[focus]?.focus({preventScroll:true});
   });
   function load(){
     shell();reader.scopeChanged();target.classList.remove('hidden');target.setAttribute('aria-busy','true');
@@ -165,6 +186,7 @@
     begin();if(selection!==indicator){after='';trail=[]}selection=indicator;taskId=id;textView=null;textTrail=[];return load();
   }
   function close(){
+    retained=null;renderedContext=null;failedContext=null;
     open=false;++visit;reader.reset();selection=null;taskId=null;after='';trail=[];textView=null;textTrail=[];
     target.classList.add('hidden');target.setAttribute('aria-busy','false');target.replaceChildren();
     delete target.dataset.evidenceContext;
