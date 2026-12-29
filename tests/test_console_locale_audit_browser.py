@@ -284,7 +284,7 @@ def test_aws_secret_locale_keeps_selection_rejections_and_cached_data(shell):
     assert 'unsupported field names' in panel.inner_text()
     assert panel.locator('tbody td').first.inner_text()=='Salvar'
     assert 'previous connection Excluir is archived' in page.locator('#aws-connection-secret').inner_text()
-    assert page.locator('#aws-connection-secret option[value=a]').is_disabled()
+    assert page.locator('#aws-connection-secret option[value=a]').evaluate("option=>option.disabled")
     assert '1 available' in page.inner_text('#aws-secret-cache-status')
     assert page.evaluate('calls.length')==1
     assert not page.evaluate('loadAwsSecrets()')
@@ -1018,7 +1018,9 @@ def test_application_logs_keep_host_content_and_localize_empty_and_error_states(
         page.evaluate('lang=>setLanguage(lang)',lang)
         assert content.text_content() == empty
         assert page.inner_text('#console-log-status') == message
-    assert page.evaluate('logCalls.map(c=>c[1])') == ['GET','GET','POST']
+    assert page.evaluate("logCalls.filter(([path])=>path==='/api/admin/diagnostic-bundle').map(c=>c[1])") == ['GET','GET']
+    assert page.evaluate("logCalls.filter(([path])=>path.startsWith('/api/admin/application-logs')).map(c=>c[1])") == ['GET','GET','POST']
+    assert page.evaluate('logCalls.length') == 5
 
 
 def test_par_replacement_localizes_rejection_without_replaying_or_losing_input(application_logs):
@@ -1724,6 +1726,35 @@ def test_create_account_keeps_role_code_and_does_not_translate_temporary_passwor
     assert page.inner_text('.console-temporary-password') == 'Salvar'
     assert 'Temporary password' in page.inner_text('#console-create-user-result')
     assert page.evaluate("calls.filter(([,m])=>m==='POST').length") == 2
+
+
+def test_settings_topic_language_and_keyboard_return(shell):
+    page = shell
+    html = (STATIC / 'index.html').read_text()
+    page.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);
+      window.raijinConsoleRole='ADMIN';
+      window.loadSettings=()=>window.reads++;
+      $('#settings-menu-trigger').parentElement.classList.remove('hidden');
+      window.reads=0;
+    }""")
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const modalStack=')))
+    page.add_script_tag(content=html[html.index('let activeSettingsTopic=[]'):html.index('function showView(')])
+    trigger = page.locator('#settings-menu-trigger')
+    page.evaluate("setLanguage('en')")
+    trigger.press('Enter')
+    option = page.locator('#settings-menu-options [onclick*="settings-operational"]')
+    assert option.locator('small').inner_text() == 'Operational configuration'
+    option.press('Enter')
+    assert page.locator('#settings-topic-modal').is_visible()
+    for language, title in [('pt','Configuração operacional'), ('en','Operational configuration')]:
+        page.evaluate('lang=>setLanguage(lang)', language)
+        assert page.inner_text('#settings-topic-modal-title') == title
+        assert page.locator('#settings-topic-modal button:focus').count() == 1
+    page.keyboard.press('Enter')
+    assert page.locator('#settings-topic-modal').is_hidden()
+    assert page.evaluate('reads') == 1
+    assert trigger.evaluate('el=>document.activeElement===el')
 
 
 def test_header_status_and_queue_switch_retains_search_and_open_help(shell):

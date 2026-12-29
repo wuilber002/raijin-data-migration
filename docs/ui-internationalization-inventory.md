@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**10 de 165 itens revalidados nesta rodada.** Próximo: B02.
+**21 de 165 itens revalidados nesta rodada.** Próximo: C01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | B02, B03, B04, B05, B06, B07, B08, B09, B10, B11, B12 | Validado | PT/EN · próximo: C01 | Admin e operador · Chromium: console_locale_audit, update_release_notes, action_menu, button_tooltips, list_pagination, console_freshness_locale; título e foco do menu corrigidos, confirmação, alertas, teclado, navegação e Sobre. |
 | 29/12/2026 | A01, A02, A03, A04, A05, A06, A07 | Validado | PT/EN · próximo: B02 | test_console_export_login_browser.py e test_console_locale_audit_browser.py: credenciais, senha, desafio, inscrição, conta, perfil e foco; 9 casos Chromium |
 | 29/12/2026 | B01 | Validado | PT/EN · próximo: A01 | test_import_pipeline_full_console_browser.py e test_console_locale_audit_browser.py: clique CSV, teclado JSON, alertas operacionais e segurança (4 casos) |
 
@@ -57,17 +58,17 @@ Para cada item, conforme aplicável:
 ## B — Console compartilhado (12)
 
 - [x] **B01** — Faixa de alertas, sobreposição com botões de modal e avisos de segurança · `alerts`
-- [ ] **B02** — Navegação, relógio, presença, conexão e idioma · `banner-clock`
-- [ ] **B03** — Menu de configurações, itens administrativos e descrições · `settings-menu-options`
-- [ ] **B04** — Abertura de tópicos, títulos, fechar, retorno e foco · `settings-topic-modal`
-- [ ] **B05** — Rodapé, ações de migração e mensagens rotativas · `operational-statusbar`
-- [ ] **B06** — Avisos transitórios, erro de API, timeout e ação de recuperação · `notification-stack`
-- [ ] **B07** — Confirmação comum, ações destrutivas, cancelar e teclado · `confirm-modal`
-- [ ] **B08** — Ajuda de campo e botão, ícones, atributos acessíveis e atalhos · `button-tooltips.js`
-- [ ] **B09** — Menus de ação, indisponibilidade, teclado e foco · `action-menu.js`
-- [ ] **B10** — Paginação, primeira e última página, contagens e limites · `list-pagination.js`
-- [ ] **B11** — Preparação, dados preservados, atraso, nova tentativa e falha de leitura · `console-freshness.js`
-- [ ] **B12** — Sobre, versão, princípios, imagens e presença anônima · `view-about`
+- [x] **B02** — Navegação, relógio, presença, conexão e idioma · `banner-clock`
+- [x] **B03** — Menu de configurações, itens administrativos e descrições · `settings-menu-options`
+- [x] **B04** — Abertura de tópicos, títulos, fechar, retorno e foco · `settings-topic-modal`
+- [x] **B05** — Rodapé, ações de migração e mensagens rotativas · `operational-statusbar`
+- [x] **B06** — Avisos transitórios, erro de API, timeout e ação de recuperação · `notification-stack`
+- [x] **B07** — Confirmação comum, ações destrutivas, cancelar e teclado · `confirm-modal`
+- [x] **B08** — Ajuda de campo e botão, ícones, atributos acessíveis e atalhos · `button-tooltips.js`
+- [x] **B09** — Menus de ação, indisponibilidade, teclado e foco · `action-menu.js`
+- [x] **B10** — Paginação, primeira e última página, contagens e limites · `list-pagination.js`
+- [x] **B11** — Preparação, dados preservados, atraso, nova tentativa e falha de leitura · `console-freshness.js`
+- [x] **B12** — Sobre, versão, princípios, imagens e presença anônima · `view-about`
 
 ## C — Status (11)
 
