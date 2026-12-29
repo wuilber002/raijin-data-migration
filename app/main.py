@@ -3657,6 +3657,18 @@ def continuous_pipeline_wave_horizon(session: Session, run: DynamicPipelineRun,
     return CONTINUOUS_PIPELINE_WAVE_HORIZON
 
 
+def materialization_limit(session, run, active, horizon):
+    """Borrow one planning position, never a restore slot or a bootstrap gate."""
+    if (horizon != CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON or len(active) != horizon
+            or run.planner_version == express_import.PLANNER or run.restore_validation_wave_id
+            or any(w.status not in CONTINUOUS_PIPELINE_AVAILABLE_STATES for w in active)):
+        return horizon
+    from app import wave_completion_preference as completion
+    tails = completion.wave_ids(session, {run.source_id}, utcnow())
+    return horizon + int(any(w.id in tails and w.status == "TRANSFER_DRAINING"
+                             and not w.restore_reapproval_required for w in active))
+
+
 def continuous_pipeline_needs_next_wave(session: Session, source_id: int,
                                         settings: RuntimeSettings) -> bool:
     """Refill a freed wave slot only when measured transfer stock is low.
@@ -19448,7 +19460,8 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
     created: list[Wave] = []
     config = wave_configurations.configuration_for_run(session, run)
     wave_name = wave_configurations.custom_wave_name(config)
-    while len(active) < horizon and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
+    limit = materialization_limit(session, run, active, horizon)
+    while len(active) < limit and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         selected, plan = next_import_pipeline_wave_objects(session, run, settings)
         if not selected:
             break
@@ -19530,7 +19543,8 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
     selection = pipeline_prefixes.selection(session, run)
     config = wave_configurations.configuration_for_run(session, run)
     wave_name = wave_configurations.custom_wave_name(config)
-    while len(active) < horizon and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
+    limit = materialization_limit(session, run, active, horizon)
+    while len(active) < limit and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         if max_new_waves is not None and len(created) >= max_new_waves:
             break
         plan, profiles, planner_settings = next_dynamic_wave_plan(
