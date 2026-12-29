@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**89 de 165 itens revalidados nesta rodada.** Próximo: H01.
+**91 de 165 itens revalidados nesta rodada.** Próximo: H01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | K08, K09 | Validado | PT/EN · próximo: H01 | Integrações · admin: import_pipeline_full_console (IAM), console_locale_audit e console_panel_reads. Verificados dados históricos, retenção após erro e remoção após 403, sem nova validação na troca de idioma. |
 | 29/12/2026 | F01, F02, F03, F04, F05, F06, F07, F08, F09 | Validado | PT/EN · próximo: H01 | Permissões · admin/operador · permission_*_locale, restore_certification_locale, tiering_probe_locale e import_pipeline_full_console: confirmações simuladas, histórico, CSV/JSON, teclado e troca de idioma. Após isolar o cenário de certificação, 127 testes passaram; 218 contratos do frontend passaram. |
 | 29/12/2026 | G01, G02, G03, G04, G05, G06, G07, G08, G09, G10, G11, G12, G13, G14, G15, G16, G17 | Validado | PT/EN · próximo: F01 | Sources · operador/admin: console_locale_audit, source_selector, async_source_catalog, source_region, source_reconciliation, async_discovery_changes, async_inventory, async_object_detail, console_source_completion_publication e source_editor_layout. 78 casos + 25 de gráfico, catálogos e relatório. G12 coberto por console_discovery_panel. |
 | 29/12/2026 | E01, E02, E03, E04, E05, E06, E07, E08, E09, E10, E11, E12, E13, E14 | Validado | PT/EN · próximo: F01 | Projetos · admin/operador: console_locale_audit, project_summary_locale, project_wave_locale, transfer_drain_locale, executive_*, console_exports e async_project_closure; 263 casos na bateria de projetos, mais 8 após localizar gates, contagens e emissão. |
@@ -224,8 +225,8 @@ Para cada item, conforme aplicável:
 - [ ] **K05** — Limites de API, concorrência e persistência · `aws-connection-limits-modal`
 - [ ] **K06** — Templates de permissão, seleção e download · `aws-connection-permission-template-modal`
 - [ ] **K07** — Inventário de buckets, cache e atualização · `settings-oci`
-- [ ] **K08** — Pré-validação IAM, grupo dinâmico, policy e erros · `oci-iam-preflight`
-- [ ] **K09** — Prontidão das integrações e credenciais · `readiness`
+- [x] **K08** — Pré-validação IAM, grupo dinâmico, policy e erros · `oci-iam-preflight`
+- [x] **K09** — Prontidão das integrações e credenciais · `readiness`
 - [ ] **K10** — Ativação de estimativas, escopo e alertas · `settings-cost-estimation`
 - [ ] **K11** — Atualização de tarifas públicas, intervalo e status · `global-pricing-settings`
 - [ ] **K12** — Lista pública AWS por região e saída de dados · `public-pricing-modal`

@@ -1964,7 +1964,7 @@ def test_iam_probe_has_one_owner_and_keeps_last_result_on_failure(console):
     assert p.evaluate('probes[0].opts.signal.aborted')
     p.evaluate("openSettingsSection('settings-oci');void runOciIamPreflight()")
     p.wait_for_function('probes.length===2')
-    p.evaluate("probes[1].resolve({ready:true,checks:[],note:'current-check'})")
+    p.evaluate("probes[1].resolve({ready:true,checks:[{name:'OCI destination bucket Salvar',detail:'Read authorized.'}],note:'current-check'})")
     p.wait_for_function("document.querySelector('#oci-iam-preflight').textContent.includes('current-check')")
     p.evaluate("probes[0].resolve({ready:false,note:'obsolete'});void runOciIamPreflight()")
     p.wait_for_function('probes.length===3')
@@ -1973,10 +1973,20 @@ def test_iam_probe_has_one_owner_and_keeps_last_result_on_failure(console):
     assert 'current-check' in p.locator('#oci-iam-preflight').inner_text()
     assert 'obsolete' not in p.locator('#oci-iam-preflight').inner_text()
     assert 'Última resposta recebida' in p.locator('#oci-iam-preflight').inner_text()
+    assert 'Leitura autorizada.' in p.locator('#oci-iam-preflight').inner_text()
+    p.evaluate("setLanguage('en')")
+    assert 'Last response received at' in p.locator('#oci-iam-preflight').inner_text()
+    assert 'OCI destination bucket Salvar' in p.locator('#oci-iam-preflight').inner_text()
+    assert 'Read authorized.' in p.locator('#oci-iam-preflight').inner_text()
+    assert 'Historical result only' in p.locator('#oci-iam-preflight').inner_text()
+    assert p.evaluate('probes.length') == 3
+    p.evaluate("setLanguage('pt')")
     p.evaluate("void runOciIamPreflight()")
     p.wait_for_function('probes.length===4')
     p.evaluate("probes[3].reject(Object.assign(Error('Denied'),{status:403}))")
     p.wait_for_function("document.querySelector('#oci-iam-preflight').childElementCount===0")
+    p.evaluate("setLanguage('en')")
+    assert p.locator('#oci-iam-preflight').inner_text() == ''
     assert not errors
 
 

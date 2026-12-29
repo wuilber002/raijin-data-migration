@@ -1607,7 +1607,36 @@ async function refreshOciBuckets(){
   await bucketReload;
   say(message,failed);
 }
-function ociIamRow(row){return `<tr><td><code>${escape(row.statement||row.name||'')}</code></td><td class="${checkClass(row.status)}">${escape(row.status||'UNKNOWN')}</td><td>${escape(row.detail||'')}</td></tr>`}
+const iamMessages=new Set([
+  "Configure iam_preflight.dynamic_group_name to inspect this declaration.",
+  "Configure Dynamic Group and policy compartment metadata first.",
+  "Dynamic Group was not found by its configured name.",
+  "The matching rule includes this VM instance OCID.",
+  "The Dynamic Group exists but its matching rule does not include this VM.",
+  "Dynamic Group found, but the local VM OCID could not be read from OCI metadata.",
+  "Found in the inspected policy compartment.",
+  "Not found in the inspected policy compartment.",
+  "Cannot inspect before Instance Principal authentication succeeds.",
+  "Instance Principal token acquired.",
+  "Read authorized.",
+  "Secret is empty.",
+  "Discovered automatically with the Instance Principal.",
+  "Configured explicitly.",
+  "iam_preflight.destination_buckets is empty.",
+  "List authorization confirmed; no objects were changed.",
+  "UNKNOWN means the VM lacks IAM inspection permission; it does not mean a policy is missing.",
+  "OCI destination buckets",
+  "OCI destination bucket",
+  "OCI Object Storage namespace",
+  "IAM declarations could not be inspected:"
+]);
+function iamCopy(value){
+  const text=String(value||'');
+  for(const prefix of ['OCI destination bucket','IAM declarations could not be inspected:'])
+    if(text.startsWith(prefix+' '))return t(prefix)+text.slice(prefix.length);
+  return iamMessages.has(text)?t(text):text;
+}
+function ociIamRow(row){return `<tr><td><code ${row.statement?'data-i18n-literal':'data-iam-literal'}="${escape(row.statement||row.name||'')}">${escape(row.statement||iamCopy(row.name))}</code></td><td class="${checkClass(row.status)}">${escape(row.status||'UNKNOWN')}</td><td data-iam-literal="${escape(row.detail||'')}">${escape(iamCopy(row.detail))}</td></tr>`}
 let iamProbe;
 async function runOciIamPreflight(validate=true){
   if(iamProbe)return;
@@ -1626,15 +1655,22 @@ async function runOciIamPreflight(validate=true){
     const group=d.dynamic_group||{};
     const policy=d.policy||{};
     const statements=(policy.statements||[]).map(row=>ociIamRow(row)).join('')||'<tr><td colspan="3" class="hint">Configure iam_preflight no runtime OCI para gerar as policies esperadas.</td></tr>';
-    target.innerHTML=`${RaijinPanelReads.validationNotice(d)}<p class="${d.ready?'ok':'warning'}">${d.ready?'Aprovado na coleta indicada.':'Sem aprovação ou sem resultado.'}</p><h4>Permissões efetivas</h4><table><thead><tr><th>Verificação</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${checks}</tbody></table><h4>Dynamic Group esperada</h4><table><thead><tr><th>Regra</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${ociIamRow({statement:group.matching_rule||group.name,status:group.status,detail:group.detail})}</tbody></table><h4>Policy esperada em <code>${escape(policy.compartment_id||'')}</code></h4><table><thead><tr><th>Statement</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${statements}</tbody></table><p class="hint">${escape(d.note||'')}</p>`
+    target.innerHTML=`${RaijinPanelReads.validationNotice(d)}<p class="${d.ready?'ok':'warning'}">${d.ready?'Aprovado na coleta indicada.':'Sem aprovação ou sem resultado.'}</p><h4>Permissões efetivas</h4><table><thead><tr><th>Verificação</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${checks}</tbody></table><h4>Dynamic Group esperada</h4><table><thead><tr><th>Regra</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${ociIamRow({statement:group.matching_rule||group.name,status:group.status,detail:group.detail})}</tbody></table><h4>Policy esperada em <code>${escape(policy.compartment_id||'')}</code></h4><table><thead><tr><th>Statement</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${statements}</tbody></table><p class="hint" data-iam-literal="${escape(d.note||'')}">${escape(d.note||'')}</p>`
     const time=document.createElement('p');
-    time.textContent=(raijinLocale()==='en-US'?'Last response received at ':'Última resposta recebida em ')+new Date().toLocaleString(raijinLocale())+'.';
+    const received=new Date();
+    target.refreshIamStamp=()=>{
+      time.textContent=t('Última resposta recebida em {{time}}.',{time:received.toLocaleString(raijinLocale())});
+      const evidence=target.querySelector('[data-validation-evidence]');
+      if(evidence)evidence.outerHTML=RaijinPanelReads.validationNotice({evidence:d.evidence});
+      for(const node of target.querySelectorAll('[data-iam-literal]'))node.textContent=iamCopy(node.dataset.iamLiteral);
+    };
+    target.refreshIamStamp();
     target.prepend(time);
     status.textContent='';
   }catch(e){
     if(signal.aborted)return;
     status.textContent='Pré-validação IAM indisponível.';
-    if(consoleRoleDenied(e)||[401,403].includes(e.status)){target.replaceChildren();return}
+    if(consoleRoleDenied(e)||[401,403].includes(e.status)){delete target.refreshIamStamp;target.replaceChildren();return}
     say(`IAM OCI: ${e.message}`,true);
   }finally{
     modal.removeEventListener('raijin:modal-closed',cancel);
@@ -1642,6 +1678,7 @@ async function runOciIamPreflight(validate=true){
     if(iamProbe===controller)iamProbe=null;
   }
 }
+document.addEventListener('raijin:language-changed',()=>document.getElementById('oci-iam-preflight')?.refreshIamStamp?.());
 const awsSecretText=(key,values)=>t('awsSecret.'+key,values);
 async function copyAwsSecretTemplate(){
   try{
