@@ -150,6 +150,30 @@ def test_express_release_waits_for_capture_across_sessions(domain, monkeypatch):
     assert release(domain) == 1 and count(domain) == 2
 
 
+def test_early_restore_uses_uncertainty_and_requires_fresh_capacity(domain, monkeypatch):
+    m.Base.metadata.create_all(domain)
+    from test_express_admission import observation, AT
+    from app import express_priority
+    monkeypatch.setattr(m, "utcnow", lambda: AT)
+    monkeypatch.setattr(m, "continuous_lane_backlog_seconds", lambda *_: 7*3600)
+    monkeypatch.setattr(m, "global_restore_expiry_preflight", lambda *a, **kw: dict(safe=True, candidate_bytes=12))
+    with Session(domain) as s:
+        for wave in s.scalars(select(m.Wave)):
+            wave.planned_restore_at = wave.restore_submission_deadline_at = AT + timedelta(days=1)
+            wave.predicted_restore_confidence_seconds = 7200
+        s.commit()
+    point = dict(payload=observation(), computed_at=AT)
+    monkeypatch.setattr(express_priority, "published", lambda *a, **kw: point)
+    monkeypatch.setattr(m, "utcnow", lambda: AT + timedelta(minutes=1))
+    assert release(domain) == 0
+    monkeypatch.setattr(m, "utcnow", lambda: AT)
+    point["payload"] = observation([(AT + timedelta(minutes=10), 1000)])
+    assert release(domain) == 0
+    point["payload"] = observation()
+    assert release(domain) == 1
+    assert count(domain) == 1
+
+
 def test_no_express_demand_preserves_ordinary_release(domain, monkeypatch):
     from app import express_priority as priority
     m.Base.metadata.create_all(domain)

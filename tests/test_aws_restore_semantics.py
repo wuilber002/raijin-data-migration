@@ -45,4 +45,5 @@ def test_preflight_forecasts_from_availability_in_utc_but_keeps_its_safety_reser
         now=now, restore_lead_seconds=3600, candidate_bytes=24*3600*1_000_000)
     assert plan['expiry_at'] == datetime(2027, 1, 3, tzinfo=timezone.utc)
     assert plan['guard_at'] == datetime(2027, 1, 2, 0, 30, tzinfo=timezone.utc)
+    assert plan['projected_complete_at'] == plan['guard_at']
     assert not plan['safe']

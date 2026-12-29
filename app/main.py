@@ -4889,10 +4889,9 @@ def global_restore_expiry_preflight(session: Session, wave: Wave, *,
         expected = reference + timedelta(seconds=max(0.0, restore_lead_seconds))
         expiry_at = s3_restore_expiry(expected, wave.restore_days)
         guard_at = expected + timedelta(days=wave.restore_days)
+    stock_seconds = int(forecast["total_remaining_bytes"]) * 8 / max(1.0, forecast["rate_mbps"] * 1_000_000)
     projected_complete_at = reference + timedelta(
-        seconds=(int(forecast["total_remaining_bytes"]) + candidate_bytes) * 8 /
-        max(1.0, forecast["rate_mbps"] * 1_000_000)
-    )
+        seconds=max(stock_seconds, restore_lead_seconds) + candidate_seconds)
     reserve_seconds = 3600
     return {
         "safe": guard_at is None or projected_complete_at + timedelta(seconds=reserve_seconds) < guard_at,
@@ -20980,6 +20979,25 @@ def _prepare_standard_waves(session, run, waves, horizon, queue_now):
     return direct
 
 
+def forecast_top_up(session, wave, size, settings):
+    """Only spend extra lead time against fresh, stable global capacity."""
+    from app import express_admission, restore_slack
+    point = express_priority.published(session, claim=True)
+    budget = (point or {}).get("payload")
+    if not isinstance(budget, dict) or not budget:
+        return False
+    try:
+        if (restore_slack.timestamp(point["computed_at"]) != restore_slack.timestamp(budget["observed_at"])
+                or restore_slack.bandwidth_limit_changed(budget, settings.max_throughput_mbps)):
+            return False
+        fits = express_admission.evaluate(budget, utcnow(), size_bytes=size,
+            retention_days=wave.restore_days, queued_express_bytes=0,
+            unobserved_bytes=0, continuity_due=False).allow
+        return fits and not express_admission.awaiting_capture(session, budget)
+    except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError):
+        return False
+
+
 def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings, now: datetime | None = None,
                                     *, _source_id: int | None = None, _project_limits: dict | None = None) -> int:
     """Release due restores inside source-shared import / ordinary run horizons.
@@ -21267,9 +21285,14 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             # A future restore may be pulled forward only while the projected
             # post-release lane remains below its target.  Already-due work
             # is still released, unless the safety ceiling is occupied.
-            if (is_future_restore and backlog_at_first_file >= target_buffer
-                    and not continuity_deadline_due):
-                continue
+            top_up = is_future_restore and backlog_at_first_file >= target_buffer and not continuity_deadline_due
+            if top_up:
+                # Allow for late first availability, but never spend that
+                # uncertainty as extra retention or relax the stock ceiling.
+                uncertainty = max(0, wave.predicted_restore_confidence_seconds or 0)
+                if (imported or occupied or not target_buffer or not wave.predicted_restore_first_seconds
+                        or backlog_at_first_file >= min(maximum_buffer, target_buffer + uncertainty)):
+                    continue
             exists = session.scalar(select(Task.id).where(
                 Task.wave_id == wave.id, Task.kind.in_(("SUBMIT_BATCH_RESTORE", "PREPARE_STANDARD")),
                 Task.state.in_([TaskState.READY, TaskState.RUNNING]),
@@ -21296,13 +21319,13 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                         f"Restore admission preflight for wave '{wave.name}': {preflight_reason}",
                         source_id=wave.source_id, wave_id=wave.id,
                     )
-                # Do not spend a new temporary-copy window merely to increase
-                # an already healthy buffer.  When continuity is threatened,
-                # submission remains the least-worst action and the durable
-                # event above makes the global capacity shortfall explicit.
-                if imported or (backlog_at_first_file >= minimum_buffer and not continuity_deadline_due):
-                    record_restore_deferral(wave, f"global expiry preflight rejected admission: {preflight_reason}")
-                    continue
+                # A missed planning deadline cannot make unsafe work fit.
+                record_restore_deferral(wave, f"global expiry preflight rejected admission: {preflight_reason}")
+                continue
+            if top_up and (not requires_temporary_restore or not forecast_top_up(
+                    session, wave, preflight.get("candidate_bytes"), settings)):
+                record_restore_deferral(wave, "no confirmed spare capacity for early restore")
+                continue
             if imported or (protect_express and requires_temporary_restore):
                 from app import express_admission
                 verdict = express_admission.preflight(session, wave, preflight.get('candidate_bytes'),
@@ -21324,7 +21347,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                     source_id=wave.source_id,
                     wave_id=wave.id,
                 )
-            release_reason = (
+            release_reason = "forecast uncertainty would exhaust the target buffer" if top_up else (
                 f"latest safe submission deadline reached ({continuity_deadline.isoformat()}); "
                 "released to protect future continuous-lane availability"
                 if continuity_deadline_due else (
@@ -21339,7 +21362,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                          f"Dynamic pipeline run {run.id} released restore for wave '{wave.name}' within local capacity {release_capacity}, shared capacity {global_restore_capacity} and materialized horizon {horizon}; {release_reason}",
                          source_id=wave.source_id, wave_id=wave.id)
             if is_future_restore or blocked_older_waves:
-                continuity_basis = (
+                continuity_basis = release_reason if top_up else (
                     f"projected stock {format_duration(backlog_at_first_file)} was below minimum "
                     f"{format_duration(minimum_buffer)}"
                     if backlog_at_first_file < minimum_buffer else
