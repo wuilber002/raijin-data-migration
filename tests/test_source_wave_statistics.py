@@ -96,6 +96,31 @@ def test_page_reads_only_owned_metadata_and_points(session):
     assert page()["statistics"] == "PENDING"
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_deferred_measurement_retains_current_pending_backoff(session, monkeypatch, changed):
+    _, wave, _, _ = queued(session, "pending")
+    now = m.utcnow()
+    engine = session.get_bind()
+    assert stats.advance(engine, now=now) == "UPDATED"
+    if changed:
+        wave.status = "PAUSED"
+        session.commit()
+
+    def pending(_connection, _wave):
+        raise stats.StatisticsPending("Bounded evidence unavailable")
+
+    monkeypatch.setattr(stats, "measure", pending)
+    assert stats.advance(engine, now=now+timedelta(seconds=31)) == "DEFERRED"
+    row = session.execute(select(stats.points)).mappings().one()
+    due = row["next_check"]
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=timezone.utc)
+    assert due == now+timedelta(seconds=91) and row["failures"] == 1
+    assert (row["metrics"] is None) is changed
+    assert (row["observed_at"] is None) is changed
+    assert stats.advance(engine, now=now+timedelta(seconds=32)) is None
+
+
 def test_postgres_timeout_keeps_previous_point_and_defers_retry(session, monkeypatch):
     if session.get_bind().dialect.name != "postgresql":
         pytest.skip("PostgreSQL statement timeout")

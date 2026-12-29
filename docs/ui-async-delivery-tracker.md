@@ -1,5 +1,22 @@
 # UI assíncrona — entregas incrementais
 
+## Integração dos candidatos pendentes — 29/12/2026
+
+- Base: main `0ef0a4be`; branch `fix/validate-ui-async-pending`.
+- `03c2b2f2` integrado como `b965a037`: preservar as traduções e os
+  testes posteriores da main. A lista prepara apenas um rascunho local;
+  permissão, revisão e elegibilidade continuam verificadas ao salvar.
+- `d68efb3e` integrado como `d9dd9cf9`: preservar o limite e o prazo
+  de 60 s de `StatisticsPending` já presentes na main. O recuo global
+  entre amostragens não bloqueia as demais publicações do produtor.
+- Regressão adicional: evidência pendente mantém o ponto anterior quando
+  a identidade não muda, invalida o ponto após mudança de estado e mantém
+  a próxima tentativa em 60 s; o resultado só retorna após a transação.
+- Sem mudança de schema, promoção de leitores, alteração de prioridades
+  P0 ou intervenção na VM. Após instalar, medir a abertura da configuração
+  de sources grandes e os contadores `wave_samples_updated` /
+  `wave_samples_deferred`; os testes locais não comprovam ganho na VDI.
+
 ## Retomada UI-ASYNC-01 — 27/12/2026, main 335943ef
 
 Este é o quadro corrente. A auditoria de idioma e o [Express P0](express-continuous-pipeline-plan.md)
