@@ -964,7 +964,8 @@ def test_console_application_logs_support_periods_and_download():
     assert "flex:1 1 auto;min-height:0;max-height:none" in page
     assert "grid-template-columns:repeat(3,minmax(0,1fr)) auto auto" in page
     assert "display:flex;flex:1;flex-direction:column;width:100%;min-width:0;min-height:0" in page
-    assert "#settings-topic-modal #console-application-logs-section > .row:not(:first-of-type) > .field" in page
+    assert ".diagnostic-bundle-footer{display:flex" in page
+    assert ".diagnostic-bundle-actions>.field{flex:0 0 6.25rem" in page
     assert 'data-settings-section="console-application-logs-section"' in page
     for label in ("1 hora", "6 horas", "12 horas", "1 dia", "Customizado"):
         assert label in script
@@ -983,7 +984,9 @@ def test_console_application_logs_support_periods_and_download():
         assert f'value="{hours}" data-console-i18n="{label}"' in periods
     assert 'component:"all", level:"all", full_export:true' in script
     assert "/api/admin/application-logs?bundle=true&include_content=false" in script
-    assert 'data-console-i18n="diagnosticUi.bundleHelp"' in script
+    assert 'class="diagnostic-action-menu"' in script
+    assert 'data-console-i18n-aria-label="diagnosticUi.actions"' in script
+    assert 'class="hint" role="status" aria-live="polite"' in script
     check_copy('diagnosticUi.bundleHelp', 'sem limite de tamanho imposto pelo Raijin')
     assert "/api/admin/diagnostic-bundle" in script
     for key in ('parFolder', 'parPrefix'):
@@ -999,7 +1002,7 @@ def test_console_application_logs_support_periods_and_download():
     assert 'replaceParModal.id = "console-diagnostic-par-replace-modal"' in script
     assert 'data-confirm-par-replace' in script
     assert 'apiCall("/api/admin/diagnostic-bundle/par?confirm=true", {method:"DELETE"})' in script
-    assert 'else if (forcedParReplacement) diagnosticMessage(diagnosticStatus, "parSaved")' in script
+    assert 'else if (forcedParReplacement) showDiagnosticParState()' in script
 
 
 def test_console_disables_dynamic_migration_mutations_for_viewers():

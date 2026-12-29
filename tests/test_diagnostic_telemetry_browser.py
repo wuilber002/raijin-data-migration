@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,21 +11,26 @@ from test_restore_statistics_browser import browser
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
-@pytest.mark.parametrize('mode', ['inactive', 'default', 'exclude', 'none', 'cancel', 'parent_closed', 'par', 'reopen_in_flight'])
+@pytest.mark.parametrize('mode', ['inactive', 'default', 'exclude', 'none', 'cancel', 'parent_closed', 'par', 'reopen_in_flight', 'menu_configure', 'menu_replace', 'status_error'])
 def test_bundle_telemetry_choice(browser, mode):
     page = browser.new_page()
     source = Path('app/static/console-auth-ui.js').read_text()
     section = source[source.index('    const diagnosticStatus = query('):source.index('    createUserModal.querySelector("#console-create-user").addEventListener')]
-    page.set_content("""<div id="settings-topic-modal"></div>
-        <button id="console-diagnostic-bundle">Gerar</button>
-        <button id="console-diagnostic-par-replace">PAR</button>
-        <span id="console-diagnostic-bundle-status"></span>
-        <input id="console-diagnostic-period" value="6">
-        <form id="console-diagnostic-par-form"><input id="console-diagnostic-par">
-        <input id="console-diagnostic-par-prefix"><button type="submit">Salvar</button></form>""")
+    markup = re.search(r'<section class="card" id="console-application-logs-section">.*?</section>', source).group()
+    page.set_viewport_size(dict(width=1113, height=920))
+    page.set_content('<section id="settings-topic-modal" class="modal"><div class="modal-panel settings-topic-modal-panel">'
+                     '<div class="modal-header"><h2>Application logs</h2><button class="secondary">Close</button></div>'
+                     '<div class="settings-topic-modal-content">' + markup + '</div></div></section>')
+    page.select_option('#console-diagnostic-period', '6')
+    level_markup = re.search(r"logLevelField.innerHTML = '([^']*)'", source).group(1)
+    page.eval_on_selector('#console-log-component', """(node,markup)=>{
+      const label=document.createElement('label');label.className='field';label.innerHTML=markup;
+      node.closest('label').after(label);
+    }""", level_markup)
     html = Path('app/static/index.html').read_text()
     byte_formatter = next(line for line in html.splitlines() if line.startswith('const bytes ='))
     page.add_style_tag(path='app/static/operational-shell.css')
+    page.add_style_tag(content='\n'.join(re.findall(r'<style>(.*?)</style>', html, re.S)))
     page.add_style_tag(content='.row{display:flex}\n' + '\n'.join(
         line for line in html.splitlines() if line.strip().startswith('#console-diagnostic-telemetry')))
     page.add_script_tag(path='app/static/button-tooltips.js')
@@ -50,7 +56,12 @@ def test_bundle_telemetry_choice(browser, mode):
         window.query=s=>document.querySelector(s);
         window.apiCall=async(path,o={})=>{
           const body=JSON.parse(o.body||'{}');
-          if(!o.method && !path.includes('?'))return state;
+          if(!o.method && !path.includes('?')){
+            if(window.statusError)throw Error('Read failed');
+                if(window.holdStatus)await new Promise(resolve=>{window.finishStatus=resolve});
+            return state;
+          }
+              if(o.method==='DELETE'){calls.push({path,body});return {configured:false};}
           if(path.includes('?'))return {status:'SUCCEEDED',full_export:true,from:logs.start_at,until:logs.end_at};
           calls.push({path,body});
           if(path.endsWith('application-logs'))window.logs=body;
@@ -60,10 +71,11 @@ def test_bundle_telemetry_choice(browser, mode):
                   generated_at:'2026-12-24T14:41:37Z',
                   sha256:'digest',telemetry_samples:{transfer:1},partial:true,unavailable_datasets:['sample']};
         };
-    }""", dict(configured=mode!='par',telemetry_processes=processes(
+    }""", dict(configured=mode not in ('par','menu_configure'),telemetry_processes=processes(
         SimpleNamespace(raiju_transfer_timing_enabled=mode not in ('inactive','reopen_in_flight')))))
     page.add_script_tag(content='(()=>{'+byte_formatter+'\n'+section+'''
         window.resetBundleView = resetDiagnosticBundleResult;
+        window.refreshParState = refreshDiagnosticParState;
         document.addEventListener("raijin:language-changed",()=>{
           localizeUploadedBundle?.();
           applyAuthTranslations(diagnosticParModal);
@@ -73,6 +85,50 @@ def test_bundle_telemetry_choice(browser, mode):
           localizeDiagnosticMessages();
         });
     })();''')
+    page.evaluate('applyAuthTranslations(document)')
+    if mode.startswith('menu_') or mode == 'status_error':
+        if mode == 'status_error':
+            page.evaluate('window.statusError=true')
+        page.evaluate('resetBundleView();refreshParState()')
+        status = page.locator('#console-diagnostic-bundle-status')
+        action = page.locator('#console-diagnostic-par-replace')
+        menu = page.locator('.diagnostic-action-menu')
+        menu.locator('summary').click()
+        if mode == 'status_error':
+            assert action.is_disabled()
+            assert 'Pronto' not in status.inner_text()
+        else:
+            configured = mode == 'menu_replace'
+            assert action.inner_text() == ('Substituir PAR' if configured else 'Configurar PAR')
+            assert status.inner_text() == catalogs['pt-BR']['diagnosticUi.parReady' if configured else 'diagnosticUi.parAbsent']
+            if not configured:
+                page.evaluate('window.holdStatus=true;void refreshParState()')
+            menu.locator('summary').press('Escape')
+            assert not menu.evaluate('el=>el.open')
+            assert menu.locator('summary').evaluate('el=>el===document.activeElement')
+            menu.locator('summary').click()
+            action.click()
+            assert not menu.evaluate('el=>el.open')
+            if configured:
+                assert page.locator('#console-diagnostic-par-replace-modal').is_visible()
+                assert page.evaluate('calls.length') == 0
+                page.locator('[data-confirm-par-replace]').click()
+            page.locator('#console-diagnostic-par-modal').wait_for()
+            page.locator('#console-diagnostic-par').fill('https://example.test/private')
+            page.locator('#console-diagnostic-par-prefix').fill('diagnostics/')
+            page.locator('#console-diagnostic-par-form button').click()
+            assert page.locator('#console-diagnostic-par-modal').is_hidden()
+            assert 'Pronto' in status.inner_text()
+            assert not any(c['path'].endswith('application-logs') for c in page.evaluate('calls'))
+            if not configured:
+                page.evaluate('window.holdStatus=false;finishStatus()')
+            assert action.text_content() == 'Substituir PAR'
+            page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+            page.evaluate('applyAuthTranslations(document)')
+            assert action.text_content() == 'Replace PAR'
+            assert status.inner_text() == catalogs['en-US']['diagnosticUi.parReady']
+        page.close()
+        return
     if mode == 'reopen_in_flight':
         page.evaluate('window.holdUpload=true')
     button = page.locator('#console-diagnostic-bundle')
@@ -82,7 +138,7 @@ def test_bundle_telemetry_choice(browser, mode):
         page.evaluate('resetBundleView();finishUpload()')
         button.wait_for()
         page.wait_for_function('!document.querySelector("#console-diagnostic-bundle").disabled')
-        assert page.locator('#console-diagnostic-bundle-status').inner_text() == ''
+        assert page.locator('#console-diagnostic-bundle-status').inner_text() == catalogs['pt-BR']['diagnosticUi.parReady']
         assert page.evaluate('calls.length') == 2
         page.close()
         return
@@ -127,11 +183,13 @@ def test_bundle_telemetry_choice(browser, mode):
         dialog.get_by_text('Continuar').click()
     if mode=='par':
         page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
-        assert page.get_by_role('heading', name='Renew the diagnostic bundle PAR').is_visible()
+        assert page.get_by_role('heading', name='Configure the diagnostic bundle PAR').is_visible()
         assert 'Saving starts collection' in page.locator('#console-diagnostic-par-reason').inner_text()
         page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        page.locator('#console-diagnostic-par').fill('https://example.test/private')
+        page.locator('#console-diagnostic-par-prefix').fill('diagnostics/')
         page.locator('#console-diagnostic-par-form button').click()
-    page.get_by_text('Bundle enviado:',exact=False).wait_for()
+    page.get_by_role('button', name='bundles/test.zip').wait_for()
     assert not dialog.count()
     calls=page.evaluate('calls')
     assert len([c for c in calls if c['path'].endswith('application-logs')])==1
@@ -146,19 +204,39 @@ def test_bundle_telemetry_choice(browser, mode):
         name.click()
         assert page.evaluate('copiedBundle') == 'bundles/test.zip'
         status = page.locator('#console-diagnostic-bundle-status')
+        assert status.locator('strong').count() == 4
+        assert status.locator('.diagnostic-copy-feedback').evaluate('el=>getComputedStyle(el).color') == 'rgb(255, 98, 98)'
+        assert name.evaluate('el=>getComputedStyle(el).paddingLeft') == '0px'
+        assert name.evaluate('el=>getComputedStyle(el).display') in ('inline', 'inline-block')
+        assert page.locator('#settings-topic-modal .modal-header').evaluate('el=>getComputedStyle(el).borderBottomWidth') == '0px'
+        for language in ('pt-BR', 'en-US'):
+            page.evaluate("language=>{locale=language;applyAuthTranslations(document);document.dispatchEvent(new Event('raijin:language-changed'))}", language)
+            for width in (1113, 800, 390):
+                page.set_viewport_size(dict(width=width, height=920))
+                assert page.locator('.settings-topic-modal-panel').evaluate('el=>el.scrollWidth<=el.clientWidth')
+                assert page.locator('.diagnostic-bundle-footer').evaluate('el=>el.scrollWidth<=el.clientWidth')
+                assert page.locator('#console-diagnostic-bundle').evaluate('el=>el.scrollWidth<=el.clientWidth')
+            page.set_viewport_size(dict(width=1113, height=920))
+            assert page.locator('.diagnostic-bundle-footer').evaluate("""el=>{
+                const controls=el.firstElementChild.getBoundingClientRect(), message=el.lastElementChild.getBoundingClientRect();
+                return controls.right<=message.left && Math.abs(controls.bottom-message.bottom)<1;
+            }""")
+            if os.getenv('RAIJIN_TEST_SCREENSHOTS'):
+                page.screenshot(path=f"/tmp/raijin-logs-{language}.png")
+        page.evaluate("locale='pt-BR';applyAuthTranslations(document);document.dispatchEvent(new Event('raijin:language-changed'))")
         first, second = status.inner_text().splitlines()
-        assert first == 'Bundle enviado: bundles/test.zip · Nome do bundle copiado.'
+        assert first == 'Bundle: bundles/test.zip · Copiado'
         assert second.startswith('Período dos logs:')
-        assert ' · Criado em:' in second
+        assert '(6 horas)' in second and 'Criado em' not in second
         assert second.endswith(' · Tamanho: 1,21 KB')
         page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
-        start, end, created = page.evaluate("""()=>{
-          const date = new Intl.DateTimeFormat('en-US',{dateStyle:'short',timeStyle:'medium'});
-          return [logs.start_at,logs.end_at,'2026-12-24T14:41:37Z'].map(value=>date.format(new Date(value)));
+        start, end = page.evaluate("""()=>{
+          const date = new Intl.DateTimeFormat('en-US',{dateStyle:'short',timeStyle:'short'});
+          return [logs.start_at,logs.end_at].map(value=>date.format(new Date(value)));
         }""")
         assert status.inner_text().splitlines() == [
-            'Bundle uploaded: bundles/test.zip · Bundle name copied.',
-            f'Log period: {start} to {end} · Created: {created} · Size: 1.21 KB',
+            'Bundle: bundles/test.zip · Copied',
+            f'Log period: {start} to {end} (6 hours) · Size: 1.21 KB',
         ]
         page.mouse.move(0, 0)
         name.blur()
@@ -172,7 +250,7 @@ def test_bundle_telemetry_choice(browser, mode):
         assert page.evaluate('getSelection().toString()') == 'bundles/test.zip'
         assert page.evaluate('calls.length') == len(calls)
         page.evaluate("resetBundleView();locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
-        assert status.inner_text() == ''
+        assert status.inner_text() == catalogs['pt-BR']['diagnosticUi.parReady']
     page.close()
 
 
@@ -194,6 +272,7 @@ def test_log_status_relocalizes_without_refetch_or_modifying_log_contents(browse
       window.query=s=>document.querySelector(s);
       window.raijinStopApplicationLogs=()=>{};
       window.resetDiagnosticBundleResult=()=>{};
+      window.refreshDiagnosticParState=()=>{};
       window.apiCall=async()=>{fetches++;return {pending:false,status:window.logState||'SUCCEEDED',available:true,
         message:'Application logs collected.',content:'Raw log line: restart pending'};};
     }""", catalogs)
