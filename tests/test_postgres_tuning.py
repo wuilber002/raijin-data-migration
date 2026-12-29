@@ -116,6 +116,28 @@ def test_rebalance_preserves_workers_and_host_reserve(ram, cores):
         assert base == plan
 
 
+@pytest.mark.parametrize('hot,load,delay,usage,expected', [
+    ((3, 4), 20, 5500000, 141000000, True),
+    ((3, 5), 20, 5500000, 141000000, False),
+    ((3, 4), 45, 5500000, 141000000, False),
+    ((3, 4), 20, 1000, 141000000, False),
+    ((3, 4), 20, 5500000, 30000000, False),
+])
+def test_cpu_burst_requires_consecutive_real_pressure_and_headroom(hot, load, delay, usage, expected):
+    history = window()
+    for i, sample in enumerate(history):
+        sample['resources'].update(cpu_count=16, cpu_percent=load)
+        group = sample['container_evidence']['containers'][0]['cgroup']
+        group['cpu.max'] = 3.2
+        intervals = sum(1 for n in hot if n <= i)
+        group['cpu.stat'].update(nr_throttled=264*intervals, throttled_usec=delay*intervals,
+                                 usage_usec=usage*i)
+    result = policy.choose(history, 620, 'a')
+    assert result['cpu'] is expected
+    assert host_resources.service_budgets(32*host_resources.GIB, 16, result)['postgres']['cpus'] == (
+        4 if expected else 3.2)
+
+
 def test_autovacuum_requires_sustained_churn_and_preserves_local_settings(tmp_path):
     history = window()
     for row in history[-7:]:

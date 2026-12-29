@@ -26,6 +26,8 @@ def _choose_window(history, now, boot_id):
     if len(samples) < 11 or not boot_id:
         return BASE
     throttled = pressure = vacuum = analyze = 0
+    severe_run = 0
+    burst = False
     previous = last = None
     for sample in samples:
         evidence = sample['container_evidence']
@@ -46,6 +48,22 @@ def _choose_window(history, now, boot_id):
             analyze += evidence['postgres'].get('modified_ratio', 0) >= .05
             if cpu['nr_periods'] >= 100 and cpu['nr_throttled'] >= cpu['nr_periods'] * .10:
                 throttled += 1
+            # Sustained demand can also arrive as short, intense runs. Require
+            # two consecutive intervals at high utilization of the base quota
+            # with real time lost, not merely many tiny scheduling delays.
+            cores = resources.get('cpu_count')
+            quota = group.get('cpu.max')
+            duration_us = delta['seconds'] * 1_000_000
+            severe = (type(cores) is int and cores >= 16
+                      and type(quota) in (int, float) and 0 < quota <= cores * .25
+                      and quota == last.get('cpu.max')
+                      and resources['cpu_percent'] < 35
+                      and cpu['nr_periods'] >= 100
+                      and cpu['nr_throttled'] >= cpu['nr_periods'] * .40
+                      and cpu['throttled_usec'] >= duration_us * .08
+                      and cpu['usage_usec'] >= duration_us * cores * .20 * .70)
+            severe_run = severe_run + 1 if severe else 0
+            burst |= severe_run >= 2
             if (group['memory.events']['max'] > last['memory.events']['max']
                     and group['memory.stat']['workingset_refault_file'] >
                     last['memory.stat']['workingset_refault_file'] and delta['blks_read'] > 0):
@@ -53,7 +71,7 @@ def _choose_window(history, now, boot_id):
         previous, last = evidence, group
     if not 0 <= now - previous['postgres']['observed'] <= 180:
         return BASE
-    return dict(cpu=throttled >= 6, memory=pressure >= 6, vacuum=vacuum >= 8, analyze=analyze >= 8)
+    return dict(cpu=throttled >= 6 or burst, memory=pressure >= 6, vacuum=vacuum >= 8, analyze=analyze >= 8)
 
 
 def choose(history, now, boot_id, details=None):

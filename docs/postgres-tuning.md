@@ -58,6 +58,11 @@ reversão e configurações do administrador continuam prevalecendo.
 - CPU: ≥10% throttled periods / períodos limitados em ≥6 intervalos
   (≥100 períodos cada). RAM: ≥6 intervalos com crescimento simultâneo de
   memory.events.max, refaults e leituras do banco.
+- Alternativa de CPU: dois intervalos consecutivos na mesma janela válida,
+  cada um com pelo menos 100 períodos, 40% limitados, tempo acumulado de
+  limitação ≥8% do intervalo, consumo ≥70% da cota base e CPU da VM <35%.
+  Mantém o teto de 25% dos núcleos (4 de 16) na próxima recriação, sem
+  reduzir a reserva dos workers. Uma amostra isolada não concede capacidade.
 - Autovacuum: ≥8 intervalos com pico de registros mortos ≥10% ou modificados
   ≥5% em tabelas monitoradas com ≥1 milhão de registros. Limite do container
   ≥7 GiB. Ajustes independentes e globais de vacuum (0,10) e analyze (0,05);
