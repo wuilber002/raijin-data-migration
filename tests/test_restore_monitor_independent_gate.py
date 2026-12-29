@@ -14,6 +14,16 @@ from test_console_restore_monitor import seed, promote as promote_queue
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+@pytest.mark.parametrize('tenant', [None, 'shadow'])
+def test_monitor_reuses_ready_flags_across_sort_expiry_and_counts(tenant):
+    from sqlalchemy.dialects import postgresql
+    sql = str(monitor.navigation(None, tenant).select().compile(dialect=postgresql.dialect()))
+    assert 'monitor_flags AS MATERIALIZED' in sql
+    assert sql.count(' AS ready,') == 1
+    assert sql.count('monitor_flags.ready') >= 3
+    assert 'FROM objects' not in sql
+
+
 @pytest.mark.parametrize('scope', ['project', 'global'])
 def test_gate_compares_all_waves_and_enables_only_monitor(fixture, scope):
     engine, factory, project, source = fixture
