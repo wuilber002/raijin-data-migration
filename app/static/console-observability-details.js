@@ -73,7 +73,14 @@
   }
   function taskBody(value){
     const body=document.querySelector('#observability-details-body');
-    body.innerHTML=`<p><b>Source:</b> ${escape(value.source_name)} · <b>Wave:</b> ${escape(value.wave_name)} #${value.wave_id}</p><p><b>Tipo:</b> ${escape(value.kind)} · <b>Estado:</b> ${escape(value.state)} · <b>Tentativas:</b> ${fmt(value.attempts)} · <b>Falhas registradas:</b> ${fmt(value.failure_count||0)}</p><p><b>Criada:</b> ${escape(date(value.created_at))} · <b>Próxima tentativa:</b> ${escape(date(value.available_at))} · <b>Lease:</b> ${escape(date(value.lease_expires_at))}</p><p><b>Worker:</b> ${escape(value.worker_id||'—')}</p><p class="${value.error?'warning':'hint'}"><b>Último erro:</b> ${escape(value.error||'Nenhum erro persistido.')}</p>`;
+    const poll=value.kind==='POLL_RESTORE';
+    const historical=poll?window.t('pollEvidence.history'):'Falhas registradas:';
+    const next=poll?window.t('pollEvidence.next'):'Próxima tentativa:';
+    body.innerHTML=`<p><b>Source:</b> ${escape(value.source_name)} · <b>Wave:</b> ${escape(value.wave_name)} #${value.wave_id}</p><p><b>Tipo:</b> ${escape(value.kind)} · <b>Estado:</b> ${escape(value.state)} · <b>Tentativas:</b> ${fmt(value.attempts)} · <b>${escape(historical)}</b> ${fmt(value.failure_count||0)}</p><p><b>Criada:</b> ${escape(date(value.created_at))} · <b>${escape(next)}</b> ${escape(date(value.available_at))} · <b>Lease:</b> ${escape(date(value.lease_expires_at))}</p><p><b>Worker:</b> ${escape(value.worker_id||'—')}</p><p class="${value.error?'warning':'hint'}"><b>Último erro:</b> ${escape(value.error||'Nenhum erro persistido.')}</p>`;
+    if(poll&&value.failure_count){
+      const note=document.createElement('p');note.className='hint';
+      note.textContent=window.t('pollEvidence.explanation');body.append(note);
+    }
     body.append(button('Abrir relatório da wave',()=>report(value.wave_id)));
     if(value.error_truncated&&textIdentity(value.text_url))body.append(button('Ler erro completo',()=>void readText(value.text_url)));
   }

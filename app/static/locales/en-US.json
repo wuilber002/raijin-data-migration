@@ -1,4 +1,7 @@
 {
+  "pollEvidence.history": "Historical counter:",
+  "pollEvidence.next": "Next check:",
+  "pollEvidence.explanation": "Earlier versions counted routine restore checks. This counter does not establish AWS failures. Check the last error and the wave report.",
   "transferLane.completionPreference": "Wave completion golden rule: fewer than 5% of files and bytes remain. At-risk restores still take precedence.",
   "permissionReportRead.opening": "Opening report…",
   "permissionReportRead.help": "Opens the current permission report. Opening it does not run AWS permission checks.",

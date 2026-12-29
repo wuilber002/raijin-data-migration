@@ -46,6 +46,23 @@ def test_each_indicator_uses_one_response_preserving_all_columns_and_task_links(
     assert not page.evaluate('calls.some(call=>call.method)')
 
 
+@pytest.mark.parametrize('locale,expected', [('pt-BR','Contador histórico:'),('en-US','Historical counter:')])
+def test_poll_history_preserves_counter_without_claiming_aws_failure(page,locale,expected):
+    import json
+    install(page)
+    labels=json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+    page.evaluate('''labels=>{
+        window.t=k=>labels[k];
+        const read=window.api;
+        window.api=async(...args)=>({...await read(...args),kind:'POLL_RESTORE',
+            state:'READY',failure_count:107,error:null});
+        return RaijinObservabilityDetails.task(17,'retrying_tasks');
+    }''',labels)
+    body=page.locator('#observability-details-body').inner_text()
+    assert expected+' 107' in body and labels['pollEvidence.explanation'] in body
+    assert labels['pollEvidence.next'] in body
+
+
 def test_task_links_are_bound_to_the_same_row_without_a_second_read(page):
     install(page)
     page.evaluate('''()=>{rows=[...rows,{...rows[0],task_id:19,source:'another',attempts:7}];

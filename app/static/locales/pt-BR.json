@@ -1,4 +1,7 @@
 {
+  "pollEvidence.history": "Contador histórico:",
+  "pollEvidence.next": "Próxima verificação:",
+  "pollEvidence.explanation": "Versões anteriores contavam verificações normais do restore. O contador não comprova falhas da AWS. Confira o último erro e o relatório da wave.",
   "transferLane.completionPreference": "Regra de ouro para finalização da wave: faltam menos de 5% dos arquivos e dos bytes. Restores em risco continuam tendo prioridade.",
   "permissionReportRead.opening": "Abrindo relatório…",
   "permissionReportRead.help": "Abre o relatório atual de permissões. A abertura não executa testes de permissões na AWS.",

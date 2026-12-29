@@ -41,6 +41,15 @@ def clean(value):
     return value
 
 
+def poll_evidence(row):
+    """Legacy counters included normal polls. Never infer AWS failures or erase history."""
+    if row.get("kind") == "POLL_RESTORE":
+        row["failure_count_scope"] = "HISTORICAL_MAY_INCLUDE_POLLS"
+        row["poll_signal"] = ("FAILED" if row.get("state") == "FAILED" else
+            "LAST_ERROR_RECORDED" if row.get("error") else "NO_RECORDED_ERROR")
+    return row
+
+
 def rows(session, table, fields, *, order=None, predicate=None, limit=100):
     """SQL projection and cell cap BEFORE fetching; never load artifact bodies.
 
@@ -56,7 +65,11 @@ def rows(session, table, fields, *, order=None, predicate=None, limit=100):
     data = session.execute(query.order_by(*(order or [table.c.id.desc()])).limit(limit+1)).mappings().all()
     truncated = sorted({key for row in data[:limit] for key, value in row.items()
                         if isinstance(value, str) and len(value) > CELL_LIMIT})
-    return dict(available=True, rows=[clean(dict(row)) for row in data[:limit]],
+    records = [clean(dict(row)) for row in data[:limit]]
+    if table.name == 'tasks':
+        for row in records:
+            poll_evidence(row)
+    return dict(available=True, rows=records,
         coverage=dict(returned=min(len(data), limit), limit=limit, more=len(data)>limit,
             order='explicit' if order else 'id_desc', cell_limit_chars=CELL_LIMIT,
             truncated_fields=truncated, missing_fields=sorted(set(fields)-set(table.c.keys()))))

@@ -1316,6 +1316,20 @@ def test_poll_maintenance_before_cloud_avoids_new_requests(inventory,monkeypatch
     assert w.release_poll_for_maintenance(inv.session,inv.task.id,inv.wave.id)
 
 
+@pytest.mark.parametrize('state,error,signal', [
+    ('READY', None, 'NO_RECORDED_ERROR'),
+    ('READY', 'incomplete', 'LAST_ERROR_RECORDED'),
+    ('FAILED', None, 'FAILED'),
+])
+def test_historical_poll_count_is_not_current_aws_evidence(state, error, signal):
+    from app.diagnostic_evidence import poll_evidence
+    value = dict(kind='POLL_RESTORE', state=state, error=error, failure_count=107, attempts=113)
+    assert poll_evidence(value.copy()) == dict(value, poll_signal=signal,
+        failure_count_scope='HISTORICAL_MAY_INCLUDE_POLLS')
+    other = dict(value, kind='TRANSFER_CONTINUOUS')
+    assert poll_evidence(other.copy()) == other
+
+
 def test_poll_missing_maintenance_state_is_held_not_failed(monkeypatch):
     def missing(_session):raise w.maintenance.MaintenanceActive('missing')
     monkeypatch.setattr(w.maintenance,'checkpoint_requested',missing)
