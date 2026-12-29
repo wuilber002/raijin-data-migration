@@ -1728,6 +1728,19 @@ def test_create_account_keeps_role_code_and_does_not_translate_temporary_passwor
     assert page.evaluate("calls.filter(([,m])=>m==='POST').length") == 2
 
 
+def test_status_indicator_accessible_actions(shell):
+    shell.evaluate("()=>{window.$=s=>document.querySelector(s);window.fmt=String}")
+    shell.add_script_tag(content=next(line for line in (STATIC/'index.html').read_text().splitlines()
+                                      if line.startswith('function renderObservability(')))
+    for lang, action, hint in [('en','Open evidence for','Select the value for details'),
+                               ('pt','Abrir evidências de','Selecione o valor para ver detalhes')]:
+        shell.evaluate('lang=>setLanguage(lang)', lang)
+        shell.evaluate('renderObservability({tasks:{failed:1},transfers:{},events:{}})')
+        assert shell.locator(f'#observability button[aria-label^="{action}"]').count() == 6
+        assert shell.locator('#observability small').all_text_contents() == [hint]*6
+        assert shell.locator('#observability [data-card-status=error]').count() == 1
+
+
 def test_global_readiness_switch_retains_checks_without_repeating_validation(shell):
     page = shell
     html = (STATIC/'index.html').read_text()

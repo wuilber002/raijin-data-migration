@@ -5,13 +5,14 @@
 
 ## Retomada
 
-**29 de 165 itens revalidados nesta rodada.** Próximo: C06.
+**30 de 165 itens revalidados nesta rodada.** Próximo: D01.
 As 56 entregas anteriores são evidências reutilizáveis, não etapas a somar ao total.
 Uma caixa aberta não significa defeito confirmado.
 
 | Data | ID | Estado | Última verificação e próximo passo | Evidência / teste / commit |
 | --- | --- | --- | --- | --- |
 | 29/12/2026 | C07, C08 | Validado | PT/EN · próximo: B01 | test_console_observability_details_browser.py: 35 casos; paginação, erro, tarefa, troca de idioma sem releitura, foco e trechos em 390 px |
+| 29/12/2026 | C06 | Validado | PT/EN · próximo: D01 | Operador · test_status_indicator_accessible_actions e operational_locale_catalogs: 8 casos; seis indicadores com dica e nome acessível, gravidade preservada. |
 | 29/12/2026 | C01, C02, C03, C04, C05, C09, C10, C11 | Validado | PT/EN · próximo: C06 | Status · console_health_panels, status_uptime, console_sessions, console_locale_audit e console_panel_reads: operador/admin, leituras lentas e indisponíveis, relógios, backups, notificações, credenciais e sessões. active-transfers é contêiner vazio; resumo ativo em Queue. |
 | 29/12/2026 | B02, B03, B04, B05, B06, B07, B08, B09, B10, B11, B12 | Validado | PT/EN · próximo: C01 | Admin e operador · Chromium: console_locale_audit, update_release_notes, action_menu, button_tooltips, list_pagination, console_freshness_locale; título e foco do menu corrigidos, confirmação, alertas, teclado, navegação e Sobre. |
 | 29/12/2026 | A01, A02, A03, A04, A05, A06, A07 | Validado | PT/EN · próximo: B02 | test_console_export_login_browser.py e test_console_locale_audit_browser.py: credenciais, senha, desafio, inscrição, conta, perfil e foco; 9 casos Chromium |
@@ -78,7 +79,7 @@ Para cada item, conforme aplicável:
 - [x] **C03** — Serviços, workers, timers, reinícios e detalhes · `services`
 - [x] **C04** — Resumo de transferências em execução · `active-transfers`
 - [x] **C05** — Backups PostgreSQL, validação, inventário, paginação e falhas · `status-backups`
-- [ ] **C06** — Indicadores operacionais, gravidade, unidades e encerramento de alertas · `observability`
+- [x] **C06** — Indicadores operacionais, gravidade, unidades e encerramento de alertas · `observability`
 - [x] **C07** — Evidências por indicador, paginação e retorno · `observability-details`
 - [x] **C08** — Detalhe de tarefa, texto completo, navegação por trecho e recuperação · `console-observability-details.js`
 - [x] **C09** — Notificações persistidas, filtros, paginação e mensagens do servidor · `notification-center`

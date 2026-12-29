@@ -1,4 +1,6 @@
 {
+  "statusIndicator.open": "Abrir evidências de {{title}}",
+  "statusIndicator.hint": "Selecione o valor para ver detalhes",
   "Aprovado na coleta indicada.": "Aprovado na coleta indicada.",
   "Sem aprovação ou sem resultado.": "Sem aprovação ou sem resultado.",
   "Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.": "Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.",

@@ -1,4 +1,6 @@
 {
+  "statusIndicator.open": "Open evidence for {{title}}",
+  "statusIndicator.hint": "Select the value for details",
   "Aprovado na coleta indicada.": "Passed at the time shown.",
   "Sem aprovação ou sem resultado.": "Not approved or no result available.",
   "Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.": "Red: placeholder or missing configuration. Yellow: value present but not validated or test failed. Green: validated.",
