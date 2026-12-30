@@ -6,13 +6,24 @@ Normal pipelines are counted once through an explicitly admitted calculation,
 including their still eligible objects, never just their materialized waves.
 """
 import json
+from datetime import timedelta
+from threading import Thread
+from uuid import uuid4
 from time import monotonic
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, union_all
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, MetaData, Table, delete, func, select, union_all, update
+from sqlalchemy.orm import Session
 from sqlalchemy.exc import DBAPIError
 
 KEY = "_configuration_data"
+PRIOR = "_previous_selection"
+EPOCH = "_selection_epoch"
+jobs = Table("configuration_total_jobs", MetaData(),
+    Column("configuration_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("source_id", BigInteger, nullable=False),
+    Column("failed", Boolean, nullable=False, default=False),
+    Column("due", DateTime(timezone=True), nullable=False))
 READ_BUDGET_SECONDS = 1.5
 
 
@@ -65,8 +76,9 @@ def invalidate_open_normal_selections(session, source_id):
     for config in configs:
         parameters = json.loads(config.parameters_json)
         if KEY in parameters:
-            parameters.pop(KEY)
-            config.parameters_json = json.dumps(parameters, sort_keys=True)
+            parameters[PRIOR] = parameters.pop(KEY)
+        parameters[EPOCH] = uuid4().hex
+        config.parameters_json = json.dumps(parameters, sort_keys=True)
 
 
 def for_page(session, configurations):
@@ -134,17 +146,86 @@ def for_page(session, configurations):
     return results
 
 
-def calculate(session, source_id, configuration_id):
+def request_total(session, source_id, configuration_id):
+    from app import main as m, wave_configurations as configurations
+    config = configurations.get_owned(session, source_id, configuration_id)
+    recorded = persisted_for_page([config])[config.id]
+    if recorded["scope"] == "selection":
+        return recorded
+    if config.mode == "incremental":
+        raise HTTPException(409, "Incremental summaries are calculated separately.")
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+    insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
+    session.execute(insert(jobs).values(configuration_id=config.id, source_id=source_id,
+        due=m.utcnow()).on_conflict_do_nothing(index_elements=[jobs.c.configuration_id]))
+    failed = (jobs.c.configuration_id == config.id) & jobs.c.failed
+    if session.scalar(select(jobs.c.failed).where(failed)):
+        if not session.execute(update(jobs).where(failed, jobs.c.due <= m.utcnow())
+                               .values(failed=False)).rowcount:
+            raise HTTPException(503, "O cálculo não foi concluído; atualize a lista após cinco minutos.")
+    previous = json.loads(config.parameters_json).get(PRIOR)
+    if isinstance(previous, dict) and all(type(previous.get(k)) is int and previous[k] >= 0
+                                          for k in ("objects", "size_bytes")):
+        recorded = snapshot(previous["objects"], previous["size_bytes"])
+    return {**recorded, "scope": "pending"}
+
+
+def advance(engine):
+    """One background job. Never hold a source lock across the inventory scan."""
+    from app import main as m, maintenance
+    with Session(engine) as session:
+        job = session.execute(select(jobs).where(~jobs.c.failed, jobs.c.due <= m.utcnow())
+            .order_by(jobs.c.due).limit(1)).first()
+        if not job:
+            return
+        session.rollback()
+        token = maintenance.admit(engine, "configuration-totals")
+        if token is None:
+            return
+        where = (jobs.c.configuration_id == job.configuration_id) & (jobs.c.due == job.due)
+        try:
+            try:
+                calculate(session, job.source_id, job.configuration_id, background=True)
+                session.execute(delete(jobs).where(where))
+            except (HTTPException, DBAPIError) as exc:
+                session.rollback()
+                if getattr(exc, 'status_code', None) == 404:
+                    session.execute(delete(jobs).where(where))
+                else:
+                    delay = 10 if isinstance(exc, TotalsBusy) else 300
+                    session.execute(update(jobs).where(where).values(
+                        due=m.utcnow()+timedelta(seconds=delay), failed=not isinstance(exc, TotalsBusy)))
+                    print("configuration total deferred", job.configuration_id, type(exc).__name__, flush=True)
+            session.commit()
+        finally:
+            session.rollback()
+            maintenance.finish(engine, token, "configuration-totals")
+
+
+def start(engine, stop):
+    def run():
+        while not stop.wait(5):
+            try:
+                advance(engine)
+            except Exception as exc:
+                print("configuration totals worker:", type(exc).__name__, flush=True)
+    thread = Thread(target=run, name="configuration-totals", daemon=True)
+    thread.start()
+    return thread
+
+
+def calculate(session, source_id, configuration_id, *, background=False):
     """One finite DB aggregate and an atomic metadata snapshot, no cloud calls.
 
-    This is an admitted POST, not list/refresh work. The source lock excludes
-    concurrent materialization/configuration changes while taking the selection.
+    The background worker locks only for publication and rechecks the selection.
     A timeout leaves the previous snapshot/parameters untouched.
     """
     from fastapi import HTTPException
     from app import main as m, wave_configurations as configurations
 
-    configurations.lock_source(session, source_id, nowait=True)
+    if not background:
+        configurations.lock_source(session, source_id, nowait=True)
     config = configurations.get_owned(session, source_id, configuration_id)
     parameters = json.loads(config.parameters_json)
     stored = parameters.get(KEY)
@@ -182,7 +263,7 @@ def calculate(session, source_id, configuration_id):
             old_timeout = (session.scalar(select(func.current_setting("statement_timeout")))
                            if session.bind.dialect.name == "postgresql" else None)
             if old_timeout is not None:
-                session.execute(select(func.set_config("statement_timeout", "15000ms", True)))
+                session.execute(select(func.set_config("statement_timeout", "120s" if background else "15000ms", True)))
             count, size = session.execute(query).one()
             if old_timeout is not None:
                 session.execute(select(func.set_config("statement_timeout", old_timeout, True)))
@@ -193,6 +274,13 @@ def calculate(session, source_id, configuration_id):
     expected = parameters.get("import_objects")
     if run and m.import_pipeline_run(run) and type(expected) is int and count != expected:
         raise HTTPException(409, "A lista histórica foi movida para outro pipeline; não há tamanho original comprovado.")
+    if background:
+        configurations.lock_source(session, source_id, nowait=True)
+        original = (config.revision, config.pipeline_run_id, config.parameters_json)
+        session.refresh(config)
+        if original != (config.revision, config.pipeline_run_id, config.parameters_json):
+            raise TotalsBusy()
+    parameters.pop(PRIOR, None)
     parameters[KEY] = {**snapshot(int(count), int(size)), "computed_at": m.utcnow().isoformat()}
     config.parameters_json = json.dumps(parameters, sort_keys=True)
     session.flush()

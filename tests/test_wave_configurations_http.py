@@ -173,7 +173,7 @@ def test_managed_total_calculation_defers_before_expensive_work(configurations, 
     monkeypatch.setattr(m.console_read_admission, 'try_admit', lambda *_args: False)
     def forbidden(*_args):
         pytest.fail('calculation ran without a managed slot')
-    monkeypatch.setattr(m.wave_configurations.data_totals, 'calculate', forbidden)
+    monkeypatch.setattr(m.wave_configurations.data_totals, 'request_total', forbidden)
     response = client_for('VIEWER').post(path)
     assert response.status_code == 429
     assert response.headers['X-Raijin-Error-Code'] == 'READ_ADMISSION_BUSY'
@@ -185,7 +185,7 @@ def test_managed_total_calculation_maps_internal_contention_only(configurations,
     path = f"/api/sources/{ids['source']}/wave-configurations/{ids['queued']}/data-totals"
     def busy(*_args):
         raise m.wave_configurations.data_totals.TotalsBusy()
-    monkeypatch.setattr(m.wave_configurations.data_totals, 'calculate', busy)
+    monkeypatch.setattr(m.wave_configurations.data_totals, 'request_total', busy)
     viewer = client_for('VIEWER')
     assert viewer.post(path).status_code == 409
     response = viewer.post(path + '?managed_read=true')
@@ -193,7 +193,7 @@ def test_managed_total_calculation_maps_internal_contention_only(configurations,
     assert response.headers['X-Raijin-Error-Code'] == 'READ_ADMISSION_BUSY'
     def other_conflict(*_args):
         raise m.HTTPException(409, 'Seleção histórica incompatível')
-    monkeypatch.setattr(m.wave_configurations.data_totals, 'calculate', other_conflict)
+    monkeypatch.setattr(m.wave_configurations.data_totals, 'request_total', other_conflict)
     response = viewer.post(path + '?managed_read=true')
     assert response.status_code == 409 and response.json()['detail'] == 'Seleção histórica incompatível'
 
@@ -204,6 +204,8 @@ def test_viewer_can_calculate_display_totals_but_not_bypass_csrf_or_maintenance(
     assert TestClient(m.app).post(path).status_code==401
     viewer=client_for('VIEWER')
     assert viewer.post(path,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
+    assert viewer.post(path).json()['scope']=='pending'
+    m.wave_configurations.data_totals.advance(http_runtime[0])
     response=viewer.post(path)
     assert response.status_code==200,response.text
     assert response.json()['objects']==5 and response.json()['size_bytes']==30

@@ -285,7 +285,7 @@ def test_normal_selection_includes_own_waves_and_all_still_eligible_objects(inve
     session.commit()
     initial = configurations.describe(session, config, source)
     assert initial["data_totals"]["objects"] is None, "Never present horizon size as configuration total"
-    data = m.calculate_wave_configuration_totals(source.id, config.id, session)
+    data = totals.calculate(session, source.id, config.id)
     assert (data["objects"], data["size_bytes"], data["scope"]) == (12, 72, "selection")
     revision = config.revision
     exhaust(session, run)
@@ -327,21 +327,21 @@ def test_normal_selection_respects_prefix_class_and_other_import_reservations(in
         restore_days=4, restore_tier="BULK", prefix="object-1", storage_class="DEEP_ARCHIVE"), session)
     run = session.get(m.DynamicPipelineRun, result["pipeline_run_id"])
     config = configurations.configuration_for_run(session, run)
-    data = m.calculate_wave_configuration_totals(source.id, config.id, session)
+    data = totals.calculate(session, source.id, config.id)
     assert (data["objects"], data["size_bytes"]) == (1, 6), "Only object-11 is eligible"
 
 
 def test_new_and_removed_imports_invalidate_only_open_normal_totals(inventory):
     session, source, objects = inventory
     _, normal = dynamic(session, source)
-    assert m.calculate_wave_configuration_totals(source.id, normal.id, session)["objects"] == 12
+    assert totals.calculate(session, source.id, normal.id)["objects"] == 12
     _, queued_import = imported(session, source, objects[:3])
     assert totals.KEY not in json.loads(normal.parameters_json)
-    assert m.calculate_wave_configuration_totals(source.id, normal.id, session)["objects"] == 9
+    assert totals.calculate(session, source.id, normal.id)["objects"] == 9
     configurations.remove(session, source.id, queued_import.id, queued_import.revision)
     session.commit()
     assert totals.KEY not in json.loads(normal.parameters_json)
-    assert m.calculate_wave_configuration_totals(source.id, normal.id, session)["objects"] == 12
+    assert totals.calculate(session, source.id, normal.id)["objects"] == 12
     assert normal.revision == 1
 
 
@@ -404,6 +404,43 @@ def test_totals_cannot_be_calculated_through_another_source(inventory):
     assert error.value.status_code == 404
 
 
+def test_failed_aggregate_waits_for_new_request(inventory, monkeypatch):
+    session, source, _ = inventory
+    _, config = dynamic(session, source)
+    session.commit()
+    identity = source.id, config.id
+    m.calculate_wave_configuration_totals(*identity, session)
+    def fail(*args, **kwargs):
+        raise HTTPException(503, "timeout")
+    monkeypatch.setattr(totals, "calculate", fail)
+    totals.advance(session.bind)
+    with pytest.raises(HTTPException) as error:
+        totals.request_total(session, *identity)
+    assert error.value.status_code == 503
+    assert session.scalar(select(totals.jobs.c.failed))
+
+
+def test_requests_coalesce_and_publish_without_inventory_on_http_path(inventory):
+    session, source, _ = inventory
+    _, config = dynamic(session, source)
+    session.commit()
+    identity = source.id, config.id
+    def check(_conn, _cursor, sql, *_args):
+        assert 'FROM objects' not in sql
+    event.listen(session.bind, 'before_cursor_execute', check)
+    try:
+        for _ in range(2):
+            assert m.calculate_wave_configuration_totals(*identity, session)['scope'] == 'pending'
+        assert session.scalar(select(func.count()).select_from(totals.jobs)) == 1
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', check)
+    session.rollback()
+    totals.advance(session.bind)
+    session.expire_all()
+    assert m.calculate_wave_configuration_totals(*identity, session)['objects'] == 12
+    assert not session.scalar(select(func.count()).select_from(totals.jobs))
+
+
 def test_count_timeout_rolls_back_the_snapshot_and_preserves_parameters(inventory, monkeypatch):
     session, source, _ = inventory
     _, config = dynamic(session, source)
@@ -463,5 +500,5 @@ def test_only_one_uncached_total_calculation_can_run_in_postgres(inventory):
         assert error.value.status_code == 409
         assert totals.KEY not in json.loads(config.parameters_json)
         session.rollback()
-    result = m.calculate_wave_configuration_totals(source.id, config.id, session)
+    result = totals.calculate(session, source.id, config.id)
     assert result['objects'] == 12 and result['size_bytes'] == 72

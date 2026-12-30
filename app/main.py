@@ -398,6 +398,7 @@ express_multipart_part_requests_table.to_metadata(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
+wave_configurations.data_totals.jobs.to_metadata(Base.metadata)
 from app import express_priority, incremental_pipeline, express_decisions, express_identity
 from app import express_authorization, express_import
 for table in express_import.metadata.sorted_tables:
@@ -19888,7 +19889,7 @@ def calculate_wave_configuration_totals(source_id: int, configuration_id: int,
         raise HTTPException(429, 'O cálculo aguarda uma vaga de consulta.',
                             headers={'Retry-After': '5', 'X-Raijin-Error-Code': 'READ_ADMISSION_BUSY'})
     try:
-        result = wave_configurations.data_totals.calculate(session, source_id, configuration_id)
+        result = wave_configurations.data_totals.request_total(session, source_id, configuration_id)
     except wave_configurations.data_totals.TotalsBusy as error:
         if not managed_read:
             raise

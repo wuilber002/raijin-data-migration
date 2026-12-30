@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 175
+PRODUCTION_SCHEMA_VERSION = 176
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -186,6 +186,7 @@ MIGRATION_DESCRIPTIONS = {
     173: "Reserve continuous P0 imports and track one global wave without seeding authority",
     174: "Persist compact operational statistics for source wave pages",
     175: "Persist rolling Raiju display samples separately from independent control windows",
+    176: "Queue uncached configuration totals for background calculation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2612,6 +2613,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (175, :description, :checksum)"
             ), {"description": description, "checksum": migration_checksum(175, description)})
             revision = 175
+        if revision < 176:
+            from app.wave_configuration_totals import jobs
+            jobs.create(connection, checkfirst=True)
+            description = MIGRATION_DESCRIPTIONS[176]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (176, :description, :checksum)"
+            ), {"description": description, "checksum": migration_checksum(176, description)})
+            revision = 176
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

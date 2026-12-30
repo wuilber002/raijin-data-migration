@@ -281,6 +281,8 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
         run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
     parameters = json.loads(config.parameters_json)
     parameters.pop(data_totals.KEY, None)
+    parameters.pop(data_totals.PRIOR, None)
+    parameters.pop(data_totals.EPOCH, None)
     future_name = parameters.pop(FUTURE_WAVE_NAME, None)
     description = parameters.pop(CURRENT_DESCRIPTION, None)
     initial = dict(parameters)

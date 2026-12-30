@@ -820,7 +820,7 @@
     for(const item of rows) {
       if(item.mode==='incremental')continue;
       if(document.hidden||token!==requestId||!sameSource()||context!==source||!visible())return;
-      if(item.data_totals?.objects!=null&&item.data_totals?.size_bytes!=null) {
+      if(item.data_totals?.scope!=='pending'&&item.data_totals?.objects!=null&&item.data_totals?.size_bytes!=null) {
         const cell=el('wave-configurations-list').querySelector(`[data-config-data="${item.id}"]`);
         if(cell)cell.innerHTML=dataMarkup(item);
         continue;
@@ -851,6 +851,7 @@
         const totals=await dataRequests.get(key);
         if(token!==requestId||!sameSource()||context!==source||!visible())return;
         dataRetryAfter.delete(key);dataBusyAttempts.delete(key);dataBusyUntil.delete(key);item.data_totals=totals;item.dataError=null;
+        if(totals.scope==='pending')retryTotalsAfter(source,token,10000);
       } catch(error) {
         if(error?.status===429&&error?.code==='READ_ADMISSION_BUSY') {
           if(token!==requestId||!sameSource()||context!==source||!visible())return;
@@ -872,7 +873,7 @@
         if(token!==requestId||!sameSource()||context!==source||!visible())return;
         item.dataError={details:error.message};
       } finally {
-        item.dataLoading=false;
+        item.dataLoading=item.data_totals?.scope==='pending'&&!item.dataError;
         if(token===requestId&&sameSource()&&context===source&&visible()&&cell())cell().innerHTML=dataMarkup(item);
       }
     }

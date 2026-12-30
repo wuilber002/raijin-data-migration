@@ -45,8 +45,12 @@ def main(*, flight_generation=None):
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     exit_code = 0
+    totals_worker = None
     try:
         write_heartbeat('STARTING')
+        if flight_generation is None:
+            from app import wave_configuration_totals
+            totals_worker = wave_configuration_totals.start(engine, stop)
         console_read_worker.start(engine, mode='producer', stop=stop,
             boundary=write_heartbeat, blocking=True, _flight_scope=flight_generation)
     except Exception as error:
@@ -55,6 +59,9 @@ def main(*, flight_generation=None):
         print('statistics worker stopped: '+console_read_worker.console_read_models.safe_error_code(error),flush=True)
         exit_code = 1
     finally:
+        stop.set()
+        if totals_worker:
+            totals_worker.join()
         try:
             write_heartbeat('STOPPED')
         except Exception as error:
