@@ -1,6 +1,6 @@
 """Durable STS authentication circuit breaker, scoped to an effective profile.
 
-No credentials, provider messages or object paths are persisted. Reads never
+The breaker stores only identifiers. Sanitized evidence is separate. Reads never
 probe AWS. Only an explicit, admitted admin validation can clear an incident.
 """
 import hashlib
@@ -104,6 +104,18 @@ def record_failure(session, source, error):
                 blocks.c.state == 'BLOCKED').values(incident_id=values['incident_id'], last_failure_at=at,
                     failure_count=blocks.c.failure_count+1, source_id=source.id, **evidence))
         created = reopened
+    from app.wave_health import safe_message
+    cause = error
+    for _ in range(8):
+        if isinstance(cause, ClientError) and cause.operation_name == evidence['operation']:
+            detail = safe_message((cause.response.get('Error') or {}).get('Message'))
+            if detail:
+                main.record_event(session, 'AWS_AUTH_EVIDENCE', values['incident_id'] + ' ' + detail,
+                                  source_id=source.id)
+            break
+        cause = cause.__cause__ or cause.__context__
+        if cause is None:
+            break
     if created:
         main.record_event(session, 'AWS_AUTH_CONTEXT_BLOCKED',
             f"AWS authentication blocked: connection #{scope['connection_id']}, region {scope['aws_region']}; "

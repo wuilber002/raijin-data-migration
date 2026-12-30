@@ -9478,7 +9478,7 @@ def collect_oci_iam_preflight() -> dict:
 
 @app.post("/api/console-presence/heartbeat")
 def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
-                              session: Session = Depends(get_session)) -> dict:
+                              session: Session = Depends(get_session), request: FastAPIRequest = None) -> dict:
     """Refresh one anonymous browser session and discard expired heartbeats."""
     try:
         session_id = str(uuid.UUID(payload.session_id))
@@ -9508,7 +9508,12 @@ def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
         ConsolePresence.last_seen_at >= cutoff
     )) or 0)
     session.commit()
-    return {"active_consoles": active_consoles, "window_seconds": CONSOLE_PRESENCE_WINDOW_SECONDS}
+    result = {"active_consoles": active_consoles, "window_seconds": CONSOLE_PRESENCE_WINDOW_SECONDS}
+    principal = getattr(request.state, 'console_principal', None) if request else None
+    if principal and auth_role_permits(principal['role'], ConsoleRole.OPERATOR):
+        from app import wave_health
+        result['wave_health'] = wave_health.cached(SessionLocal)
+    return result
 
 
 @app.get("/api/operations")

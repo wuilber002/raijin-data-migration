@@ -1,5 +1,17 @@
 # Raijin — diretriz global de desenvolvimento
 
+## Evidência de erros AWS
+
+- Sempre que uma operação AWS falhar, apresentar ao operador a mensagem
+  original da AWS sanitizada, código, operação, horário e Request ID quando
+  disponíveis, com opção de cópia. Não substituir a evidência por uma
+  tradução ou por um estado genérico. Se ausente, truncada ou protegida,
+  indicar explicitamente essa limitação. Nunca expor credenciais, tokens,
+  URLs assinadas, chaves privadas ou dados sensíveis em telas, logs ou cópias.
+- Bloqueios ativos de conexão com impacto operacional devem permanecer
+  visíveis em toda a console e nas waves afetadas até recuperação comprovada.
+  Testar ausência de vazamentos e a remoção de alertas históricos.
+
 ## Regra obrigatória de entrega — GitHub Actions / Validate
 
 - Antes de cada commit, revise o diff e o workflow `.github/workflows/validate.yml`
