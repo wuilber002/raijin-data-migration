@@ -143,3 +143,28 @@ def test_empty_saved_manifest_is_still_an_archive_not_a_live_regeneration(sessio
     session.commit()
     response = main.wave_manifest(archived["saved"], session=session)
     assert asyncio.run(streamed(response)) == ""
+
+
+def test_live_manifest_and_queue_probes_keep_intermediate_rows_small(session, archived):
+    session.add(main.ObjectRecord(source_id=archived["source"], wave_id=archived["live"],
+                                  object_key="a b", version_id="v1", size_bytes=5,
+                                  state=main.ObjectState.WAVE_ASSIGNED))
+    session.commit()
+    statements = []
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(" ".join(statement.lower().split()))
+
+    event.listen(session.get_bind(), "before_cursor_execute", capture)
+    try:
+        main.list_waves(archived["source"], session=session)
+        probes = [sql for sql in statements if "from transfer_queue_items" in sql]
+        assert any(sql.count("from transfer_queue_items") == 2 and sql.count("limit") >= 2
+                   and "distinct" not in sql for sql in probes)
+        statements.clear()
+        response = main.wave_manifest(archived["live"], session=session)
+        assert asyncio.run(streamed(response)) == "dummy,a%20b,v1\ndummy,live-object\n"
+        assert any(sql.startswith("select objects.object_key, objects.version_id from objects")
+                   for sql in statements)
+    finally:
+        event.remove(session.get_bind(), "before_cursor_execute", capture)

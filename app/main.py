@@ -22627,29 +22627,32 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             if not automatic_ids:
                 return conditional_json_payload([], request, response)
         wave_filter = Wave.id.in_(automatic_ids) if automatic_ids is not None else True
-        queue_filter = TransferQueueItem.wave_id.in_(automatic_ids) if automatic_ids is not None else True
         executed_wave_ids = set(session.scalars(
             select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, wave_filter, Task.attempts > 0)
         ))
         # A continuous dispatcher is source-scoped; queue ownership identifies
         # the wave whose bytes are actually being transferred.
-        transferring_wave_ids = set(session.scalars(
-            select(TransferQueueItem.wave_id).distinct().where(
-                queue_filter,
-                TransferQueueItem.source_id == source_id,
-                TransferQueueItem.state == TransferQueueState.LEASED,
-            )
-        ))
-        ready_transfer_wave_ids = set(session.scalars(
-            select(TransferQueueItem.wave_id).distinct().where(
-                queue_filter,
-                TransferQueueItem.source_id == source_id,
-                TransferQueueItem.state.in_([
-                    TransferQueueState.AVAILABLE, TransferQueueState.READY,
-                    TransferQueueState.MULTIPART_RESUME, TransferQueueState.RETRY_WAIT,
-                ]),
-            )
-        ))
+        # Probe ix_transfer_queue_wave_state, stopping at the first match.
+        # Keep both probes in one statement without sorting all queue rows.
+        def queue_match(condition):
+            return select(TransferQueueItem.id).where(
+                TransferQueueItem.wave_id == Wave.id,
+                TransferQueueItem.source_id == source_id, condition,
+            ).correlate(Wave).limit(1).scalar_subquery()
+
+        leased = queue_match(TransferQueueItem.state == TransferQueueState.LEASED)
+        ready = queue_match(TransferQueueItem.state.in_([
+            TransferQueueState.AVAILABLE, TransferQueueState.READY,
+            TransferQueueState.MULTIPART_RESUME, TransferQueueState.RETRY_WAIT,
+        ]))
+        transferring_wave_ids, ready_transfer_wave_ids = set(), set()
+        for wid, leased_id, ready_id in session.execute(
+            select(Wave.id, leased, ready).where(Wave.source_id == source_id, wave_filter)
+        ):
+            if leased_id is not None:
+                transferring_wave_ids.add(wid)
+            if ready_id is not None:
+                ready_transfer_wave_ids.add(wid)
         verification_wave_ids = set(session.scalars(select(Task.wave_id).join(Wave).where(
             wave_filter,
             Wave.source_id == source_id,
@@ -23029,7 +23032,10 @@ def wave_manifest(wave_id: int, session: Session = Depends(get_session)) -> Stre
     source = wave.source
     content = io.StringIO()
     writer = csv.writer(content, lineterminator="\n")
-    for obj in session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave_id).order_by(ObjectRecord.object_key)):
+    manifest_rows = select(ObjectRecord.object_key, ObjectRecord.version_id).where(
+        ObjectRecord.wave_id == wave_id
+    ).order_by(ObjectRecord.object_key).execution_options(yield_per=1000)
+    for obj in session.execute(manifest_rows):
         # S3 Batch Operations manifests require URL-encoded object keys. The
         # AWS adapter uploads this immutable text unchanged when credentials exist.
         from urllib.parse import quote
