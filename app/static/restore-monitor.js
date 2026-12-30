@@ -349,6 +349,7 @@
       button.addEventListener('click',()=>void dismiss(id));
     }
     const viewport=panel.querySelector('.queue-table-wrap');
+    window.RaijinWaveHealth?.paint();
     // Keep empty slots purely presentational, including during refresh or dismissal.
     const body=viewport?.querySelector('.queue-restore-statistics tbody');
     if(body){
