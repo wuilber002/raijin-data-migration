@@ -390,10 +390,22 @@ def test_restore_expiry_clock_thresholds_and_live_popup(browser):
     assert clock.evaluate('el=>el===document.activeElement')
     page.clock.fast_forward(4*3600000)
     assert 'deadline reached' in popup.inner_text()
+    assert clock.get_attribute('data-expiry-level') == 'expired'
+    assert clock.evaluate('el=>getComputedStyle(el).animationName') == 'wave-expiry-pulse'
+    assert clock.evaluate('el=>getComputedStyle(el).animationIterationCount') == 'infinite'
     page.keyboard.press('Escape')
     assert popup.count()==0
     clock.hover()
     assert 'deadline reached' in popup.inner_text()
+    page.emulate_media(reduced_motion='reduce')
+    assert clock.evaluate('el=>getComputedStyle(el).animationName') == 'none'
+    page.emulate_media(reduced_motion='no-preference')
+    page.evaluate("""()=>{
+      items[0].expiry_clock.expires_at=new Date(Date.now()+3600000).toISOString();
+      window.raijinRefreshRestoreMonitor();
+    }""")
+    assert clock.get_attribute('data-expiry-level') == 'critical'
+    assert clock.evaluate('el=>getComputedStyle(el).animationName') == 'none'
     page.close()
 
 
