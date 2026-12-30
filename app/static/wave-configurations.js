@@ -89,6 +89,7 @@
   const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
   const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
   const dispatchPanel=el('express-dispatch');
+  let recoveryOnly=true;
   const dispatchText=(key,values={})=>window.t('expressDispatch.'+key,values);
   const restoreIndexReady=value=>['READY','NOT_REQUIRED'].includes(value.restore_index);
   let dispatch=null,dispatchBusy=false,dispatchError=false;
@@ -98,7 +99,8 @@
     renderDispatch();
   }
   function renderDispatch(){
-    const allowed=dispatch&&window.raijinConsoleRole==='ADMIN'&&sameSource()&&String(dispatch.source_id)===context;
+    const allowed=dispatch&&window.raijinConsoleRole==='ADMIN'&&sameSource()&&String(dispatch.source_id)===context
+      &&(!recoveryOnly||dispatch.state!=='DELIVERY_RECORDED');
     dispatchPanel.classList.toggle('hidden',!allowed);
     if(!allowed)return;
     for(const node of dispatchPanel.querySelectorAll('[data-dispatch-copy]'))
@@ -169,7 +171,8 @@
     renderPreparation();
   }
   function renderPreparation(){
-    const allowed=control&&window.raijinConsoleRole==='ADMIN'&&sameSource();
+    const allowed=control&&window.raijinConsoleRole==='ADMIN'&&sameSource()
+      &&(!recoveryOnly||['AUTHORIZED','BUILD_CHANGED','EXPIRED','MULTIPART_HELD','REVOKE_ONLY'].includes(control.state));
     prep.classList.toggle('hidden',!allowed);
     if(!allowed)return;
     for(const node of prep.querySelectorAll('[data-prep-copy]'))node.textContent=prepText(node.dataset.prepCopy);
@@ -183,7 +186,7 @@
     status.classList.toggle('warning',['OTHER_SOURCE','DISPATCH_PENDING','MULTIPART_PENDING','PREVIOUS_DISPATCH_HELD','MULTIPART_HELD','CONTROL_UNAVAILABLE','REVOKE_ONLY'].includes(state));
     const busy=prepBusy||!listTrusted||saving||creationRequests;
     const button=key=>prep.querySelector('[data-prep-copy="'+key+'"]');
-    const open=control.state==='OFF'&&!(guided&&dispatch&&!['DELIVERY_RECORDED'].includes(dispatch.state));
+    const open=!recoveryOnly&&control.state==='OFF'&&!(guided&&dispatch&&!['DELIVERY_RECORDED'].includes(dispatch.state));
     if(guided&&!open&&control.state==='OFF')status.textContent=prepText('dispatchReady');
     selection.closest('label').classList.toggle('hidden',!open||guided);
     selection.disabled=!!busy;
@@ -219,6 +222,7 @@
   };
   prep.addEventListener('click',async event=>{
     const action=event.target.closest('button')?.dataset.prepCopy;
+    if(recoveryOnly&&action!=='revoke')return;
     const source=context, snapshot=control, token=requestId, file=proposal.files[0];
     const mode=selection.value, key=inventoryKey.value;
     const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
@@ -924,6 +928,7 @@
         ?await RaijinPanelReads.retryTransient(read,controller.signal,{visible,visibilityTarget:options.visibilityTarget}):await read();
       if(controller.signal.aborted||token!==requestId||!sameSource()||context!==source||!visible())return false;
       incrementalEnabled=data.incremental_enabled===true;
+      recoveryOnly=data.express_recovery_only!==false;
       resetPreparation(data.express_control);
       nextIncremental=data.next_before_incremental===true;
       rows = append ? [...rows,...data.items] : data.items;
