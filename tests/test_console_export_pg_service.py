@@ -83,23 +83,31 @@ def test_optional_native_launch_has_limits_same_image_no_cloud_and_fresh_heartbe
     start=launcher.index('    if [[ "$runtime_component" == full && "$console_export_native_enabled" == 1 ]]; then')
     end=launcher.index('    for worker_role in "${worker_roles[@]}"; do',start)
     block=launcher[start:end]
+    from app import host_resources
+    limits=host_resources.podman_arguments(host_resources.service_budgets(30*host_resources.GIB,16)['export'], building=False)
     commands=tmp_path/'commands'
     heartbeat=tmp_path/'console-detailed-export.json';heartbeat.write_text('old ready')
     script='''set -eu
 runtime_component="$1"; console_export_native_enabled="$2"; runtime_root="$3"
+export_resource_arguments=("${@:4}")
+runtime_progress() { [[ "$*" == "complete workers-startup" ]]; }
+raijin_verify_resource_limits() {
+    [[ "$*" == "raijin-console-detailed-export export" ]] && touch "$runtime_root/verified"
+}
 secret_root=/run/secrets; network=private-db; image=localhost/raijin:full-release-sha
 worker_roles=(); console_export_native=(-e RAIJIN_CONSOLE_EXPORT_NATIVE_ENABLED=1 --mount known-private-output)
 podman() { printf '%s\\n' "$*" >"$runtime_root/commands"; [[ -f "$runtime_root/console-detailed-export.json" ]]; }
 '''+block+'''
 printf '%s' "${worker_roles[*]}"
 '''
-    result=subprocess.run(['bash','-c',script,'test',component,str(enabled),str(tmp_path)],text=True,capture_output=True)
+    result=subprocess.run(['bash','-c',script,'test',component,str(enabled),str(tmp_path),*limits],text=True,capture_output=True)
+    assert (tmp_path/'verified').exists()==expected
     assert result.returncode==0,result.stderr
     assert commands.exists()==expected and heartbeat.exists()!=expected
     if expected:
         command=commands.read_text()
         assert '--name raijin-console-detailed-export' in command
-        assert '--cpus 1 --memory 512m --pids-limit 128' in command
+        assert '--pids-limit 128 '+ ' '.join(limits) in command
         assert 'localhost/raijin:full-release-sha python3 -m app.console_export_pg_supervisor' in command
         assert 'console-detailed-export'==result.stdout
         assert not any(word in command for word in ('OCI','AWS','-p ','--publish'))

@@ -61,7 +61,10 @@ def test_v116_preserves_inventory_panel_checkpoints_receipts_and_flags_without_h
         'transfer_lane_measurements','console_read_contributions'))
     with engine.begin() as c:
         assert list(c.execute(select(rm.control)))==controls and list(c.execute(select(rm.routes)))==routes
-        assert list(c.execute(select(rm.facts.panel_bootstrap)))==panel
+        # Revision 152 republishes only project and wave panels.
+        assert list(c.execute(select(rm.facts.panel_bootstrap)).mappings()) == [
+            dict(row._mapping, project_cursor=0, projects_done=False, wave_cursor=0, waves_done=False)
+            for row in panel]
         assert list(c.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<116 ORDER BY version')))==receipts
         root=rm.state(c)
         b={r['entity_type']:r for r in c.execute(select(rm.bootstrap).where(rm.bootstrap.c.tenant_id==current['tenant_id'])).mappings()}
@@ -70,7 +73,7 @@ def test_v116_preserves_inventory_panel_checkpoints_receipts_and_flags_without_h
         candidate={r['entity_type']:r for r in c.execute(select(rm.bootstrap).where(rm.bootstrap.c.tenant_id=='candidate')).mappings()}
         assert candidate['objects']['cursor_id']==12345 and candidate['objects']['enumerated']
         assert candidate[inputs.RUNTIME]['cursor_id']==0 and not candidate[inputs.RUNTIME]['enumerated']
-        assert set(c.scalars(select(rm.facts.panel_jobs.c.family)))=={inputs.FAMILY}
+        assert set(c.scalars(select(rm.facts.panel_jobs.c.family)))=={inputs.FAMILY,'transfer-queue'}
         assert all(not r['done'] and r['cursor_id']==0 for r in c.execute(select(inputs.replays)).mappings())
         assert c.scalar(select(rm.facts.checkpoint.c.done).where(rm.facts.checkpoint.c.entity_type==inputs.RUNTIME))
         assert c.execute(select(inputs.observations)).first() is None and c.execute(select(inputs.owners)).first() is None

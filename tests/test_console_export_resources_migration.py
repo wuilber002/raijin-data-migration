@@ -61,6 +61,6 @@ def test_schema97_has_no_enrollment_admission_files_or_quota_release(backend, fu
             'insert into console_read_changes ')) for sql in statements)
     assert not set(resources.metadata.tables) & set(rm.ENTITY_TABLES)
     assert not set(resources.metadata.tables) & set(cleanup.TABLES)
-    assert cleanup.TABLE_CONTRACT == cleanup.V42_TABLE_CONTRACT
+    assert cleanup.TABLE_CONTRACT == cleanup.V55_TABLE_CONTRACT
     if backend == 'sqlite':
         engine.dispose()

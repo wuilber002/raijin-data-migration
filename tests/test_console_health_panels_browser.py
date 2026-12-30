@@ -152,7 +152,9 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
           const box=card.getBoundingClientRect();
           if(card.dataset.activityMetric==='rate-hour')return card.scrollWidth<=box.width;
           if(card.dataset.activityMetric==='current-rate')return [...card.querySelectorAll('.activity-primary')].every(el=>{
-            const r=el.getBoundingClientRect();return Math.abs(r.left+r.right-box.left-box.right)<3;
+            const r=el.getBoundingClientRect(), icon=el.previousElementSibling.getBoundingClientRect();
+            return icon.right<=r.left && Math.abs(icon.left+r.right-box.left-box.right)<3 &&
+              Math.abs(icon.top+icon.bottom-r.top-r.bottom)<3;
           });
           const value=card.querySelector('.activity-primary').getBoundingClientRect();
           const top=card.querySelector('.with-help').getBoundingClientRect().bottom;
@@ -427,8 +429,11 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     rate_footer = trigger.bounding_box()
     rate_card = trigger.locator('..').bounding_box()
     assert rate_footer['width'] < rate_card['width']
-    assert trigger.inner_text() == 'Rede'
-    assert health.locator('.rate-row[data-history=files] button').inner_text() == 'Arquivos'
+    for kind, series in [('rate', 'net'), ('files', 'files')]:
+        icon = health.locator(f'.rate-row[data-history={kind}] button svg')
+        assert icon.is_visible()
+        assert icon.evaluate('(el)=>getComputedStyle(el).stroke') == health.locator(
+            f'#activity .hour-{series}').first.evaluate('(el)=>getComputedStyle(el).color')
     plot = health.locator('#activity .hour-plot')
     plot.focus()
     assert '150 Mbps' in plot.inner_text()
@@ -481,8 +486,8 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         ).text_content()
         assert health.locator('#activity .activity-metric').count() == 6
         assert health.locator('#activity .activity-title-label').first.inner_text() == label
-        assert files.inner_text() == ('Files' if language=='en' else 'Arquivos')
-        assert trigger.inner_text() == ('Network' if language=='en' else 'Rede')
+        assert files.get_attribute('aria-label').startswith('Files' if language=='en' else 'Arquivos')
+        assert trigger.get_attribute('aria-label').startswith('Network' if language=='en' else 'Rede')
         lane = health.locator('.raikou-shin-domain .raiju-progress')
         assert lane.locator('.raiju-sources h5').inner_text() == summary
         assert lane.locator('.copying').count() == 5 and lane.locator('.idle').count() == 11

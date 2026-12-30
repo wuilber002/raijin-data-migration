@@ -69,7 +69,8 @@ def engine():
         connection.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY)"))
         connection.execute(text("CREATE TABLE waves (id INTEGER PRIMARY KEY)"))
         connection.execute(text("""CREATE TABLE transfer_queue_items (
-          id INTEGER PRIMARY KEY, source_id BIGINT, wave_id BIGINT, size_bytes BIGINT, state TEXT)"""))
+          id INTEGER PRIMARY KEY, source_id BIGINT, wave_id BIGINT, size_bytes BIGINT, state TEXT,
+          object_id BIGINT)"""))
         maintenance.metadata.create_all(connection)
         maintenance.locked_control(connection)
         rm.install(connection)
@@ -501,7 +502,7 @@ def test_maintenance_blocks_consolidation_without_consuming_changes(engine):
 def test_queue_state_changes_and_delete_are_incremental(engine):
     rm.start_bootstrap(engine)
     with engine.begin() as connection:
-        connection.execute(text("INSERT INTO transfer_queue_items VALUES(1,1,10,500,'READY')"))
+        connection.execute(text("INSERT INTO transfer_queue_items VALUES(1,1,10,500,'READY',1)"))
     settle(engine)
     assert snapshot(engine)["payload"]["queue"]["READY"] == {"objects": 1, "bytes": 500}
     with engine.begin() as connection:

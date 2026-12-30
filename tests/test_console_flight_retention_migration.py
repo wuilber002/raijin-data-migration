@@ -35,7 +35,8 @@ def test_upgrade146_only_adds_empty_retirement_family_preserving_routes_cursors_
         'objects','sources','waves','tasks','transfer_queue_items','runtime_lane_measurements',
         'transfer_lane_measurements','console_flight_lane_inputs','console_flight_capacity_copies'))
     with database.connect() as c:
-        assert all(list(c.execute(select(t)))==before[t.name] for t in tables)
+        from queue_migration_checks import assert_queue_republication
+        assert_queue_republication(c, tables, before)
         assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<=146 ORDER BY version')))==receipts
         assert not c.execute(select(retention.retired)).first() and not c.execute(select(retention.leases)).first()
 

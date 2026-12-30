@@ -51,7 +51,8 @@ def test_v89_preserves_existing_revisions_and_creates_only_derived_tracking_and_
         assert rows['known'].cursor_json=='[1,"x",2,"objects",9]'
         assert rows['done'].table_contract==cleanup.V40_TABLE_CONTRACT
         assert rows['future'].table_contract=='f'*64 and rows['bad'].table_contract==cleanup.V40_TABLE_CONTRACT
-    assert any(_series_validation_ddl_allowed(sql) for sql in statements)
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    assert any(_series_validation_ddl_allowed(sql) for sql in without_runtime_capture_ddl(statements))
     assert not any(sql.startswith(('create trigger ','create or replace function ')) and not _series_validation_ddl_allowed(sql) for sql in statements)
     assert not any(re.search(r'\b(?:from|join|update)\s+(?:objects|sources|waves|events|transfer_queue_items|transfer_lane_segments|transfer_lane_measurements)\b',sql)
         or sql.startswith(('insert into console_source_series_subscriptions','insert into console_source_series_generation_',

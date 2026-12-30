@@ -11,7 +11,7 @@ from test_restore_statistics_browser import browser
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
-@pytest.mark.parametrize('mode', ['inactive', 'default', 'exclude', 'none', 'cancel', 'parent_closed', 'par', 'reopen_in_flight', 'menu_configure', 'menu_replace', 'status_error'])
+@pytest.mark.parametrize('mode', ['inactive', 'default', 'exclude', 'none', 'cancel', 'escape', 'parent_closed', 'par', 'reopen_in_flight', 'menu_configure', 'menu_replace', 'status_error'])
 def test_bundle_telemetry_choice(browser, mode):
     page = browser.new_page()
     source = Path('app/static/console-auth-ui.js').read_text()
@@ -33,6 +33,8 @@ def test_bundle_telemetry_choice(browser, mode):
     page.add_style_tag(content='\n'.join(re.findall(r'<style>(.*?)</style>', html, re.S)))
     page.add_style_tag(content='.row{display:flex}\n' + '\n'.join(
         line for line in html.splitlines() if line.strip().startswith('#console-diagnostic-telemetry')))
+    page.add_script_tag(path='app/static/action-menu.js')
+    page.add_style_tag(path='app/static/action-menu.css')
     page.add_script_tag(path='app/static/button-tooltips.js')
     catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
                 for locale in ('en-US', 'pt-BR')}
@@ -92,7 +94,7 @@ def test_bundle_telemetry_choice(browser, mode):
         page.evaluate('resetBundleView();refreshParState()')
         status = page.locator('#console-diagnostic-bundle-status')
         action = page.locator('#console-diagnostic-par-replace')
-        menu = page.locator('.diagnostic-action-menu')
+        menu = page.locator('.diagnostic-bundle-actions .raijin-actions')
         menu.locator('summary').click()
         if mode == 'status_error':
             assert action.is_disabled()
@@ -166,11 +168,13 @@ def test_bundle_telemetry_choice(browser, mode):
             page.set_viewport_size(dict(width=360,height=480))
             assert dialog.locator('[data-processes]').evaluate('el=>el.scrollHeight>el.clientHeight')
             assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
-        if mode in ('cancel', 'parent_closed'):
+        if mode in ('cancel', 'escape', 'parent_closed'):
             if mode == 'parent_closed':
                 page.locator('#settings-topic-modal').dispatch_event('raijin:modal-closed')
-            else:
+            elif mode == 'escape':
                 page.keyboard.press('Escape')
+            else:
+                dialog.locator('button[value=cancel]').click()
             dialog.wait_for(state='detached')
             assert page.locator('#console-diagnostic-bundle').is_enabled()
             assert page.evaluate('calls.length')==0

@@ -596,7 +596,12 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert all('express_multipart_window_reservations' in q for q in (reads[0], reads[-1]))
     assert all('express_preparation_control' in q and 'express_dispatch_control' in q
                for q in (reads[0], reads[-1]))
-    assert all(q.startswith(('select ', 'set ')) and 'from objects' not in q for q in queries)
+    assert all(q.startswith(('select ', 'set ')) for q in queries)
+    # Only the initial/final grant checks may inspect the unique prior
+    # dispatch object. Repeated observation must never read inventory.
+    assert all('from objects' not in q and 'from transfer_queue_items' not in q for q in reads[1:-1])
+    assert all('from objects' in q and 'objects.id = (select' in q and
+               'express_dispatch_control.revoked_at is not null' in q for q in (reads[0], reads[-1]))
     if backend == 'pipeline_postgres':
         assert 'read only' in queries[0]
     now += timedelta(seconds=1)

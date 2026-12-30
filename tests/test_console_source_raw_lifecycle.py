@@ -43,8 +43,9 @@ def test_v81_installs_only_empty_metadata_and_repeating_it_never_activates_captu
         assert not raw.requested(connection)
         assert not replay.one_entity_turn(connection,dict(rm.state(connection),version=7))
         assert prep.status(connection,rm.state(connection))['state']=='NOT_PREPARED'
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
     assert not any(statement.startswith(('create trigger ','create or replace function ','insert into console_source_',
-        'insert into tasks ','update console_read_control ')) for statement in sql)
+        'insert into tasks ','update console_read_control ')) for statement in without_runtime_capture_ddl(sql))
     assert not any(' from '+kind+' ' in statement for statement in sql for kind in raw.TRACKED)
 
 

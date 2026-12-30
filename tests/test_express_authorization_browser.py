@@ -7,6 +7,25 @@ import pytest
 from test_incremental_pipeline_browser import configure, page
 
 
+def test_pipeline_only_keeps_pending_recovery(page):
+    configure(page, 'ADMIN')
+    page.evaluate("""async()=>{
+      window.t=key=>key;
+      window.data={items:[], express_recovery_only:true,express_control:{enabled:true,state:'DISPATCH_PENDING'}};
+      window.fetch=async()=>new Response(JSON.stringify(data));
+      await loadWaveConfigurations();
+    }""")
+    assert not page.locator('#express-preparation').is_visible()
+    assert not page.locator('#express-dispatch').is_visible()
+    page.evaluate("""async()=>{
+      data.express_dispatch={state:'EXPIRED',source_id:34,job_id:91,size_bytes:100};
+      await loadWaveConfigurations();
+    }""")
+    assert page.locator('#express-dispatch').is_visible()
+    page.evaluate("async()=>{data.express_dispatch.state='DELIVERY_RECORDED';await loadWaveConfigurations()}")
+    assert not page.locator('#express-dispatch').is_visible()
+
+
 def test_single_file_admin_workflow(page):
     configure(page, 'ADMIN')
     catalogs = {loc: json.loads(Path(f'app/static/locales/{loc}.json').read_text())
@@ -33,7 +52,7 @@ def test_single_file_admin_workflow(page):
           if(path.endsWith('/revoke')){prep.state='OFF';dispatch.state='OFF'}
           return new Response(JSON.stringify({job_id:91}));
         }
-        return new Response(JSON.stringify({items:prep.revision?[item]:[],express_control:prep,
+        return new Response(JSON.stringify({items:prep.revision?[item]:[],express_control:prep,express_recovery_only:false,
           incremental_enabled:prep.state==='AUTHORIZED',express_dispatch:item.status==='IN_PROGRESS'?dispatch:null}));
       };
       await loadWaveConfigurations();
@@ -102,7 +121,7 @@ def test_preparation_panel(page, resume):
           grant.expires_at='2026-12-26T15:00:00Z';
           return new Response(JSON.stringify(grant));
         }
-        return new Response(JSON.stringify({items:[],express_control:grant,incremental_enabled:false}));
+        return new Response(JSON.stringify({items:[],express_control:grant,express_recovery_only:false,incremental_enabled:false}));
       };
       await loadWaveConfigurations();
     }""", catalogs)

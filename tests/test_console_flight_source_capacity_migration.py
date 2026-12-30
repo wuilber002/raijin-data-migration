@@ -38,8 +38,11 @@ def test_v115_adds_only_empty_metadata_and_preserves_all_existing_progress_and_a
     with engine.connect() as c:
         assert list(c.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<115 ORDER BY version')))==receipts
         assert list(c.execute(select(rm.control)))==controls and list(c.execute(select(rm.routes)))==routes
-        assert list(c.execute(select(rm.facts.panel_bootstrap)))==cursors
-        assert set(c.scalars(select(rm.facts.panel_jobs.c.family)))=={rm.flight_capacity_inputs.FAMILY}
+        # Revision 152 republishes only project and wave panels.
+        assert list(c.execute(select(rm.facts.panel_bootstrap)).mappings()) == [
+            dict(row._mapping, project_cursor=0, projects_done=False, wave_cursor=0, waves_done=False)
+            for row in cursors]
+        assert set(c.scalars(select(rm.facts.panel_jobs.c.family)))=={rm.flight_capacity_inputs.FAMILY,'transfer-queue'}
         for t in capacity.metadata.sorted_tables:assert c.execute(select(t)).first() is None
     migrate(engine,main.Base.metadata)
 

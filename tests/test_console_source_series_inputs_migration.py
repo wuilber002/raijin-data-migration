@@ -43,6 +43,8 @@ def test_v85_installs_empty_capture_and_preserves_legacy_series_and_raw_tail_cur
         assert points['known']['table_contract']==gc.TABLE_CONTRACT
         assert points['known']['table_index']==len(gc.TABLES)+3 and points['known']['cursor_json']=='[1,"a",2,"objects",19]'
         assert points['done']['table_contract']==gc.V36_TABLE_CONTRACT
-    assert not any(sql.startswith(('create trigger ','create or replace function ','insert into console_')) for sql in statements)
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    assert not any(sql.startswith(('create trigger ','create or replace function ','insert into console_'))
+                   for sql in without_runtime_capture_ddl(statements))
     assert not any(' from '+name+' ' in sql for sql in statements for name in ('objects','sources','transfer_queue_items','transfer_lane_segments','transfer_lane_measurements'))
     if backend=='sqlite':engine.dispose()

@@ -41,7 +41,7 @@ def test_v113_is_empty_idempotent_metadata_only_and_preserves_object_attempt_cur
         assert (cursor['board_cursor'],cursor['board_attempt_cursor'],cursor['board_lane_cursor'])==(7654322,321,0)
         assert cursor['board_done'] and cursor['board_attempt_done'] and not cursor['board_lane_done']
         assert set(connection.scalars(select(rm.facts.panel_jobs.c.family)))=={
-            board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY}
+            board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY,'transfer-queue'}
         connection.execute(update(rm.facts.panel_bootstrap).values(board_lane_cursor=123))
     migrate(engine,main.Base.metadata)
     with engine.connect() as connection:assert connection.scalar(select(rm.facts.panel_bootstrap.c.board_lane_cursor))==123

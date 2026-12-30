@@ -9,13 +9,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app import main as m, import_missing_reports as reports, maintenance
-from test_maintenance_http import client_for, http_runtime
+from test_maintenance_http import client_for, http_runtime, attach_import_route
 
 
 def setup_source(monkeypatch):
     monkeypatch.setattr(m,'release_dynamic_restore_horizon',lambda *_:0)
     with m.SessionLocal() as session:
         source=m.Source(name='missing-consent',s3_bucket='missing-bucket',aws_region='us-east-1',destination_bucket='target',status='DISCOVERED')
+        attach_import_route(source)
         session.add(source);session.flush()
         session.add(m.ObjectRecord(source_id=source.id,object_key='found',size_bytes=6,storage_class='DEEP_ARCHIVE',state=m.ObjectState.DISCOVERED))
         session.commit()

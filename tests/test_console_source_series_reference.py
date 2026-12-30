@@ -46,7 +46,7 @@ def db(original_model,monkeypatch,request):
         assert comparison.install(connection)
         record=comparison.native._decode(comparison.native._row(connection,current,1),current)
         ref=record['reference']
-        ref['raw_fence']=dict(parent_xmin='123',closure=dict(protocol=1,raw_protocol=2,source_id=1,
+        ref['raw_fence']=dict(parent_xmin='123',closure=dict(protocol=2,raw_protocol=2,source_id=1,
             root_generation=current['generation'],execution_id='6'*32,tracking='7'*32,capture_owner=current['tenant_id'],
             stamp=dict(protocol=2,tracking='7'*32,source_id=1,source_cookie='8'*32,settings_cookie='9'*32)))
         comparison.native._save(connection,current,record,reference_json=comparison.native._json(ref))

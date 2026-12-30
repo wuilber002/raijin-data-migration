@@ -43,5 +43,7 @@ def test_v88_installs_empty_matrix_pairs_without_touching_policy_or_previous_rev
         assert rows['known'].cursor_json=='[1,"x",2,"objects",9]'
         assert rows['done'].table_contract==cleanup.V39_TABLE_CONTRACT
         assert rows['future'].table_contract=='f'*64 and rows['bad'].table_contract==cleanup.V39_TABLE_CONTRACT
-    assert not any(sql.startswith(('create trigger ','create or replace function ','insert into console_')) for sql in statements)
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    assert not any(sql.startswith(('create trigger ','create or replace function ','insert into console_'))
+                   for sql in without_runtime_capture_ddl(statements))
     assert not any(' from '+name+' ' in sql for sql in statements for name in ('objects','sources','transfer_queue_items','transfer_lane_segments','transfer_lane_measurements'))

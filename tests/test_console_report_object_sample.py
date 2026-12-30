@@ -147,6 +147,9 @@ def test_rebuild_collects_old_members_in_bounded_units_and_keeps_new_generation(
 
 def test_schema57_does_not_scan_or_rebuild_existing_enabled_generations_at_startup(projected):
     from app import production_migrations as migrations
+    with projected.begin() as connection:
+        # The projected fixture already ran the v148 live producer.
+        rm.flight_live_inputs.metadata.drop_all(connection)
     migrations.migrate(projected, main.Base.metadata)
     with projected.begin() as connection:
         current = rm.state(connection)

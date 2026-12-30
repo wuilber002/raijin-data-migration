@@ -148,6 +148,8 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/transfer-file-history` | managed_read | `app.main.transfer_file_history` |
 | `GET /api/transfer-queue/retries` | — | `app.main.transfer_queue_retries` |
 | `GET /api/transfer-queue` | managed_read | `app.main.transfer_queue` |
+| `GET /api/transfer-rate-hour` | — | `app.main.transfer_rate_hour` |
+| `GET /api/transfer-throughput-history/current` | — | `app.main.current_transfer_frame` |
 | `GET /api/transfer-throughput-history` | managed_read | `app.main.transfer_throughput_history` |
 | `GET /api/update-readiness` | — | `app.main.console_update_readiness` |
 | `GET /api/waves/{wave_id}/copy-retry-preview` | managed_read | `app.main.copy_retry_preview` |

@@ -290,6 +290,9 @@ if flock -n "$LOCK" -c true; then exit 99; fi
 
 def function(source, name):
     start = source.index(name + '() {')
+    # A Python dictionary inside the heredoc also ends with a bare brace.
+    if name == 'write_result':
+        return source[start:source.index('\n}\n', source.index('\nPY\n', start)) + 2]
     return source[start:source.index('\n}\n', start) + 2]
 
 

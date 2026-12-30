@@ -58,6 +58,9 @@ def test_dispatch_panel(page):
         ('OTHER_BATCH', 'A different batch', 'Outro lote'),
     ]:
         page.evaluate("value=>{currentLocale='en-US';grant.state=value;return loadWaveConfigurations()}", state)
+        if state == 'DELIVERY_RECORDED':
+            assert not panel.is_visible()
+            continue
         assert en in panel.inner_text()
         assert not panel.locator('button:visible, input:visible').count()
         page.evaluate("currentLocale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")

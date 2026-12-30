@@ -54,7 +54,10 @@
     const sizes = lines.map(line => {
       const title = line.classList.contains('activity-title-label');
       const heading = title ? line.parentElement : line.closest('.activity-metric').querySelector('.with-help');
-      const available = heading.clientWidth - (title ? heading.lastElementChild.offsetWidth + parseFloat(getComputedStyle(heading).columnGap) : 0);
+      const row = line.closest('.rate-row');
+      const available = row
+        ? row.clientWidth - (row.querySelector('button')?.offsetWidth || 0) - parseFloat(getComputedStyle(row).columnGap || 0)
+        : heading.clientWidth - (title ? heading.lastElementChild.offsetWidth + parseFloat(getComputedStyle(heading).columnGap) : 0);
       const width = line.getBoundingClientRect().width;
       return available > 0 && width > available ? Math.floor(parseFloat(getComputedStyle(line).fontSize) * available / width * 10) / 10 : null;
     });

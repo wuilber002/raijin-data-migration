@@ -44,7 +44,9 @@ def test_v84_only_installs_derived_tracking_and_reseeds_current_known_validation
         assert connection.execute(select(comparison.heads)).first() is None
         checks={item['execution_id']:item for item in connection.execute(select(validation.control)).mappings()}
         if current_policy==1:
-            assert checks[execution]['seed_phase']=='SOURCE_WATCHES' and checks[execution]['cursor_id']==0
+            # v105 follows the v86 source-watch reseed with a full policy reset.
+            assert checks[execution]['policy_version']==validation.POLICY_VERSION
+            assert checks[execution]['seed_phase']=='SNAPSHOTS' and checks[execution]['cursor_id']==0
             assert checks[execution]['state']=='SEEDING'
         else:
             assert checks[execution]['seed_phase']=='DONE' and checks[execution]['cursor_id']==99

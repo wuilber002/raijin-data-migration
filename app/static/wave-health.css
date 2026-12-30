@@ -1,0 +1,15 @@
+#aws-health-banner:not([hidden]) {
+  position:fixed; bottom:.65rem; left:50%; transform:translateX(-50%); z-index:9990;
+  width:max-content; max-width:95vw; padding:.48rem 1rem; background:#841e24;
+  border:1px solid #ff8585; color:white; font-weight:700; box-shadow:0 3px 12px #0008;
+}
+body:has(#wave-health-modal:not(.hidden),#aws-auth-blocks-modal:not(.hidden)) #aws-health-banner {display:none}
+body button.wave-health-icon,body button.wave-health-total {
+  display:inline-flex; vertical-align:middle; align-items:center; margin-left:.28rem;
+  background:transparent; padding:0; color:#ff8585; min-width:0; width:auto; height:auto;
+  min-height:0; border:0; font-size:.8rem; font-weight:700;
+}
+body button.wave-health-icon.warning {color:#facc15}
+#wave-health-modal pre {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;padding:.65rem;background:#0d1422}
+#wave-health-modal button {margin-right:.45rem}
+#wave-health-modal .modal-panel {max-height:85vh;overflow:auto;overflow-wrap:anywhere}

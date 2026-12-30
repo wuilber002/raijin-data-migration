@@ -414,7 +414,7 @@ def test_restore_monitor_persisted_page_does_not_use_slot(http_runtime, monkeypa
     monkeypatch.setattr(console_restore_monitor, 'read', lambda *_args, **_kwargs: {'items':[]})
     monkeypatch.setattr(admission, 'try_admit', lambda *_args: pytest.fail('Persisted monitor acquired a legacy slot'))
     result=client_for('ADMIN').get('/api/restore-monitor?managed_read=true')
-    assert result.status_code == 200 and result.json() == {'items':[]}
+    assert result.status_code == 200 and result.json() == {'items':[], 'restore_max_slots':4}
 
 
 def test_copy_retry_managed_preview_waits_and_rejects_invalid_wave(http_runtime, monkeypatch):

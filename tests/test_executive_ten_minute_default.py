@@ -66,7 +66,9 @@ def test_real_revision122_is_once_only_bounded_and_preserves_existing_work(servi
             normalized=' '.join(sql.lower().split());statements.append(normalized)
             assert not any('from '+name+' ' in normalized or 'join '+name+' ' in normalized for name in (
                 'objects','sources','transfer_queue_items','console_read_contributions'))
-            assert not normalized.startswith(('update console_','delete from console_','insert into console_'))
+            from queue_migration_checks import later_console_maintenance
+            if not later_console_maintenance(normalized):
+                assert not normalized.startswith(('update console_','delete from console_','insert into console_'))
         event.listen(service,'before_cursor_execute',guard)
         try:
             assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION

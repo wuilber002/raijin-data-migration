@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 
 from app import main as m, maintenance
-from test_maintenance_http import http_runtime, client_for
+from test_maintenance_http import http_runtime, client_for, attach_import_route
 
 
 @pytest.fixture
@@ -15,6 +15,7 @@ def http_import(http_runtime, monkeypatch):
     monkeypatch.setattr(m, 'release_dynamic_restore_horizon', lambda *_: pytest.fail('Global scheduling on HTTP creation'))
     with m.SessionLocal() as current:
         source = m.Source(name='http-import', s3_bucket='http-import', aws_region='us-east-1', destination_bucket='target')
+        attach_import_route(source)
         current.add(source)
         current.flush()
         current.add_all(m.ObjectRecord(source_id=source.id, object_key=f'key-{i}', size_bytes=1,

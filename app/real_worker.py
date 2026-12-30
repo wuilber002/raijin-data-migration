@@ -6122,15 +6122,14 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             yielding_to_other_source = True
         elif shared_refill_due(guest_task, guest_items, guest_retry_after, time.monotonic()):
             yielding_to_other_source = True
-        elif (not yielding_to_other_source and cycle_dispatched_items < worker_target
-              and len(futures) < worker_target and global_lane_has_competing_ready_item(
-                  session, source.id, restored_only=True, urgent_only=True,
-                  risk_bounds_cache=risk_bounds_cache)):
-            yielding_to_other_source = True
-        if not yielding_to_other_source and global_lane_should_yield_after_fill(
+        urgent_before_fill = (not yielding_to_other_source and cycle_dispatched_items < worker_target
+                              and len(futures) < worker_target and global_lane_has_competing_ready_item(
+                                  session, source.id, restored_only=True, urgent_only=True,
+                                  risk_bounds_cache=risk_bounds_cache))
+        if urgent_before_fill or (not yielding_to_other_source and global_lane_should_yield_after_fill(
                 session, source.id, cycle_dispatched_items, worker_target,
                 elapsed_seconds=max(0.0, time.monotonic() - cycle_started_at),
-                small_run=small_run, risk_bounds_cache=risk_bounds_cache):
+                small_run=small_run, risk_bounds_cache=risk_bounds_cache)):
             yielding_to_other_source = True
             _return_unstarted_queue_items(
                 session,
@@ -7239,8 +7238,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     succeed(session, task)
     queued = ensure_transfer_task(session, anchor, settings)
     # A short source may drain completely before its turn expires.
+    # A guest may have drained the competitor during this cycle. A past
+    # yield is not evidence that another dispatcher still has work.
     handoff = cycle_dispatched_items > 0 and (
-        yielding_to_other_source or queued or global_lane_has_competing_ready_item(session, source.id)
+        queued or global_lane_has_competing_ready_item(session, source.id)
     )
     session.commit()
     if handoff:

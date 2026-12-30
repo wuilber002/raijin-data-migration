@@ -3462,7 +3462,9 @@ def test_remote_discovery_has_a_durable_observable_queue_and_adaptive_throttle()
     assert '"objects_observed": job.checkpoint_objects_observed' in app_source
     assert '"pages_completed": job.checkpoint_pages_completed' in app_source
     assert '"bytes_observed": job.checkpoint_bytes_observed' in app_source
-    assert '"current_prefix": job.checkpoint_prefix' in app_source
+    assert '"current_prefix": (None if job.mode == incremental_pipeline.JOB_MODE' in app_source
+    assert "and job.checkpoint_prefix and '/' not in job.checkpoint_prefix" in app_source
+    assert 'else job.checkpoint_prefix)' in app_source
     assert '"checkpoint_recorded_at": job.checkpoint_recorded_at' in app_source
 
 
@@ -8359,6 +8361,17 @@ def test_postgres_claims_lock_only_non_nullable_task_and_discovery_tables(monkey
 
     class CaptureSession:
         def connection(self):
+            return None
+
+        def execute(self, statement):
+            # No active Express grant in this SQL compilation fixture.
+            self.scalars(statement)
+            return self
+
+        def mappings(self):
+            return self
+
+        def first(self):
             return None
 
         def scalars(self, statement):

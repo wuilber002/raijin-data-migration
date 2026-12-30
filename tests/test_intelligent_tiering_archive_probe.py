@@ -17,6 +17,7 @@ os.environ.setdefault("POSTGRES_PASSWORD_FILE", str(_password))
 os.environ.setdefault("OCI_RUNTIME_CONFIG_FILE", "/tmp/raijin-test-oci-runtime.json")
 
 import app.main as main
+from app import aws_permission_jobs
 import app.discovery_execution as discovery_execution
 import app.real_worker as real_worker
 from test_restored_transfer_priority import session
@@ -83,6 +84,7 @@ def test_real_discovery_entrypoint_runs_archive_probe_for_discovered_source(
     """The deployed Raikou::Ko entrypoint must not require a rediscovery state."""
     engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-probe.db'}")
     main.Base.metadata.create_all(engine)
+    aws_permission_jobs.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
     monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
@@ -126,6 +128,7 @@ def test_real_discovery_entrypoint_runs_archive_probe_for_discovered_source(
 def test_real_discovery_entrypoint_still_rejects_unqueued_remote_list(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-remote.db'}")
     main.Base.metadata.create_all(engine)
+    aws_permission_jobs.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
     monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
@@ -149,6 +152,7 @@ def test_real_discovery_entrypoint_still_rejects_unqueued_remote_list(tmp_path, 
 def test_real_discovery_entrypoint_persists_headobject_archive_evidence(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-head-object.db'}")
     main.Base.metadata.create_all(engine)
+    aws_permission_jobs.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
     monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
@@ -192,6 +196,7 @@ def test_real_discovery_entrypoint_persists_headobject_archive_evidence(tmp_path
 def test_probe_reports_missing_migration_role_before_calling_sts(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-missing-role.db'}")
     main.Base.metadata.create_all(engine)
+    aws_permission_jobs.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
     monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))

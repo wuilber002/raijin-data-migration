@@ -1066,9 +1066,13 @@ def test_schema105_upgrade_is_metadata_only_idempotent_and_does_not_activate_rea
         session.add(empty);session.commit();empty_source=empty.id
     seed(factory,source);settle(engine)
     from app.production_migrations import PRODUCTION_SCHEMA_VERSION
+    with engine.begin() as connection:
+        rm.flight_live_inputs.metadata.drop_all(connection)
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     settle(engine)
     with engine.begin() as connection:
+        # Recreate v104 without v148's derived live-capacity rows.
+        rm.flight_live_inputs.metadata.drop_all(connection)
         history.metadata.drop_all(connection)
         index=next(index for index in main.DynamicPipelineRun.__table__.indexes if index.name=='ix_dynamic_pipeline_source_history')
         index.drop(connection)

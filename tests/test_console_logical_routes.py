@@ -75,6 +75,8 @@ def test_v37_normalizes_old_effective_flags_once_without_domain_reads(db):
     from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migration_checksum, migrate
     canonical, physical = switch_fixture(db)
     with db.begin() as connection:
+        # The synthetic switch used today's producer; v38 predates v148.
+        rm.flight_live_inputs.metadata.drop_all(connection)
         flag(connection, canonical, 'waves', 0, False)
         flag(connection, canonical, 'waves', 3, False)  # Stale, ignored by the old physical reader.
         flag(connection, physical, 'waves', 0, True)

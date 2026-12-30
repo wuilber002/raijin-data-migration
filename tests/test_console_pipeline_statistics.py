@@ -11,6 +11,7 @@ from app import console_read_models as rm, console_read_panels as panels
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
 from test_cost_pricing_reads_postgres import pricing_postgres
+from queue_migration_checks import database
 
 
 @pytest.mark.parametrize('status', ['PLANNED','IN_PROGRESS','SUPERSEDED','FAILED','TRANSFERRED_WITH_ERRORS','COMPLETED','VERIFIED','TRANSFERRED'])
@@ -384,18 +385,14 @@ def test_invalid_wave_metadata_is_a_compensable_unknown_not_an_empty_pipeline(fi
             assert statistics.counts(view,first)==dict(waves=2,completed_waves=1)
 
 
-@pytest.mark.parametrize('backend',['sqlite','postgres'])
-def test_schema104_upgrade_is_metadata_only_idempotent_and_preserves_native103_receipt(request,backend):
-    from app import console_export_pg_attempts as native
-    from app.production_migrations import MIGRATION_DESCRIPTIONS,PRODUCTION_SCHEMA_VERSION,migrate,migration_checksum
-    engine,_,_,_=request.getfixturevalue('fixture' if backend=='sqlite' else 'pipeline_postgres')
+def test_schema104_upgrade_is_metadata_only_idempotent_and_preserves_native103_receipt(database):
+    from app.production_migrations import PRODUCTION_SCHEMA_VERSION,migrate
+    engine=database
     with engine.begin() as connection:
-        native.install(connection)
-        connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, '
-            'applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,description TEXT NOT NULL,checksum VARCHAR(64))'))
-        connection.execute(text('INSERT INTO raijin_schema_revisions(version,description,checksum) VALUES (:v,:d,:c)'),
-            [dict(v=version,d=MIGRATION_DESCRIPTIONS[version],c=migration_checksum(version,MIGRATION_DESCRIPTIONS[version]))
-                for version in range(1,104)])
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=104'))
+        connection.execute(update(rm.control).values(capture_enabled=True,baseline_complete=True,state='SHADOW'))
+        rm._upsert(connection,rm.facts.checkpoint,dict(tenant_id=rm.state(connection)['tenant_id'],
+            entity_type='waves',cursor_id=123,done=True),('tenant_id','entity_type'),('cursor_id','done'))
         native_receipt=connection.execute(text('SELECT * FROM raijin_schema_revisions WHERE version=103')).one()
         controls=list(connection.execute(select(rm.control)));flags=list(connection.execute(select(rm.routes)))
     statements=[]
@@ -405,6 +402,8 @@ def test_schema104_upgrade_is_metadata_only_idempotent_and_preserves_native103_r
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
         with engine.begin() as connection:
             # A repeated startup must not re-request already progressing work.
+            assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done).where(
+                rm.facts.checkpoint.c.entity_type=='waves')).one()==(0,False)
             connection.execute(update(rm.facts.checkpoint).where(rm.facts.checkpoint.c.entity_type=='waves')
                 .values(cursor_id=77,done=True))
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION

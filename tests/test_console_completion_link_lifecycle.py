@@ -44,7 +44,9 @@ def test_v82_installs_empty_manifest_without_reinterpreting_legacy_points_or_cre
         assert checkpoint['table_index']==len(gc.TABLES)+3 and checkpoint['cursor_json']=='[1,"a",2,"objects",19]'
         point=connection.execute(select(retention.retired)).mappings().one()
         assert point['table_contract']==retention.TABLE_CONTRACT and (point['table_index'],point['cursor_json'])==(13,'[19]')
-    assert not any(sql.startswith(('insert into console_','create trigger ','create or replace function ')) for sql in statements)
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    assert not any(sql.startswith(('insert into console_','create trigger ','create or replace function '))
+                   for sql in without_runtime_capture_ddl(statements))
     assert not any(' from '+table+' ' in sql for sql in statements for table in ('objects','sources','transfer_queue_items','transfer_lane_segments'))
     if backend=='sqlite':engine.dispose()
 

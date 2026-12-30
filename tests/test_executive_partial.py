@@ -48,7 +48,8 @@ def test_other_source_publishes_and_csv_keeps_failed_member_with_blank_numbers(s
         assert receipt['state']=='READY',receipt
         _,body=exports.download(c,job['id'],1)
     records=list(csv.DictReader(io.StringIO(body.decode('utf-8-sig'))))
-    assert len(records)==2 and len(records[0])==14
+    assert len(records)==2 and tuple(records[0])==renderer.HEADERS
+    assert tuple(records[0])[-2:]==('ESTIMATED_REMAINING_SECONDS','ESTIMATED_TOTAL_COPY_SECONDS')
     good=next(row for row in records if row['AWS_BUCKET_NAME']=='test')
     bad=next(row for row in records if row['AWS_BUCKET_NAME']=='wrong-endpoint')
     assert good['AWS_BUCKET_TOTAL_FILES']=='2' and good['SOURCE_STATUS']=='AVAILABLE'

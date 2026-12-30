@@ -65,7 +65,8 @@ systemctl() {
 }
 '''
     result = subprocess.run(["bash", "-c", harness + function + '\napply_update "$requested_revision" || true\n[[ "$held" == true ]]\n'],
-        env={"PATH":"/usr/bin:/bin", "TRACE":str(trace), "FAILURE":failure, "backup":str(backup)}, capture_output=True, text=True)
+        env={"PATH":"/usr/bin:/bin", "TRACE":str(trace), "FAILURE":failure, "backup":str(backup),
+             "control_root":str(tmp_path)}, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     lines = trace.read_text().splitlines()
     assert [line for line in lines if line.startswith("state:")][-1] == f"state:{expected}"

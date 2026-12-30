@@ -69,12 +69,14 @@ def test_observed_end_precedence_is_not_the_source_report_union(completed,termin
     assert value['bytes_transferred']==10 and value['object_count']==value['segment_count']==1
 
 
-def test_positive_winner_follows_first_joined_group_not_global_latest_id_or_date():
+def test_positive_winner_follows_board_cursor_across_waves():
     waves={1:dict(source_id=10,transfer_completed_at=None,first_segment=(AT,1)),
         2:dict(source_id=10,transfer_completed_at=None,first_segment=(time_at(1),2))}
     candidates={1:dict(id=900,started_at=time_at(100)),2:dict(id=3,started_at=time_at(2))}
-    assert lane.positive_winner(waves,candidates)==3
-    assert lane.positive_winner(dict(reversed(list(waves.items()))),candidates)==3
+    assert lane.positive_winner(waves,candidates)==900
+    assert lane.positive_winner(dict(reversed(list(waves.items()))),candidates)==900
+    assert lane.positive_winner(waves,{1:candidates[1],2:dict(id=3,started_at=time_at(101))})==3
+    assert lane.positive_winner(waves,{1:candidates[1],2:dict(id=901,started_at=time_at(100))})==901
     assert lane.positive_winner(waves,{1:candidates[1],2:None})==900
     assert lane.positive_winner(waves,dict.fromkeys(waves)) is None
     with pytest.raises(inputs.InputUpgradePending):lane.positive_winner(waves,{1:candidates[1]})
@@ -224,8 +226,7 @@ def test_paged_kernel_matches_unmodified_original_board_including_cross_wave_que
         queues=[main.TransferQueueItem(source_id=wave.source_id,wave_id=wave.id,object_id=objects[n].id,
             size_bytes=10,state='TRANSFERRED') for n,wave in enumerate(waves)]
         session.add_all(queues);session.flush()
-        # Deliberately insert later dates with lower IDs. Wave1's first joined
-        # start is later, so its queue entry wins over Wave0's global latest.
+        # Later dates with lower IDs: Wave0 wins despite Wave1 starting later.
         specs=[(0,0,100,110,10),(1,0,5,6,20),(0,0,0,0,30),(1,1,7,7,40),
             (2,2,20,None,0),(3,3,0,None,50),(1,1,11,11,0),(1,1,30,30,60)]
         for n,(w,q,start,end,size) in enumerate(specs):

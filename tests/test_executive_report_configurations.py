@@ -194,7 +194,7 @@ def test_bad_par_cipher_fails_clearly_without_network_and_keeps_local_file(repor
 
 def test_revision123_empty_additive_idempotent_and_strict(service):
     migrate(service,main.Base.metadata)
-    with service.begin() as c:store.metadata.drop_all(c);c.execute(text('DELETE FROM raijin_schema_revisions WHERE version=123'))
+    with service.begin() as c:store.metadata.drop_all(c);c.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=123'))
     assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION and migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with service.begin() as c:
         assert c.scalar(select(func.count()).select_from(store.configs))==0

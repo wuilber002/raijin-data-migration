@@ -27,6 +27,17 @@ def _big_integer(_type, _compiler, **_kwargs):
     return "INTEGER"
 
 
+def attach_import_route(source):
+    """Use a discovered regional route without external AWS calls."""
+    source.aws_connection = main.AwsConnection(label='test-connection', secret_ocid='test-secret',
+        aws_account_id='123456789012', default_region=source.aws_region, control_bucket='test-control')
+    source.aws_connection_region = main.AwsConnectionRegion(aws_connection=source.aws_connection,
+        aws_region=source.aws_region, control_bucket='test-control', s3_addressing_style='auto', active=True)
+    source.aws_bucket_region = source.aws_region
+    source.aws_endpoint_snapshot_json = json.dumps(dict(sts_endpoint_url=None, s3_endpoint_url=None,
+        s3control_endpoint_url=None, s3_addressing_style='auto', tls_ca_bundle_path=None))
+
+
 @pytest.fixture
 def http_runtime(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'runtime.db'}", connect_args={"check_same_thread": False})

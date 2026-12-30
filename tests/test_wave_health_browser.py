@@ -1,0 +1,37 @@
+import json
+from pathlib import Path
+
+from test_wave_configuration_removal_browser import page
+
+
+def test_health_alerts_and_copy(page):
+    catalogs = {loc:json.loads(Path(f'app/static/locales/{loc}.json').read_text())
+                for loc in ('en-US','pt-BR')}
+    page.set_content("""<div id="transfer-queue"><div class="restore-operation">
+        <div class="queue-panel-heading"><div class="hint"></div></div>
+        <div><button class="queue-wave-link">#151</button></div></div></div>
+        <div id="waves"><table><tbody><tr><td><span class="sw-name">#151: example</span></td></tr></tbody></table></div>
+        <div><h2 id="wave-report-title" data-health-wave="151"></h2></div>""")
+    page.evaluate(r"""catalogs=>{
+      window.lang='en-US';
+      window.t=(key,args={})=>catalogs[lang][key].replace(/{{(\w+)}}/g,(_,k)=>args[k]);
+      window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+      window.closeModal=id=>document.querySelector(id).classList.add('hidden');
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.copied=text}});
+    }""",catalogs)
+    page.add_script_tag(path='app/static/wave-health.js')
+    page.evaluate("""()=>RaijinWaveHealth.receive({at:new Date().toISOString(),
+      incidents:[{connection_id:2,aws_region:'us-east-1',source_ids:[34],last_failure_at:new Date().toISOString(),
+        operation:'AssumeRole',error_code:'InvalidClientTokenId',message:'Invalid <img> token',request_id:'req1'}],
+      waves:{151:{severity:'danger',incident:0,task:'POLL_RESTORE'},152:{severity:'danger',incident:0}}})""")
+    assert page.locator('.wave-health-icon').count()==3
+    assert '2' in page.locator('.wave-health-total').inner_text()
+    page.locator('#aws-health-banner').click()
+    assert not page.locator('#wave-health-modal img').count()
+    page.get_by_text('Copy evidence',exact=True).click()
+    assert 'Invalid <img> token' in page.evaluate('window.copied')
+    page.evaluate("lang='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Autenticação AWS bloqueada' in page.locator('#aws-health-banner').text_content()
+    page.evaluate("RaijinWaveHealth.receive({at:new Date().toISOString(),waves:{},incidents:[]})")
+    assert not page.locator('.wave-health-icon,.wave-health-total').count()
+    assert not page.locator('#aws-health-banner').is_visible()

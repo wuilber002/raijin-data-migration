@@ -28,7 +28,13 @@
   function localizeHistoryButton(button, kind) {
     const label = button.closest('.rate-row') ? tr('queueRate.' + kind) : buttonText(historyButtonCopy.label);
     const description = buttonText(historyButtonCopy[kind]);
-    button.textContent = label;
+    if (button.closest('.rate-row')) {
+      const path = kind === 'files'
+        ? 'M14 2H5a1 1 0 0 0-1 1v18a1 1 0 0 0 1 1h10M14 2v6h6l-6-6M20 8v3M10 16h12m-4-4 4 4-4 4'
+        : 'M3 7h18m-5-5 5 5-5 5M21 17H3m5-5-5 5 5 5';
+      button.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+    } else button.textContent = label;
     button.setAttribute('aria-label', `${label} — ${description}`);
     if (window.RaijinButtonTooltips) window.RaijinButtonTooltips.set(button, {title:label, description});
     else button.dataset.popupText = description;

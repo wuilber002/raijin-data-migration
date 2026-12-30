@@ -104,15 +104,9 @@
     .diagnostic-bundle-actions{display:flex;gap:.65rem;align-items:center;font-size:.875rem}
     .diagnostic-bundle-actions>.field{flex:0 0 6.25rem;min-width:0;margin:0}
     .diagnostic-bundle-actions .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-    .diagnostic-bundle-actions select,.diagnostic-bundle-actions>button,.diagnostic-action-menu>summary{height:42px;box-sizing:border-box}
+    .diagnostic-bundle-actions select,.diagnostic-bundle-actions>button,.diagnostic-bundle-actions .raijin-actions>summary{height:42px;box-sizing:border-box}
     .diagnostic-bundle-actions select{width:100%;min-width:0;padding-inline:.65rem}
     .diagnostic-bundle-actions>button{white-space:nowrap}
-    .diagnostic-action-menu{position:relative;flex:none}
-    .diagnostic-action-menu>summary{display:grid;place-items:center;width:42px;padding:0;list-style:none;cursor:pointer;border:1px solid #52627e;border-radius:6px;background:#33425c;color:#e7eefb;font-weight:700;letter-spacing:.1em}
-    .diagnostic-action-menu>summary::-webkit-details-marker{display:none}
-    .diagnostic-action-menu>summary:hover,.diagnostic-action-menu>summary:focus-visible{background:#405572;outline:2px solid #93c5fd;outline-offset:2px}
-    .diagnostic-action-options{position:absolute;z-index:20;inset-inline-end:0;bottom:calc(100% + .4rem);min-width:11rem;padding:.35rem;border:1px solid #52627e;border-radius:7px;background:#182237;box-shadow:0 6px 20px #0008}
-    .diagnostic-action-options button{width:100%;white-space:nowrap;text-align:start}
     #settings-topic-modal #console-diagnostic-bundle-status{flex:1 1 0;min-width:0;min-height:4rem;box-sizing:border-box;margin:0;padding:.55rem .75rem;border:1px solid #293c58;border-radius:12px;font-size:.8125rem;font-weight:400;line-height:1.55;overflow-wrap:anywhere}
     .diagnostic-copy-feedback{color:#ff6262;font-weight:700;margin-inline-start:.35rem;white-space:nowrap}
     .diagnostic-bundle-size{white-space:nowrap}
@@ -1538,6 +1532,10 @@ function serviceClass(state){return state==='active'||state==='running'?'good':s
 function checkClass(status){return status==='READY'||status==='VALIDATED'||status==='OK'?'good':status==='PLACEHOLDER'||status==='NOT_CONFIGURED'||status==='MISSING'||status==='FAILED'?'bad':'unknown'}
 function readinessHelp(name){if(name.startsWith('Bucket OCI '))return 'Bucket OCI de destino cadastrado. A checagem só lista no máximo um objeto para comprovar autorização de leitura; ela não grava nem altera dados.';const helps={'Secret aws_access_key_id':'Identificador público da access key do usuário de bootstrap AWS. Junto com a secret access key, permite apenas assumir a role de migração. Fica no OCI Vault e nunca é mostrado pela interface.','Secret aws_secret_access_key':'Parte confidencial da credencial AWS de bootstrap. Deve ficar exclusivamente no OCI Vault; a plataforma a usa para obter uma sessão temporária na role de migração.','Secret postgres_password':'Senha forte criada pelo Terraform para o usuário migration do PostgreSQL local. O bootstrap a materializa com permissão restrita e este pré-check tenta autenticar no banco usando diretamente a versão atual do Vault. Não é credencial AWS e não deve ser reutilizada.','Configuração role AWS de migração':'ARN público da role IAM assumida pela access key AWS. A role concentra as permissões de discovery, leitura após restore, manifestos e controle de Batch Operations. O valor é configurado na tela Configuração AWS.','Configuração role AWS Batch Operations':'ARN público da role assumida pelo serviço S3 Batch Operations para restaurar objetos em lote, ler manifestos e gravar relatórios. A validação efetiva ocorrerá no primeiro Batch Job.','Credenciais AWS e role de migração':'Resultado do teste AWS: a plataforma chama GetCallerIdentity com a access key e AssumeRole na role de migração. Não lista, restaura, baixa ou altera objetos S3.','Namespace OCI Object Storage':'Namespace definido pelo Terraform no arquivo local de runtime. Evita conceder à VM uma permissão de namespace no tenancy.'};return helps[name]||'Verificação de pré-requisito da integração. O detalhe do cartão mostra o resultado atual e o impacto operacional.'}
 function renderConsolePresence(presence){
+  if(presence?.wave_health){
+    if(window.RaijinWaveHealth)window.RaijinWaveHealth.receive(presence.wave_health);
+    else window.raijinInitialHealth=presence.wave_health;
+  }
   const count=presence?.active_consoles;
   if(!Number.isSafeInteger(count)||count<0)return;
   for(const node of document.querySelectorAll('.console-presence-value'))node.dataset.activeConsoles=String(count);
@@ -3956,6 +3954,8 @@ async function report(id){
   lane.controller?.abort();
   const controller=new AbortController(),signal=controller.signal;
   selectedWave=id;
+  $('#wave-report-title').dataset.healthWave=String(id);
+  window.RaijinWaveHealth?.paint();
   Object.assign(lane,{controller,key,reading:true});
   const current=()=>!signal.aborted&&lane.controller===controller&&Number(selectedWave)===id
     &&reportContext(id)===key&&!modal.classList.contains('hidden');
@@ -8106,6 +8106,7 @@ async function saveAwsConnectionRegion(event){
    */
   const loadWavesWithDeterministicDecoration=loadWaves;
   window.raijinDecorateWaveTable=()=>{
+    window.RaijinWaveHealth?.paint();
     addWaveIntegrityHelp();
     renameDeepAuditButtons();
     formatWaveStatuses();
@@ -10906,6 +10907,8 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/queued-restore.js?v=20261226-window"></script>
 <link rel="stylesheet" href="/static/button-tooltips.css">
 <script src="/static/button-tooltips.js"></script>
+<link rel="stylesheet" href="/static/wave-health.css">
+<script src="/static/wave-health.js"></script>
 <script src="/static/s3-tier-chart.js"></script>
 <script src="/static/wave-report-tiers.js"></script>
 </body></html>
