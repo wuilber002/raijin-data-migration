@@ -1,5 +1,6 @@
 """Bounded operational metadata. No provider calls, inventory scans or repairs."""
 import json
+import math
 from pathlib import Path
 import re
 
@@ -94,6 +95,47 @@ def file_snapshot(path, fields=None, *, cap=131072):
         return dict(available=False, reason='EVIDENCE_FILE_UNREADABLE')
 
 
+def display_frames(session, now):
+    """Recent UI frames, anonymous within a bundle; never serialize raw attempt keys."""
+    from app.raiju_throughput import points, WINDOW, STEP
+    from app.main import utc_timestamp
+    limit = 1000
+    samples = session.execute(select(points.c.observed_at, points.c.mbps,
+        func.substr(points.c.rates, 1, CELL_LIMIT + 1)).order_by(
+            points.c.observed_at.desc()).limit(limit + 1)).all()
+    result, aliases = [], {}
+    invalid = 0
+    for i, (at, total, raw) in enumerate(samples[:limit]):
+        at = utc_timestamp(at)
+        gap = (at - utc_timestamp(samples[i+1][0])).total_seconds() if i+1 < len(samples) else None
+        frame = dict(observed_at=at, age_seconds=round((now-at).total_seconds(), 3),
+                     interval_seconds=gap, valid=False)
+        result.append(frame)
+        try:
+            rates = json.loads(raw) if len(raw) <= CELL_LIMIT else None
+            if (not isinstance(rates, dict) or len(rates)>128 or
+                    not all(re.fullmatch(r'[0-9]+:[0-9]+', key) for key in rates) or
+                    not all(type(r) in (int, float) and math.isfinite(r) and r>=0
+                            for r in (total, *rates.values()))):
+                raise ValueError
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            invalid += 1
+            continue
+        workers = [{'attempt': aliases.setdefault(key, len(aliases)+1), 'mbps': value}
+                   for key,value in rates.items()]
+        active = round(sum(rates.values()), 2)
+        delta = round(total-active, 2)
+        # Only an estimate: active rates and total are rounded independently.
+        tolerance = (len(workers)+1)*0.005
+        frame.update(valid=True, aggregate_mbps=total, workers=workers, active_workers=len(workers),
+            active_mbps=active, difference_mbps=delta,
+            finished_estimate_mbps=max(0,delta) if delta>tolerance else 0,
+            active_exceeds_total=delta < -tolerance)
+    return dict(available=True, captured_at=now, window_seconds=WINDOW, cadence_seconds=STEP,
+                coverage=dict(returned=len(result), limit=limit, more=len(samples)>limit, invalid=invalid),
+                rows=result)
+
+
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
     from app import backup_config
@@ -106,6 +148,8 @@ def operational_snapshots(session, capture):
     lane = main.RuntimeLaneMeasurement.__table__
     add('runtime-lane-measurements.json', lane, ('observed_at', 'aggregate_mbps', 'active_workers'),
         order=[lane.c.observed_at.desc(), lane.c.id.desc()], limit=1000)
+    entries['raiju-display-samples.json'] = capture.get('raiju-display-samples.json',
+        lambda: display_frames(session, main.utcnow()))
     # Configuration is diagnostic metadata only; omit tenancy, bucket,
     # namespace and object names from bundles. No payloads or credentials.
     add('postgres-backup-configuration.json', backup_config.configuration,

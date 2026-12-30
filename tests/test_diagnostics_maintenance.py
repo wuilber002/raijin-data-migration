@@ -133,6 +133,9 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
     engine, root = http_runtime
     at = main.utcnow()
     with engine.begin() as connection:
+        connection.execute(main.raiju_throughput.points.insert(), [
+            dict(observed_at=at-timedelta(seconds=5*i), mbps=100, rates=raw)
+            for i,raw in enumerate(['{"12345:67890":80}', '{"12345:67890":120}', '{"private-key":20}'])])
         connection.execute(insert(main.RuntimeLaneMeasurement), [
             dict(observed_at=at-timedelta(seconds=20*i), aggregate_mbps=i, active_workers=6)
             for i in range(1001)])
@@ -145,6 +148,13 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
         name = 'runtime-lane-measurements.json'
         assert name in json.loads(archive.read('manifest.json'))['contains']
         data = json.loads(archive.read(name))
+        body = archive.read('raiju-display-samples.json')
+        assert b'12345:67890' not in body and b'private-key' not in body
+        latest, prior, invalid = json.loads(body)['rows']
+        assert latest['workers'] == [{'attempt':1, 'mbps':80}]
+        assert latest['interval_seconds']==5 and latest['finished_estimate_mbps']==20
+        assert prior['workers'][0]['attempt']==1 and prior['active_exceeds_total']
+        assert not invalid['valid']
     assert data['coverage']['more'] and len(data['rows']) == 1000
     assert [row['aggregate_mbps'] for row in data['rows']] == list(range(1000))
     assert set(data['rows'][0]) == {'observed_at', 'aggregate_mbps', 'active_workers'}

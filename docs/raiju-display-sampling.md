@@ -23,3 +23,11 @@ including after a worker restart. In a stable cohort compare the total against
 the active cards after 15 seconds without file switches. During rotation,
 verify a finished copy ages out without appearing in the replacement card.
 No cloud request or manual backfill is needed for the migration.
+
+Diagnostic bundles include `raiju-display-samples.json`, newest first, limited
+to 1,000 frames (about 83 minutes at a five-second cadence). Check coverage,
+intervals and age before comparing rates. Attempt numbers are local aliases,
+not Raiju slot numbers. A positive difference can include completed attempts
+within the window; it is an estimate, not proof of additional network traffic.
+An active sum above the total beyond rounding tolerance is flagged separately.
+Invalid frames carry no rates. Never sum overlapping frames to infer bytes.
