@@ -35,6 +35,36 @@ def discovery(page):
     return page
 
 
+def test_discovery_pages_with_both_error_helpers_and_repeated_source(discovery):
+    script(discovery, "list-pagination.js")
+    shell = Path('app/static/index.html').read_text()
+    discovery.add_script_tag(content=(
+        shell[shell.index('function discoveryCheckpoint('):shell.index('let discoveryQueueRows=')]
+        + shell[shell.index('function discoveryErrorText('):shell.index('async function submitDiscovery(')]))
+    assert discovery.evaluate("""() => {
+      window.fmt=String;window.bytes=String;focusedDiscoveryJobId=0;
+      window.api=async path=>{
+        const page=Number(new URL(path,'http://test').searchParams.get('page'));
+        if(window.fail)throw Error('timeout');
+        return {page,pages:3,items:Array.from({length:page===3?1:6},(_,i)=>({
+          ...rows[0],id:13-(page-1)*6-i,state:i?'SUCCEEDED':'FAILED',error:i?'':'AccessDenied'
+        }))};
+      };
+      return raijinRefreshDiscoveryQueuePanel();
+    }""")
+    assert discovery.locator('tbody tr').count() == 6
+    assert 'AccessDenied' in discovery.locator('#discovery-job-13').inner_text()
+    for action, number in [('next', 2), ('last', 3), ('prev', 2), ('first', 1)]:
+        discovery.click('#discovery-' + action)
+        discovery.wait_for_function(f"document.querySelector('#discovery-page').textContent==='{number}/3'")
+        assert discovery.locator('tbody tr').count() == (1 if number == 3 else 6)
+    discovery.evaluate('window.fail=true')
+    discovery.click('#discovery-next')
+    discovery.wait_for_selector('.raijin-page-notice button:visible')
+    assert discovery.inner_text('#discovery-page') == '1/3'
+    assert discovery.locator('#discovery-job-13').count() == 1
+
+
 def test_locale_switch_relabels_queue_checkpoints_and_popups_without_read(discovery):
     page = discovery
     shell = Path('app/static/index.html').read_text()
@@ -109,7 +139,7 @@ def test_removed_action_never_moves_keyboard_focus_to_a_different_jobs_cancel_bu
 def test_discovery_history_translates_open_dialog_without_another_read(discovery):
     page=discovery
     shell=Path('app/static/index.html').read_text()
-    start=shell.index('function discoveryErrorText(')
+    start=shell.index('function discoveryJobErrorText(')
     history=shell.index('let renderOpenedDiscoveryHistory=')
     page.add_script_tag(content=shell[start:shell.index('function discoveryMessageCopy(',start)]+
                         shell[history:shell.index('function discoveryModeLabel(',history)])
