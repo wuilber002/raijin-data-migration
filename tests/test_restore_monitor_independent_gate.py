@@ -48,6 +48,9 @@ def test_gate_compares_all_waves_and_enables_only_monitor(fixture, scope):
         event.remove(engine, 'before_cursor_execute', capture)
     assert response['read_model']['availability'] == 'AVAILABLE'
     assert response['total_items'] == 4
+    page_sql, = [sql for sql in statements if 'monitor_page as' in sql]
+    assert 'left outer join' in page_sql and 'payload_json' in page_sql and 'as pending' in page_sql
+    assert sum('payload_json' in sql for sql in statements) == 1
     assert not any(token in sql for sql in statements for token in (
         'from objects', 'join objects', 'from tasks', 'from events', 'from transfer_queue_items',
         'from console_read_cells', 'from console_read_contributions'))

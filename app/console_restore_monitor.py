@@ -150,8 +150,9 @@ def policy(wave, *, tenant=None, overview=False, navigation_inputs=False):
         eligible = and_(transferable, ~work.where(items.c.state == 'FAILED').exists())
     # A retry alone does not make a wave transferable. Its pending deadline
     # still matters when another file in the same wave can move.
-    deadline = select(expires).where(*scope, expires.is_not(None),
-        items.c.state.in_(READY + ('LEASED', 'RETRY_WAIT'))).order_by(expires).limit(1).correlate(wave)
+    # MIN retains NULL for missing expiry and avoids sorting each ready queue.
+    deadline = select(func.min(expires)).where(*scope, expires.is_not(None),
+        items.c.state.in_(READY + ('LEASED', 'RETRY_WAIT'))).correlate(wave)
     if navigation_inputs:
         return eligible, case((active, ready), else_=False), case((active, copying), else_=False), deadline
     priority = _priority(wave.c.status, transferable)
@@ -189,14 +190,27 @@ def page_rows(connection, project, tenant, page, limit, *, overview=False):
     ranked = navigation(project, tenant, overview=overview)
     offset=(page-1)*limit
     start=case((ranked.c.total<=offset,ranked.c.total-((ranked.c.total-1)%limit+1)),else_=offset)
+    # Bound the join *before* touching stored bodies or probing publication jobs.
+    # Keep missing points visible so the reader fails closed instead of shrinking a page.
+    from app import console_read_models as rm
+    visible = select(ranked).where(ranked.c.position>start,ranked.c.position<=start+limit
+        ).cte('monitor_page').prefix_with('MATERIALIZED', dialect='postgresql')
+    table = rm.snapshots
+    pending = select(facts.panel_jobs.c.scope_id).where(
+        facts.panel_jobs.c.tenant_id==tenant, facts.panel_jobs.c.family==FAMILY,
+        facts.panel_jobs.c.scope_id==visible.c.wave_id).correlate(visible).exists()
     return list(connection.execute(select(wave.c.id,wave.c.source_id,wave.c.name,wave.c.status,
         wave.c.planned_restore_at,wave.c.restore_observed_at,wave.c.transfer_observed_started_at,source.c.name.label('source_name'),
-        main.MigrationProject.name.label('project_name'),ranked.c.total,ranked.c.position,
-        ranked.c.restoring_waves,ranked.c.available_waves)
+        main.MigrationProject.name.label('project_name'),visible.c.total,visible.c.position,
+        visible.c.restoring_waves,visible.c.available_waves, pending.label('pending'),
+        table.c.generation,table.c.contract_version,table.c.version,table.c.computed_at,
+        func.substr(table.c.payload_json,1,MAX_ROW+1).label('body'))
         .select_from(wave).join(source,source.c.id==wave.c.source_id)
         .outerjoin(main.MigrationProject,main.MigrationProject.id==source.c.migration_project_id)
-        .join(ranked,ranked.c.wave_id==wave.c.id)
-        .where(ranked.c.position>start,ranked.c.position<=start+limit).order_by(ranked.c.position)).mappings())
+        .join(visible,visible.c.wave_id==wave.c.id)
+        .outerjoin(table,and_(table.c.tenant_id==tenant,table.c.scope_type==SCOPE,
+                              table.c.scope_id==visible.c.wave_id))
+        .order_by(visible.c.position)).mappings())
 
 
 def publication_targets(connection, current, project):
@@ -246,12 +260,11 @@ def reader_policy(connection, current, project):
     is created here and an old queue proof cannot certify a new monitor route.
     """
     from app import console_read_models as rm
-    row=connection.execute(select(rm.routes.c.enabled).where(
-        rm.routes.c.tenant_id==rm.route_owner(current),rm.routes.c.route==READER,
-        rm.routes.c.scope_id.in_([project,0])).order_by(rm.routes.c.scope_id.desc()).limit(1)).first()
-    if row is not None:
-        return row[0] is True, True
-    return rm.route_enabled(connection,'transfer-queue',project,fallback_global=True), False
+    row=connection.execute(select(rm.routes.c.enabled, rm.routes.c.route).where(
+        rm.routes.c.tenant_id==rm.route_owner(current),rm.routes.c.route.in_([READER, 'transfer-queue']),
+        rm.routes.c.scope_id.in_([project,0])).order_by(
+            (rm.routes.c.route==READER).desc(),rm.routes.c.scope_id.desc()).limit(1)).first()
+    return (row[0] is True, row[1]==READER) if row else (False, False)
 
 
 def _fail():
@@ -388,19 +401,12 @@ def read(session, *, project_id=None, page=1, limit=5, overview=False):
         total=int(rows[0]['total']) if rows else 0
         current_page=(int(rows[0]['position'])-1)//limit+1 if rows else 1
         ids=[row['id'] for row in rows]
-        table=rm.snapshots
-        points={row['scope_id']:row for row in connection.execute(select(table.c.scope_id,
-            table.c.generation,table.c.contract_version,table.c.version,table.c.computed_at,
-            func.substr(table.c.payload_json,1,MAX_ROW+1).label('body')).where(
-                table.c.tenant_id==current['tenant_id'],table.c.scope_type==SCOPE,table.c.scope_id.in_(ids))).mappings()} if ids else {}
-        if len(points)!=len(ids):
+        points={row['id']:row for row in rows}
+        if len(points)!=len(ids) or any(row['body'] is None for row in rows):
             _fail()
         health=rm.projection_health(connection, current)
         reasons=list(health['reason_codes'])
-        pending=connection.execute(select(facts.panel_jobs.c.scope_id).where(
-            facts.panel_jobs.c.tenant_id==current['tenant_id'],facts.panel_jobs.c.family==FAMILY,
-            facts.panel_jobs.c.scope_id.in_(ids)).limit(1)).first() if ids else None
-        if pending:
+        if any(row['pending'] for row in rows):
             reasons.append('PANEL_PUBLICATION_PENDING')
         if ids and rm.membership.blocked(connection,current['tenant_id'],list({row['source_id'] for row in rows})):
             reasons.append('MEMBERSHIP_CHANGES_PENDING')
