@@ -7386,7 +7386,7 @@ async function saveAwsConnectionRegion(event){
       const text=at||scheduled?restoreClockText(mode,at):(elapsed==null?'—':duration(elapsed));
       return `<div class="queue-restore-state"><span class="queue-state status-${tone} state-history-trigger" tabindex="0" data-rich-help="${escape(stateHistoryTooltip(wave))}">${stateTagLabel(label)}</span><small class="queue-state-elapsed" tabindex="0" data-restore-clock="${mode}" data-clock-at="${escape(at||'')}" data-popup-text="${escape(clockHelp)}">${escape(text)}</small></div>`;
     };
-    const expiryLevel=millis=>!Number.isFinite(millis)?'unknown':millis<4*3600000?'critical':
+    const expiryLevel=millis=>!Number.isFinite(millis)?'unknown':millis<=0?'expired':millis<4*3600000?'critical':
       millis<8*3600000?'warning':millis<12*3600000?'caution':'safe';
     const expiryCopy=(expires,now)=>{
       if(!Number.isFinite(expires))return monitorCopy('expiryUnknown');
@@ -7651,6 +7651,11 @@ async function saveAwsConnectionRegion(event){
   .restore-operation .monitor-wave-identity button.wave-health-icon{margin:0}
   .wave-expiry-icon{display:grid;place-items:center;color:#94a3b8;cursor:help}
   .wave-expiry-icon[data-expiry-level="critical"]{color:#f87171}
+  .wave-expiry-icon[data-expiry-level="expired"]{color:#ff4545;animation:wave-expiry-pulse 1.2s ease-in-out infinite}
+  @keyframes wave-expiry-pulse{50%{opacity:.35}}
+  @media(prefers-reduced-motion:reduce){
+    .wave-expiry-icon[data-expiry-level="expired"]{animation:none;outline:1px solid currentColor;border-radius:50%}
+  }
   .wave-expiry-icon[data-expiry-level="warning"]{color:#facc15}
   .wave-expiry-icon[data-expiry-level="caution"]{color:#fb923c}
   .wave-expiry-icon[data-expiry-level="safe"]{color:#4ade80}
