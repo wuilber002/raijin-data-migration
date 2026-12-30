@@ -349,7 +349,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert health.locator("#workers-status").count() == 0
     assert health.locator("#health [data-status-metric]").count() == 9
     uptime=health.locator('#health [data-status-metric="uptime"]')
-    assert '1d 1h 2m 5s' in uptime.inner_text()
+    assert '1d 1h 2m' in uptime.inner_text() and '2m 5s' not in uptime.inner_text()
     assert uptime.locator('[data-process-uptime]').count() == 11
     assert '1y 0d 0h 0m' in uptime.locator('[data-process-uptime="raikou_shin_worker"]').inner_text()
     for width in (1467, 1101, 1024, 768, 430, 320):
@@ -365,9 +365,14 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
               document.querySelector('#health [data-status-metric="memory"]').getBoundingClientRect().bottom)<2''')
     health.set_viewport_size(dict(width=1467,height=1050))
     assert 'Aplicação web' in uptime.locator('[data-process-uptime="app_container"]').inner_text()
-    assert 'Tempo ativo da unidade systemd' in uptime.locator('[data-process-uptime="platform_status_timer"]').get_attribute('data-popup-text')
+    assert 'Tempo ativo da unidade systemd' in uptime.locator('[data-process-uptime="platform_status_timer"] .status-uptime-label').get_attribute('data-popup-text')
     health.locator('#health').screenshot(path='.pytest_cache/uptime-pt-BR.png')
-    assert 'Reinício manual' in uptime.inner_text()
+    assert 'Reinício manual' not in uptime.inner_text()
+    uptime.locator('[data-process-uptime="app_container"] .status-uptime-label').hover()
+    tooltip = health.locator('#raijin-context-tooltip')
+    assert 'Reinício manual' in tooltip.inner_text() and 'Ana Silva' in tooltip.inner_text()
+    uptime.locator('[data-process-uptime="transfer_worker"] .status-uptime-label').focus()
+    assert 'Ana Silva' not in tooltip.inner_text() and 'não registrado' in tooltip.inner_text()
     uptime.locator('.operational-card-info').hover(timeout=5000)
     assert 'Solicitado por Ana Silva' in health.locator('.operational-card-tooltip').inner_text()
     consoles=health.locator('#health [data-status-metric="consoles"] .operational-card-info')
@@ -380,7 +385,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     }""")
     assert operational_requests == before_language
     assert 'Web application' in uptime.locator('[data-process-uptime="app_container"]').inner_text()
-    assert 'Active time of the systemd unit' in uptime.locator('[data-process-uptime="platform_status_timer"]').get_attribute('data-popup-text')
+    assert 'Active time of the systemd unit' in uptime.locator('[data-process-uptime="platform_status_timer"] .status-uptime-label').get_attribute('data-popup-text')
     consoles.focus()
     assert consoles.get_attribute('aria-label') == 'About Active consoles'
     assert 'last 2 minutes' in health.locator('.operational-card-tooltip').inner_text()

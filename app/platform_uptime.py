@@ -86,6 +86,8 @@ def record_start(session, now):
                         detail.get("maintenance_id") == request.get("maintenance_id"))
                 if matched:
                     actor = audit.actor_username
+                    if kind == "UPDATE":
+                        info["update_id"] = token
                     info.update(cause=kind, requested_by=detail.get("display_name") or actor,
                                 requested_at=utc_timestamp(audit.created_at).isoformat())
     session.add(Audit(event_type="RAIJIN_STARTED", created_at=now, actor_username=actor,
@@ -112,5 +114,32 @@ def snapshot(app):
     info = getattr(app.state, "raijin_start", None)
     if info is None:
         return None
-    return {**info, "seconds": max(0, int(time.monotonic() - app.state.raijin_started)),
+    return {**{k: v for k, v in info.items() if k != "update_id"},
+            "seconds": max(0, int(time.monotonic() - app.state.raijin_started)),
             "observed_at": datetime.now(timezone.utc).isoformat()}
+
+
+def attribute_workers(app, clocks):
+    """Join only confirmed worker starts to the audited full update, never by API age."""
+    from app.process_uptime import CONTAINERS, timestamp
+    from app.update_runtime_progress import read_progress
+    info = getattr(app.state, "raijin_start", None) or {}
+    if not info.get("update_id") or info.get("cause") != "UPDATE":
+        return
+    path = Path(os.getenv("RAIJIN_UPDATE_RESULT_FILE", "/run/update-control/result.json"))
+    progress = read_progress(path.with_name("runtime-progress.json"), info["update_id"], RAIJIN_BUILD_REVISION)
+    if not progress or progress["component"] != "full":
+        return
+    step = next((s for s in progress["steps"] if s["id"] == "workers-startup"), None)
+    if not step or step["state"] != "SUCCEEDED":
+        return
+    start, end = timestamp(step["started_at"]), timestamp(step["finished_at"])
+    if not start or not end:
+        return
+    workers = {key for key, _ in CONTAINERS if key.endswith("_worker")}
+    for row in clocks["items"]:
+        if row["id"] not in workers or row["state"] != "running" or row["basis"] != "container":
+            continue
+        started = timestamp(row["started_at"])
+        if started and start <= started <= end:
+            row.update({key: info[key] for key in ("cause", "requested_by", "requested_at")})

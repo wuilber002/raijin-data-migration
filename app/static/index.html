@@ -189,12 +189,14 @@
       #health [data-status-metric="uptime"]{grid-row:span 2}
     }
     #health .status-uptime-value{align-items:center!important}
-    #health .status-uptime-list{display:grid;gap:.12rem;width:100%;padding:.1rem 0}
-    #health .status-uptime-row{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:.1rem .3rem;min-width:0;line-height:1.25;font-size:.75rem}
-    #health .status-uptime-label,#health .status-uptime-time{white-space:nowrap;font-size:inherit;font-weight:750}
-    #health .status-uptime-separator{color:#94a3b8}
+    #health .status-uptime-list{display:grid;gap:.12rem;width:100%;padding:.1rem 0;container-type:inline-size;background:linear-gradient(#8193ac,#8193ac) center/1px 100% no-repeat}
+    #health .status-uptime-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:baseline;gap:.7rem;line-height:1.35;font-size:clamp(.65rem,4.65cqw,.78rem)}
+    #health .status-uptime-label,#health .status-uptime-time{white-space:normal;overflow-wrap:anywhere;font-size:inherit;font-weight:750}
+    #health .status-uptime-label{text-align:right;cursor:help}
+    #health .status-uptime-time{text-align:left}
+    #health [data-status-metric="uptime"] .platform-health-secondary{display:none}
     #health [data-uptime-stale="true"] .status-uptime-time{color:#fbbf24}
-    #health .status-uptime-row:focus-visible{outline:2px solid #60a5fa;border-radius:3px}
+    #health .status-uptime-label:focus-visible{outline:2px solid #60a5fa;border-radius:3px}
     #health .status-uptime-loading{display:inline-block;width:.7em;height:.7em;border:2px solid #94a3b855;border-top-color:#93c5fd;border-radius:50%;animation:console-update-check-spin .8s linear infinite}
     @media(prefers-reduced-motion:reduce){#health .status-uptime-loading{animation:none}}
     #health .platform-health-number{overflow-wrap:anywhere;white-space:normal}
@@ -209,7 +211,7 @@
     .service-grid .service{min-height:76px;padding:.75rem .85rem;justify-content:flex-start}
     .worker-status-grid .worker-status{min-height:122px;padding:.72rem .85rem}
     .worker-status .worker-primary-value{font-size:2rem}
-    @media(max-width:1100px){#health.platform-health-grid{grid-template-columns:repeat(3,minmax(0,1fr))}#health [data-status-metric="uptime"]{grid-column:1/-1}#health .status-uptime-list{grid-template-columns:repeat(auto-fit,minmax(185px,1fr))}}
+    @media(max-width:1100px){#health.platform-health-grid{grid-template-columns:repeat(3,minmax(0,1fr))}#health [data-status-metric="uptime"]{grid-column:1/-1}}
     @media(max-width:650px){#health.platform-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.worker-status-grid{grid-template-columns:minmax(0,1fr)}}
     @media(max-width:430px){#health.platform-health-grid{grid-template-columns:minmax(0,1fr)}}
 
@@ -5315,8 +5317,7 @@ function renderPlatformHealthMetrics(operations, resources={}, platform={}){
     uptime?.host_rebooted===true && window.t('uptime.vmChanged'),
     uptime?.host_rebooted===false && window.t('uptime.vmSame')].filter(Boolean).join('\n');
   const cards=[
-    ['uptime',window.t('uptime.title'),[elapsed,''],uptimeHelp,
-      uptime?.host_rebooted?window.t('uptime.vmRestart'):uptime?window.t('uptime.'+cause):''],
+    ['uptime',window.t('uptime.title'),[elapsed,''],uptimeHelp],
     ['projects',text('Projects','Projetos'),[quantity(operations.projects),''],text('Total registered migration projects.','Total de projetos de migração cadastrados.')],
     ['sources',text('Sources','Fontes'),[quantity(operations.sources),''],text('Registered sources across the platform.','Origens cadastradas em toda a plataforma.')],
     ['objects',text('Objects','Objetos'),[quantity(operations.objects),''],text('Objects recorded in the global inventory.','Objetos registrados no inventário global.')],

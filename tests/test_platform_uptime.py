@@ -86,3 +86,19 @@ def test_operator_restart_checks_maintenance_and_cleans_marker(tmp_path,monkeypa
     restart()
     assert calls==[["systemctl","restart","raijin-data-migration.service"]]
     assert not marker.exists()
+
+
+def test_update_attribution_is_limited_to_verified_worker_starts(monkeypatch):
+    from types import SimpleNamespace
+    from app import update_runtime_progress
+    app = SimpleNamespace(state=SimpleNamespace(raijin_start=dict(
+        cause='UPDATE', update_id='a'*32, requested_by='Ana', requested_at='2026-12-30T12:00:00Z')))
+    progress = dict(component='full', steps=[dict(id='workers-startup', state='SUCCEEDED',
+        started_at='2026-12-30T12:01:00Z', finished_at='2026-12-30T12:01:15Z')])
+    monkeypatch.setattr(update_runtime_progress, 'read_progress', lambda *_: progress)
+    clocks = dict(items=[dict(id=key, basis='container', state='running', started_at=stamp)
+                         for key, stamp in [('transfer_worker', '2026-12-30T12:01:10Z'),
+                                            ('raikou_sei_worker', '2026-12-30T13:01:10Z'),
+                                            ('postgres_container', '2026-12-30T12:01:10Z')]])
+    uptime.attribute_workers(app, clocks)
+    assert [row.get('requested_by') for row in clocks['items']] == ['Ana', None, None]

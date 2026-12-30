@@ -7,6 +7,8 @@
   const keys = {app_container:'web',migration_systemd:'runtime',postgres_backup_timer:'backupTimer',
     platform_status_timer:'statusTimer'};
   const cache = new Map();
+  const refreshMs = 300000;
+  let timer;
   let target = null, boot = null, apiObservation = null, blockedApiObservation = null;
   const tick = () => performance.now();
   const copy = (key, values) => window.t('uptime.'+key, values);
@@ -15,10 +17,11 @@
   const format = seconds => {
     if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 ||
         seconds > Number.MAX_SAFE_INTEGER) return null;
+    if (seconds < 60) return '<1m';
     let rest = Math.floor(seconds), begun = false;
-    return [[31536000,'y'],[86400,'d'],[3600,'h'],[60,'m'],[1,'s']].flatMap(([unit,suffix]) => {
+    return [[31536000,'y'],[86400,'d'],[3600,'h'],[60,'m']].flatMap(([unit,suffix]) => {
       const value = Math.floor(rest/unit); rest %= unit;
-      begun ||= value > 0 || suffix === 's';
+      begun ||= value > 0;
       return begun ? [value+suffix] : [];
     }).join(' ');
   };
@@ -47,14 +50,18 @@
     let base = numeric(item.seconds) ? item.seconds+(stale?0:age) : null;
     if (identity && previous?.identity === identity && item.state === 'running' && !stale)
       base = Math.max(base??0,value(previous,at)??0);
+    const reuse = identity && previous?.identity === identity && previous.state === item.state && !previous.stale;
     cache.set(item.id,{...item,identity,observation,base,stale,received:at,
+      displayed:reuse ? previous.displayed : null, next:reuse ? previous.next : at,
       expires:at+Math.max(0,validFor-age)*1000});
   };
   const paint = () => {
+    clearTimeout(timer);
     if (!target?.isConnected || document.hidden) return;
     const dashboard = document.querySelector('#view-dashboard');
     if (dashboard && !dashboard.classList.contains('active')) return;
     const at = tick();
+    let next = Infinity;
     for (const id of order) {
       const node = target.querySelector('[data-process-uptime="'+id+'"]');
       if (!node) continue;
@@ -62,10 +69,18 @@
       if (row && !row.stale && row.state === 'running' && at >= row.expires) {
         row = freeze(row,at); cache.set(id,row);
       }
-      const seconds = value(row,at);
+      if (row?.state === 'running' && !row.stale) {
+        if (at >= row.next || row.displayed == null) {
+          row.displayed = value(row,at);
+          row.next = at + refreshMs;
+        }
+        next = Math.min(next,row.next,row.expires);
+      }
+      const seconds = row?.displayed ?? value(row,at);
       const shown = row?.state === 'stopped' ? copy('stopped') : format(seconds);
       const state = row?.stale ? copy('stale') : shown || copy('awaiting');
-      node.querySelector('.status-uptime-label').textContent = label(id);
+      const name = node.querySelector('.status-uptime-label');
+      name.textContent = label(id);
       const duration = node.querySelector('.status-uptime-time');
       if (shown != null) {
         if (duration.textContent !== shown) duration.textContent = shown;
@@ -76,16 +91,22 @@
       }
       node.dataset.uptimeStale = String(Boolean(row?.stale));
       node.dataset.uptimeState = row?.state || 'unknown';
-      node.setAttribute('aria-label',label(id)+': '+(shown||state)+(row?.stale?' · '+state:''));
-      node.dataset.popupText = [
+      name.setAttribute('aria-label',label(id)+': '+(shown||state)+(row?.stale?' · '+state:''));
+      const cause = ['UPDATE','WEB_BIND','MANUAL'].includes(row?.cause) ? row.cause : 'UNKNOWN';
+      name.dataset.popupText = [
         label(id)+': '+(shown||state), row?.stale && copy('staleHelp'),
+        row?.started_at && copy('started',{time:new Date(row.started_at).toLocaleString(window.raijinLocale())}),
+        copy('reason',{reason:copy(cause)}),
+        cause !== 'UNKNOWN' && row.requested_by && row.requested_at ?
+          copy('request',{name:row.requested_by,time:new Date(row.requested_at).toLocaleString(window.raijinLocale())}) :
+          copy('unknownActor'),
         row?.basis === 'unit' && copy('unitHelp'),
         row?.basis === 'container' && copy('containerHelp'),
         row?.basis === 'postgres' && copy('postgresHelp'),
-        row?.basis === 'api' && copy('apiHelp'),
-        row?.started_at && copy('started',{time:new Date(row.started_at).toLocaleString(window.raijinLocale())})
+        row?.basis === 'api' && copy('apiHelp')
       ].filter(Boolean).join('\n');
     }
+    if (Number.isFinite(next)) timer = setTimeout(paint,Math.max(1,Math.ceil(next-tick())));
   };
   const mount = (card, web, platform) => {
     if (!card) return;
@@ -122,6 +143,7 @@
       const observation = web.started_at+':'+web.seconds+':'+(web.observed_at||'');
       if (observation !== blockedApiObservation && cache.get('app_container')?.observation !== observation) {
         put({id:'app_container',state:'running',seconds:web.seconds,started_at:web.started_at,
+          cause:web.cause,requested_by:web.requested_by,requested_at:web.requested_at,
           basis:'api',instance:web.started_at,sampled_at:web.observed_at},observation,0,180,false,at);
         apiObservation = observation;
       }
@@ -132,18 +154,16 @@
     for (const id of order) {
       const node = document.createElement('div');
       node.className = 'status-uptime-row'; node.dataset.processUptime = id;
-      node.setAttribute('role','listitem'); node.tabIndex = 0;
+      node.setAttribute('role','listitem');
       const name = document.createElement('span'); name.className = 'status-uptime-label';
-      const separator = document.createElement('span'); separator.className = 'status-uptime-separator';
-      separator.textContent = '|'; separator.setAttribute('aria-hidden','true');
+      name.tabIndex = 0;
       const clock = document.createElement('span'); clock.className = 'status-uptime-time';
-      node.append(name,separator,clock); list.append(node);
+      node.append(name,clock); list.append(node);
     }
     const holder = card.querySelector('.platform-health-value');
     holder.classList.add('status-uptime-value'); holder.replaceChildren(list);
     paint();
   };
-  setInterval(paint,1000);
   document.addEventListener('visibilitychange',paint);
   window.RaijinUptime = {format,mount};
 })();
