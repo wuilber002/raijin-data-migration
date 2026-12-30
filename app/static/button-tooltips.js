@@ -73,7 +73,11 @@
     else owner.removeAttribute('aria-describedby');
     owner = null;
   }
-  function hide() { unlink(); tooltip.hidden = true; }
+  let pending=null,timer=null;
+  function hide() {
+    clearTimeout(timer);timer=null;pending=null;
+    unlink();tooltip.hidden=true;
+  }
   function place() {
     if (!owner?.isConnected || !owner.getClientRects().length) return hide();
     const rect = owner.getBoundingClientRect(), margin = 12;
@@ -115,7 +119,18 @@
     tooltip.hidden = false; place();
   }
   const target = node => node?.closest?.('button');
-  const select = () => show(hovered || focused);
+  function select(){
+    const button=hovered||focused;
+    if(!button||button===dismissed)return hide();
+    if(owner===button)return show(button);
+    if(pending===button)return;
+    hide();
+    pending=button;
+    timer=setTimeout(()=>{
+      pending=null;timer=null;
+      if(button===(hovered||focused)&&button.getClientRects().length)show(button);
+    },5000);
+  }
   function removedOwner(records) {
     return owner && (!owner.isConnected || records.some(record => [...record.removedNodes]
       .some(node => node === owner || node.contains(owner))));
@@ -147,10 +162,13 @@
     select();
   });
   document.addEventListener('focusout',event => { if (target(event.target) === focused) { focused = null; select(); } });
-  document.addEventListener('keydown',event => { if (event.key === 'Escape') { dismissed = owner; hide(); } });
+  document.addEventListener('keydown',event => { if (event.key === 'Escape') { dismissed = owner||pending; hide(); } });
+  document.addEventListener('click',event=>{
+    if(target(event.target)){dismissed=target(event.target);hide();}
+  },true);
   window.addEventListener('blur',() => { hovered = focused = null; hide(); });
   document.addEventListener('toggle',event=>{
-    if (event.target.matches('details.raijin-actions:not([open])') && event.target.contains(owner)) {
+    if (event.target.matches('details.raijin-actions:not([open])') && event.target.contains(owner||pending)) {
       hovered = focused = null;
       hide();
     }
@@ -166,7 +184,7 @@
   // Only inspect changed subtrees/buttons. Never rescan the whole inventory
   // on each mutation or write unchanged attributes in an observer loop.
   new MutationObserver(records => {
-    if (removedOwner(records)) {
+    if (removedOwner(records) || (pending&&!pending.isConnected)) {
       waitForPointer = Boolean(hovered);
       hovered = focused = null;
       hide();
@@ -193,7 +211,7 @@
       if (normalize(button) && button === document.activeElement && button !== dismissed && !waitForPointer &&
           (!hovered || hovered === button) && !fieldHelpVisible()) {
         focused = button;
-        show(button);
+        select();
       }
     },
     refresh:scan,

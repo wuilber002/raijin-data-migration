@@ -73,6 +73,9 @@
 
 ## Popups de ajuda
 
+- A ajuda de botões aparece após 5 segundos contínuos de hover ou foco.
+  Não atrasar ações, abertura de menus ou avisos operacionais.
+
 - Sempre use os popups do Raijin, nunca o tooltip nativo do navegador
   (`title` em HTML ou `<title>` em SVG). Para botões use
   `RaijinButtonTooltips.set`; para texto simples use `data-popup-text`.

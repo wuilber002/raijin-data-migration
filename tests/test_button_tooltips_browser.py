@@ -41,6 +41,7 @@ def page():
         page.add_script_tag(content=generic)
         page.add_style_tag(content=(ROOT/'app/static/button-tooltips.css').read_text())
         page.add_script_tag(content=(ROOT/'app/static/button-tooltips.js').read_text())
+        page.clock.install()
         yield page
         browser.close()
 
@@ -50,6 +51,7 @@ def page():
     ('source-completion-action','Resultado final'), ('wave-configure-open','Configurar onda')])
 def test_source_buttons_have_one_named_explanatory_tooltip_without_native_or_css_duplicate(page, identity, title):
     page.locator('#'+identity).hover()
+    page.clock.fast_forward(5000)
     tooltip = page.locator('#raijin-button-tooltip')
     assert tooltip.is_visible()
     assert tooltip.locator('strong').inner_text() == title
@@ -68,6 +70,7 @@ def test_help_added_after_keyboard_focus_is_visible_without_stealing_focus_or_re
     }""")
     assert not page.locator('#raijin-button-tooltip').is_visible()
     page.evaluate("RaijinButtonTooltips.set(document.querySelector('#late-help'),{title:'Download',description:'New report help.'})")
+    page.clock.fast_forward(5000)
     assert page.locator('#raijin-button-tooltip').is_visible()
     assert page.locator('.raijin-button-tooltip-body').inner_text()=='New report help.'
     assert page.locator('#late-help').evaluate('node=>node===document.activeElement')
@@ -75,6 +78,7 @@ def test_help_added_after_keyboard_focus_is_visible_without_stealing_focus_or_re
     page.evaluate("RaijinButtonTooltips.set(document.querySelector('#late-help'),{title:'Download',description:'Updated report help.'})")
     assert not page.locator('#raijin-button-tooltip').is_visible()
     page.locator('#objects').focus();page.locator('#late-help').focus()
+    page.clock.fast_forward(5000)
     assert page.locator('.raijin-button-tooltip-body').inner_text()=='Updated report help.'
     assert page.evaluate('calls')==[]
 
@@ -83,11 +87,13 @@ def test_metadata_for_focused_button_does_not_steal_another_hovered_popup(page):
     # Separate the targets so the first popup cannot physically cover the hover target.
     page.locator('#disabled').evaluate("node=>node.style.cssText='position:fixed;right:24px;top:24px'")
     page.locator('#objects').focus();page.locator('#disabled').hover()
+    page.clock.fast_forward(5000)
     assert page.locator('.raijin-button-tooltip-body').inner_text()=='Corrija a configuração antes de continuar.'
     page.evaluate("RaijinButtonTooltips.set(document.querySelector('#objects'),{title:'Objects',description:'Updated focused-button help.'})")
     assert page.locator('.raijin-button-tooltip-body').inner_text()=='Corrija a configuração antes de continuar.'
     assert page.locator('#objects').evaluate('node=>node===document.activeElement')
     page.locator('#cost').focus();page.locator('#objects').focus()
+    page.clock.fast_forward(5000)
     assert page.locator('.raijin-button-tooltip-body').inner_text()=='Updated focused-button help.'
     assert page.evaluate('calls')==[]
 
@@ -101,6 +107,7 @@ def test_field_popup_and_button_popup_keep_one_owner_during_metadata_changes(pag
     assert page.locator('[role="tooltip"]:visible').count()==1
     assert page.locator('#raijin-context-tooltip').is_visible()
     page.locator('#cost').focus()
+    page.clock.fast_forward(5000)
     assert page.locator('[role="tooltip"]:visible').count()==1
     assert page.locator('#raijin-button-tooltip').is_visible()
     page.evaluate("document.dispatchEvent(new Event('raijin:language-changed'))")
@@ -115,6 +122,7 @@ def test_focus_escape_aria_and_click_handlers_are_preserved(page):
     button = page.locator('#objects')
     button.evaluate("el=>el.setAttribute('aria-describedby','existing-description')")
     button.focus()
+    page.clock.fast_forward(5000)
     assert page.locator('#raijin-button-tooltip').is_visible()
     assert button.get_attribute('aria-describedby').split() == ['existing-description','raijin-button-tooltip']
     page.keyboard.press('Escape')
@@ -126,9 +134,11 @@ def test_focus_escape_aria_and_click_handlers_are_preserved(page):
 
 def test_dynamic_cost_and_resume_text_refresh_without_native_popup_or_observer_loop(page):
     page.locator('#cost').hover()
+    page.clock.fast_forward(5000)
     page.evaluate("document.querySelector('#cost').dataset.costHelp='Armazenamento OCI/mês: 42 USD.'")
     page.wait_for_function("document.querySelector('.raijin-button-tooltip-body').textContent.includes('42 USD')")
     page.locator('#drain').hover()
+    page.clock.fast_forward(5000)
     page.evaluate('''() => {
       const button=document.querySelector('#drain');button.title='Novo aviso nativo';
       button.setAttribute('aria-label','▶ Retomar transferências globais');
@@ -143,9 +153,11 @@ def test_dynamic_cost_and_resume_text_refresh_without_native_popup_or_observer_l
 
 def test_nested_help_and_disabled_reasons_use_only_one_raijin_layer(page):
     page.locator('#nested .help').hover()
+    page.clock.fast_forward(5000)
     assert page.locator('[role="tooltip"]:visible').count() == 1
     assert page.locator('.raijin-button-tooltip-title').inner_text() == 'Validar destino OCI'
     page.locator('#disabled').hover(force=True)
+    page.clock.fast_forward(5000)
     assert page.locator('.raijin-button-tooltip-body').inner_text() == 'Corrija a configuração antes de continuar.'
     page.locator('#field-help').hover()
     assert page.locator('[role="tooltip"]:visible').count() == 1
@@ -160,6 +172,7 @@ def test_reusable_api_is_plain_text_localized_and_keeps_popup_inside_mobile_view
     }''')
     page.set_viewport_size({'width':390,'height':844})
     page.locator('#new').focus()
+    page.clock.fast_forward(5000)
     assert page.locator('#raijin-button-tooltip img').count() == 0
     assert '<img' in page.locator('.raijin-button-tooltip-body').inner_text()
     box = page.locator('#raijin-button-tooltip').bounding_box()
@@ -167,4 +180,18 @@ def test_reusable_api_is_plain_text_localized_and_keeps_popup_inside_mobile_view
     page.screenshot(path=str(tmp_path/'button-tooltip-mobile.png'),full_page=True)
     page.evaluate("window.locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
     page.locator('#objects').focus()
+    page.clock.fast_forward(5000)
     assert page.locator('.raijin-button-tooltip-title').inner_text() == 'Objects'
+
+
+def test_delay_cancels_on_escape_or_target_change(page):
+    tip=page.locator('#raijin-button-tooltip')
+    page.locator('#objects').hover()
+    page.clock.fast_forward(4000)
+    assert not tip.is_visible()
+    page.locator('#cost').hover()
+    page.clock.fast_forward(2000)
+    assert not tip.is_visible()
+    page.keyboard.press('Escape')
+    page.clock.fast_forward(5000)
+    assert not tip.is_visible()
