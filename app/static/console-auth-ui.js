@@ -688,7 +688,7 @@
         <div id="console-update-impact-slot"></div>
       </div>
       </section>
-      <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="statistics" data-console-i18n="diagnosticUi.process.statistics"></option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><div class="diagnostic-bundle-footer"><div class="diagnostic-bundle-controls"><h3 data-console-i18n="diagnosticUi.title"></h3><div class="diagnostic-bundle-actions"><label class="field"><span class="sr-only" data-console-i18n="diagnosticUi.period"></span><select id="console-diagnostic-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="24 horas"></option><option value="168" data-console-i18n="7 dias"></option></select></label><button type="button" id="console-diagnostic-bundle" data-console-i18n="diagnosticUi.generate"></button><details class="diagnostic-action-menu"><summary aria-label="" data-console-i18n-aria-label="diagnosticUi.actions"><span aria-hidden="true">•••</span></summary><div class="diagnostic-action-options"><button type="button" id="console-diagnostic-par-replace" disabled data-console-i18n="diagnosticUi.configure"></button></div></details></div></div><div id="console-diagnostic-bundle-status" class="hint" role="status" aria-live="polite"></div></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span data-console-i18n="diagnosticUi.parFolder"></span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span data-console-i18n="diagnosticUi.parPrefix"></span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit" data-console-i18n="diagnosticUi.savePar"></button></form></section>
+      <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="statistics" data-console-i18n="diagnosticUi.process.statistics"></option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><div class="diagnostic-bundle-footer"><div class="diagnostic-bundle-controls"><h3 data-console-i18n="diagnosticUi.title"></h3><div class="diagnostic-bundle-actions"><label class="field"><span class="sr-only" data-console-i18n="diagnosticUi.period"></span><select id="console-diagnostic-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="24 horas"></option><option value="168" data-console-i18n="7 dias"></option></select></label><button type="button" id="console-diagnostic-bundle" data-console-i18n="diagnosticUi.generate"></button><button type="button" id="console-diagnostic-par-replace" disabled data-console-i18n="diagnosticUi.configure"></button></div></div><div id="console-diagnostic-bundle-status" class="hint" role="status" aria-live="polite"></div></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span data-console-i18n="diagnosticUi.parFolder"></span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span data-console-i18n="diagnosticUi.parPrefix"></span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit" data-console-i18n="diagnosticUi.savePar"></button></form></section>
       <section class="card" id="console-users-section"><h2 data-console-i18n="Gerenciamento de usuários"></h2>
       <p><button type="button" id="console-open-create-user" data-console-i18n="Adicionar usuário"></button></p>
       <div id="console-users" class="report-content" data-console-i18n="Carregando usuários…"></div>
@@ -2162,7 +2162,9 @@
     let localizeUploadedBundle, diagnosticResultView = 0;
     let diagnosticParConfigured = null, diagnosticParRead = 0;
     const replaceParButton = query("#console-diagnostic-par-replace");
-    const diagnosticActionMenu = replaceParButton.closest("details");
+    const parItems = () => [{name:uiText(replaceParButton.dataset.consoleI18n), control:replaceParButton}];
+    const diagnosticActionMenu = RaijinActionMenu.create(parItems(), uiText("diagnosticUi.actions"));
+    diagnosticButton.after(diagnosticActionMenu);
     const setDiagnosticParState = configured => {
       ++diagnosticParRead;
       diagnosticParConfigured = configured;
@@ -2189,15 +2191,6 @@
     const closeDiagnosticActions = () => { if (diagnosticActionMenu) diagnosticActionMenu.open = false; };
     diagnosticActionMenu?.addEventListener("toggle", () => {
       if (diagnosticActionMenu.open) replaceParButton.disabled = diagnosticParConfigured === null || diagnosticButton.disabled;
-    });
-    diagnosticActionMenu?.addEventListener("keydown", event => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      closeDiagnosticActions();
-      diagnosticActionMenu.querySelector("summary").focus();
-    });
-    document.addEventListener("click", event => {
-      if (!diagnosticActionMenu?.contains(event.target)) closeDiagnosticActions();
     });
     query("#settings-topic-modal")?.addEventListener("raijin:modal-closed", closeDiagnosticActions);
     const resetDiagnosticBundleResult = () => {
@@ -2304,7 +2297,10 @@
           <h2 id="diagnostic-telemetry-title" data-console-i18n="diagnosticUi.telemetryTitle"></h2>
           <p class="hint" id="diagnostic-telemetry-hint" data-console-i18n="diagnosticUi.telemetryHint"></p>
           <div data-processes></div>
-          <div class="row"><button value="continue" data-console-i18n="diagnosticUi.continue"></button></div>
+          <div class="row">
+            <button class="secondary" value="cancel" data-console-i18n="Cancelar"></button>
+            <button value="continue" data-console-i18n="diagnosticUi.continue"></button>
+          </div>
         </form>`;
         const list = dialog.querySelector("[data-processes]");
         for (const process of processes) {
@@ -2697,6 +2693,7 @@
         if (title) title.textContent = applicationLogs.querySelector('h2').textContent;
       }
       localizeUploadedBundle?.();
+      RaijinActionMenu.update(diagnosticActionMenu, parItems(), uiText("diagnosticUi.actions"));
       applyAuthTranslations(diagnosticParModal);
       applyAuthTranslations(replaceParModal);
       const telemetryDialog = query("#console-diagnostic-telemetry");

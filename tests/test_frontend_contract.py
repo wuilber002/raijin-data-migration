@@ -985,8 +985,7 @@ def test_console_application_logs_support_periods_and_download():
         assert f'value="{hours}" data-console-i18n="{label}"' in periods
     assert 'component:"all", level:"all", full_export:true' in script
     assert "/api/admin/application-logs?bundle=true&include_content=false" in script
-    assert 'class="diagnostic-action-menu"' in script
-    assert 'data-console-i18n-aria-label="diagnosticUi.actions"' in script
+    assert 'RaijinActionMenu.create(parItems(), uiText("diagnosticUi.actions"))' in script
     assert 'class="hint" role="status" aria-live="polite"' in script
     check_copy('diagnosticUi.bundleHelp', 'sem limite de tamanho imposto pelo Raijin')
     assert "/api/admin/diagnostic-bundle" in script
