@@ -1384,6 +1384,11 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 if payload is not None:
                     models._store(connection, control, "ui/" + family, identity, version,
                                   jsonable_encoder(payload), computed_at=stamp)
+                    if family == 'observability':
+                        from app import restore_risk_display as display
+                        if display.SCOPE in view.cache:
+                            models._store(connection, control, display.SCOPE, 0, version,
+                                          jsonable_encoder(view.cache[display.SCOPE]), computed_at=stamp)
                     budget_saved = False
                     if budget is not None:
                         with restore_slack.isolated(connection, 'publish'):

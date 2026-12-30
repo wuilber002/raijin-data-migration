@@ -35,8 +35,8 @@ def build(view):
     view.cache[restore_slack.SCOPE] = forecast
     estimate = display.estimate(view.connection, now, forecast["rate_mbps"],
                                 view.session.get(main.RuntimeSettings, 1).max_throughput_mbps)
-    alerts, buckets = display.evaluate(display.projected_rows(view), now, estimate['rate_mbps'])
-    alerts.update(estimate)
+    alerts, state, buckets = display.assess(view.connection, display.projected_rows(view), now, estimate)
+    view.cache[display.SCOPE] = state
     missed_count, missed = risk.missed_deadlines(view, now)
     risk.sync_boundaries(view, {"waves": buckets}, now)
     return {"generated_at": now,

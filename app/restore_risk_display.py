@@ -1,6 +1,7 @@
 """Restore risk for operators only. Never used to authorize work."""
 
 from datetime import timedelta
+import json
 from math import isfinite
 from statistics import median
 
@@ -64,15 +65,59 @@ def estimate(connection, now, fallback, cap):
                 sample_at=timestamp(samples[0][0]) if rate is not None else None)
 
 
-def evaluate(rows, now, rate):
-    # A measured standstill is not an unlimited/cold start estimate.
-    stopped = rate == 0
-    if stopped:
-        rate = 1
-    buckets = calculate(rows, now=now, limit_mbps=0, live_mbps=rate)['waves']
-    alerts = {}
+SCOPE = 'risk/display'
+
+
+def previous(connection):
+    from app import console_read_models as models
+    from sqlalchemy import inspect
+    if not inspect(connection).has_table(models.snapshots.name):
+        return {}
+    current = models.state(connection)
+    s = models.snapshots.c
+    raw = connection.scalar(select(s.payload_json).where(s.tenant_id == current['tenant_id'],
+        s.generation == current['generation'], s.contract_version == models.CONTRACT_VERSION,
+        s.scope_type == SCOPE, s.scope_id == 0))
+    return json.loads(raw) if raw else {}
+
+
+def stabilize(buckets, estimate, prior, now):
+    """Only new, contiguous measurements can prove two minutes of recovery."""
+    sample = timestamp(estimate['sample_at'])
+    last = timestamp(prior.get('sample_at'))
+    old = prior.get('alerts', {})
+    alerts, active = {}, {}
+    worst = {}
     for row in buckets:
-        expiry = row['expires_at']
-        if stopped or expiry <= row['projected_complete_at'] + timedelta(hours=1):
-            alerts.setdefault(row['wave_id'], dict(row, severity='EXPIRED' if expiry <= now else 'AT_RISK'))
-    return {'at_risk': len(alerts), 'waves': list(alerts.values())[:20]}, buckets
+        margin = (row['expires_at'] - row['projected_complete_at']).total_seconds() - 3600
+        key = str(row['wave_id'])
+        if key not in worst or margin < worst[key][0]:
+            worst[key] = (margin, row)
+        if margin <= 0 or not estimate['rate_mbps']:
+            alerts.setdefault(key, dict(row, severity='EXPIRED' if row['expires_at'] <= now else 'AT_RISK'))
+            active[key] = None
+    for key, (margin, row) in worst.items():
+        if key in active or key not in old:
+            continue
+        since = None
+        if margin > 900 and sample:
+            continuous = last and 0 <= (sample-last).total_seconds() <= 60
+            since = (timestamp(old[key]) if continuous else None) or sample
+            if (sample-since).total_seconds() >= 120:
+                continue
+        active[key] = since
+        alerts[key] = dict(row, severity='RECOVERING')
+    return (dict(at_risk=len(alerts), waves=list(alerts.values())[:20], **estimate),
+            dict(alerts=active, sample_at=sample))
+
+
+def assess(connection, rows, now, estimate):
+    buckets = calculate(rows, now=now, limit_mbps=0, live_mbps=estimate['rate_mbps'] or 1)['waves']
+    prior = previous(connection) if buckets else {}
+    alerts, state = stabilize(buckets, estimate, prior, now)
+    return alerts, state, buckets
+
+
+def evaluate(rows, now, rate):
+    buckets = calculate(rows, now=now, limit_mbps=0, live_mbps=rate or 1)['waves']
+    return stabilize(buckets, dict(rate_mbps=rate, sample_at=now), {}, now)[0], buckets

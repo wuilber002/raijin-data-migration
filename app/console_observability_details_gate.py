@@ -110,7 +110,8 @@ def risk_reference(connection,stamp,budget):
         obj.join(source,source.c.id==obj.c.source_id)).where(source.c.archived_at.is_(None),obj.c.state=='TRANSFERRING',
             obj.c.transfer_progress_at.is_not(None),obj.c.transfer_progress_at>=stamp-timedelta(minutes=2))) or 0
     from app import restore_risk_display
-    rate=restore_risk_display.estimate(connection,stamp,main.planning_mbps(cap,float(live)),cap)['rate_mbps']
+    estimate=restore_risk_display.estimate(connection,stamp,main.planning_mbps(cap,float(live)),cap)
+    rate=estimate['rate_mbps']
     pending=select(task.c.wave_id).where(task.c.kind=='SUBMIT_BATCH_RESTORE',task.c.state.in_(('READY','RUNNING')))
     missed=connection.execute(select(wave.c.id,wave.c.name,source.c.name.label('source'),wave.c.restore_submission_deadline_at)
         .join(source,wave.c.source_id==source.c.id).where(source.c.archived_at.is_(None),wave.c.status=='RESTORE_SCHEDULED',
@@ -127,7 +128,7 @@ def risk_reference(connection,stamp,budget):
     statement=statement.select_from(wave.join(source,wave.c.source_id==source.c.id).join(obj,obj.c.wave_id==wave.c.id))
     statement=statement.where(source.c.archived_at.is_(None),obj.c.restore_expires_at.is_not(None),
         obj.c.state.not_in(('TRANSFERRED','VERIFIED'))).group_by(wave.c.id,wave.c.name,source.c.name,expiry).order_by(expiry,wave.c.id)
-    cumulative=0;risks=[]
+    cumulative=0;buckets=[]
     stream=connection.execute(statement.execution_options(stream_results=True,yield_per=100))
     try:
         for row in stream:
@@ -137,12 +138,11 @@ def risk_reference(connection,stamp,budget):
             cumulative+=remaining
             seconds=max(0,int(cumulative*8/max(1.0,(rate or 1)*1_000_000)))
             expires=facts.timestamp(row.expiry)
-            if ((not rate or expires<=stamp+timedelta(seconds=seconds,hours=1)) and len(risks)<20
-                    and not any(entry['wave_id']==row.id for entry in risks)):
-                risks.append(dict(wave_id=row.id,wave_name=row.name,source_name=row.source,expires_at=expires,
-                    predicted_remaining_seconds=seconds,severity='EXPIRED' if expires<=stamp else 'AT_RISK'))
+            buckets.append(dict(wave_id=row.id,wave_name=row.name,source_name=row.source,expires_at=expires,
+                predicted_remaining_seconds=seconds, projected_complete_at=stamp+timedelta(seconds=seconds)))
     finally:stream.close()
-    return dict(planning=dict(waves=deadlines),restore_expiry=dict(waves=risks))
+    alerts,_=restore_risk_display.stabilize(buckets,estimate,restore_risk_display.previous(connection),stamp)
+    return dict(planning=dict(waves=deadlines),restore_expiry=alerts)
 
 
 def configure_reader(engine,*,promote=False,demote=False):
