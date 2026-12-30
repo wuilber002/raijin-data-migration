@@ -5479,6 +5479,11 @@ def global_lane_should_yield_after_fill(session, source_id: int,
         **({'risk_bounds_cache': risk_bounds_cache} if risk_bounds_cache is not None else {}))
 
 
+def shared_refill_due(guest_task, guest_items, retry_after, now):
+    """An idle local guest is RUNNING, so READY-only rotation cannot see it."""
+    return guest_task is not None and not guest_items and now >= retry_after
+
+
 def shared_guest_limit(target, active_guest, free, *, owner_ready, protected):
     """Split spare capacity only; never displace an admitted copy."""
     if protected or not owner_ready:
@@ -6086,6 +6091,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 'Unstarted reservation returned: AWS authentication context blocked')
             pending_handoffs.clear()
             return True
+        # Re-enter the existing guarded refill, not a second claim of the
+        # running task. An owner retry may have cleared the previous yield.
+        if shared_refill_due(guest_task, guest_items, guest_retry_after, time.monotonic()):
+            yielding_to_other_source = True
         if not yielding_to_other_source and global_lane_should_yield_after_fill(
                 session, source.id, cycle_dispatched_items, worker_target,
                 elapsed_seconds=max(0.0, time.monotonic() - cycle_started_at),

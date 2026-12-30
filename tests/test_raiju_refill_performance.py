@@ -24,6 +24,14 @@ def test_shared_capacity_is_work_conserving(target, active, free, expected):
     assert limit(target, active, free, owner_ready=False, protected=False) == free
 
 
+def test_owner_retry_cannot_hide_idle_running_guest():
+    guest = SimpleNamespace(state='RUNNING')
+    assert worker.shared_refill_due(guest, set(), 15, 15)
+    assert not worker.shared_refill_due(guest, set(), 15, 14)
+    assert not worker.shared_refill_due(guest, {123}, 0, 15)
+    assert not worker.shared_refill_due(None, set(), 0, 15)
+
+
 def test_running_guest_with_safe_restore_does_not_veto_surplus_slots(session, monkeypatch):
     owner, _, _, _ = queued(session, 'ordinary-owner')
     guest, wave, _, item = queued(session, 'restored-guest', restored=True, expires=True)
