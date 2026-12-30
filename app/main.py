@@ -9004,7 +9004,10 @@ def observability(session: Session = Depends(get_session), managed_read: bool = 
     from app import restore_risk_display
     display_rows = []
     lane_forecast = global_continuous_lane_forecast(session, now=now, display_rows=display_rows)
-    expiry_risks, _ = restore_risk_display.evaluate(display_rows, now, lane_forecast["rate_mbps"])
+    estimate = restore_risk_display.estimate(session.connection(), now, lane_forecast["rate_mbps"],
+                                             runtime_settings(session).max_throughput_mbps)
+    expiry_risks, _ = restore_risk_display.evaluate(display_rows, now, estimate['rate_mbps'])
+    expiry_risks.update(estimate)
     volume = shutil.disk_usage("/")
     return {
         "generated_at": now, "tasks": {"failed": int(failed_tasks), "retrying": int(retrying_tasks),

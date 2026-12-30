@@ -109,7 +109,8 @@ def risk_reference(connection,stamp,budget):
     live=connection.scalar(select(func.coalesce(func.sum(obj.c.transfer_rate_mbps),0)).select_from(
         obj.join(source,source.c.id==obj.c.source_id)).where(source.c.archived_at.is_(None),obj.c.state=='TRANSFERRING',
             obj.c.transfer_progress_at.is_not(None),obj.c.transfer_progress_at>=stamp-timedelta(minutes=2))) or 0
-    rate=main.planning_mbps(cap,float(live))
+    from app import restore_risk_display
+    rate=restore_risk_display.estimate(connection,stamp,main.planning_mbps(cap,float(live)),cap)['rate_mbps']
     pending=select(task.c.wave_id).where(task.c.kind=='SUBMIT_BATCH_RESTORE',task.c.state.in_(('READY','RUNNING')))
     missed=connection.execute(select(wave.c.id,wave.c.name,source.c.name.label('source'),wave.c.restore_submission_deadline_at)
         .join(source,wave.c.source_id==source.c.id).where(source.c.archived_at.is_(None),wave.c.status=='RESTORE_SCHEDULED',
@@ -134,9 +135,9 @@ def risk_reference(connection,stamp,budget):
             remaining=max(0,int(row.bytes)-int(row.progress))
             if not remaining:continue
             cumulative+=remaining
-            seconds=max(0,int(cumulative*8/max(1.0,rate*1_000_000)))
+            seconds=max(0,int(cumulative*8/max(1.0,(rate or 1)*1_000_000)))
             expires=facts.timestamp(row.expiry)
-            if (expires<=stamp+timedelta(seconds=seconds,hours=1) and len(risks)<20
+            if ((not rate or expires<=stamp+timedelta(seconds=seconds,hours=1)) and len(risks)<20
                     and not any(entry['wave_id']==row.id for entry in risks)):
                 risks.append(dict(wave_id=row.id,wave_name=row.name,source_name=row.source,expires_at=expires,
                     predicted_remaining_seconds=seconds,severity='EXPIRED' if expires<=stamp else 'AT_RISK'))

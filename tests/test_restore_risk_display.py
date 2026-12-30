@@ -19,3 +19,13 @@ def test_cumulative_lane_counts_each_wave_once():
     alerts, _ = display.evaluate([bucket(1, -1, 100), bucket(2, 3750, 50), bucket(1, 3800, 80)], NOW, 8)
     assert alerts['at_risk'] == 2
     assert [r['severity'] for r in alerts['waves']] == ['EXPIRED', 'AT_RISK']
+
+
+def test_rate_rejects_spikes_stale_points_and_gaps_and_respects_cap():
+    samples = [(NOW - timedelta(seconds=i*20), v) for i, v in enumerate([9000, 800, 800, 780, 0])]
+    assert display.measured_rate(samples, NOW, 0) == 720
+    assert display.measured_rate(samples, NOW, 600) == 600
+    assert display.measured_rate(samples, NOW + timedelta(seconds=61), 0) is None
+    assert display.measured_rate([samples[0], samples[-1]], NOW, 0) is None
+    assert display.measured_rate([(t, 0) for t, _ in samples], NOW, 0) == 0
+    assert display.evaluate([bucket(1, 7200, 1)], NOW, 0)[0]['at_risk'] == 1

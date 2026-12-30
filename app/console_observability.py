@@ -33,7 +33,10 @@ def build(view):
     forecast = main.global_continuous_lane_forecast(view.session, now=now)
     from app import restore_slack
     view.cache[restore_slack.SCOPE] = forecast
-    alerts, buckets = display.evaluate(display.projected_rows(view), now, forecast["rate_mbps"])
+    estimate = display.estimate(view.connection, now, forecast["rate_mbps"],
+                                view.session.get(main.RuntimeSettings, 1).max_throughput_mbps)
+    alerts, buckets = display.evaluate(display.projected_rows(view), now, estimate['rate_mbps'])
+    alerts.update(estimate)
     missed_count, missed = risk.missed_deadlines(view, now)
     risk.sync_boundaries(view, {"waves": buckets}, now)
     return {"generated_at": now,
