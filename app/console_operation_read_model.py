@@ -30,7 +30,7 @@ def discovery_histories(session, tenant, source_ids):
     from app.main import DiscoveryJob
     if not source_ids:
         return {}
-    if len(source_ids) > 5:
+    if len(source_ids) > 6:
         raise ValueError('Discovery queue exceeds its visible source budget')
     heads = [select(_discovery_ids(tenant, source_id, 20).subquery()) for source_id in sorted(source_ids)]
     selected = union_all(*heads).subquery()

@@ -1,5 +1,6 @@
 /* Discovery has its own context/focus, retry budget and DOM fingerprint. */
 (() => {
+  let page = 1;
   const context = () => JSON.stringify([focusedDiscoveryJobId]);
   const columns = ['lastRun','source','method','state','checkpoint','activeTime','attempts','messages','action'];
   // A delayed catalog must not turn a valid queue snapshot into a failed read.
@@ -33,16 +34,19 @@
   const root = () => document.querySelector('#discovery-queue');
   let scrolled = null;
   const reader = RaijinPanelReads.create({
-    path: () => '/api/discovery-queue'+(focusedDiscoveryJobId ? `?focus_job_id=${encodeURIComponent(focusedDiscoveryJobId)}` : ''),
+    path: () => '/api/discovery-queue?'+(focusedDiscoveryJobId ? `focus_job_id=${encodeURIComponent(focusedDiscoveryJobId)}&page=1` : 'page='+page),
     target: '#discovery-queue', contextKey: context,
     asyncPreparation: true, managedRead: true, globalRead: true, priority: 1,
     visible: () => Boolean(document.querySelector('#view-queue.active')),
-    prepare: rows => {
-      const valid = Array.isArray(rows) && rows.length <= 5 && rows.every(job => job && typeof job === 'object'
+    prepare: response => {
+      const legacy = Array.isArray(response);
+      const {items:rows, page:number, pages} = legacy ? {items:response,page:1,pages:1} : response;
+      const valid = Number.isSafeInteger(number) && Number.isSafeInteger(pages) && number >= 1 && number <= pages
+        && Array.isArray(rows) && rows.length <= (legacy ? 5 : 6) && rows.every(job => job && typeof job === 'object'
         && !Array.isArray(job) && Number.isSafeInteger(job.id) && job.id > 0
         && Number.isSafeInteger(job.source_id) && job.source_id > 0);
-      if (!valid) throw new TypeError(copy('incomplete'));
-      return {rows: rows.slice(0, 5), focus: focusedDiscoveryJobId, context: context()};
+      if (!valid || new Set(rows.map(job=>job.id)).size !== rows.length) throw new TypeError(copy('incomplete'));
+      return {rows, number, pages, focus: focusedDiscoveryJobId, context: context()};
     },
     render: data => {
       displayed = data;
@@ -56,6 +60,21 @@
     },
     after: data => {
       discoveryQueueRows = data.rows;
+      const pager = window.RaijinListPagination?.mount(root(), {id:'discovery', onRequest:async number => {
+        const previous = page;
+        // Abort a stale refresh, but retain the current rows until the new page commits.
+        reader.reset();
+        page = number;
+        if (!await reader.load() && page === number) {
+          page = previous;
+          if (!focusedDiscoveryJobId) throw Error(copy('incomplete'));
+        }
+      }});
+      if (data.focus) pager?.reset();
+      else {
+        page = data.number;
+        pager?.update({number:page, pages:data.pages});
+      }
       if (!data.focus || scrolled === data.context || !data.rows.some(job => Number(job.id) === data.focus)) return;
       scrolled = data.context;
       requestAnimationFrame(() => {

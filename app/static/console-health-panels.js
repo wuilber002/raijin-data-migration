@@ -85,7 +85,7 @@
     const data = globalOperations?.activity || {}, resources = platform?.available ? platform.resources || {} : {};
     const cpu = number(resources.cpu_percent), count = number(resources.cpu_count), memory = number(resources.memory_percent);
     const total = number(resources.memory_total_bytes), used = number(resources.memory_used_bytes);
-    const limit = number(data.transfer_limit_mbps), windowSeconds = number(data.transfer_live_window_seconds);
+    const limit = number(data.transfer_limit_mbps);
     const measuredAt = Date.parse(data.transfer_sample_at);
     const rate = Date.parse(data.transfer_sample_valid_until) <= Date.now() ? null : number(data.transfer_live_mbps);
     const measuring = rate == null && !errors.operations && firstSampleUntil > Date.now();
@@ -119,7 +119,7 @@
       [text('CPU da VM', 'VM CPU'), percent(cpu), cpu == null ? '' : '%', cpu != null && count > 0 ? `${percentFormat.format(cpu*count/100)} ${text('de', 'of')} ${fmt(count)} vCPU` : '', text('Utilização média de CPU de toda a VM entre as coletas do timer de estado.', 'VM-wide CPU use between host timer samples.'), usageBand(cpu)],
       [text('Memória da VM', 'VM memory'), percent(memory), memory == null ? '' : '%', total == null ? '' : `${used == null ? '—' : bytes(used)} ${text('de', 'of')} ${bytes(total)}`, text('Memória efetivamente ocupada na VM.', 'Memory effectively used on the VM.'), usageBand(memory)],
       [translate('title'), estimateReady ? planningValue : '—', estimateReady ? '/TB' : '', planningRate || translate(estimateStale ? 'stale' : 'insufficient'), planningHelp],
-      [text('Taxa atual', 'Current rate')+(windowSeconds == null ? '' : ` (${duration(windowSeconds)})`), display(rate), rate == null ? '' : 'Mbps', limit == null ? '' : `${text('Limite configurado', 'Configured limit')}: ${limit === 0 ? text('sem limite', 'unlimited') : `${fmt(limit)} Mbps`}`, rateHelp],
+      [t('queueRate.title'), display(rate), rate == null ? '' : 'Mbps', limit, rateHelp],
       [text('Arquivos transferidos', 'Transferred files'), display(files), files == null ? '' : '/min', hourly == null ? '' : `${fmt(hourly)} /h`, text('Ritmo de arquivos concluídos na janela recente.', 'File completion rate over the recent window.')],
       [text('Restores', 'Restores'), display(restored), '', requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.')],
     ];
@@ -134,16 +134,8 @@
     });
     paint('#activity', [window.raijinLocale?.(), rows, placeholders], node => {
       metricObserver.disconnect();
-      const toolbar = document.querySelector('.activity-toolbar .activity-actions');
-      if (toolbar) {
-        let label = document.getElementById('activity-network-limit');
-        if (!label) {
-          label = document.createElement('small');
-          label.id = 'activity-network-limit';
-          toolbar.before(label);
-        }
-        label.textContent = rows[3][3];
-      }
+      const bandwidth = t('queueRate.bandwidth', {limit: limit == null ? t('queueRate.unknown')
+        : limit === 0 ? t('queueRate.unlimited') : `${fmt(limit)} Mbps`});
       const measurement = (index) => {
         const [, value, unit, secondary] = rows[index];
         const inline = kinds[index] === 'transfer-files';
@@ -159,12 +151,11 @@
         if (index === 4) return '<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="rate-hour"></div>';
         const combined = index === 3;
         if (combined) {
-          title = t('queueRate.title');
           help = [rows[4][4], help].join('\n');
         }
         const kind = combined ? 'current-rate' : kinds[index];
         return `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kind}"${band ? ` data-usage-band="${band}"` : ''}>
-          <span class="with-help"><span class="activity-title-label">${escape(title)}</span><span class="help" id="activity-help-${kind}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span>
+          <span class="with-help"><span class="activity-title-label"${combined ? ` tabindex="0" data-popup-text="${escape(bandwidth)}" aria-description="${escape(bandwidth)}"` : ''}>${escape(title)}</span><span class="help" id="activity-help-${kind}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span>
           ${combined ? [4,3].map(i => `<div class="rate-row" data-activity-metric="${kinds[i]}">${measurement(i)}</div>`).join('')
             : measurement(index) + `<small class="activity-secondary">${secondary && placeholders[index] !== 'loading' ? escape(secondary) : '&nbsp;'}</small>`}
         </div>`;

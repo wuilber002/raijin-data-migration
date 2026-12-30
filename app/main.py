@@ -18076,8 +18076,8 @@ def source_report_csv(source_id: int, session: Session = Depends(get_session)) -
 def discovery_queue(limit: int = 5, project_id: int | None = None,
                     focus_job_id: int | None = None,
                     session: Session = Depends(get_session), managed_read: bool = False,
-                    request: FastAPIRequest = None) -> list[dict]:
-    """Show one current discovery execution per source, with bounded history.
+                    request: FastAPIRequest = None, page: int | None = None) -> list[dict] | dict:
+    """Page executions newest first; legacy callers get one head per source.
 
     ``focus_job_id`` keeps a durable link from an operational report useful:
     the selected job is returned even when it would otherwise fall outside the
@@ -18092,6 +18092,33 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
         if persisted.status_code == 202:
             _note_diagnostic_reader(request, 'WAITING', project_id)
         return persisted
+    if page is not None:
+        # The legacy projection groups by source. Page individual job metadata
+        # instead, keeping the same managed-read gate and bounded history.
+        if managed_read and not console_read_admission.try_admit(session, 'discovery-queue', project_id or 0):
+            _note_diagnostic_reader(request, 'WAITING', project_id)
+            return console_read_admission.pending()
+        _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND', project_id)
+        size = 6
+        ids = select(DiscoveryJob.id)
+        if project:
+            ids = ids.join(Source, DiscoveryJob.source_id == Source.id).where(source_scope)
+        if focus_job_id is not None:
+            ids = ids.where(DiscoveryJob.id == focus_job_id)
+        total = session.scalar(select(func.count()).select_from(ids.subquery()))
+        pages = max(1, (total + size - 1) // size)
+        number = min(max(1, page), pages)
+        order = (DiscoveryJob.created_at.desc(), DiscoveryJob.id.desc())
+        visible = ids.order_by(*order).offset((number - 1) * size).limit(size).correlate(None)
+        rows = session.execute(select(DiscoveryJob, Source).join(Source, DiscoveryJob.source_id == Source.id)
+                               .where(DiscoveryJob.id.in_(visible), source_scope).order_by(*order)).all()
+        items = discovery_queue_rows(rows, session, persisted_history=persisted is not None)
+        for item in items:
+            if not any(entry["id"] == item["id"] for entry in item["history"]):
+                item["history"] = item["history"][-19:]
+                item["history"].insert(0, {key: item[key] for key in (
+                    "id", "state", "attempts", "error", "created_at", "completed_at", "elapsed_seconds")})
+        return {"items": items, "page": number, "pages": pages}
     if persisted is not None:
         _note_diagnostic_reader(request, 'PERSISTED', project_id)
         items = persisted["items"][:limit]

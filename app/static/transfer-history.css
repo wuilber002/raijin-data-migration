@@ -1,4 +1,4 @@
-#activity-network-limit{font-weight:600;color:#bdcce1}
+#activity .activity-title-label[data-popup-text]{cursor:help}
 #activity [data-activity-metric="current-rate"]{display:flex;flex-direction:column;gap:2px;padding-block:.48rem}
 #activity .rate-row.transfer-history-card{display:flex;flex:1;flex-direction:row;align-items:center;justify-content:center;gap:4px;min-width:0}
 #activity .rate-row .activity-primary{font-size:min(14cqw,2.1rem)}
