@@ -1,5 +1,46 @@
 # Raijin — diretriz global de desenvolvimento
 
+## Regra obrigatória de entrega — GitHub Actions / Validate
+
+- Antes de cada commit, revise o diff e o workflow `.github/workflows/validate.yml`
+  vigente. Execute `git diff --cached --check`, os testes afetados e as checagens
+  locais aplicáveis do workflow (schema, sintaxe JS, compilação Python, manifesto
+  sem credenciais e Terraform). Alterações de rotas exigem também
+  `python3 -m pytest -q tests/test_ui_async_route_inventory.py`. Após o commit,
+  valide as notas com `python3 scripts/release_notes.py BASE_SHA HEAD_SHA`.
+  Registre checagens não executadas. Testes focados não substituem a suíte.
+- Antes de integrar na `main`, confira a situação da base. Trabalhe em branch
+  separada e prefira validar em pull request. O workflow atual só é disparado
+  por PR ou push na main; commit local ou push isolado em outra branch não
+  gera essa comprovação. Aguarde o Validate do HEAD do PR antes de integrar.
+  Sem PR, reproduza localmente o workflow completo, inclusive
+  `python3 -m pytest -q -rf --tb=short`, antes do push autorizado.
+- Se a base ou a alteração estiver vermelha, interrompa publicações em série.
+  Identifique a primeira etapa com falha, compare com a base, corrija e
+  revalide em branch. Não ignore falhas anteriores, não suprima testes,
+  notificações ou etapas para obter sucesso. Não publique com validação
+  incompleta sem autorização explícita para a exceção.
+- Após cada push coberto pelo workflow, inclusive após integrar na main,
+  acompanhe o **SHA completo efetivamente enviado**. Exemplo para main
+  (substitua SHA_COMPLETO e RUN_ID; para PR use a branch de origem e
+  `--event pull_request`):
+
+  ```sh
+  gh run list -R wuilber002/raijin-data-migration -w validate.yml --branch main --event push --commit SHA_COMPLETO --json databaseId,headSha,status,conclusion,url
+  gh run view RUN_ID -R wuilber002/raijin-data-migration --json headSha,status,conclusion,url,jobs
+  gh run view RUN_ID -R wuilber002/raijin-data-migration --log-failed
+  ```
+
+  Repita a consulta até o término; use a última linha em caso de falha.
+  Não confunda outro SHA, uma tentativa anterior ou um push aceito com CI
+  aprovado. Um novo commit exige nova verificação.
+- Só declare a entrega validada e recomende atualização quando a execução
+  correspondente estiver `completed` com `conclusion: success` e os jobs
+  obrigatórios tiverem passado. Informe SHA, link e resultado. Se a execução
+  não aparecer, estiver pendente, cancelada ou inacessível, comunique a
+  pendência e o impedimento; não declare sucesso. Em caso de falha, informe
+  a etapa, causa conhecida e próxima ação, sem expor segredos dos logs.
+
 ## Internationalization (EN-US and PT-BR)
 
 - Develop new code, identifiers, comments, and tests in English. Write new
