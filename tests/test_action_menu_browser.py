@@ -57,6 +57,11 @@ def test_action_menu_order_mouse_keyboard_and_viewport(page):
     trigger.click()
     buttons = first.locator('button')
     assert buttons.all_text_contents() == ['Ativar','Adicionar à fila','Editar','Salvar','Log','Excluir','Desativar']
+    # Native details fires toggle asynchronously; place() sets both coordinates.
+    page.wait_for_function("""() => {
+        const panel = document.querySelector('.raijin-actions[open] .raijin-actions-panel');
+        return panel && panel.style.top && panel.style.left;
+    }""", timeout=3000)
     box = first.locator('.raijin-actions-panel').bounding_box()
     assert box['x'] >= 0 and box['y'] >= 0 and box['y']+box['height'] <= 460
     for i, color in [(2,'rgb(48, 68, 99)'),(5,'rgb(171, 48, 57)'),(6,'rgb(171, 48, 57)')]:

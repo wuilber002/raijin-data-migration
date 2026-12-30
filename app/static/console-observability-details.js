@@ -40,7 +40,9 @@
     target.dataset.evidenceContext=context();
   }
   function table(data){
-    const rows=data.rows,body=document.querySelector('#observability-details-body');
+    const rows=data.rows.map(row=>row.type==='RESTORE_EXPIRY' && ['AT_RISK','RECOVERING','EXPIRED'].includes(row.state)
+      ? {...row,message:labelFor('risk.'+row.state)} : row);
+    const body=document.querySelector('#observability-details-body');
     body.innerHTML=rows.length?`<div class="table-wrap"><table><thead><tr><th>${escape(labelFor('time'))}</th><th>Source</th><th>Wave</th><th>${escape(labelFor('type'))}</th><th>${escape(labelFor('status'))}</th><th>${escape(labelFor('evidence'))}</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${escape(date(row.occurred_at))}</td><td>${escape(row.source||'—')}</td><td>${escape(row.wave||'—')}</td><td>${escape(row.type||'—')}</td><td>${escape(row.status||row.state||'—')}${row.recovered_at?`<br><small>${escape(labelFor('at',{time:date(row.recovered_at)}))}</small>`:''}</td><td>${escape(row.message||'—')}${row.size_bytes!=null?`<br><small>${bytes(row.progress_bytes||0)} / ${bytes(row.size_bytes)}</small>`:''}${row.free_bytes!=null?`<br><small>${escape(labelFor('free',{free:bytes(row.free_bytes),total:bytes(row.total_bytes)}))}</small>`:''}</td></tr>`).join('')}</tbody></table></div>`:`<p class="hint">${escape(labelFor('empty'))}</p>`;
     // Link identities/order come from the same response, not a second GET.
     if(taskIndicators.has(selection))rows.forEach((row,index)=>{

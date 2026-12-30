@@ -52,7 +52,8 @@ jobs:
       fail-fast: false
       matrix:
         index: ${{ fromJSON(needs.fast.outputs.matrix) }}
-    runs-on: ubuntu-latest
+    # Playwright 1.56's Chromium headless shell does not support Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

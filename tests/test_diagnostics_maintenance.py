@@ -153,6 +153,7 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
         assert decisions['available'] and decisions['coverage']['limit'] == 250
         assert json.loads(archive.read('raiju-dispatches.json'))['available']
         assert json.loads(archive.read('raiju-wave-samples.json'))['available']
+        assert json.loads(archive.read('restore-risk-decisions.json'))['safety_seconds'] == 3600
         assert b'12345:67890' not in body and b'private-key' not in body
         latest, prior, invalid = json.loads(body)['rows']
         assert latest['workers'] == [{'attempt':1, 'mbps':80}]

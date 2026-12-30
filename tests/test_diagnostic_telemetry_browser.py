@@ -186,6 +186,9 @@ def test_bundle_telemetry_choice(browser, mode):
             dialog.locator('[value=transfer]').uncheck()
         dialog.get_by_text('Continuar').click()
     if mode=='par':
+        # The telemetry dialog resolves on close. Switch languages only once
+        # the follow-up PAR dialog is open, as in the action-menu flow.
+        page.locator('#console-diagnostic-par-modal').wait_for(state='visible', timeout=5000)
         page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
         assert page.get_by_role('heading', name='Configure the diagnostic bundle PAR').is_visible()
         assert 'Saving starts collection' in page.locator('#console-diagnostic-par-reason').inner_text()
