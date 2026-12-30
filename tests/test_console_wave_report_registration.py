@@ -85,7 +85,9 @@ def test_registered_report_survives_real_generation_switch_without_reapproval(mo
         before_flags = list(connection.execute(select(rm.routes)))
         before = rm.state(connection)
     job = rm.generation_rebuild.request(model)
-    for _ in range(180):
+    # Validation advances bounded work units, including dependent report
+    # scopes. Allow them to drain; still require READY and a real cutover.
+    for _ in range(800):
         rm.consume(model, batch_size=40, budget_seconds=30)
         with model.connect() as connection:
             if rm.generation_rebuild.current(connection)['state'] == 'READY':
@@ -93,7 +95,12 @@ def test_registered_report_survives_real_generation_switch_without_reapproval(mo
     else:
         with model.connect() as connection:
             from app import console_generation_validation as validation
-            pytest.fail(str(list(connection.execute(select(validation.checks)).mappings())))
+            pending = validation.checks
+            pytest.fail(str(list(connection.execute(select(
+                pending.c.scope_type, pending.c.scope_id, pending.c.status,
+                pending.c.attempts, pending.c.error_code).where(
+                    pending.c.execution_id == job['execution_id'], pending.c.status != 'MATCH'
+                ).limit(20)))))
     assert cutover.promote(model, job['execution_id'])['state'] == 'COLLECTING'
     with model.connect() as connection:
         assert rm.state(connection)['tenant_id'] == job['candidate_tenant'] != before['tenant_id']
