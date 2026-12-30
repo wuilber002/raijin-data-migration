@@ -79,7 +79,9 @@
     unlink();tooltip.hidden=true;
   }
   function place() {
-    if (!owner?.isConnected || !owner.getClientRects().length) return hide();
+    // A scroll during focus or reflow must not cancel a pending tooltip.
+    if (!owner) return;
+    if (!owner.isConnected || !owner.getClientRects().length) return hide();
     const rect = owner.getBoundingClientRect(), margin = 12;
     const panel = owner.closest('.raijin-actions-panel')?.getBoundingClientRect();
     tooltip.classList.toggle('for-action-menu', Boolean(panel));

@@ -56,12 +56,16 @@ def test_compact_action_keeps_live_keyboard_help_and_never_navigates_the_wave(sh
     page.add_style_tag(path='app/static/button-tooltips.css')
     page.add_script_tag(path='app/static/button-tooltips.js')
     page.evaluate("document.dispatchEvent(new Event('raijin:auth-ready'))")
-    button=page.locator('[data-restore-monitor-dismiss="109"]');button.focus()
-    popup=page.locator('#raijin-button-tooltip');popup.wait_for(state='visible')
+    button=page.locator('[data-restore-monitor-dismiss="109"]')
+    button.focus()
+    page.evaluate("window.dispatchEvent(new Event('scroll'))")
+    popup=page.locator('#raijin-button-tooltip');popup.wait_for(state='visible',timeout=8000)
     page.evaluate('(language)=>setLanguage(language)',target)
     button=page.locator('[data-restore-monitor-dismiss="109"]')
     assert button.evaluate('node=>node===document.activeElement')
     assert button.get_attribute('aria-label')==page.evaluate("t('restoreMonitor.removeWave',{id:109})")
+    # Switching language replaces the focused action and restarts its five-second delay.
+    popup.wait_for(state='visible',timeout=8000)
     assert page.evaluate("t('restoreMonitor.remove')") in popup.inner_text()
     assert page.evaluate("t('restoreMonitor.removalHelp')") in ' '.join(popup.inner_text().split())
     assert button.bounding_box()['width']==24 and button.bounding_box()['height']==24

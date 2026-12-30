@@ -331,6 +331,17 @@ def test_expiry_clock_distinguishes_untimed_pending_and_delivered(browser):
     }""")
     icons=page.locator('.wave-expiry-icon')
     assert icons.count()==2
+    page.add_style_tag(path='app/static/wave-health.css')
+    page.add_script_tag(path='app/static/wave-health.js')
+    page.evaluate("""()=>RaijinWaveHealth.receive({at:new Date().toISOString(),
+      incidents:[],waves:{109:{severity:'danger',task:'POLL_RESTORE'}}})""")
+    assert icons.first.evaluate("""clock=>{
+      const alert=clock.previousElementSibling, link=alert.previousElementSibling;
+      const rect=n=>n.getBoundingClientRect(), middle=n=>rect(n).top+rect(n).height/2;
+      return alert.matches('.wave-health-icon') && link.matches('.queue-wave-link') &&
+        rect(link).right<=rect(alert).left && rect(alert).right<=rect(clock).left &&
+        Math.abs(middle(link)-middle(clock))<1 && Math.abs(middle(link)-middle(alert))<1;
+    }""")
     icons.first.focus()
     popup=page.locator('.raijin-tooltip:visible')
     assert 'sem expiração temporária' in popup.inner_text()

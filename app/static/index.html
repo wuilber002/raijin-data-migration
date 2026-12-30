@@ -7371,7 +7371,7 @@ async function saveAwsConnectionRegion(event){
       const clockHelp=monitorCopy(scheduled?(at?'scheduledStartHelp':'noStartEstimateHelp'):(at?(restoring?'restoreRequestedHelp':'stateSinceHelp'):'noStartHelp'),{date:when(at)});
       const elapsed=wave.operational_state_elapsed_seconds;
       const text=at||scheduled?restoreClockText(mode,at):(elapsed==null?'—':duration(elapsed));
-      return `<div class="queue-restore-state">${restoreExpiryIcon(wave)}<span class="queue-state status-${tone} state-history-trigger" tabindex="0" data-rich-help="${escape(stateHistoryTooltip(wave))}">${stateTagLabel(label)}</span><small class="queue-state-elapsed" tabindex="0" data-restore-clock="${mode}" data-clock-at="${escape(at||'')}" data-popup-text="${escape(clockHelp)}">${escape(text)}</small></div>`;
+      return `<div class="queue-restore-state"><span class="queue-state status-${tone} state-history-trigger" tabindex="0" data-rich-help="${escape(stateHistoryTooltip(wave))}">${stateTagLabel(label)}</span><small class="queue-state-elapsed" tabindex="0" data-restore-clock="${mode}" data-clock-at="${escape(at||'')}" data-popup-text="${escape(clockHelp)}">${escape(text)}</small></div>`;
     };
     const expiryLevel=millis=>!Number.isFinite(millis)?'unknown':millis<4*3600000?'critical':
       millis<8*3600000?'warning':millis<12*3600000?'caution':'safe';
@@ -7440,7 +7440,7 @@ async function saveAwsConnectionRegion(event){
       if(!names.length)return '';
       return `<span class="wave-tier-icons">${names.map(name=>window.RaijinS3TierIcon.render(name,wave.tier_totals?.[name])).join('')}</span>`;
     }
-    const restoreRow=wave=>`<tr><td>${window.RaijinPriorityBadge?.wave(wave)||""}${waveLink(wave)}</td><td><div class="wave-state-tiers">${restoreStateCell(wave)}${waveTierIcons(wave)}</div></td><td class="queue-metric-icon-column" aria-hidden="true">${metricIconsCell}</td><td>${totalCell(wave)}</td><td>${stageCell(wave,'restored')}</td><td>${stageCell(wave,'transferred')}</td><td>${failureCell(wave)}</td><td>${waveProgressCell(wave)}</td></tr>`;
+    const restoreRow=wave=>`<tr><td>${window.RaijinPriorityBadge?.wave(wave)||""}<span class="monitor-wave-identity">${waveLink(wave)}${restoreExpiryIcon(wave)}</span></td><td><div class="wave-state-tiers">${restoreStateCell(wave)}${waveTierIcons(wave)}</div></td><td class="queue-metric-icon-column" aria-hidden="true">${metricIconsCell}</td><td>${totalCell(wave)}</td><td>${stageCell(wave,'restored')}</td><td>${stageCell(wave,'transferred')}</td><td>${failureCell(wave)}</td><td>${waveProgressCell(wave)}</td></tr>`;
     const restoreTable=(waves,empty)=>`<div class="queue-table-wrap"><table class="queue-list queue-restore-statistics"><thead><tr><th scope="col">Fonte / wave</th><th scope="col">Estado</th><th scope="col" class="queue-metric-icon-column" aria-hidden="true"></th><th scope="col">Totais</th><th scope="col">Restore</th><th scope="col">Transfer</th><th scope="col">Failure</th><th scope="col">Progresso</th></tr></thead><tbody>${waves.map(restoreRow).join('')||`<tr><td colspan="8" class="hint">${empty}</td></tr>`}</tbody></table></div>`;
     renderTransferQueue=function(queue){
       const target=$('#transfer-queue');if(!target)return;
@@ -7634,8 +7634,9 @@ async function saveAwsConnectionRegion(event){
   .queue-operation-panel.restore-operation .queue-restore-statistics th:nth-child(2),.queue-operation-panel.restore-operation .queue-restore-statistics td:nth-child(2){text-align:center;border-right:1px solid #334155}
   .wave-state-tiers{display:flex;align-items:center;justify-content:center;gap:.4rem}
   .wave-state-tiers .queue-restore-state{flex:1}
-  .queue-restore-state:has(.wave-expiry-icon){position:relative;padding-inline:1.2rem}
-  .wave-expiry-icon{position:absolute;inset-inline-start:0;top:.15rem;display:grid;place-items:center;color:#94a3b8;cursor:help}
+  .monitor-wave-identity{display:flex;align-items:center;gap:4px;white-space:nowrap}
+  .restore-operation .monitor-wave-identity button.wave-health-icon{margin:0}
+  .wave-expiry-icon{display:grid;place-items:center;color:#94a3b8;cursor:help}
   .wave-expiry-icon[data-expiry-level="critical"]{color:#f87171}
   .wave-expiry-icon[data-expiry-level="warning"]{color:#facc15}
   .wave-expiry-icon[data-expiry-level="caution"]{color:#fb923c}
