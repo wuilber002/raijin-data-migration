@@ -39,8 +39,8 @@ def attach_import_route(source):
 
 
 @pytest.fixture
-def http_runtime(tmp_path, monkeypatch):
-    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'runtime.db'}", connect_args={"check_same_thread": False})
+def http_runtime(tmp_path, monkeypatch, runtime_database):
+    engine = create_engine(f"sqlite+pysqlite:///{runtime_database}", connect_args={"check_same_thread": False})
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     main.Base.metadata.create_all(engine)
     monkeypatch.setattr(main, "SessionLocal", factory)

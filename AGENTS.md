@@ -25,8 +25,14 @@
   separada e prefira validar em pull request. O workflow atual só é disparado
   por PR ou push na main; commit local ou push isolado em outra branch não
   gera essa comprovação. Aguarde o Validate do HEAD do PR antes de integrar.
-  Sem PR, reproduza localmente o workflow completo, inclusive
-  `python3 -m pytest -q -rf --tb=short`, antes do push autorizado.
+  A publicação exige FAST, TARGETED e Terraform quando aplicáveis, não a
+  regressão inteira. Sem PR, reproduza esses mesmos checks localmente
+  antes do push autorizado. Após 10 min sem resultado, revise o bloqueio;
+  timeout nunca significa aprovação. Consulte docs/ci-delivery.md.
+- Full regression roda separadamente. Uma regressão crítica confirmada
+  interrompe novas entregas até a correção. Falhas repetidas não são
+  automaticamente aceitas: registre evidência, responsável e decisão.
+  Não aguarde o Full para publicar se não houver bloqueio confirmado.
 - Se a base ou a alteração estiver vermelha, interrompa publicações em série.
   Identifique a primeira etapa com falha, compare com a base, corrija e
   revalide em branch. Não ignore falhas anteriores, não suprima testes,
