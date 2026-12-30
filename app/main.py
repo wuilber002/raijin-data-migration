@@ -12540,6 +12540,10 @@ def transfer_throughput_history(session: Session = Depends(get_session), managed
         return console_read_admission.pending()
     end = utcnow()
     start = end - timedelta(hours=6)
+    return _lane_history(session, start, end)
+
+
+def _lane_history(session, start, end):
     table = raiju_throughput.points
     rows = list(session.execute(select(table.c.observed_at, table.c.mbps)
                 .where(table.c.observed_at.between(start, end))
@@ -12558,7 +12562,7 @@ def transfer_throughput_history(session: Session = Depends(get_session), managed
         points.append({"at": utc_timestamp(at).isoformat(), "mbps": rate})
     return {
         "window_start": start.isoformat(), "window_end": end.isoformat(),
-        "window_seconds": 6 * 3600, "gap_seconds": transfer_planning_rate.MAX_GAP_SECONDS,
+        "window_seconds": int((end-start).total_seconds()), "gap_seconds": transfer_planning_rate.MAX_GAP_SECONDS,
         "measurement": "PERSISTED_SHARED_LANE", "unit": "Mbps",
         "points": points, "truncated": truncated,
         "invalid_samples": invalid_samples,
@@ -12577,6 +12581,10 @@ def transfer_file_history(session: Session = Depends(get_session), managed_read:
         return console_read_admission.pending()
     end = utcnow()
     start = end - timedelta(hours=6)
+    return _file_history(session, start, end)
+
+
+def _file_history(session, start, end):
     completed = ObjectRecord.transferred_at
     if session.get_bind().dialect.name == 'postgresql':
         minute = func.floor(func.extract('epoch', completed) / 60)
@@ -12597,10 +12605,28 @@ def transfer_file_history(session: Session = Depends(get_session), managed_read:
                        "files": counts.get(key, 0),
                        "partial": (until - at).total_seconds() < 60})
     return {"window_start": start.isoformat(), "window_end": end.isoformat(),
-            "window_seconds": 21600, "bucket_seconds": 60, "gap_seconds": 60,
+            "window_seconds": int((end-start).total_seconds()), "bucket_seconds": 60, "gap_seconds": 60,
             "measurement": "CURRENT_INVENTORY_COMPLETIONS", "unit": "files",
             "total_files": sum(counts.values()), "points": points,
             "truncated": False, "invalid_samples": 0}
+
+
+@app.get("/api/transfer-rate-hour")
+def transfer_rate_hour(session: Session = Depends(get_session)):
+    """Align both series on closed UTC minutes; missing telemetry is not zero."""
+    if not console_read_admission.try_admit(session, 'transfer-file-history'):
+        return console_read_admission.pending()
+    end = utcnow().replace(second=0, microsecond=0)
+    start = end - timedelta(hours=1)
+    files = _file_history(session, start, end)['points']
+    samples = [[] for _ in files]
+    for point in _lane_history(session, start, end)['points']:
+        minute = int((datetime.fromisoformat(point['at']) - start).total_seconds() // 60)
+        if 0 <= minute < len(samples):
+            samples[minute].append(point['mbps'])
+    return {'window_end': end.isoformat(), 'points': [
+        dict(at=row['at'], files=row['files'], mbps=round(sum(values)/len(values), 2) if values else None)
+        for row, values in zip(files, samples)]}
 
 
 @app.get("/api/activity-refresh-settings")

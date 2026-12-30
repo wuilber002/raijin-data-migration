@@ -23,7 +23,7 @@ def test_shared_lane_rate_expires_without_refresh(health,locale,help_text):
     }""",locale)
     card=health.locator('[data-activity-metric="transfer-live"]')
     assert '15s' not in card.inner_text()
-    assert help_text in card.locator('.help').get_attribute('data-help')
+    assert help_text in card.locator('..').locator('.help').get_attribute('data-help')
     assert card.locator('.activity-primary-value').inner_text()=='2021.53'
     card.get_by_text('No sample' if locale=='en-US' else 'Sem amostra', exact=True).wait_for()
     assert not card.get_by_role('status').count()
@@ -94,6 +94,7 @@ def test_idle_or_failed_read_does_not_claim_a_measurement_is_in_progress(health)
 
 
 def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
+    health.evaluate("""document.body.insertAdjacentHTML('afterbegin','<div class="activity-toolbar"><div class="activity-actions"></div></div>')""")
     health.evaluate('''() => {
       ops.activity.transfer_limit_mbps=0;
       ops.activity.transfer_live_mbps=2500;
@@ -101,8 +102,8 @@ def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
     }''')
     card = health.locator('#activity [data-activity-metric="transfer-live"]')
     assert '2500' in card.inner_text()
-    assert 'sem limite' in card.inner_text()
-    assert '0 Mbps' not in card.locator('.activity-secondary').inner_text()
+    assert 'sem limite' in health.locator('#activity-network-limit').inner_text()
+    assert 'sem limite' not in card.inner_text()
 
 
 @pytest.mark.parametrize("locale,title,rate,stale", [
@@ -134,7 +135,7 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
     cards = health.locator("#activity .activity-metric")
     assert cards.locator(".transfer-history-trigger").count() == 2
     assert cards.evaluate_all("nodes=>nodes.map(node=>node.dataset.activityMetric)") == [
-        'cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores']
+        'cpu', 'memory', 'transfer-planning', 'current-rate', 'rate-hour', 'restores']
     estimate = health.locator('[data-activity-metric="transfer-planning"]')
     assert title in estimate.inner_text()
     assert estimate.locator(".activity-primary-value").inner_text() == "5h 32m"
@@ -149,6 +150,10 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
         health.evaluate("()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))")
         assert cards.evaluate_all("""cards=>cards.every(card=>{
           const box=card.getBoundingClientRect();
+          if(card.dataset.activityMetric==='rate-hour')return card.scrollWidth<=box.width;
+          if(card.dataset.activityMetric==='current-rate')return [...card.querySelectorAll('.activity-primary')].every(el=>{
+            const r=el.getBoundingClientRect();return Math.abs(r.left+r.right-box.left-box.right)<3;
+          });
           const value=card.querySelector('.activity-primary').getBoundingClientRect();
           const top=card.querySelector('.with-help').getBoundingClientRect().bottom;
           const bottom=card.querySelector('.activity-secondary,.transfer-history-trigger')?.getBoundingClientRect().top
@@ -156,12 +161,13 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
           return Math.abs(value.left+value.right-box.left-box.right)<3 &&
             Math.abs(value.top+value.bottom-top-bottom)<3;
         })"""), width
-        assert cards.nth(4).locator('.activity-primary .activity-hourly').inner_text().endswith(' /h')
+        assert cards.nth(3).locator('.activity-primary .activity-hourly').inner_text().endswith(' /h')
         if width == 1457:
             assert cards.evaluate_all("""cards=>cards.slice(0,2).every(card=>
                 parseFloat(getComputedStyle(card.querySelector('.activity-primary-value')).fontSize)>=42)""")
         assert cards.evaluate_all("""cards=>cards.every(card=>{
           const box=card.getBoundingClientRect();
+          if(card.dataset.activityMetric==='rate-hour')return card.scrollWidth<=box.width;
           const title=document.createRange();title.selectNodeContents(card.querySelector('.activity-title-label'));
           return title.getClientRects().length===1 && box.width > 0 && card.scrollWidth <= card.clientWidth + 1 &&
             [...card.querySelectorAll('.with-help,.activity-primary,.activity-secondary')].every(el=>{
@@ -310,6 +316,10 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
                 "/api/activity-refresh-settings": {"enabled": True, "seconds": 30},
+                "/api/transfer-rate-hour": {
+                    "window_end":"2026-12-03T20:00:00Z",
+                    "points":[dict(at=f"2026-12-03T19:{i:02}:00Z", files=i, mbps=None if i==58 else 150)
+                              for i in range(60)]},
                 "/api/transfer-file-history": {
                     "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
                     "points": [{"at": "2026-12-03T19:59:00Z", "files": 12}], "total_files": 12},
@@ -416,8 +426,15 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert health.locator('#activity [data-activity-metric="transfer-files"] .transfer-history-trigger').count() == 1
     rate_footer = trigger.bounding_box()
     rate_card = trigger.locator('..').bounding_box()
-    assert rate_footer['width'] >= rate_card['width'] - 30
-    assert rate_footer['y'] > rate_card['y'] + rate_card['height'] / 2
+    assert rate_footer['width'] < rate_card['width']
+    assert trigger.inner_text() == 'Rede'
+    assert health.locator('.rate-row[data-history=files] button').inner_text() == 'Arquivos'
+    plot = health.locator('#activity .hour-plot')
+    plot.focus()
+    assert '150 Mbps' in plot.inner_text()
+    health.keyboard.press('ArrowLeft')
+    assert 'Sem amostra' in plot.inner_text()
+    assert plot.locator('path').count() == 2
     trigger.click(position={'x':rate_footer['width'] - 5, 'y':rate_footer['height'] / 2})
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert '150 Mbps' in health.locator('#transfer-history-content').inner_text()
@@ -435,8 +452,8 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     files = health.locator('#activity [data-activity-metric="transfer-files"] .transfer-history-trigger')
     files_footer = files.bounding_box()
     files_card = files.locator('..').bounding_box()
-    assert files_footer['width'] >= files_card['width'] - 30
-    assert files_footer['y'] > files_card['y'] + files_card['height'] / 2
+    assert files_footer['width'] < files_card['width']
+    assert files_footer['y'] < rate_footer['y']
     files.click(position={'x':files_footer['width'] - 5, 'y':files_footer['height'] / 2})
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert '12 arquivos' in health.locator('#transfer-history-content').inner_text()
@@ -464,6 +481,8 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         ).text_content()
         assert health.locator('#activity .activity-metric').count() == 6
         assert health.locator('#activity .activity-title-label').first.inner_text() == label
+        assert files.inner_text() == ('Files' if language=='en' else 'Arquivos')
+        assert trigger.inner_text() == ('Network' if language=='en' else 'Rede')
         lane = health.locator('.raikou-shin-domain .raiju-progress')
         assert lane.locator('.raiju-sources h5').inner_text() == summary
         assert lane.locator('.copying').count() == 5 and lane.locator('.idle').count() == 11

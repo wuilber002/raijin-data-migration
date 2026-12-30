@@ -129,6 +129,21 @@ def test_invalid_samples_are_not_silently_changed_to_zero(session, monkeypatch):
     assert result['points'] == [] and result['invalid_samples'] == 2
 
 
+def test_hour_chart_aligns_closed_minutes_and_keeps_gaps(session, monkeypatch):
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW + timedelta(seconds=30))
+    source, _, obj, _ = queued(session, 'hour')
+    obj.transferred_at = NOW - timedelta(minutes=1)
+    session.add_all([sample(NOW - timedelta(minutes=60), 0),
+                     sample(NOW - timedelta(seconds=60), 50),
+                     sample(NOW - timedelta(seconds=10), 100), sample(NOW, 999)])
+    session.commit()
+    points = main.transfer_rate_hour(session)['points']
+    assert len(points) == 60 and points[0]['mbps'] == 0
+    assert points[1]['mbps'] is None and points[1]['files'] == 0
+    assert points[-1]['files'] == 1 and points[-1]['mbps'] == 75
+    assert main.auth_route_requirement('/api/transfer-rate-hour', 'GET') == main.ConsoleRole.VIEWER
+
+
 def test_endpoint_and_assets_require_viewer_access():
     assert main.auth_route_requirement('/api/transfer-throughput-history/current', 'GET') == main.ConsoleRole.VIEWER
     assert main.auth_route_requirement('/api/transfer-file-history', 'GET') == main.ConsoleRole.VIEWER

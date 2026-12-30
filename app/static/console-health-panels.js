@@ -53,7 +53,7 @@
     for (const line of lines) line.style.removeProperty('font-size');
     const sizes = lines.map(line => {
       const title = line.classList.contains('activity-title-label');
-      const heading = title ? line.parentElement : line.parentElement.querySelector('.with-help');
+      const heading = title ? line.parentElement : line.closest('.activity-metric').querySelector('.with-help');
       const available = heading.clientWidth - (title ? heading.lastElementChild.offsetWidth + parseFloat(getComputedStyle(heading).columnGap) : 0);
       const width = line.getBoundingClientRect().width;
       return available > 0 && width > available ? Math.floor(parseFloat(getComputedStyle(line).fontSize) * available / width * 10) / 10 : null;
@@ -131,18 +131,39 @@
     });
     paint('#activity', [window.raijinLocale?.(), rows, placeholders], node => {
       metricObserver.disconnect();
-      node.innerHTML = rows.map(([title, value, unit, secondary, help, band], index) => {
+      const toolbar = document.querySelector('.activity-toolbar .activity-actions');
+      if (toolbar) {
+        let label = document.getElementById('activity-network-limit');
+        if (!label) {
+          label = document.createElement('small');
+          label.id = 'activity-network-limit';
+          toolbar.before(label);
+        }
+        label.textContent = rows[3][3];
+      }
+      const measurement = (index) => {
+        const [, value, unit, secondary] = rows[index];
         const inline = kinds[index] === 'transfer-files';
         const placeholder = placeholders[index];
         const spinning = placeholder === 'loading' || placeholder === 'measuring';
-        return `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kinds[index]}"${band ? ` data-usage-band="${band}"` : ''}>
-          <span class="with-help"><span class="activity-title-label">${escape(title)}</span><span class="help" id="activity-help-${kinds[index]}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span>
-          <b class="activity-primary">
+        return `<b class="activity-primary">
             <span class="activity-primary-value${placeholder ? ' activity-placeholder' : ''}"${spinning ? ' role="status"' : ''}>${escape(placeholder ? t('activityMeasure.' + placeholder) : value)}</span>
             ${unit && !placeholder ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}
             ${inline && secondary ? `<span class="activity-hourly">${escape(secondary)}</span>` : ''}
-          </b>
-          ${inline ? '' : `<small class="activity-secondary">${secondary && placeholder !== 'loading' ? escape(secondary) : '&nbsp;'}</small>`}
+          </b>`;
+      };
+      node.innerHTML = rows.map(([title, , , secondary, help, band], index) => {
+        if (index === 4) return '<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="rate-hour"></div>';
+        const combined = index === 3;
+        if (combined) {
+          title = t('queueRate.title');
+          help = [rows[4][4], help].join('\n');
+        }
+        const kind = combined ? 'current-rate' : kinds[index];
+        return `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kind}"${band ? ` data-usage-band="${band}"` : ''}>
+          <span class="with-help"><span class="activity-title-label">${escape(title)}</span><span class="help" id="activity-help-${kind}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span>
+          ${combined ? [4,3].map(i => `<div class="rate-row" data-activity-metric="${kinds[i]}">${measurement(i)}</div>`).join('')
+            : measurement(index) + `<small class="activity-secondary">${secondary && placeholders[index] !== 'loading' ? escape(secondary) : '&nbsp;'}</small>`}
         </div>`;
       }).join('');
       node.querySelectorAll('.activity-metric').forEach(card => metricObserver.observe(card));

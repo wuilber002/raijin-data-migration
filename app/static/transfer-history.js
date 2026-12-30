@@ -26,7 +26,7 @@
   };
   const buttonText = ([key, fallback]) => window.t?.(key, {defaultValue:fallback}) ?? fallback;
   function localizeHistoryButton(button, kind) {
-    const label = buttonText(historyButtonCopy.label);
+    const label = button.closest('.rate-row') ? tr('queueRate.' + kind) : buttonText(historyButtonCopy.label);
     const description = buttonText(historyButtonCopy[kind]);
     button.textContent = label;
     button.setAttribute('aria-label', `${label} — ${description}`);
@@ -250,7 +250,6 @@
     card.dataset.history = kind;
     const button = node('button', undefined, 'transfer-history-trigger');
     button.type = 'button';
-    localizeHistoryButton(button, kind);
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-controls', 'transfer-history-modal');
     button.addEventListener('click', () => {
@@ -259,11 +258,14 @@
       localizeHeader();
       openModal(modalId); load();
     });
-    card.append(button);
+    if (card.matches('.rate-row')) card.prepend(button);
+    else card.append(button);
+    localizeHistoryButton(button, kind);
   }
   function enhance(){
-    enhanceCard('rate','#activity > [data-activity-metric="transfer-live"]',2);
-    enhanceCard('files','#activity > [data-activity-metric="transfer-files"]',4);
+    enhanceCard('rate','#activity [data-activity-metric="transfer-live"]',2);
+    enhanceCard('files','#activity [data-activity-metric="transfer-files"]',4);
+    window.raijinRateHour?.();
   }
   const baseRender = window.renderActivity;
   window.renderActivity = function(...args) {const result = baseRender.apply(this, args); enhance(); return result;};

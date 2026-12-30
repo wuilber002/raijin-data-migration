@@ -1,3 +1,18 @@
+#activity-network-limit{font-weight:600;color:#bdcce1}
+#activity [data-activity-metric="current-rate"]{display:flex;flex-direction:column;gap:2px;padding-block:.48rem}
+#activity .rate-row{display:flex;flex:1;flex-direction:column;align-items:flex-start;min-width:0}
+#activity .rate-row .activity-primary{font-size:min(14cqw,2.1rem)}
+#activity .rate-row .transfer-history-trigger{width:auto;padding:0;font-weight:700;font-size:.81rem;text-decoration:underline;text-underline-offset:2px}
+#activity .rate-row .transfer-history-trigger::after{content:" ↗"}
+#activity .rate-row[data-history=rate] button,#activity .hour-net{color:#40d7ff}
+#activity .rate-row[data-history=files] button,#activity .hour-files{color:#ffae50}
+#activity [data-activity-metric="rate-hour"]{padding:.5rem;display:flex;flex-direction:column;position:relative;gap:.25rem}
+#activity .hour-heading{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:clamp(.65rem,5.1cqw,.81rem);white-space:nowrap}
+#activity .hour-plot{position:relative;flex:1;min-height:108px}
+#activity .hour-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+#activity .hour-plot:focus-visible{outline:1px solid #7dd3fc}
+#activity .hour-reading{position:absolute;left:0;right:0;top:0;background:#060e1ef5;border:1px solid #52657f;padding:.35rem;border-radius:5px;text-align:center;pointer-events:none;font-size:.78rem;z-index:2}
+#activity .hour-warning{color:#fbbf24;font-size:.75rem}
 #activity .transfer-history-card {display:flex;flex-direction:column}
 #activity .transfer-history-trigger {display:block;flex:none;width:100%;margin:auto 0 0;padding:.35rem 0;border:0;border-radius:4px;background:transparent;color:#7dd3fc;font-size:.75rem;line-height:1.2;text-align:start;cursor:pointer}
 #activity .transfer-history-trigger:hover {background:rgba(56,189,248,.09)}
