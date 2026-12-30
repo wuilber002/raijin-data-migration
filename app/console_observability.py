@@ -1,6 +1,6 @@
 """Complete observability DTO from shared persisted evidence, never a GET scan."""
 
-from datetime import timedelta
+from app import restore_risk_display as display
 import shutil
 
 from sqlalchemy import select
@@ -33,18 +33,13 @@ def build(view):
     forecast = main.global_continuous_lane_forecast(view.session, now=now)
     from app import restore_slack
     view.cache[restore_slack.SCOPE] = forecast
-    risks = []
-    for wave in forecast["waves"]:
-        expiry = wave["expires_at"]
-        if expiry is not None and expiry <= wave["projected_complete_at"]+timedelta(hours=1):
-            risks.append({**{key: wave[key] for key in ("wave_id", "wave_name", "source_name", "expires_at",
-                "predicted_remaining_seconds", "projected_complete_at")}, "severity": "EXPIRED" if expiry <= now else "AT_RISK"})
+    alerts, buckets = display.evaluate(display.projected_rows(view), now, forecast["rate_mbps"])
     missed_count, missed = risk.missed_deadlines(view, now)
-    risk.sync_boundaries(view, forecast, now)
+    risk.sync_boundaries(view, {"waves": buckets}, now)
     return {"generated_at": now,
         "tasks": {"failed": int(failed), "retrying": int(retrying), "repeated_failures": int(repeated), "stale_leases": int(stale)},
         "transfers": {"active_multipart_checkpoints": int(multipart), "stalled": stalled}, "events": recent,
         "planning": {"global_lane_forecast": {"rate_mbps": round(float(forecast["rate_mbps"]), 2),
             "basis": forecast["basis"], "total_remaining_bytes": forecast["total_remaining_bytes"]},
             "restore_submission_deadline_missed": missed_count, "waves": missed},
-        "restore_expiry": {"at_risk": len(risks), "waves": risks[:20]}}
+        "restore_expiry": alerts}

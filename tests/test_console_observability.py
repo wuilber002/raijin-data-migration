@@ -343,7 +343,8 @@ def test_forecast_preserves_cross_ownership_raw_expiry_and_wave_level_checkpoint
     settle(engine)
     data = compare(engine, factory, at)
     assert data["planning"]["global_lane_forecast"] == {"rate_mbps": 5, "basis": "ACTIVE_AGGREGATE_SNAPSHOT", "total_remaining_bytes": 150}
-    assert data["restore_expiry"]["waves"][0]["severity"] == "EXPIRED"
+    # An empty expired bucket must not charge later bytes to the expired deadline.
+    assert data["restore_expiry"]["at_risk"] == 0
 
 
 @pytest.mark.parametrize('live_rate', [0, 2500])

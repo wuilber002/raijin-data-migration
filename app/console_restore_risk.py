@@ -137,9 +137,14 @@ def sync_boundaries(view, data, now):
     from app import main, console_read_facts as facts
     owners = dict(view.session.execute(select(main.Wave.id, main.Wave.source_id).where(
         main.Wave.id.in_([wave["wave_id"] for wave in data["waves"]]))).all()) if data["waves"] else {}
-    changes = {(RISK_CLOCK, wave["wave_id"]): {"s": owners[wave["wave_id"]], "w": wave["wave_id"],
-        "fact_expires_at": due.isoformat(), "expiry_accounted": False}
-        for wave in data["waves"] if (due := next_boundary(wave, now)) is not None}
+    changes = {}
+    for wave in data["waves"]:
+        identity = wave["wave_id"]
+        key = (RISK_CLOCK, identity)
+        due = next_boundary(wave, now)
+        if due and (key not in changes or due < timestamp(changes[key]["fact_expires_at"])):
+            changes[key] = {"s": owners[identity], "w": identity,
+                            "fact_expires_at": due.isoformat(), "expiry_accounted": False}
     for identity in view.connection.scalars(select(facts.facts.c.entity_id).where(
             facts.facts.c.tenant_id == view.tenant, facts.facts.c.entity_type == RISK_CLOCK)):
         if (RISK_CLOCK, identity) not in changes:

@@ -120,12 +120,12 @@ def risk_reference(connection,stamp,budget):
         value=dict(wave_id=row.id,wave_name=row.name,source_name=row.source,deadline_at=facts.timestamp(row.restore_submission_deadline_at),
             delay_seconds=max(0,int((stamp-facts.timestamp(row.restore_submission_deadline_at)).total_seconds())))
         budget(value);deadlines.append(value)
-    expiry=func.min(obj.c.restore_expires_at)
+    expiry=obj.c.restore_expires_at
     statement=select(wave.c.id,wave.c.name,source.c.name.label('source'),expiry.label('expiry'),
         func.coalesce(func.sum(obj.c.size_bytes),0).label('bytes'),func.coalesce(func.sum(obj.c.transfer_progress_bytes),0).label('progress'))
     statement=statement.select_from(wave.join(source,wave.c.source_id==source.c.id).join(obj,obj.c.wave_id==wave.c.id))
     statement=statement.where(source.c.archived_at.is_(None),obj.c.restore_expires_at.is_not(None),
-        obj.c.state.not_in(('TRANSFERRED','VERIFIED'))).group_by(wave.c.id,wave.c.name,source.c.name).order_by(expiry,wave.c.id)
+        obj.c.state.not_in(('TRANSFERRED','VERIFIED'))).group_by(wave.c.id,wave.c.name,source.c.name,expiry).order_by(expiry,wave.c.id)
     cumulative=0;risks=[]
     stream=connection.execute(statement.execution_options(stream_results=True,yield_per=100))
     try:
@@ -136,7 +136,8 @@ def risk_reference(connection,stamp,budget):
             cumulative+=remaining
             seconds=max(0,int(cumulative*8/max(1.0,rate*1_000_000)))
             expires=facts.timestamp(row.expiry)
-            if expires<=stamp+timedelta(seconds=seconds,hours=1) and len(risks)<20:
+            if (expires<=stamp+timedelta(seconds=seconds,hours=1) and len(risks)<20
+                    and not any(entry['wave_id']==row.id for entry in risks)):
                 risks.append(dict(wave_id=row.id,wave_name=row.name,source_name=row.source,expires_at=expires,
                     predicted_remaining_seconds=seconds,severity='EXPIRED' if expires<=stamp else 'AT_RISK'))
     finally:stream.close()

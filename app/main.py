@@ -4786,7 +4786,7 @@ def continuous_lane_backlog_seconds(session: Session, source_id: int, _profile: 
     return remaining_bytes * 8 / (rate_mbps * 1_000_000)
 
 
-def global_continuous_lane_forecast(session: Session, *, now: datetime | None = None) -> dict:
+def global_continuous_lane_forecast(session: Session, *, now: datetime | None = None, display_rows=None) -> dict:
     """Project unfinished restored work against the one physical Raiju lane.
 
     ``planned_transfer_seconds`` is deliberately an object service-time
@@ -4836,8 +4836,17 @@ def global_continuous_lane_forecast(session: Session, *, now: datetime | None = 
             ObjectRecord.restore_expires_at.is_not(None),
             ObjectRecord.state.not_in([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
         )
-        .group_by(Wave.id, Source.name)
+        .group_by(Wave.id, Source.name, *([ObjectRecord.restore_expires_at] if display_rows is not None else []))
     ))
+    if display_rows is not None:
+        combined = {}
+        for wave, source, deadline, size, progress in rows:
+            display_rows.append((wave.id, wave.name, source, deadline, size, progress))
+            entry = combined.setdefault(wave.id, [wave, source, deadline, 0, 0])
+            entry[2] = min(entry[2], deadline)
+            entry[3] += size
+            entry[4] += progress
+        rows = combined.values()
     # Expiring restored objects must win globally.  Work without expiry is
     # still represented after it so the total backlog is truthful.
     ordered = sorted(rows, key=lambda row: (
@@ -8992,23 +9001,10 @@ def observability(session: Session = Depends(get_session), managed_read: bool = 
     ))
     def restore_deadline_delay(deadline: datetime) -> int:
         return max(0, int((now - utc_timestamp(deadline)).total_seconds()))
-    lane_forecast = global_continuous_lane_forecast(session, now=now)
-    expiry_risks = []
-    for forecast in lane_forecast["waves"]:
-        expiry = forecast["expires_at"]
-        if expiry is None:
-            continue
-        # Keep one hour for a retry/verification handoff.  Unlike the former
-        # source-local estimate, this is the global queue makespan on the
-        # physical lane shared by every project and source.
-        if expiry <= forecast["projected_complete_at"] + timedelta(hours=1):
-            expiry_risks.append({
-                **{key: forecast[key] for key in (
-                    "wave_id", "wave_name", "source_name", "expires_at",
-                    "predicted_remaining_seconds", "projected_complete_at",
-                )},
-                "severity": "EXPIRED" if expiry <= now else "AT_RISK",
-            })
+    from app import restore_risk_display
+    display_rows = []
+    lane_forecast = global_continuous_lane_forecast(session, now=now, display_rows=display_rows)
+    expiry_risks, _ = restore_risk_display.evaluate(display_rows, now, lane_forecast["rate_mbps"])
     volume = shutil.disk_usage("/")
     return {
         "generated_at": now, "tasks": {"failed": int(failed_tasks), "retrying": int(retrying_tasks),
@@ -9044,7 +9040,7 @@ def observability(session: Session = Depends(get_session), managed_read: bool = 
                 "delay_seconds": restore_deadline_delay(wave.restore_submission_deadline_at),
             } for wave, source_name in missed_restore_deadlines[:20]],
         },
-        "restore_expiry": {"at_risk": len(expiry_risks), "waves": expiry_risks[:20]},
+        "restore_expiry": expiry_risks,
         "disk": {"free_bytes": volume.free, "used_percent": round(volume.used * 100 / volume.total, 2)},
     }
 
