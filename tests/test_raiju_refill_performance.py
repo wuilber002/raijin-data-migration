@@ -45,6 +45,18 @@ def test_running_restore_risk_precedes_owner_express_and_ready_rotation(session,
     assert not expiring.lease_token and not expiring.attempts
 
 
+def test_idle_dispatch_watchdog_is_per_source_and_rate_limited():
+    watch = worker.DispatchWatchdog()
+    assert not watch.due(34, 0, busy=False)
+    assert not watch.due(53, 0, busy=False)
+    assert not watch.due(34, 119, busy=False)
+    assert watch.due(34, 120, busy=False)
+    assert not watch.due(34, 121, busy=False)
+    assert not watch.due(53, 900, busy=True)
+    assert not watch.due(53, 901, busy=False)
+    assert watch.due(53, 1021, busy=False)
+
+
 def test_owner_retry_cannot_hide_idle_running_guest():
     guest = SimpleNamespace(state='RUNNING')
     assert worker.shared_refill_due(guest, set(), 15, 15)

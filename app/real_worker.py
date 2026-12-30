@@ -5803,6 +5803,21 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
 
     reconcile_completed_continuous_task_anchors(session, source)
 
+class DispatchWatchdog:
+    """Track idle dispatchers, never the elapsed duration of an active copy."""
+    def __init__(self):
+        self.since = {}
+
+    def due(self, source_id, now, *, busy):
+        if busy:
+            self.since.pop(source_id, None)
+            return False
+        if now - self.since.setdefault(source_id, now) < ORDINARY_SOURCE_QUANTUM_SECONDS:
+            return False
+        self.since[source_id] = now
+        return True
+
+
 class DeferredLaneHousekeeping:
     """Defer derived work around completions, but bound that deferral."""
     def __init__(self, clock=time.monotonic, interval=5.0, max_deferral=5.0):
@@ -6071,6 +6086,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     guest_started_at = 0.0
     guest_admissions = 0
     guest_retry_after = 0.0
+    watchdog = DispatchWatchdog()
     guest_yield = False
     # target item id -> (reserved critical item id, Raiju slot).  The
     # successor is leased durably but is not submitted to the executor
@@ -6364,6 +6380,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # this dispatcher for its first checkpoint.
             session.commit()
         future = executor.submit(transfer_fn, *transfer_args, **dispatch_options)
+        watchdog.since.pop(item.source_id, None)
         if borrowed:
             guest_items.add(item.id)
         if meter.enabled:
@@ -6587,6 +6604,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return
         finalizer.drain()
         owner = guest_task.wave.source
+        watchdog.since.pop(owner.id, None)
         reconcile_continuous_source_waves(session, owner)
         session.refresh(guest_task)
         if guest_task.state == TaskState.RUNNING and guest_task.worker_id == WORKER_ID:
@@ -6905,6 +6923,27 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         while futures:
             timing.set_enabled(_transfer_timing_settings.enabled)
             timing.flush()
+            tick = time.monotonic()
+            if not worker_pause_requested() and not region_held:
+                for lane, busy in ((task, len(futures) > len(guest_items)),
+                                   (guest_task, bool(guest_items))):
+                    if lane is None or (lane is guest_task and tick < guest_retry_after):
+                        continue
+                    sid = lane.wave.source_id
+                    if not watchdog.due(sid, tick, busy=busy):
+                        continue
+                    if not _continuous_ready_item_count(session, sid, utcnow()):
+                        continue
+                    # Re-run the normal global election, never force a claim,
+                    # change a task lease or interrupt a running object.
+                    risk_bounds_cache.entries.clear()
+                    risk_bounds_cache.exact_entries.clear()
+                    availability_cache = DispatchPriorityWindow()
+                    if guest_task is not None:
+                        guest_cache = DispatchPriorityWindow()
+                        guest_started_at = tick - SAFE_RESTORE_TURN[1]
+                    yielding_to_other_source = True
+                    timing.decision('idle_dispatch_recheck')
             # Do not wait indefinitely for a large object: newly restored
             # critical work must be able to reserve a safe future slot and
             # spare Raiju capacity must be filled without waiting for an
