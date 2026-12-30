@@ -713,7 +713,7 @@ def test_p0_import_admin_confirms_and_revokes(console):
     with m.SessionLocal.begin() as db:
         db.get(m.RuntimeSettings, 1).continuous_transfer_drain_requested = False
     page.locator('#import-pipeline-priority').select_option('0')
-    page.locator('#wave-method-import-pipeline .p0-crown').wait_for()
+    page.locator('#pipeline-identity .p0-crown').wait_for()
     assert page.input_value('#dynamic-restore-tier') == 'STANDARD'
     upload(page)
     page.click('#wave-create-submit')
@@ -773,8 +773,8 @@ def test_p0_import_priority_is_preview_only_in_both_languages(console):
     assert 'Pipeline priority' in page.locator('#import-priority-label').inner_text()
     page.select_option('#pipeline-filter-type', 'prefixes')
     page.select_option('#pipeline-filter-type', 'objects')
-    assert priority.input_value() == 'source'
-    assert not page.evaluate("'pipeline_priority' in importPipelinePayload()")
+    assert priority.input_value() == '0'
+    assert page.evaluate("importPipelinePayload().pipeline_priority") == 0
     assert not errors
     assert not any(r['path'].endswith('/waves/import-pipeline') for r in requests)
 
@@ -848,7 +848,8 @@ def test_pipeline_description_survives_filter_and_language_changes(console):
                 const field = box('dynamic-wave-description');
                 return field.top >= box('dynamic-transfer-release-policy').bottom &&
                        field.bottom <= box('pipeline-filter-enabled').top &&
-                       Math.abs(field.right - box('dynamic-wave-form').right) < 2;
+                       field.right < box('import-pipeline-priority').left &&
+                       Math.abs(field.bottom - box('import-pipeline-priority').bottom) < 2;
             }""")
     assert not errors
 
@@ -2673,4 +2674,25 @@ def test_invalid_import_parameters_have_visible_block_without_losing_the_txt(con
         p.wait_for_function("raijinWaveCreationState.get().code==='READY'")
     assert p.locator('#import-pipeline-file').evaluate('el=>el.files[0].name')=='next.txt'
     assert not any(r['path'].endswith('/waves/import-pipeline') for r in requests)
+    assert not errors
+@pytest.mark.parametrize('console', ['ADMIN'], indirect=True)
+def test_p0_whole_source_confirmation(console):
+    page, requests, errors, _, _ = console
+    page.set_default_timeout(7000)
+    with m.SessionLocal.begin() as db:
+        db.get(m.RuntimeSettings, 1).continuous_transfer_drain_requested = False
+    page.uncheck('#pipeline-filter-enabled')
+    page.select_option('#import-pipeline-priority', '0')
+    for lang, label in [('pt', 'Origem inteira'), ('en', 'Entire source')]:
+        page.evaluate(f"setLanguage('{lang}')")
+        page.click('#wave-create-submit')
+        page.locator('#confirm-modal-message').get_by_text(label, exact=False).wait_for()
+        if lang == 'pt':
+            page.evaluate("finishConfirmation(false)")
+            assert not any(r['path'].endswith('/waves/dynamic') for r in requests)
+    with page.expect_response('**/waves/dynamic') as saved:
+        page.click('#confirm-modal-submit')
+    assert saved.value.ok, saved.value.text()
+    body = saved.value.request.post_data_json
+    assert body['pipeline_priority'] == 0 and body['express_scope'] == 'SOURCE'
     assert not errors

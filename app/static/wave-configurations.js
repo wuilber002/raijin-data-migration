@@ -79,7 +79,8 @@
     const form=el(container),row=el('wave-description-template').content.firstElementChild.cloneNode(true);
     row.querySelector('input').id=id;
     const before=container==='express-preparation'?el('express-prep-result'):form.querySelector(':scope > .row');
-    form.insertBefore(row,before);
+    if(container==='dynamic-wave-form')el('pipeline-identity').prepend(row);
+    else form.insertBefore(row,before);
   }
   localizeDescriptions();
   window.raijinI18nReady?.then(localizeDescriptions);
@@ -553,6 +554,11 @@
       return blocked('FILTER_UNAVAILABLE','Recarregue a página para validar o filtro.');
     const reason=window.pipelineFilter?.blocked();
     if(reason)return blocked('PREFIX_REQUIRED',reason);
+    if(el('wave-creation-method').value==='dynamic'&&!el('incremental-enabled')?.checked&&el('import-pipeline-priority')?.value==='0'){
+      if(window.raijinConsoleRole!=='ADMIN')return blocked('P0_PREVIEW_ONLY',window.t('expressImport.previewOnly'));
+      if(el('dynamic-transfer-release-policy').value!=='AS_OBJECTS_AVAILABLE')
+        return blocked('P0_PARAMETERS',window.t('expressImport.dynamicPolicy'));
+    }
     const imported=['import-pipeline','priority-import'].includes(el('wave-creation-method').value),imports=window.raijinMissingImports;
     if(el('wave-creation-method').value==='import-pipeline'&&window.raijinImportDiscovery?.pending())return blocked('DISCOVERY_PENDING','Aguarde a conclusão do discovery pontual antes de salvar.');
     if(imported&&!imports)return blocked('IMPORT_VALIDATOR_UNAVAILABLE','A validação do import não foi carregada. Feche o modal e recarregue a página.');

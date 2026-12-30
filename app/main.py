@@ -65,7 +65,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFi
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, extract, false, func, insert, inspect, or_, select, text, update
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy import event
@@ -2443,7 +2443,19 @@ class DynamicWaveCreate(wave_configurations.NamedWaveConfiguration):
     # Never silently discard incremental scope and schedule the entire source.
     incremental: None = Field(default=None, exclude=True)
     prefix_uri: None = Field(default=None, exclude=True)
-    pipeline_priority: None = Field(default=None, exclude=True)
+    pipeline_priority: int | None = Field(default=None, strict=True, ge=0, le=0)
+    express_scope: str | None = Field(default=None, pattern="^(SOURCE|PREFIXES)$", exclude=True)
+    approved_destination: str | None = Field(default=None, exclude=True)
+
+    @model_validator(mode="after")
+    def confirm_priority_scope(self):
+        if self.pipeline_priority == 0:
+            if (self.prefix or self.express_scope != ("PREFIXES" if self.prefixes else "SOURCE")
+                    or not self.approved_destination or self.transfer_strategy != "AS_OBJECTS_AVAILABLE"):
+                raise ValueError("P0_CONFIRMATION_REQUIRED")
+        elif self.express_scope is not None or self.approved_destination is not None:
+            raise ValueError("P0_PRIORITY_REQUIRED")
+        return self
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     transfer_strategy: str = Field(default="AS_OBJECTS_AVAILABLE", pattern=r"^(AFTER_ALL_RESTORED|AS_OBJECTS_AVAILABLE)$")
     restore_days: int = Field(ge=1, le=30)
@@ -19240,7 +19252,8 @@ def next_dynamic_wave_plan(session: Session, source_id: int, max_bytes: int,
     object_count = bytes_total = prediction_samples = 0
     predicted_sum = 0.0
     rows = session.execute(select(ObjectRecord.size_bytes).where(
-        *discovered_object_filters(source_id, prefix, storage_class)
+        *discovered_object_filters(source_id, prefix, storage_class),
+        *express_import.ordinary_exclusions(session, source_id)
     ).order_by(ObjectRecord.object_key, ObjectRecord.id)).yield_per(5000)
     for (size_bytes,) in rows:
         predicted, samples = predict_size_transfer_seconds(size_bytes, settings, profiles)
@@ -19295,7 +19308,8 @@ def assign_dynamic_wave_objects(session: Session, wave: Wave, source_id: int, pr
     assigned = 0
     mappings: list[dict] = []
     rows = session.execute(select(ObjectRecord.id, ObjectRecord.size_bytes).where(
-        *discovered_object_filters(source_id, prefix, storage_class)
+        *discovered_object_filters(source_id, prefix, storage_class),
+        *express_import.ordinary_exclusions(session, source_id)
     ).order_by(ObjectRecord.object_key, ObjectRecord.id).limit(plan["object_count"])).yield_per(5000)
     for object_id, size_bytes in rows:
         prediction, _samples = predict_size_transfer_seconds(size_bytes, settings, profiles)
@@ -22487,7 +22501,13 @@ def create_incremental_pipeline(source_id: int, payload: incremental_pipeline.Co
 
 
 @app.post("/api/sources/{source_id}/waves/dynamic", status_code=201)
-def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Session = Depends(get_session)) -> dict:
+def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Session = Depends(get_session),
+                         request: FastAPIRequest = None) -> dict:
+    express = payload.pipeline_priority == 0
+    if express:
+        principal = console_principal(request) if request else None
+        if not principal or principal["role"] != ConsoleRole.ADMIN:
+            raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     active_source_or_409(session, source_id)
     require_source_region_alignment(source)
@@ -22499,6 +22519,8 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     # On large sources that can exceed the HTTP timeout before the durable run
     # exists. The controller counts and packs eligible objects asynchronously.
     selection = pipeline_prefixes.validated(session, source, payload)
+    if express:
+        express_import.check_dynamic(session, source, payload)
     first_match = session.scalar(select(ObjectRecord.id).where(
         *discovered_object_filters(source_id, selection, selected_class)
     ).limit(1))
@@ -22519,8 +22541,16 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
             session, source.id, settings.multipart_part_size_mib
         ).values()),
     )
+    if express:
+        run.planner_version = express_import.PLANNER
+        run.restore_horizon_waves = 1
+        run.target_transfer_seconds = payload.restore_days * 21600
     session.add(run); session.flush()
-    wave_configurations.record(session, source, "dynamic", payload, run=run)
+    cfg = wave_configurations.record(session, source, "dynamic", payload, run=run)
+    if express:
+        session.execute(express_import.approvals.insert().values(
+            run_id=run.id, source_id=source.id, configuration_id=cfg.id, revision=cfg.revision,
+            scope=express_import.dynamic_scope(source, run), actor_id=principal["id"], created_at=utcnow()))
     if wave_configurations.predecessor(session, run) is not None:
         run.status = "QUEUED"
     record_event(session, "DYNAMIC_PIPELINE_STARTED",

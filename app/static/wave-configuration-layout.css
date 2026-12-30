@@ -119,3 +119,10 @@
   #wave-configurations-modal #dynamic-storage-class,
   #wave-configurations-modal #dynamic-restore-tier{width:100%}
 }
+#pipeline-identity{display:grid;grid-column:1/-1;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px}
+#wave-configurations-modal #pipeline-identity .wave-description-field:not(.hidden){
+  grid-column:auto;grid-template-columns:minmax(0,1fr);gap:.4rem
+}
+#pipeline-identity select{height:42px;min-width:155px}
+#dynamic-wave-form:has(+ #incremental-fields:not(.hidden)) #pipeline-identity>.field{display:none}
+@media(max-width:560px){#pipeline-identity{grid-template-columns:minmax(0,1fr)}}

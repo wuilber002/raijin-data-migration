@@ -3,7 +3,7 @@ import hashlib
 import json
 
 from fastapi import HTTPException
-from sqlalchemy import BigInteger, Column, DateTime, Integer, MetaData, String, Table, select
+from sqlalchemy import BigInteger, Column, DateTime, Integer, MetaData, String, Table, select, true
 
 from app.managed_import_preview import _JsonArrayDigest
 
@@ -141,15 +141,66 @@ def reserve(session, source_id, payload, *, actor_id, scope):
     return run
 
 
-def authorize(session, source_id, payload, actor):
-    """Only an explicit exact-scope confirmation can reserve a continuous import."""
+def check_ready(session):
     from app import main as m, express_restore_index
-    from app.express_preparation import source_etag
     if not m.express_priority.ui_build():
         raise HTTPException(409, 'P0_IMPORT_HELD')
     if session.get_bind().dialect.name == 'postgresql' and express_restore_index.status(
             session.connection()) != 'READY':
         raise HTTPException(409, 'P0_INDEX_REQUIRED')
+
+
+def check_dynamic(session, source, payload):
+    from app import main as m
+    from app.express_preparation import destination_route_conflict
+    check_ready(session)
+    if (source.destination_bucket != payload.approved_destination
+            or destination_route_conflict(session, source)
+            or source.status in ('DISCOVERING', 'DISCOVERY_QUEUED', 'PAUSED')
+            or m.continuous_transfer_drain_requested(session, source.id)):
+        raise HTTPException(409, 'P0_IMPORT_HELD')
+
+
+def ordinary_exclusions(session, source_id):
+    """Keep future P0 pages out of normal packing under the same source fence."""
+    from app import main as m
+    run, cfg = m.DynamicPipelineRun, m.WaveCreationConfiguration
+    scopes = session.scalars(select(run).join(approvals, approvals.c.run_id == run.id)
+        .join(cfg, cfg.id == approvals.c.configuration_id)
+        .where(run.source_id == source_id, run.planner_version == PLANNER,
+               run.status.in_(('SCHEDULED', 'IN_PROGRESS')), cfg.mode == 'dynamic',
+               approvals.c.revoked_at.is_(None)))
+    for owner in scopes:
+        try:
+            selection = m.pipeline_prefixes.selection(session, owner)
+        except ValueError:
+            yield m.false()
+            return
+        match = m.pipeline_prefixes.predicate(m.ObjectRecord.object_key, selection) if selection else true()
+        storage = owner.selection_storage_class
+        if storage == 'UNKNOWN':
+            match = match & m.ObjectRecord.storage_class.is_(None)
+        elif storage:
+            match = match & (m.func.upper(m.ObjectRecord.storage_class) == storage)
+        yield match.is_not(True)
+
+
+def dynamic_scope(source, run):
+    from app import main as m
+    fields = ['dynamic-v1', source.id, source.migration_project_id, source.s3_bucket,
+              source.aws_connection_id, source.aws_connection_region_id, source.aws_region,
+              source.aws_bucket_region, source.aws_endpoint_snapshot_json, m.source_prefix_values(source),
+              source.destination_bucket, source.destination_prefix, source.destination_identity_copy,
+              int(source.discovery_generation or 0), run.selection_prefix, run.selection_storage_class,
+              run.target_max_bytes, run.restore_days, run.restore_tier, run.transfer_strategy]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def authorize(session, source_id, payload, actor):
+    """Only an explicit exact-scope confirmation can reserve a continuous import."""
+    from app import main as m
+    from app.express_preparation import source_etag
+    check_ready(session)
     run = reserve(session, source_id, payload, actor_id=actor, scope=payload.approved_import_scope)
     item, obj = m.ImportPipelineItem, m.ObjectRecord
     query = select(obj.etag, obj.size_bytes, m.express_priority.empty_multipart_checkpoint(obj),

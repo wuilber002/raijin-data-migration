@@ -246,3 +246,47 @@ def test_reservation_rechecks_version_before_writing(inventory):
     with pytest.raises(HTTPException, match='P0_SELECTION_CHANGED'):
         m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
     assert not db.query(m.ImportPipelineItem).count()
+@pytest.mark.parametrize('prefixes', [None, ['s3://config-bucket/group/']])
+def test_dynamic_p0_reserves_only_confirmed_scope(inventory, monkeypatch, prefixes):
+    from types import SimpleNamespace
+    from app import express_import_sequence as sequence
+    from test_express_admission import observation, AT
+    db, source, objects = inventory
+    for obj in objects:
+        obj.etag = 'version-tag'
+    objects[0].object_key = 'group/one'
+    db.commit()
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'ui_build', lambda: 'a' * 40)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
+    payload = m.DynamicWaveCreate(restore_days=3, restore_tier='STANDARD', pipeline_priority=0,
+        prefixes=prefixes, express_scope='PREFIXES' if prefixes else 'SOURCE', approved_destination='target')
+    with pytest.raises(HTTPException, match='EXPRESS_ADMIN_REQUIRED'):
+        m.create_dynamic_waves(source.id, payload, db)
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1, role=m.ConsoleRole.ADMIN)))
+    result = m.create_dynamic_waves(source.id, payload, db, request)
+    run = db.get(m.DynamicPipelineRun, result['pipeline_run_id'])
+    assert run.planner_version == m.express_import.PLANNER
+    assert not db.query(m.ImportPipelineItem).count()
+    ordinary = db.query(m.ObjectRecord).filter(*m.express_import.ordinary_exclusions(db, source.id))
+    assert ordinary.count() == (11 if prefixes else 0)
+    settings = m.runtime_settings(db)
+    source.discovery_generation += 1
+    db.flush()
+    assert sequence.advance(db, run, settings) is None
+    assert not db.query(m.ImportPipelineItem).count()
+    source.discovery_generation -= 1
+    db.flush()
+    wave = sequence.advance(db, run, settings)
+    assert wave and wave.planner_mode == 'P0_IMPORT'
+    db.flush()
+    assert objects[0].wave_id == wave.id
+    assert db.query(m.ImportPipelineItem).count() == (1 if prefixes else len(objects))
+    assert not sequence.advance(db, run, settings)
+
+
+def test_p0_prefixes_cannot_silently_expand():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        m.DynamicWaveCreate(restore_days=3, restore_tier='STANDARD', pipeline_priority=0,
+                            express_scope='PREFIXES', approved_destination='target')
