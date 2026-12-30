@@ -2147,7 +2147,8 @@ def test_restore_and_continuous_lane_panels_share_the_top_row_and_details_span_b
     assert '.queue-cell-line{display:block;white-space:nowrap}' in page
     assert '.lane-decision-lines{display:grid;gap:.12rem;margin:.3rem 0 0 1.65rem' in page
     assert '<span class="lane-decision-title"><strong>${title}</strong></span>' in page
-    assert "decision(laneCopy('decisionReady'),laneCopy('itemPriority',{size:bytes(next.size_bytes||0),score:fmt(next.priority_score)" in page
+    assert "laneCopy('candidateSize'" in page
+    assert "laneCopy('itemPriority',{score:fmt(next.priority_score)" in page
 
 
 def test_raiju_lane_cards_and_tables_expose_contextual_help():

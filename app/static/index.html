@@ -8224,6 +8224,13 @@ async function saveAwsConnectionRegion(event){
   .raiju-card[data-priority="ELEVATED"]{border-color:#facc15}
   .raiju-card[data-priority="URGENT"]{border-color:#fb923c}
   .raiju-card[data-priority="CRITICAL"]{border-color:#f87171}
+  .lane-decision.priority-NORMAL{--dispatch-color:#22d3ee}
+  .lane-decision.priority-ELEVATED{--dispatch-color:#facc15}
+  .lane-decision.priority-URGENT{--dispatch-color:#fb923c}
+  .lane-decision.priority-CRITICAL{--dispatch-color:#f87171}
+  .lane-decision[class*="priority-"]{border-left:4px solid var(--dispatch-color);border-radius:4px}
+  .lane-decision .dispatch-priority{color:var(--dispatch-color);font-weight:800}
+  .lane-decision[class*="priority-"] .lane-decision-lines{margin-left:0}
   :root{--p0-gold:#ffd700}
   .p0-crown{color:var(--p0-gold);display:inline-flex;vertical-align:middle;margin-inline-end:.26em;flex:none;cursor:help}
   .p0-crown svg{width:1.15em;height:1.15em;min-width:14px;min-height:14px}
@@ -8454,20 +8461,27 @@ async function saveAwsConnectionRegion(event){
       const betweenEfetivoDispatches=active===0&&ready>0&&latestTarget>0;
       const reasonLabel=value=>String(value||'').startsWith('Wave completion golden rule:')
         ?laneCopy('completionPreference'):({'Viable transfer slack remains':laneCopy('viable'),
+        'Deadline is inside transfer, retry and operational reserve':laneCopy('noSlack'),
+        'Less than 30 minutes of viable transfer slack':laneCopy('lowSlack',{time:'30 min'}),
+        'Less than two hours of viable transfer slack':laneCopy('lowSlack',{time:'2 h'}),
+        'Less than six hours of viable transfer slack':laneCopy('lowSlack',{time:'6 h'}),
         'FIFO work elevated only by age, availability and source order':laneCopy('fifo')}[String(value||'')]||escape(value||'—'));
       const dispatchStateLabel=value=>laneCopy('dispatch.'+value, {}, value||'—');
       const laneHelp=key=>`<span class="help" tabindex="0" data-popup-text="${laneCopy('help.'+key)}">i</span>`;
       const rateBasisLabel=laneCopy(rateBasis==='ACTIVE_SNAPSHOT'?'rate.active':rateBasis==='RECENT_DISPATCH_AVERAGE'?'rate.recent':'rate.limit');
       const decision=(title,...lines)=>`<span class="lane-decision-title"><strong>${title}</strong></span><span class="lane-decision-lines">${lines.map(line=>`<span>${line}</span>`).join('')}</span>`;
-      const operationalText=next.state==='READY_FOR_DISPATCH'
-        ? decision(laneCopy('decisionReady'),laneCopy('itemPriority',{size:bytes(next.size_bytes||0),score:fmt(next.priority_score),band:next.priority_band||'NORMAL'}),
+      const band=['CRITICAL','URGENT','ELEVATED','NORMAL'].includes(next.priority_band)?next.priority_band:'NORMAL';
+      const readyForDispatch=next.state==='READY_FOR_DISPATCH';
+      const operationalText=readyForDispatch
+        ? decision(`<span class="dispatch-priority">${band} · ${laneCopy('itemPriority',{score:fmt(next.priority_score)})}</span> — ${laneCopy('decisionReady')}`,
+            laneCopy('candidateSize',{size:next.size_bytes==null?'—':bytes(next.size_bytes)}),
             `${window.RaijinPriorityBadge?.wave(next)||""}${escape(next.source_name||'Source')} / #${fmt(next.wave_id)}: ${escape(next.wave_name||'wave')}`,reasonLabel(next.reason))
         : next.state==='UNAVAILABLE' ? decision(laneCopy('decisionUnavailable'),laneCopy('timeout'))
           : decision(laneCopy('idle.'+diagnosis.state,{},diagnosis.state||laneCopy('idle')),
               laneCopy('idleMessage.'+diagnosis.state,{},diagnosis.message||laneCopy('noEligible')));
       const nextText=operationalText+(failureState?decision(failureState.title,
         laneCopy('failuresCount',{count:fmt(failed),size:bytes(failedBytes)}),failureState.message):'');
-      const decisionClass=failureState&&!failureState.processable?'state-error':String(diagnosis.state||'').includes('RETRY')?'state-retry':String(diagnosis.state||'').includes('RESTORE')?'state-awaiting':'';
+      const decisionClass=failureState&&!failureState.processable?'state-error':readyForDispatch?'priority-'+band:String(diagnosis.state||'').includes('RETRY')?'state-retry':String(diagnosis.state||'').includes('RESTORE')?'state-awaiting':'';
       const dispatchRows=(lane.recent_dispatches||[]).map(item=>`<tr><td>${item.at?new Date(item.at).toLocaleTimeString(raijinLocale()):'—'}</td><td>${laneCopy('objects',{count:fmt(item.items||0),size:bytes(item.bytes||0)})}</td><td>${fmt(item.worker_target||0)}</td><td>${window.RaijinPriorityBadge?.wave(item)||""}${fmt(item.priority_score||0)} <small>${escape(item.priority_band||'NORMAL')}</small></td><td>${dispatchStateLabel(item.state)}</td><td class="lane-dispatch-reason">${reasonLabel(item.reason)}</td></tr>`).join('')||`<tr><td colspan="6" class="hint">${laneCopy('noDispatch')}</td></tr>`;
       const scale=(key,value)=>laneCopy('scale.'+key,{value});
       const autoscaleText=autoscaleTarget?[

@@ -609,12 +609,22 @@ def test_lane_localizes_counts_status_and_helps_in_both_languages(browser):
       renderTransferQueue(payload);
     }''')
     assert '2 restored objects ready to dispatch' in page.locator('.lane-flow-step.ready').inner_text()
-    assert 'Next decision: eligible for dispatch.' in page.locator('.lane-decision').inner_text()
+    decision = page.locator('.lane-decision')
+    assert 'Next eligible file' in decision.inner_text()
+    page.evaluate("""Object.assign(payload.continuous_lane.next_decision,{
+        priority_band:'CRITICAL',priority_score:100,size_bytes:123,
+        reason:'Deadline is inside transfer, retry and operational reserve'});renderTransferQueue(payload)""")
+    assert 'File size: 123 B' in decision.inner_text()
+    assert 'Deadline at risk' in decision.inner_text()
+    assert decision.locator('.dispatch-priority').inner_text() == 'CRITICAL · Priority 100'
+    assert decision.evaluate("""el=>getComputedStyle(el).borderLeftColor===
+      getComputedStyle(el.querySelector('.dispatch-priority')).color""")
     help_icon = page.locator('.lane-flow-step.retry .help')
     assert 'Orange:' in help_icon.get_attribute('data-popup-text')
     assert 'literal/arquivo.zip' in page.locator('.raiju-card .help').get_attribute('data-popup-text')
     page.evaluate("window.raijinLocale=()=> 'pt-BR';renderTransferQueue(payload)")
     assert '2 objetos restaurados e prontos para despacho' in page.locator('.lane-flow-step.ready').inner_text()
+    assert 'Prazo em risco' in decision.inner_text()
     assert 'Laranja:' in help_icon.get_attribute('data-popup-text')
     page.close()
 
