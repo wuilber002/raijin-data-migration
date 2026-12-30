@@ -1,4 +1,4 @@
-"""Presentation-only second ticks, restart isolation and localized clock states."""
+"""Five-minute display updates, restart isolation and localized clock states."""
 import json
 import os
 from pathlib import Path
@@ -36,34 +36,34 @@ def clock_page(page):
 def test_duration_carries_through_years_and_rejects_missing_values(clock_page):
     assert clock_page.evaluate('''()=>[0,59,60,83,3599,3600,86400,31536000,31626062]
       .map(RaijinUptime.format)''') == [
-        '0s','59s','1m 0s','1m 23s','59m 59s','1h 0m 0s','1d 0h 0m 0s',
-        '1y 0d 0h 0m 0s','1y 1d 1h 1m 2s']
+        '<1m','<1m','1m','1m','59m','1h 0m','1d 0h 0m',
+        '1y 0d 0h 0m','1y 1d 1h 1m']
     assert clock_page.evaluate('()=>[null,undefined,-1,NaN,Infinity].map(RaijinUptime.format)') == [None]*5
 
 
 def test_tick_and_process_restart_only_reset_their_own_row(clock_page):
     page = clock_page
     page.clock.fast_forward(1000)
-    assert page.evaluate('number("raikou_shin_worker")') == '1m 0s'
-    assert page.evaluate('number("app_container")') == '1h 0m 0s'
+    assert page.evaluate('number("raikou_shin_worker")') == '<1m'
+    assert page.evaluate('number("app_container")') == '59m'
     page.evaluate('''()=>{
       host.process_uptimes.observed_at='second';
       Object.assign(host.process_uptimes.items[0],{seconds:0,instance:'shin-2'});
       host.process_uptimes.items[1].seconds=121;
       mount();
     }''')
-    assert page.evaluate('number("raikou_shin_worker")') == '0s'
-    assert page.evaluate('number("raikou_sei_worker")') == '2m 1s'
-    assert page.evaluate('number("app_container")') == '1h 0m 0s'
+    assert page.evaluate('number("raikou_shin_worker")') == '<1m'
+    assert page.evaluate('number("raikou_sei_worker")') == '2m'
+    assert page.evaluate('number("app_container")') == '59m'
     page.clock.fast_forward(1000)
-    assert page.evaluate('number("raikou_shin_worker")') == '1s'
+    assert page.evaluate('number("raikou_shin_worker")') == '<1m'
 
 
 def test_stale_clocks_freeze_and_rerender_does_not_renew_old_api_sample(clock_page):
     page = clock_page
     page.clock.fast_forward(181000)
     before = page.evaluate('number("app_container")')
-    assert before == '1h 2m 59s'
+    assert before == '59m'
     assert page.locator('[data-process-uptime="app_container"]').get_attribute('data-uptime-stale') == 'true'
     page.evaluate('mount()')
     page.clock.fast_forward(10000)
@@ -93,7 +93,7 @@ def test_new_boot_does_not_revive_a_cached_api_clock(clock_page):
     page.evaluate("host.process_uptimes.boot_id='second';host.process_uptimes.observed_at='new-boot';mount()")
     assert page.evaluate('number("app_container")') == ''
     page.evaluate("web={seconds:0,started_at:'2026-12-29T02:00:00Z'};mount()")
-    assert page.evaluate('number("app_container")') == '0s'
+    assert page.evaluate('number("app_container")') == '<1m'
 
 
 def test_newer_web_container_restart_or_stop_overrules_an_old_api_point(clock_page):
@@ -103,10 +103,22 @@ def test_newer_web_container_restart_or_stop_overrules_an_old_api_point(clock_pa
         instance:'new-container',started_at:'2026-12-29T03:00:00Z',seconds:4});
       host.process_uptimes.observed_at='2026-12-29T03:00:04Z';mount();
     }''')
-    assert page.evaluate('number("app_container")') == '4s'
+    assert page.evaluate('number("app_container")') == '<1m'
     page.evaluate('''()=>{
       web={seconds:2,started_at:'2026-12-29T03:00:01Z',observed_at:'2026-12-29T03:00:03Z'};mount();
       Object.assign(host.process_uptimes.items.at(-1),{state:'stopped',seconds:null,instance:null});
       host.process_uptimes.observed_at='2026-12-29T03:00:05Z';mount();
     }''')
     assert page.evaluate('number("app_container")') == 'Stopped'
+
+
+def test_refresh_at_five_minutes_even_with_frequent_observations(clock_page):
+    page = clock_page
+    previous = 0
+    for elapsed in (100, 200, 299):
+        page.clock.fast_forward((elapsed - previous)*1000)
+        previous = elapsed
+        page.evaluate('seconds=>{web.seconds=3599+seconds;mount()}', elapsed)
+        assert page.evaluate('number("app_container")') == '59m'
+    page.clock.fast_forward(1000)
+    assert page.evaluate('number("app_container")') == '1h 4m'

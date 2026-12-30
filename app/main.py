@@ -8897,6 +8897,7 @@ def platform_status() -> dict:
             Path(platform_status_file).with_name('runtime-diagnostics.json'),
             now=utcnow(), max_age=PLATFORM_STATUS_MAX_AGE_SECONDS)
         if process_clocks is not None:
+            platform_uptime.attribute_workers(app, process_clocks)
             status['process_uptimes'] = process_clocks
         if api_clock is not None:
             status['raijin_uptime'] = api_clock
