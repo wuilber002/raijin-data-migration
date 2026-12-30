@@ -58,6 +58,35 @@ def scheduled_wave(session, run):
     return wave
 
 
+def reserve_page(session, source, run, selection):
+    """Reserve at most one planning page under the source fence."""
+    from app import main as m
+    from app.express_preparation import source_etag
+    item, obj = m.ImportPipelineItem, m.ObjectRecord
+    last = session.scalar(select(item.sequence).where(item.pipeline_run_id == run.id)
+                          .order_by(item.sequence.desc()).limit(1)) or 0
+    rows = session.execute(select(obj, m.express_priority.empty_multipart_checkpoint(obj),
+                                  m.express_priority.no_delivery_evidence(obj))
+        .where(*m.discovered_object_filters(source.id, selection, run.selection_storage_class),
+               obj.wave_id.is_(None)).order_by(obj.object_key, obj.id)
+        .limit(sizing.PAGE).with_for_update(of=obj).execution_options(populate_existing=True)).all()
+    if not rows:
+        return 'EMPTY'
+    prefixes = tuple(m.source_prefix_values(source))
+    for record, empty, clean in rows:
+        if (not source_etag(record.etag) or not record.size_bytes or not empty or not clean
+                or record.multipart_upload_marker or record.multipart_upload_id
+                or not record.object_key.startswith(prefixes) or record.object_key.startswith('/')
+                or m.object_destination_key(record) != m.resolve_destination_object_key(source, record.object_key)):
+            return 'P0_UNSAFE_OBJECT'
+    session.execute(item.__table__.insert(), [
+        dict(pipeline_run_id=run.id, object_id=row.id, sequence=i)
+        for i, (row, _, _) in enumerate(rows, last + 1)])
+    session.execute(p.members.insert(), [dict(run_id=run.id, object_id=row.id,
+        identity=p.identity(source, row)) for row, _, _ in rows])
+    return None
+
+
 def advance(session, run, settings):
     """Controller transaction. A locked settings row serializes the empty-slot race."""
     from app import main as m, wave_configurations as config
@@ -91,7 +120,7 @@ def advance(session, run, settings):
         session.execute(p.active.delete().where(p.active.c.slot == 1, p.active.c.wave_id == wave.id))
         m.record_event(session, 'P0_WAVE_DELIVERED', 'All P0 deliveries confirmed by OCI.',
                        source_id=source.id, wave_id=wave.id)
-        if not config.remaining(session, run):
+        if cfg.mode != 'dynamic' and not config.remaining(session, run):
             run.status, run.completed_at = 'COMPLETED', m.utcnow()
             config.seal_generation(session, run)
             return hold(None)
@@ -100,6 +129,24 @@ def advance(session, run, settings):
             or session.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id == run.id,
                 m.Wave.status.not_in(('TRANSFERRED','COMPLETED','VERIFIED'))).limit(1))):
         return hold('P0_IMPORT_HELD')
+    if cfg.mode == 'dynamic':
+        from app.express_preparation import destination_route_conflict
+        if (source.status in ('DISCOVERING', 'DISCOVERY_QUEUED')
+                or p.dynamic_scope(source, run) != approval.scope
+                or destination_route_conflict(session, source)):
+            return hold('P0_SELECTION_CHANGED')
+        try:
+            selection = m.pipeline_prefixes.selection(session, run)
+        except ValueError:
+            return hold('P0_SELECTION_CHANGED')
+        if not config.remaining(session, run):
+            reason = reserve_page(session, source, run, selection)
+            if reason == 'EMPTY':
+                run.status, run.completed_at = 'COMPLETED', m.utcnow()
+                config.seal_generation(session, run)
+                return hold(None)
+            if reason:
+                return hold(reason)
     point = m.express_priority.published(session, claim=True)
     if not point:
         return hold('UNKNOWN_BUDGET')

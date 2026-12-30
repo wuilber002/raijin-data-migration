@@ -25,7 +25,7 @@
         el('dynamic-transfer-release-policy').value='AS_OBJECTS_AVAILABLE';
       }
       sync();
-      if(importPipelineContent)previewImportPipelineFile();
+      if(method.value==='import-pipeline'&&importPipelineContent)previewImportPipelineFile();
     });
   }
   const pruneLabels=()=>{resultLabels=resultLabels.filter(({element})=>element.isConnected)};
@@ -74,7 +74,6 @@
   }
   function render(){
     const importing=method.value==='import-pipeline';
-    if(!importing&&priority)priority.value='source';
     if(importing){enabled.checked=true;type.value='objects'}
     else if(type.value==='objects'){enabled.checked=false;type.value=''}
     type.disabled=!enabled.checked;

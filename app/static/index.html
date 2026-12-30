@@ -780,6 +780,15 @@
       <label class="field"><span class="with-help">Tier de restore <span class="help" tabindex="0" data-help="BULK prioriza menor custo; STANDARD prioriza menor tempo de espera. Esta escolha vale apenas para arquivos que precisam de restore.">i</span></span><select id="dynamic-restore-tier" onchange="previewDynamicWaves()"><option value="BULK">BULK</option><option value="STANDARD">STANDARD</option></select></label>
       <label class="field"><span class="with-help">Classes de armazenamento <span class="help" tabindex="0" data-help="Filtra quais classes S3 do inventário podem entrar nesta configuração. Todas as classes não aplica esse filtro.">i</span></span><select id="dynamic-storage-class" class="wave-storage-class" onchange="storageClassSelectionChanged()"><option value="">Todas as classes</option></select></label>
       <label class="field"><span class="with-help">Estratégia de transferência <span class="help" tabindex="0" data-help="Assim que disponível libera cada arquivo quando ele pode ser copiado. Após todos disponíveis aguarda todos os arquivos da wave estarem prontos.">i</span></span><select id="dynamic-transfer-release-policy"><option value="AS_OBJECTS_AVAILABLE">Assim que disponível</option><option value="AFTER_ALL_RESTORED">Após todos disponíveis</option></select></label>
+      <div id="pipeline-identity">
+        <label class="field" for="import-pipeline-priority">
+          <span class="priority-label"><span id="import-priority-label">Pipeline priority</span></span>
+          <select id="import-pipeline-priority">
+            <option value="source">Source priority</option>
+            <option value="0">P0 — Express</option>
+          </select>
+        </label>
+      </div>
     </form>
     <div id="incremental-fields" class="hidden">
       <div class="row">
@@ -813,13 +822,6 @@
     <div id="pipeline-list"></div>
   </div>
   <div id="wave-method-import-pipeline" class="hidden">
-    <label class="field" for="import-pipeline-priority">
-      <span class="priority-label"><span id="import-priority-label">Pipeline priority</span></span>
-      <select id="import-pipeline-priority">
-        <option value="source">Source priority</option>
-        <option value="0">P0 — Express</option>
-      </select>
-    </label>
     <form id="import-pipeline-wave-form">
       <label for="import-pipeline-file">Arquivo de objetos <span class="help" tabindex="0" data-help="Arquivo texto com uma URI s3://bucket/chave por linha. Ausentes no discovery podem ser excluídos somente após baixar o CSV obrigatório e registrar seu aceite. Objetos indisponíveis impedem a criação.">i</span></label>
       <div class="pipeline-line">
@@ -6189,7 +6191,14 @@ async function submitDynamicWaves(){
     const selectedClass=storageClassValue(),tier=$('#dynamic-restore-tier').value;
     const source=sources.find(item=>String(item.id)===sourceId);
     const count=source?.inventory_objects;
+    const isExpress=()=>$('#import-pipeline-priority').value==='0';
+    const express=isExpress(),destination=source?.destination_bucket;
+    if(express&&!destination)return say(()=>window.t('expressImport.destinationMissing'),true);
     const prompt=()=>{
+      if(express)return {message:window.t('expressImport.dynamicConfirm',{
+        scope:prefixes?copy('prefixCount',{count:fmt(prefixes.length)}):window.t('expressImport.wholeSource'),
+        source:source.s3_bucket,bucket:destination,tier,days:fmt(restoreDays),size:bytes(maxBytes)
+      }),confirmLabel:copy('start')};
       const selection=prefixes?copy('prefixCount',{count:fmt(prefixes.length)})
         :Number.isSafeInteger(count)&&count>=0&&!['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)
           ?copy('inventoryCount',{count:fmt(count)}):'';
@@ -6198,8 +6207,11 @@ async function submitDynamicWaves(){
     if(!await (typeof confirmLocalizedAction==='function'?confirmLocalizedAction(prompt):ask(prompt().message,{confirmLabel:prompt().confirmLabel})))return;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId||waveName!==(nameField?.value.trim()||''))return;
     if(window.pipelineFilter?.blocked()||JSON.stringify(prefixes)!==JSON.stringify(window.pipelineFilter?.prefixes())||$('#wave-creation-method').value!=='dynamic')return;
+    if(express!==isExpress()||selectedClass!==storageClassValue()||tier!==$('#dynamic-restore-tier').value||
+      maxBytes!==dynamicWaveMaxBytes()||restoreDays!==Number($('#dynamic-restore-days').value)||$('#incremental-enabled')?.checked)return;
+    const priority=express?{pipeline_priority:0,express_scope:prefixes?'PREFIXES':'SOURCE',approved_destination:destination}:{};
     setDynamicWaveCreationBusy(true);submitting=true;
-    const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prefixes,wave_name:waveName,restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
+    const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...priority,prefixes,wave_name:waveName,restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
     if(source)source.pipeline_scheduled_restores=true;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId)return;
     setDynamicWaveCreationBusy(false);submitting=false;
