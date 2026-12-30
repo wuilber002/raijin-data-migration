@@ -136,6 +136,35 @@ def display_frames(session, now):
                 rows=result)
 
 
+def scheduling_samples(session, now):
+    """One indexed example per queue state per live wave, not an eligibility proof."""
+    from app import main as m
+    wave, item = m.Wave.__table__, m.TransferQueueItem.__table__
+    states = ('READY', 'LEASED', 'RETRY_WAIT', 'MULTIPART_RESUME', 'AVAILABLE', 'EXPIRED',
+              'REAPPROVAL_REQUIRED', 'FAILED')
+    probes = [select(item.c.id).where(item.c.wave_id == wave.c.id, item.c.state == state)
+              .order_by(item.c.id).limit(1).correlate(wave).scalar_subquery().label(state)
+              for state in states]
+    waves = session.execute(select(wave.c.id, wave.c.source_id, wave.c.status, *probes)
+        .where(wave.c.status.not_in(('COMPLETED', 'SUPERSEDED', 'CANCELLED')))
+        .order_by(wave.c.id.desc()).limit(201)).mappings().all()
+    ids = [w[state] for w in waves[:200] for state in states if w[state] is not None]
+    settings = session.get(m.RuntimeSettings, 1)
+    samples = {}
+    for row in session.execute(select(item.c.id, item.c.wave_id, item.c.state, item.c.retry_at,
+            item.c.last_dispatched_at, item.c.restore_expires_at, item.c.predicted_transfer_seconds,
+            item.c.priority_band, item.c.lease_expires_at).where(item.c.id.in_(ids))).mappings():
+        point = dict(row, slack_seconds=None)
+        prediction = row['predicted_transfer_seconds']
+        if settings and row['restore_expires_at'] and prediction and prediction > 0 and math.isfinite(prediction):
+            point['slack_seconds'] = m.transfer_priority(row['restore_expires_at'], prediction,
+                                                        settings, now)[3]['slack_seconds']
+        samples.setdefault(row['wave_id'], []).append(point)
+    return dict(available=True, observed_at=now, scope='FIRST_ITEM_PER_STATE_NOT_RANKED',
+                more=len(waves)>200, rows=[dict(wave_id=w['id'], source_id=w['source_id'],
+                status=w['status'], examples=samples.get(w['id'], [])) for w in waves[:200]])
+
+
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
     from app import backup_config
@@ -146,6 +175,14 @@ def operational_snapshots(session, capture):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
     # Physical lane only: no per-source rates, object identities or JSON bodies.
     lane = main.RuntimeLaneMeasurement.__table__
+    entries['raiju-wave-samples.json'] = capture.get('raiju-wave-samples.json',
+        lambda: scheduling_samples(session, main.utcnow()))
+    add('raiju-dispatches.json', main.TransferLaneSegment.__table__,
+        ('id', 'source_id', 'wave_id', 'queue_item_id', 'worker_slot', 'started_at',
+         'completed_at', 'bytes_transferred', 'nearest_expiry_at', 'entry_reason'), limit=1000)
+    add('raiju-scheduling.json', main.TransferLaneDecision.__table__,
+        ('id', 'created_at', 'source_id', 'queue_item_id', 'priority_score', 'candidates_json'),
+        limit=250)
     add('runtime-lane-measurements.json', lane, ('observed_at', 'aggregate_mbps', 'active_workers'),
         order=[lane.c.observed_at.desc(), lane.c.id.desc()], limit=1000)
     entries['raiju-display-samples.json'] = capture.get('raiju-display-samples.json',

@@ -4700,7 +4700,16 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     if not record_decision:
         return selected
     source = session.get(Source, selected.source_id)
+    def scheduling_evidence(item):
+        expiry = item.restore_expires_at
+        prediction = float(item.predicted_transfer_seconds or 0)
+        slack = None
+        if expiry and settings and prediction > 0 and math.isfinite(prediction):
+            slack = transfer_priority(expiry, prediction, settings, reference)[3]['slack_seconds']
+        return dict(wave_id=item.wave_id, slack_seconds=slack, selected=item.id == selected.id)
+
     candidate_summary = [{
+        **scheduling_evidence(item),
         "item_id": item.id, "source_id": item.source_id, "project_id": item.project_id,
         "priority": int(item.priority_score or 0), "expiry": item.restore_expires_at.isoformat()
         if item.restore_expires_at else None,
@@ -4722,6 +4731,11 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         reason = "Restored work selected by deadline risk and source rotation; " + reason
     else:
         reason = "Ordinary work selected by source rotation when no urgent restore wins; " + reason
+    rule = ('RESTORE_RISK' if conservative_risk_bound else 'EXPRESS' if selected is express
+            else 'FINISHING' if completion_winner else 'RESUME' if resume_winner
+            else 'FRESH' if fresh_winner else 'SOURCE_ROTATION')
+    for entry in candidate_summary:
+        entry['rule'] = rule
     session.add(TransferLaneDecision(
         project_id=selected.project_id, source_id=selected.source_id,
         queue_item_id=selected.id, priority_score=int(selected.priority_score or 0),

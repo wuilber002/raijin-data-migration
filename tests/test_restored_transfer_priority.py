@@ -1438,6 +1438,7 @@ def test_nonurgent_restored_source_rotates_after_quantum(session):
 
 
 def test_urgent_restore_precedes_fairness_even_with_stale_score(session):
+    import json
     source, _, _, restored = queued(session, 'urgent-stale', restored=True, expires=True, score=1)
     other, _, _, ordinary = queued(session, 'ordinary-aged', score=100)
     main.runtime_settings(session)
@@ -1447,6 +1448,18 @@ def test_urgent_restore_precedes_fairness_even_with_stale_score(session):
     for _ in range(3):
         assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).id == restored.id
         session.flush()
+    latest = session.scalar(select(main.TransferLaneDecision).order_by(main.TransferLaneDecision.id.desc()).limit(1))
+    evidence = {row['wave_id']:row for row in json.loads(latest.candidates_json)}
+    assert evidence[restored.wave_id]['selected'] and evidence[restored.wave_id]['slack_seconds'] < 0
+    assert evidence[restored.wave_id]['expiry']
+    assert not evidence[ordinary.wave_id]['selected']
+    assert evidence[ordinary.wave_id]['rule'] == 'RESTORE_RISK'
+    assert evidence[ordinary.wave_id]['slack_seconds'] is None
+    from app.diagnostic_evidence import scheduling_samples
+    snapshot = scheduling_samples(session, main.utcnow())
+    samples = {row['wave_id']: row['examples'][0] for row in snapshot['rows']}
+    assert samples[restored.wave_id]['slack_seconds'] < 0
+    assert samples[ordinary.wave_id]['slack_seconds'] is None
     assert ordinary.state == main.TransferQueueState.READY
 
 
