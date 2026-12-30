@@ -1224,7 +1224,7 @@ def test_settings_menu_by_role(console):
     operator=p.evaluate("raijinConsoleRole==='OPERATOR'")
     p.locator('#settings-menu-trigger').click()
     items=p.locator('#settings-menu-options button:visible strong').all_text_contents()
-    shared = {'AWS', 'OCI', 'Logs', 'Auditoria', 'Automation', 'Exportações CSV'}
+    shared = {'AWS', 'OCI', 'Logs', 'Auditoria', 'Automação', 'Exportações CSV'}
     admin_only = {'Usuários', 'Operacional', 'Geral', 'Atualização', 'Backup', 'Manutenção'}
     assert set(items) == (shared if operator else shared | admin_only), items
     if operator:
@@ -1866,7 +1866,7 @@ def test_complete_backup_modal_loads_real_endpoints_after_wait(console):
     p.route(re.compile(r'/api/admin/postgres-backup/(?:configuration|buckets)(?:\?.*)?$'),backup)
     try:
         p.evaluate('''()=>{window.backupRetryTimers=new Map();let next=800000;const realSet=window.setTimeout,realClear=window.clearTimeout;
-          Math.random=()=>0;window.setTimeout=(fn,ms,...args)=>ms===5000?(backupRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
+          Math.random=()=>0;window.setTimeout=(fn,ms,...args)=>ms===5000&&!new Error().stack.includes('button-tooltips.js')?(backupRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
           window.clearTimeout=id=>backupRetryTimers.delete(id)||realClear(id);
           [...document.querySelectorAll('#settings-menu-options button')].find(button=>button.textContent.includes('Backup')).click()}''')
         p.wait_for_function('backupRetryTimers.size===1')
@@ -1900,7 +1900,7 @@ def test_complete_console_settings_catalog_recovers_after_transient_error(consol
       // computing it and arming the timer, independent of host load.
       const now=Date.now();let tick=0;Date.now=()=>now+tick++;
       const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
-      window.setTimeout=(fn,ms,...args)=>[4999,5000].includes(ms)
+      window.setTimeout=(fn,ms,...args)=>[4999,5000].includes(ms)&&!new Error().stack.includes('button-tooltips.js')
         ?(catalogRetryTimers.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
       window.clearTimeout=id=>catalogRetryTimers.delete(id)||realClear(id);
       openSettingsSection('settings-oci');
@@ -1922,6 +1922,9 @@ def test_bundle_precheck_closes_without_starting_or_repeating_collection(console
     p.evaluate("""()=>{
       const real=window.api;window.bundleCalls=[];
       window.api=(path,opts={})=>{
+        // The passive PAR indicator is independent of the cancellable click precheck.
+        if(path==='/api/admin/diagnostic-bundle'&&!opts.signal&&!opts.method)
+          return Promise.resolve({configured:true});
         if(path==='/api/admin/diagnostic-bundle'||path.startsWith('/api/admin/application-logs')&&opts.method)
           return new Promise(resolve=>bundleCalls.push({path,opts,resolve}));
         if(path.startsWith('/api/admin/application-logs'))return Promise.resolve({pending:false});
@@ -2004,7 +2007,7 @@ def test_complete_console_aws_settings_recovers_after_transient_error(console):
     p.evaluate('''()=>{
       apiReadCache.clear();window.catalogRetryTimers=new Map();let next=800000;
       const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
-      window.setTimeout=(fn,ms,...args)=>ms===5000?(catalogRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
+      window.setTimeout=(fn,ms,...args)=>[4999,5000].includes(ms)&&!new Error().stack.includes('button-tooltips.js')?(catalogRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
       window.clearTimeout=id=>catalogRetryTimers.delete(id)||realClear(id);
       openSettingsSection('settings-aws');
     }''')
