@@ -165,6 +165,14 @@ def scheduling_samples(session, now):
                 status=w['status'], examples=samples.get(w['id'], [])) for w in waves[:200]])
 
 
+def restore_risk_history(session):
+    from app.restore_risk_display import previous
+    state = previous(session.connection())
+    return dict(available=True, has_observations=bool(state.get('latest')), scope='ASYNC_DISPLAY', safety_seconds=3600,
+                recovery_seconds=120, additional_margin_seconds=900,
+                latest=state.get('latest'), history=state.get('history', [])[-64:])
+
+
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
     from app import backup_config
@@ -175,6 +183,8 @@ def operational_snapshots(session, capture):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
     # Physical lane only: no per-source rates, object identities or JSON bodies.
     lane = main.RuntimeLaneMeasurement.__table__
+    entries['restore-risk-decisions.json'] = capture.get('restore-risk-decisions.json',
+        lambda: restore_risk_history(session))
     entries['raiju-wave-samples.json'] = capture.get('raiju-wave-samples.json',
         lambda: scheduling_samples(session, main.utcnow()))
     add('raiju-dispatches.json', main.TransferLaneSegment.__table__,

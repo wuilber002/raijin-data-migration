@@ -24,7 +24,7 @@ def projected_rows(view):
     wave, source = main.Wave, main.Source
     query = (select(wave.id, wave.name, source.name, f.c.expires_at,
                     func.sum(number('forecast_bytes')), func.sum(number('forecast_progress_bytes')),
-                    func.count(), func.count(number('forecast_bytes')))
+                    func.count(), func.count(number('forecast_bytes')), func.count(number('forecast_progress_bytes')))
              .select_from(f.join(ledger, and_(ledger.c.tenant_id == f.c.tenant_id,
                           ledger.c.entity_type == 'objects', ledger.c.entity_id == f.c.entity_id), isouter=True)
                           .join(wave, wave.id == f.c.wave_id).join(source, source.id == wave.source_id))
@@ -32,7 +32,7 @@ def projected_rows(view):
                     source.archived_at.is_(None))
              .group_by(wave.id, wave.name, source.name, f.c.expires_at).limit(2049))
     rows = view.connection.execute(query).all()
-    if len(rows) > 2048 or any(r[3] is None or r[6] != r[7] or r[5] is None for r in rows):
+    if len(rows) > 2048 or any(r[3] is None or not r[6] == r[7] == r[8] for r in rows):
         raise models.ProjectionUnavailable("Incomplete restore expiry buckets")
     return [r[:6] for r in rows]
 
@@ -73,10 +73,11 @@ def previous(connection):
     from sqlalchemy import inspect
     if not inspect(connection).has_table(models.snapshots.name):
         return {}
-    current = models.state(connection)
     s = models.snapshots.c
-    raw = connection.scalar(select(s.payload_json).where(s.tenant_id == current['tenant_id'],
-        s.generation == current['generation'], s.contract_version == models.CONTRACT_VERSION,
+    c = models.control.c
+    raw = connection.scalar(select(s.payload_json).select_from(models.snapshots.join(models.control,
+        and_(s.tenant_id == c.tenant_id, s.generation == c.generation))).where(
+        c.id == models.generation_context.slot(), s.contract_version == models.CONTRACT_VERSION,
         s.scope_type == SCOPE, s.scope_id == 0))
     return json.loads(raw) if raw else {}
 
@@ -111,10 +112,37 @@ def stabilize(buckets, estimate, prior, now):
             dict(alerts=active, sample_at=sample))
 
 
+def record(prior, state, buckets, estimate, now):
+    """Bound history by decisions, not polling frequency. Never retain object or source names."""
+    history = prior.get('history', [])[-64:]
+    decisions = []
+    cumulative = 0
+    for row in buckets:
+        cumulative += row['remaining_bytes']
+        key = str(row['wave_id'])
+        margin = ((row['expires_at'] - row['projected_complete_at']).total_seconds() - 3600
+                  if estimate['rate_mbps'] else None)
+        reason = ('EXPIRED' if row['expires_at'] <= now else 'STOPPED' if margin is None else
+                  'AT_RISK' if margin <= 0 else 'RECOVERING' if key in state['alerts'] else
+                  'FALLBACK' if not estimate['sample_at'] else 'CLEAR')
+        decisions.append(dict(wave_id=row['wave_id'], expires_at=row['expires_at'].isoformat(),
+                              remaining_bytes=row['remaining_bytes'], cumulative_bytes=cumulative,
+                              margin_seconds=margin, reason=reason))
+    decisions.sort(key=lambda d: (d['margin_seconds'] if d['margin_seconds'] is not None else 0, d['wave_id']))
+    point = dict(at=now.isoformat(), rate_mbps=estimate['rate_mbps'], basis=estimate['basis'],
+                 sample_at=estimate['sample_at'].isoformat() if estimate['sample_at'] else None,
+                 at_risk=len(state['alerts']), buckets=decisions[:12], more=len(decisions)>12)
+    if (not history or history[-1]['at_risk'] != point['at_risk']
+            or (now-timestamp(history[-1]['at'])).total_seconds() >= 60):
+        history = (history + [point])[-64:]
+    state.update(latest=point, history=history)
+
+
 def assess(connection, rows, now, estimate):
     buckets = calculate(rows, now=now, limit_mbps=0, live_mbps=estimate['rate_mbps'] or 1)['waves']
-    prior = previous(connection) if buckets else {}
+    prior = previous(connection)
     alerts, state = stabilize(buckets, estimate, prior, now)
+    record(prior, state, buckets, estimate, now)
     return alerts, state, buckets
 
 

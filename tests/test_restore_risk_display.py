@@ -47,3 +47,19 @@ def test_recovery_needs_two_minutes_of_new_evidence_and_resets_on_gap():
         alerts, state = step(t, state)
         assert alerts['at_risk'] == int(t < 310)
     assert step(311, state, 3500)[0]['at_risk'] == 1
+
+
+def test_history_is_bounded_and_records_transitions_without_names():
+    import json
+    prior = {}
+    for i in range(70):
+        now = NOW + timedelta(seconds=i)
+        estimate = dict(sample_at=now, rate_mbps=8, basis='LANE_MEDIAN_90')
+        _, buckets = display.evaluate([bucket(1, 3600 if i%2 else 9000, 100)], now, 8)
+        _, state = display.stabilize(buckets, estimate, {}, now)
+        display.record(prior, state, buckets, estimate, now)
+        prior = state
+    assert len(prior['history']) == 64
+    assert prior['latest']['buckets'][0]['margin_seconds'] == -169
+    assert 'source' not in json.dumps(prior['history'])
+    assert 'wave_name' not in json.dumps(prior['history'])
