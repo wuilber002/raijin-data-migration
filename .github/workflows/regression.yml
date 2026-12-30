@@ -1,0 +1,88 @@
+name: Full regression
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
+    - cron: '37 * * * *'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.decision.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+      - id: plan
+        if: github.event_name == 'push'
+        env:
+          BASE_REV: ${{ github.event.before }}
+          HEAD_REV: ${{ github.sha }}
+        run: python3 scripts/ci_plan.py plan
+      - id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CRITICAL: ${{ steps.plan.outputs.full }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          run=true
+          if [ "$CRITICAL" = false ]; then run=false; fi
+          if [ "$SCHEDULE" = '37 * * * *' ]; then
+            previous=$(gh run list -R "$GITHUB_REPOSITORY" -w regression.yml --branch main --limit 50 --json headSha,event,status,conclusion --jq '[.[] | select(.event=="schedule" and .status=="completed" and .conclusion=="success")][0].headSha // empty')
+            if [ "$previous" = "$GITHUB_SHA" ]; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+  full:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3, 4, 5]
+    concurrency:
+      group: full-${{ github.event_name }}-${{ github.ref }}-${{ matrix.index }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python3 -m pip install -r requirements-dev.txt
+      - run: python3 scripts/ci_plan.py full --index ${{ matrix.index }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-${{ matrix.index }}
+          path: results.xml
+          retention-days: 7
+  report:
+    needs: full
+    if: always() && !cancelled() && (needs.full.result == 'success' || needs.full.result == 'failure')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: full-*
+          path: reports
+      - name: Compare with last completed full run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=full-0&per_page=30" --jq "[.artifacts[] | select(.expired==false and .workflow_run.head_branch==\"main\" and .workflow_run.id < $GITHUB_RUN_ID)][0].workflow_run.id // empty")
+          if [ -n "$previous" ]; then
+            gh run download "$previous" --pattern 'full-*' --dir previous || echo "Baseline unavailable"
+          fi
+          python3 scripts/ci_report.py >> "$GITHUB_STEP_SUMMARY"

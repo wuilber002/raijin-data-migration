@@ -55,7 +55,9 @@ def test_codec_preserves_unknown_vs_history_and_no_identity_material(changes,act
     assert result['auth_values']['session_total']==1
     assert result['auth_values']['historical_sessions']==int(history)
     assert bool(result['auth_values'].get('active_sessions')) is active
-    assert 'private' not in str(result) and '999' not in str(result)
+    # Timestamps can legitimately contain "999" in the microseconds.
+    assert 'private' not in str(result) and 'user_id' not in str(result)
+    assert stats.encode(sessions.KIND, dict(row, user_id=1234567), at, 'owner') == result
 
 
 @pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])

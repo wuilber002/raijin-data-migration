@@ -1,47 +1,102 @@
 name: Validate
-
 on:
   push:
     branches: [main]
   pull_request:
-
+permissions:
+  contents: read
+concurrency:
+  group: validate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  BASE_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
+  HEAD_REV: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
-  validate:
+  fast:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      terraform: ${{ steps.plan.outputs.terraform }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Validate release notes
-        env:
-          BASE_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_REV: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python3 scripts/release_notes.py "$BASE_REV" "$HEAD_REV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check release schema before installing dependencies
-        run: python3 scripts/check_release_schema.py HEAD
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - id: plan
+        run: python3 scripts/ci_plan.py plan
+      - run: python3 scripts/release_notes.py "$BASE_REV" "$HEAD_REV"
+      - run: python3 scripts/check_release_schema.py HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Check JavaScript syntax
-        run: python3 scripts/check_javascript_syntax.py
+      - run: python3 scripts/check_javascript_syntax.py
+      - run: python3 -m py_compile app/main.py app/real_worker.py
+      - run: python3 -m pip install -r requirements-dev.txt
+      - name: Startup, release, update and locale contracts
+        run: |
+          env -u DATABASE_URL -u POSTGRES_PASSWORD_FILE python3 -m pytest -q --tb=short --durations=10 \
+            tests/test_production_migrations.py::test_release_manifest_declares_current_production_schema_revision \
+            tests/test_operational_locale_catalogs.py tests/test_release_schema_check.py \
+            tests/test_update_readiness.py::test_ready_requires_all_proofs_without_releasing_maintenance_or_auth \
+            tests/test_update_readiness.py::test_schema_database_or_maintenance_mismatch_is_not_ready \
+            tests/test_update_release_notes.py tests/test_ci_plan.py
+  targeted:
+    needs: fast
+    if: needs.fast.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON(needs.fast.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python3 -m pip install -r requirements-dev.txt
+      - run: python3 scripts/ci_plan.py target --index ${{ matrix.index }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: targeted-${{ matrix.index }}
+          path: results.xml
+          retention-days: 7
+  terraform:
+    needs: fast
+    if: needs.fast.outputs.terraform == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.14.0
-      - name: Install Python dependencies and compile application
+      - run: terraform -chdir=terraform/orm fmt -check
+      - run: terraform -chdir=terraform/orm init -backend=false
+      - run: terraform -chdir=terraform/orm validate
+  validate:
+    if: always()
+    needs: [fast, targeted, terraform]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every applicable check
+        env:
+          FAST: ${{ needs.fast.result }}
+          TARGET: ${{ needs.targeted.result }}
+          INFRA: ${{ needs.terraform.result }}
+          MATRIX: ${{ needs.fast.outputs.matrix }}
+          TERRAFORM: ${{ needs.fast.outputs.terraform }}
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements-dev.txt
-          python3 -m py_compile app/main.py app/real_worker.py
-      - name: Test release manifest without application credentials
-        run: env -u DATABASE_URL -u POSTGRES_PASSWORD_FILE python3 -m pytest -q tests/test_production_migrations.py::test_release_manifest_declares_current_production_schema_revision
-      - name: Run Python test suite
-        run: python3 -m pytest -q -rf --tb=short
-      - name: Format Terraform
-        run: terraform -chdir=terraform/orm fmt -check
-      - name: Initialize Terraform without backend
-        run: terraform -chdir=terraform/orm init -backend=false
-      - name: Validate Terraform
-        run: terraform -chdir=terraform/orm validate
+          test "$FAST" = success
+          if [ "$MATRIX" = '[]' ]; then test "$TARGET" = skipped; else test "$TARGET" = success; fi
+          if [ "$TERRAFORM" = false ]; then test "$INFRA" = skipped; else test "$INFRA" = success; fi
