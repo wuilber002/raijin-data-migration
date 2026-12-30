@@ -5377,17 +5377,18 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
         return False
+    # Compare actual restore slack before Express, retries or finishing tails.
+    winner = select_global_transfer_lane_candidate(
+        session, runnable_sources | {source_id}, reference, record_decision=False,
+        restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
+    if winner is not None:
+        return winner.source_id != source_id
     if express_priority.dispatch_capable():
         express = express_priority.candidate(session, runnable_sources | {source_id}, reference)
         if express is not None:
             return express.source_id != source_id
     if urgent_only:
-        # The leader alone cannot prove safety: include later, larger objects
-        # and unknown durations. No ordinary backlog sort or fairness write.
-        winner = select_global_transfer_lane_candidate(
-            session, runnable_sources | {source_id}, reference, record_decision=False,
-            restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
-        return winner is not None and winner.source_id != source_id
+        return False
     eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
@@ -5500,6 +5501,10 @@ def running_guest_needs_spare_slots(session, owner_id, guest_id, now, *,
     An eligible Express or urgent restore still wins at the usual boundary.
     """
     pair = {owner_id, guest_id}
+    urgent = select_global_transfer_lane_candidate(session, pair, now, record_decision=False,
+        restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
+    if urgent is not None:
+        return urgent.source_id == guest_id
     express = express_priority.candidate(session, pair, now)
     if express is not None:
         return express.source_id == guest_id
@@ -5508,6 +5513,8 @@ def running_guest_needs_spare_slots(session, owner_id, guest_id, now, *,
         if wave_completion_preference.wave_ids(session, pair, now) else None)
     if finishing is not None:
         return finishing.source_id == guest_id
+    if guest_has_active_copy:
+        return False
     winner = select_global_transfer_lane_candidate(session, pair, now,
         record_decision=False, restored_only=guest_has_active_copy,
         urgent_only=guest_has_active_copy, risk_bounds_cache=risk_bounds_cache)
@@ -6093,7 +6100,16 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return True
         # Re-enter the existing guarded refill, not a second claim of the
         # running task. An owner retry may have cleared the previous yield.
-        if shared_refill_due(guest_task, guest_items, guest_retry_after, time.monotonic()):
+        if guest_task is not None and guest_items and len(futures) < worker_target:
+            # Include our live guest in the global comparison in refill_other_source.
+            # Never claim another worker's RUNNING task.
+            yielding_to_other_source = True
+        elif shared_refill_due(guest_task, guest_items, guest_retry_after, time.monotonic()):
+            yielding_to_other_source = True
+        elif (not yielding_to_other_source and cycle_dispatched_items < worker_target
+              and len(futures) < worker_target and global_lane_has_competing_ready_item(
+                  session, source.id, restored_only=True, urgent_only=True,
+                  risk_bounds_cache=risk_bounds_cache)):
             yielding_to_other_source = True
         if not yielding_to_other_source and global_lane_should_yield_after_fill(
                 session, source.id, cycle_dispatched_items, worker_target,
@@ -6614,10 +6630,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return
         # Recheck protected work even while retaining a guest. Never cache a
         # permission, a queue row, or the result of a P0 admission check.
-        urgent = express_priority.candidate(session, ids | {source.id}, now)
+        urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
+            record_decision=False, restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
         if urgent is None:
-            urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
-                record_decision=False, restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
+            urgent = express_priority.candidate(session, ids | {source.id}, now)
         stable = (guest_task is not None and guest_admissions < SAFE_RESTORE_TURN[0]
                   and time.monotonic() - guest_started_at < SAFE_RESTORE_TURN[1])
         if urgent is not None or not stable:

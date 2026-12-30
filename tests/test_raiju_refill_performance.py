@@ -24,6 +24,27 @@ def test_shared_capacity_is_work_conserving(target, active, free, expected):
     assert limit(target, active, free, owner_ready=False, protected=False) == free
 
 
+def test_running_restore_risk_precedes_owner_express_and_ready_rotation(session, monkeypatch):
+    owner, _, _, normal = queued(session, 'owner')
+    guest, wave, _, expiring = queued(session, 'guest', restored=True, expires=True)
+    main.runtime_settings(session)
+    now = main.utcnow()
+    expiring.predicted_transfer_seconds = 120
+    expiring.restore_expires_at = now + main.timedelta(minutes=20)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    session.add(task)
+    session.commit()
+    monkeypatch.setattr(worker.express_priority, 'candidate', lambda *a, **kw: normal)
+    monkeypatch.setattr(worker.express_priority, 'dispatch_capable', lambda: True)
+    assert worker.running_guest_needs_spare_slots(session, owner.id, guest.id, now,
+                                                 guest_has_active_copy=True)
+    assert not worker.global_lane_has_competing_ready_item(session, owner.id, now)
+    task.state, task.available_at = 'READY', now
+    session.commit()
+    assert worker.global_lane_has_competing_ready_item(session, owner.id, now)
+    assert not expiring.lease_token and not expiring.attempts
+
+
 def test_owner_retry_cannot_hide_idle_running_guest():
     guest = SimpleNamespace(state='RUNNING')
     assert worker.shared_refill_due(guest, set(), 15, 15)
