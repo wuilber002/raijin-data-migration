@@ -102,7 +102,15 @@ def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
     }''')
     card = health.locator('#activity [data-activity-metric="transfer-live"]')
     assert '2500' in card.inner_text()
-    assert 'sem limite' in health.locator('#activity-network-limit').inner_text()
+    assert not health.locator('#activity-network-limit').count()
+    title = health.locator('[data-activity-metric="current-rate"] .activity-title-label')
+    assert 'sem limite' in title.get_attribute('data-popup-text')
+    assert 'Configurações → Operacional' in title.get_attribute('data-popup-text')
+    health.evaluate("window.raijinLocale=()=> 'en-US';ops.activity.transfer_limit_mbps=850;RaijinHealthPanels.refreshCore()")
+    assert '850 Mbps' in title.get_attribute('data-popup-text')
+    assert 'Settings → Operational → Throughput limit' in title.get_attribute('data-popup-text')
+    health.evaluate("ops.activity.transfer_limit_mbps=null;RaijinHealthPanels.refreshCore()")
+    assert 'unavailable' in title.get_attribute('data-popup-text')
     assert 'sem limite' not in card.inner_text()
 
 
