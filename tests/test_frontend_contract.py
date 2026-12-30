@@ -2484,11 +2484,13 @@ def test_final_report_correlates_link_occupancy_with_active_raijus():
     assert "<b>Raijus:</b> ${tr('min')}." in page
 
 
-def test_discovery_queue_renders_at_most_five_items():
+def test_discovery_queue_uses_shared_pager_for_six_executions():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
     discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
-    assert "rows: rows.slice(0, 5)" in discovery
+    assert "rows.length <= (legacy ? 5 : 6)" in discovery
+    assert "RaijinListPagination?.mount" in discovery
+    assert "pager?.update({number:page, pages:data.pages})" in discovery
     assert "data-discovery-queue-link" in page
     assert "Pesquisa Intelligent-Tiering (HeadObject)" in page
 
