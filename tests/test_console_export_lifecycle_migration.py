@@ -73,6 +73,6 @@ def test_schema98_preserves_future_rows_and_only_hardens_known_enabled_guard(bac
         'update console_read_control ', 'insert into console_read_changes ')) for sql in statements)
     assert not set(lifecycle.metadata.tables) & set(rm.ENTITY_TABLES)
     assert not set(lifecycle.metadata.tables) & set(cleanup.TABLES)
-    assert cleanup.TABLE_CONTRACT == cleanup.V42_TABLE_CONTRACT
+    assert cleanup.TABLE_CONTRACT == cleanup.V55_TABLE_CONTRACT
     if backend == 'sqlite':
         engine.dispose()

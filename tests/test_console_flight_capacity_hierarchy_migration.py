@@ -38,7 +38,8 @@ def test_upgrade149_only_installs_empty_hierarchy_without_inputs_replay_jobs_or_
         'objects','sources','waves','transfer_queue_items','console_read_contributions',
         'console_flight_capacity_observations','console_flight_live_inputs'))
     with database.connect() as c:
-        assert all(list(c.execute(select(t)))==before[t.name] for t in tables)
+        from queue_migration_checks import assert_queue_republication
+        assert_queue_republication(c, tables, before)
         assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<=149 ORDER BY version')))==receipts
         assert not c.execute(select(h.jobs)).first()
 

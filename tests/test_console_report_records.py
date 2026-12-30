@@ -264,6 +264,9 @@ def test_postgres_large_history_pages_use_natural_bounded_seeks(report_model):
 
 def test_schema55_installs_empty_derived_indexes_without_history_or_startup_rebuild(report_model):
     from app import production_migrations as migrations
+    with report_model.begin() as connection:
+        # Reconstruct the pre-v148 schema before the first migration receipt.
+        rm.flight_live_inputs.metadata.drop_all(connection)
     migrations.migrate(report_model, main.Base.metadata)
     with report_model.begin() as connection:
         connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=57'))

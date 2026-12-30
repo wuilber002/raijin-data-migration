@@ -50,6 +50,9 @@ def _report_validation_ddl_allowed(sql):
 
 def _series_validation_ddl_allowed(sql):
     normalized=' '.join(sql.lower().split())
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    if not without_runtime_capture_ddl([normalized]):
+        return True
     for family,table in {'policy':'console_source_series_subscriptions','parents':'console_source_series_parents'}.items():
         for prefix,versions in (('console_series_validation_',(1,2)),('console_series_original_',(1,))):
             for version in versions:

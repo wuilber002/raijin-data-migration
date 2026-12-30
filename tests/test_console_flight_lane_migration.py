@@ -33,7 +33,9 @@ def test_v112_empty_schema_preserves_receipts_object_and_attempt_progress(reques
     finally:event.remove(engine,'before_cursor_execute',capture)
     assert not any('from '+name+' ' in sql or 'join '+name+' ' in sql or 'update '+name+' ' in sql
         for name in ('objects','transfer_lane_segments','transfer_queue_items','console_read_contributions') for sql in statements)
-    assert not any('update console_read_facts_bootstrap' in sql for sql in statements)
+    for sql in statements:
+        if sql.startswith('update console_read_facts_bootstrap'):
+            assert 'tenant_id in (' in sql and 'entity_type in (' in sql
     from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
     ddl=without_runtime_capture_ddl([sql for sql in statements if sql.startswith(('create ','alter ','drop '))])
     assert len(ddl)==5  # One empty table, its two indexes, two metadata columns.
@@ -42,12 +44,15 @@ def test_v112_empty_schema_preserves_receipts_object_and_attempt_progress(reques
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<112 ORDER BY version')))==history
         assert list(connection.execute(select(rm.control)))==controls
         assert list(connection.execute(select(rm.routes)))==flags
+        assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done)
+            .where(rm.facts.checkpoint.c.entity_type=='objects')).one()==(7654322,True)
         assert connection.execute(select(lane.positives)).first() is None
         row=connection.execute(select(rm.facts.panel_bootstrap)).mappings().one()
         assert (row['board_cursor'],row['board_done'],row['board_attempt_cursor'],row['board_attempt_done'])==(7654322,True,321,True)
         assert (row['board_lane_cursor'],row['board_lane_done'])==(0,False)
         assert set(connection.scalars(select(rm.facts.panel_jobs.c.family)))=={
-            board.REPLAYS[lane.KIND][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY}
+            board.REPLAYS[lane.KIND][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY,
+            'transfer-queue'}
     with engine.begin() as connection:
         connection.execute(update(rm.facts.panel_bootstrap).values(board_lane_cursor=99))
     migrate(engine,main.Base.metadata)

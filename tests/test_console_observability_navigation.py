@@ -9,6 +9,7 @@ from app import main, console_read_models as rm
 from app import console_observability_navigation as nav
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
+from queue_migration_checks import database
 from test_console_pipeline_statistics import pipeline_postgres
 from test_cost_pricing_reads_postgres import pricing_postgres
 
@@ -312,10 +313,11 @@ def test_index_replay_has_its_own_fair_turn_and_charges_each_selected_entity(fix
         assert connection.scalar(select(rm.facts.panel_jobs.c.family)) is None
 
 
-@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
-def test_schema106_upgrade_creates_only_empty_derived_tables_without_replay_or_activation(backend,request):
+def test_schema106_upgrade_creates_only_empty_derived_tables_without_replay_or_activation(database):
     from app.production_migrations import migrate,PRODUCTION_SCHEMA_VERSION
-    engine,factory,_project,source=request.getfixturevalue(backend)
+    # Bootstrapping Root before rewinding receipts would leave unreceipted
+    # live-capacity rows from v148 in what should be a v105 database.
+    engine=database
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
         connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=106'))
@@ -340,9 +342,9 @@ def test_schema106_upgrade_creates_only_empty_derived_tables_without_replay_or_a
 
 
 @pytest.mark.parametrize('damage',['one-table','both-tables','page-index','field'])
-def test_receipt106_never_repairs_a_missing_or_incompatible_family(fixture,damage):
+def test_receipt106_never_repairs_a_missing_or_incompatible_family(database,damage):
     from app.production_migrations import migrate,ProductionMigrationError
-    engine,*_=fixture
+    engine=database
     migrate(engine,main.Base.metadata)
     with engine.begin() as connection:
         if damage=='one-table':nav.rows.drop(connection)

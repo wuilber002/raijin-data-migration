@@ -37,6 +37,8 @@ def test_v83_installs_empty_replay_and_translates_known_tail_without_creating_wo
         assert rows['known']['table_index']==len(gc.TABLES)+3 and rows['known']['cursor_json']=='[1,"a",2,"objects",19]'
         assert rows['done']['table_contract']==gc.V34_TABLE_CONTRACT
         assert rows['done']['table_index']==len(gc.NAMESPACE_TABLES_V34)+3
-    assert not any(sql.startswith(('insert into console_','create trigger ','create or replace function ')) for sql in statements)
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    assert not any(sql.startswith(('insert into console_','create trigger ','create or replace function '))
+                   for sql in without_runtime_capture_ddl(statements))
     assert not any(' from '+name+' ' in sql for sql in statements for name in ('objects','sources','transfer_queue_items','transfer_lane_segments'))
     if backend=='sqlite':engine.dispose()

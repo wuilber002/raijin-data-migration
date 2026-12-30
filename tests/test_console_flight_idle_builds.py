@@ -295,8 +295,13 @@ def test_pausing_preserves_the_same_generation_and_readonly_done_reads_no_input_
         if c.dialect.name=='postgresql':c.exec_driver_sql('SET TRANSACTION READ ONLY')
         def guard(_c,_cursor,sql,*_args):
             sql=' '.join(sql.lower().split())
+            if sql == "select 1 from sqlite_master where type='table' and name=? limit 1":
+                assert _args[0][0] in ('console_flight_points_retired','raijin_schema_revisions')
+                return
             assert sql.startswith('select ') and not any(x in sql for x in ('count(', 'sum(', 'group by'))
-            assert 'from console_read_control' in sql or 'from console_flight_idle_builds' in sql
+            assert ('from console_read_control' in sql or 'from console_flight_idle_builds' in sql
+                    or ('from console_flight_points_retired' in sql and 'where ' in sql
+                        and 'console_flight_points_retired.generation =' in sql))
         event.listen(c,'before_cursor_execute',guard)
         try:return idle.result(c,current,generation)
         finally:event.remove(c,'before_cursor_execute',guard)

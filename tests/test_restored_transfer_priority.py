@@ -1263,7 +1263,9 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
                 assert started[-1] == session.get(main.TransferQueueItem, competitor[0][1]).object_id
                 assert not yield_at
     else:
-        expected = max(3, competitor[0][2])
+        # Urgent work already waiting gets the first slot after the initial
+        # batch, even if the owner has not filled all three workers yet.
+        expected = initial_objects if competitor_after == 0 else max(3, competitor[0][2])
         # The competing restore still gets the first available slot.
         # Once admitted, the original backlog must use the other slots
         # instead of waiting for a second dispatcher.

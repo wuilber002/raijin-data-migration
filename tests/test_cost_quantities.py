@@ -218,7 +218,9 @@ def test_existing_wave_estimator_output_matches_old_formulas_with_configured_pri
         session.commit()
         monkeypatch.setattr(main, 'utcnow', lambda: AT)
         actual = main.wave_cost_estimate(session, wave)
-        monkeypatch.setattr(quantities, 'from_objects', legacy_reference)
+        # Only the legacy oracle requires a sized, replayable collection.
+        monkeypatch.setattr(quantities, 'from_objects',
+                            lambda rows, *args: legacy_reference(list(rows), *args))
         expected = main.wave_cost_estimate(session, wave)
         assert actual == expected
         assert actual['quantities']['objects'] == 4

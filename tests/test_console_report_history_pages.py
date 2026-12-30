@@ -280,7 +280,11 @@ def test_schema56_installs_only_empty_tracking_metadata_and_no_history_rebuild(m
         for table in (rm.control, rm.cells, rm.ledger, records.records): assert list(connection.execute(select(table))) == before[table.name]
     assert not any(' from '+kind+' ' in sql or ' join '+kind+' ' in sql for sql in statements
         for kind in (*records.KINDS, records.records.name, 'objects', 'restore_object_results', 'transfer_queue_items'))
-    assert not any(sql.startswith(('update console_read_', 'insert into console_read_changes ', 'insert into console_report_records ')) for sql in statements)
+    # Later revisions requeue bounded metadata cursors, not history rows.
+    assert not any(sql.startswith(('update console_read_', 'insert into console_read_changes ', 'insert into console_report_records '))
+                   and not sql.startswith(('update console_read_facts_bootstrap set cursor_id=',
+                                           'update console_read_panel_bootstrap set source_cursor=',
+                                           'update console_read_panel_bootstrap set wave_cursor=')) for sql in statements)
 
 
 def test_cleanup_removes_history_tombstones_after_records_without_resurrection(model):

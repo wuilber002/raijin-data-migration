@@ -51,7 +51,8 @@ def test_upgrade147_creates_only_empty_family_and_does_not_prepare_or_restart_ro
     assert not any('from '+table+' ' in sql or 'join '+table+' ' in sql for sql in statements for table in (
         'objects','transfer_queue_items','sources','waves','console_read_contributions'))
     with database.connect() as c:
-        assert all(list(c.execute(select(t)))==before[t.name] for t in tables)
+        from queue_migration_checks import assert_queue_republication
+        assert_queue_republication(c, tables, before)
         assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<=147 ORDER BY version')))==receipts
         assert not c.execute(select(live.rows)).first() and not c.execute(select(live.replays)).first()
 

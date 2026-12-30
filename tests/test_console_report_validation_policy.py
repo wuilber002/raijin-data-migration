@@ -213,5 +213,6 @@ def test_flags_seed_charges_disabled_rows_and_seeks_them_without_filter_scan(mod
             row = connection.execute(select(validation.control)).mappings().one()
             assert row['seed_phase'] == 'FLAGS' and row['report_policy_required'] == required
             assert connection.execute(select(validation.checks)).first() is None
-        assert validation.seed(connection, rebuild.current(connection), 1) == 1
-        assert connection.scalar(select(validation.control.c.seed_phase)) == 'DONE'
+        for phase in ('SOURCE_WATCHES', 'PIPELINE_RUNS', 'DONE'):
+            assert validation.seed(connection, rebuild.current(connection), 1) == 1
+            assert connection.scalar(select(validation.control.c.seed_phase)) == phase

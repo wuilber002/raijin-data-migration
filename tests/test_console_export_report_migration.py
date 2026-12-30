@@ -65,7 +65,7 @@ def test_schema99_preserves_history_flags_jobs_and_existing_guard_policy(backend
     assert not any(token in sql for sql in statements for token in (' from objects ',' from sources ',' from waves ',' from tasks '))
     assert not set(frozen.metadata.tables)&set(rm.ENTITY_TABLES)
     assert not set(frozen.metadata.tables)&set(cleanup.TABLES)
-    assert cleanup.TABLE_CONTRACT==cleanup.V42_TABLE_CONTRACT
+    assert cleanup.TABLE_CONTRACT==cleanup.V55_TABLE_CONTRACT
     if backend=='sqlite':engine.dispose()
 
 
@@ -74,7 +74,7 @@ def test_schema99_preserves_history_flags_jobs_and_existing_guard_policy(backend
 def test_bounded_fact_replay_requests_only_missing_native_metadata_version(native,kind,identity,missing):
     with native.engine.begin() as connection:
         payload=rm._encode_payload(kind,dict(id=identity,source_id=11,name='native-replay',status='TRANSFERRING',
-            predicted_transfer_seconds=0,restore_days=7,restore_tier='BULK'))
+            predicted_transfer_seconds=0,restore_days=7,restore_tier='BULK',pipeline_run_id=None))
         assert payload['source_report_metadata_version']==1
         if missing:payload.pop('source_report_metadata_version')
         connection.execute(rm.ledger.update().where(rm.ledger.c.entity_type==kind,rm.ledger.c.entity_id==identity)

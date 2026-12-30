@@ -10,6 +10,7 @@ from app import console_read_facts as facts, console_observability_navigation as
 from app import console_session_navigation as sessions
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
+from queue_migration_checks import database
 from test_console_pipeline_statistics import pipeline_postgres
 from test_cost_pricing_reads_postgres import pricing_postgres
 
@@ -245,12 +246,14 @@ def test_page_fences_are_explicit_and_do_not_enqueue_work(fixture,damage):
         assert list(connection.execute(select(nav.jobs)))==before
 
 
-@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
-def test_schema107_is_metadata_only_idempotent_and_keeps_existing_receipts(backend,request):
+def test_schema107_is_metadata_only_idempotent_and_keeps_existing_receipts(database):
     from app.production_migrations import migrate,PRODUCTION_SCHEMA_VERSION
-    engine,*_=request.getfixturevalue(backend)
+    engine=database
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
+        connection.execute(update(rm.control).values(capture_enabled=True,baseline_complete=True,state='SHADOW'))
+        rm._upsert(connection,facts.checkpoint,dict(tenant_id=rm.state(connection)['tenant_id'],
+            entity_type=sessions.KIND,cursor_id=42,done=True),('tenant_id','entity_type'),('cursor_id','done'))
         connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=107'))
         before=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         controls=list(connection.execute(select(rm.control)));flags=list(connection.execute(select(rm.routes)))
@@ -312,10 +315,9 @@ def test_pg_pending_checks_do_not_scan_completed_sessions_or_other_pending_famil
         assert nav.ready(connection,current) is False
 
 
-@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
-def test_schema106_adds_pending_seek_but_a_receipted107_missing_index_is_not_repaired(backend,request):
+def test_schema106_adds_pending_seek_but_a_receipted107_missing_index_is_not_repaired(database):
     from app.production_migrations import migrate,PRODUCTION_SCHEMA_VERSION,ProductionMigrationError
-    engine,*_=request.getfixturevalue(backend)
+    engine=database
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
         connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=107'))

@@ -31,8 +31,17 @@ def main22(main21):
 
 
 def original_rows(connection):
-    return {name:list(connection.execute(text('SELECT * FROM "'+name+'" ORDER BY 1')))
-        for name in ('objects','sources','waves','tasks','events','dynamic_pipeline_runs','wave_creation_configurations')}
+    result = {}
+    for name in ('objects','sources','waves','tasks','events','dynamic_pipeline_runs','wave_creation_configurations'):
+        rows = connection.execute(text('SELECT * FROM "'+name+'" ORDER BY 1')).mappings()
+        result[name] = []
+        for row in rows:
+            values = dict(row)
+            if name == 'objects':
+                # v161 adds a nullable marker; historical rows must not acquire an upload.
+                assert values.pop('multipart_upload_marker', None) is None
+            result[name].append(values)
+    return result
 
 
 def test_real_main22_upgrades_preserving_receipts_dismissals_and_domain_and_keeps_readers_off(main22):
@@ -83,10 +92,10 @@ def test_known_private100_receipt_is_preserved_and_only_missing_checksum_is_norm
         receipt=connection.execute(text('SELECT description,checksum FROM raijin_schema_revisions WHERE version=22')).one()
         assert tuple(receipt)==(LEGACY_FEATURE_22_DESCRIPTION,expected)
         assert rm.state(connection)==control
-        for table,rows in before.items():
-            names=[column['name'] for column in inspect(connection).get_columns(table) if column['name']!='restore_monitor_dismissed_at']
-            sql='SELECT '+','.join('"'+name+'"' for name in names)+' FROM "'+table+'" ORDER BY 1'
-            assert list(connection.execute(text(sql)))==rows
+        upgraded=original_rows(connection)
+        for wave in upgraded['waves']:
+            assert wave.pop('restore_monitor_dismissed_at') is None
+        assert upgraded==before
         assert connection.scalar(text('SELECT restore_monitor_dismissed_at FROM waves WHERE id=1')) is None
 
 
@@ -156,6 +165,9 @@ def test_private100_upgrade_requests_bounded_queue_republication_without_replayi
             (row['tenant_id'],row['entity_type']):(row['cursor_id'],row['done'])
             for row in connection.execute(select(rm.facts.checkpoint)).mappings()}
         expected_checkpoints=dict(checkpoints)
+        expected_checkpoints.update({
+            (control['tenant_id'],rm.queue_index.TIER_REPLAY):(0,False)
+            for control in (first,second)})
         expected_checkpoints.update({
             (control['tenant_id'],'runtime_lane_measurements'):(0,True)
             for control in (first,second)})

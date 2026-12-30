@@ -47,9 +47,10 @@ def test_v110_preserves_receipts_controls_and_requests_only_bounded_replay(reque
         assert connection.execute(select(rm.snapshots)).first() is None
         checkpoints = {row['entity_type']:(row['cursor_id'],row['done']) for row in connection.execute(select(rm.facts.checkpoint)).mappings()}
         assert wave_progress[0] == (777, True)
-        assert checkpoints==dict(objects=(777,True),waves=(0,False),runtime_lane_measurements=(0,True))
+        assert checkpoints==dict(objects=(777,True),waves=(0,False),runtime_lane_measurements=(0,True),
+                                 **{'lane-tier-v1': (0, False)})
         row=connection.execute(select(rm.facts.panel_bootstrap)).mappings().one()
-        assert (row['source_cursor'],row['project_cursor'],row['sources_done'],row['projects_done'])==(10,11,True,True)
+        assert (row['source_cursor'],row['project_cursor'],row['sources_done'],row['projects_done'])==(10,0,True,False)
         assert (row['wave_cursor'],row['waves_done'])==(0,False)
         assert (row['board_cursor'],row['board_done'])==(0,False)
         job=connection.execute(select(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.family==board.REPLAY)).mappings().one()
@@ -126,7 +127,7 @@ def test_v111_and_later_replay_only_metadata_and_preserve_object_progress(reques
         assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done)
             .where(rm.facts.checkpoint.c.entity_type=='objects')).one()==(7654322,True)
         assert set(connection.execute(select(rm.facts.panel_jobs.c.family)).scalars())=={
-            board.ATTEMPT_REPLAY, board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY}
+            board.ATTEMPT_REPLAY, board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY,'transfer-queue'}
     with engine.begin() as connection:
         connection.execute(update(rm.facts.panel_bootstrap).values(board_attempt_cursor=99))
     migrate(engine,main.Base.metadata)

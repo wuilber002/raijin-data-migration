@@ -510,6 +510,8 @@ def test_timeline_checkpoint_keeps_newer_request(request, backend, monkeypatch):
     with engine.begin() as connection:
         control = rm.state(connection)
         connection.execute(delete(jobs))
+    # The synthetic advance does not produce a lane checkpoint to inspect.
+    monkeypatch.setattr(rm.flight_lane_builds, 'waiting', lambda *_: False)
     families = [(module, module.FAMILY) for module in (
         rm.flight_lane_builds, rm.flight_source_capacity, rm.flight_capacity_inputs, rm.flight_idle_builds)]
     families.extend((rm.flight_board_inputs, fields[2]) for fields in rm.flight_board_inputs.REPLAYS.values())
@@ -1784,15 +1786,15 @@ def test_idle_repair_rotates_under_continuous_backlog(monkeypatch, busy):
                 return 0
             return 1
         return enqueue
-    lanes = ['promoted', 'global_panel', 'light_panel', 'pipeline_point', 'task_contract']
+    lanes = ['promoted', 'global_panel', 'light_panel', 'pipeline_point', 'task_contract', 'monitor_expiry']
     for lane in lanes:
         monkeypatch.setattr(panels, 'enqueue_missing_' + lane, repair(lane))
-    for tick in range(10):
+    for tick in range(2 * len(lanes)):
         clock[0] = float(tick)
         panels._idle_repair(connection, {'tenant_id':'a'}, tick)
         assert panels._idle_repair(connection, {'tenant_id':'a'}, tick) == 0
     assert [lane for _, lane in calls] == lanes * 2
-    assert panels._idle_repair(connection, {'tenant_id':'b'}, 9) == (busy == 'jobs')
+    assert panels._idle_repair(connection, {'tenant_id':'b'}, tick) == (busy == 'jobs')
     assert calls[-1][1] == 'promoted'
 
 
@@ -1818,13 +1820,15 @@ def test_idle_repair_finishes_unequal_empty_catalogues_before_rescanning(monkeyp
     page('light_panel', panels._global_repair_cursors, ('a', 'light'), 1)
     page('pipeline_point', panels._global_repair_cursors, ('a', 'pipeline-points'), 4)
     page('task_contract', panels._global_repair_cursors, ('a', 'task-contract'), 1)
+    page('monitor_expiry', panels._global_repair_cursors, ('a', 'monitor-expiry'), 1)
     for tick in range(60):
         clock[0] = float(tick)
         assert panels._idle_repair(connection, {'tenant_id':'a'}, tick) == 0
     assert [calls.count(lane) for lane in ('promoted','global_panel','light_panel','pipeline_point')] == [2,3,1,4]
     clock[0] = 70.
     panels._idle_repair(connection, {'tenant_id':'a'}, 70)
-    assert calls[11:] == ['promoted']
+    assert calls.count('monitor_expiry') == 1
+    assert calls[12:] == ['promoted']
 
 
 def test_idle_repair_throttles_empty_checks_without_wall_clock_windows(monkeypatch):
@@ -1838,6 +1842,7 @@ def test_idle_repair_throttles_empty_checks_without_wall_clock_windows(monkeypat
     monkeypatch.setattr(panels,'enqueue_missing_light_panel',lambda *_args:0)
     monkeypatch.setattr(panels,'enqueue_missing_pipeline_point',lambda *_args:0)
     monkeypatch.setattr(panels,'enqueue_missing_task_contract',lambda *_args:0)
+    monkeypatch.setattr(panels,'enqueue_missing_monitor_expiry',lambda *_args:0)
     control={'tenant_id':'a'}
     assert panels._idle_repair(connection,control,1)==0
     clock[0]=159.9

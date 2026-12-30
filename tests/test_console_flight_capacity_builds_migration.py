@@ -32,7 +32,8 @@ def test_v146_only_adds_empty_tables_and_indices_preserving_every_existing_recei
     assert not any('from '+t+' ' in s or 'join '+t+' ' in s for s in statements for t in (
         'objects', 'transfer_queue_items', 'transfer_lane_measurements', 'runtime_lane_measurements', 'console_read_contributions'))
     with engine.connect() as c:
-        assert all(list(c.execute(select(t))) == before[t.name] for t in tables)
+        from queue_migration_checks import assert_queue_republication
+        assert_queue_republication(c, tables, before)
         assert list(c.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<146 ORDER BY version'))) == receipts
         assert c.execute(select(builds.jobs)).first() is None and c.execute(select(builds.copies)).first() is None
     migrate(engine, main.Base.metadata)

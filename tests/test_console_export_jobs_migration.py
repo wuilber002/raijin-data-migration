@@ -46,11 +46,12 @@ def test_schema95_only_installs_empty_journal_or_preserves_future_rows(backend,f
         assert list(connection.execute(select(rm.routes)))==flags
         assert list(connection.execute(select(rm.changes)))==inbox
         for table in jobs.metadata.sorted_tables:assert list(connection.execute(select(table)))==originals[table.name]
-        assert cleanup.TABLE_CONTRACT==contract==cleanup.V42_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT==contract==cleanup.V55_TABLE_CONTRACT
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
     assert not any(re.search(r'\b(?:from|join|update|into)\s+(?:objects|sources|waves|tasks|events|transfer_queue_items)\b',sql)
         or sql.startswith(('create trigger ','create or replace function ','insert into console_export_',
             'update console_export_','update console_read_control ','insert into console_read_changes '))
-        for sql in statements)
+        for sql in without_runtime_capture_ddl(statements))
     assert not set(jobs.metadata.tables)&set(rm.ENTITY_TABLES)
     assert not set(jobs.metadata.tables)&set(cleanup.TABLES)
     if backend=='sqlite':engine.dispose()

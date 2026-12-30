@@ -30,6 +30,11 @@ def packet(kind,value):
     return dict(value,s=value['completion_input']['source_id'],w=value['completion_input']['wave_id'])
 
 
+# The board credits only the last positive segment by (started_at, id):
+# queue 1 uses segment 9, not segment 2; queue 2 uses segment 4.
+COHERENT_BYTES = 30 + 40
+
+
 @pytest.fixture(params=['sqlite','postgres'])
 def coherent_model(request,monkeypatch):
     engine=create_engine('sqlite+pysqlite:///:memory:') if request.param=='sqlite' else request.getfixturevalue('pricing_postgres')
@@ -66,7 +71,9 @@ def coherent_model(request,monkeypatch):
     if request.param=='sqlite':engine.dispose()
 
 
-def unit(engine,fn,*,seconds=2):
+def unit(engine,fn,*,seconds=30):
+    # Functional tests constrain work by row count, not runner speed.
+    # Deadline tests explicitly install an expired transaction budget.
     with rm.projection_transaction(engine) as connection:
         assert rm._lock(connection)
         connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+seconds)
@@ -117,7 +124,7 @@ def test_coherent_build_resumes_all_phases_and_only_exposes_final_windows(cohere
     value=final(engine,generation)
     assert value['next'] is None and value['sampled_at']==AT+timedelta(seconds=200) and value['source_version']==10
     assert value['items']==[dict(source_id=1,start_at=AT.isoformat(),end_at=(AT+timedelta(seconds=150)).isoformat(),
-        wave_ids=[2,3],bytes_transferred=60,object_count=2,nearest_expiry_at=(AT+timedelta(seconds=1000)).isoformat(),segment_count=4)]
+        wave_ids=[2,3],bytes_transferred=COHERENT_BYTES,object_count=2,nearest_expiry_at=(AT+timedelta(seconds=1000)).isoformat(),segment_count=4)]
     with engine.begin() as connection:
         connection.execute(delete(rm.ledger));connection.execute(delete(membership.rows));connection.execute(delete(rm.snapshots))
     assert final(engine,generation)==value  # No later live dependency fallback.
@@ -146,7 +153,7 @@ def test_before_images_preserve_deleted_reparented_corrected_and_late_low_ids(co
         ('objects',1):None})
     complete(engine,limit=2)
     value=final(engine,generation)['items']
-    assert len(value)==1 and value[0]['bytes_transferred']==60 and value[0]['segment_count']==4
+    assert len(value)==1 and value[0]['bytes_transferred']==COHERENT_BYTES and value[0]['segment_count']==4
     assert value[0]['start_at']==AT.isoformat() and value[0]['end_at']==(AT+timedelta(seconds=150)).isoformat()
 
 
@@ -164,7 +171,7 @@ def test_failure_after_output_write_rolls_back_page_and_cursor_together(coherent
         assert connection.scalar(select(func.count()).select_from(build.intervals).where(build.intervals.c.kind=='MERGED'))==0
     monkeypatch.setattr(build,'_put_window',original)
     complete(engine,limit=8)
-    assert final(engine,generation)['items'][0]['bytes_transferred']==60
+    assert final(engine,generation)['items'][0]['bytes_transferred']==COHERENT_BYTES
 
 
 def test_expired_capture_aborts_before_apply_and_never_claims_success(coherent_model):
@@ -237,7 +244,7 @@ def test_readonly_final_page_has_no_ledger_membership_or_domain_queries(coherent
             assert not any('from '+name+' ' in sql or 'join '+name+' ' in sql for name in (
                 'objects','transfer_queue_items','transfer_lane_segments','console_read_contributions','console_completion_membership'))
         event.listen(connection,'before_cursor_execute',guard)
-        try:assert build.page(connection,rm.state(connection),generation)['items'][0]['bytes_transferred']==60
+        try:assert build.page(connection,rm.state(connection),generation)['items'][0]['bytes_transferred']==COHERENT_BYTES
         finally:event.remove(connection,'before_cursor_execute',guard)
 
 
@@ -280,7 +287,7 @@ def test_suspension_preserves_generation_and_exact_phase_cursor_until_resume(coh
         assert json.loads(connection.scalar(select(build.jobs.c.cursor_json)))==before
         connection.execute(update(rm.control).values(state='SHADOW'))
     complete(engine,limit=8)
-    assert final(engine,generation)['items'][0]['bytes_transferred']==60
+    assert final(engine,generation)['items'][0]['bytes_transferred']==COHERENT_BYTES
 
 
 def test_expiry_upgrade_queues_only_legacy_segment_metadata_not_object_inventory(coherent_model):
@@ -324,7 +331,7 @@ def test_gc_pages_all_new_tables_by_composite_key_without_touching_active_data(c
         with engine.connect() as connection:
             assert connection.execute(select(table).where(table.c.tenant_id=='retired')).first() is None
             assert connection.execute(select(table).where(table.c.tenant_id=='coherent')).first() is not None
-    assert final(engine,generation)['items'][0]['bytes_transferred']==60
+    assert final(engine,generation)['items'][0]['bytes_transferred']==COHERENT_BYTES
 
 
 def test_postgres_frozen_pages_and_union_seek_without_history_sort(pricing_postgres,record_testsuite_property):

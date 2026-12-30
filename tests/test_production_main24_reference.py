@@ -108,7 +108,8 @@ def test_private117_adds_only_empty_audit_family_without_resetting_capture_or_pr
     try:migrate(main22,main.Base.metadata)
     finally:event.remove(main22,'before_cursor_execute',trace)
     with main22.connect() as c:
-        assert {table.name:c.execute(select(table)).all() for table in tables}==before
+        from queue_migration_checks import assert_queue_republication
+        assert_queue_republication(c, tables, before)
         assert c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<118 ORDER BY version')).all()==receipts
         assert c.scalar(select(reports.reports.c.id)) is None
     assert len([sql for sql in statements if sql.startswith(('create ','alter ','drop '))])==2

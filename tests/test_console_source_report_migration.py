@@ -2,16 +2,16 @@
 from sqlalchemy import event,select,text
 
 from app import main,console_read_models as rm,console_read_facts as facts
-from app.production_migrations import migrate,current_revision
+from app.production_migrations import migrate,PRODUCTION_SCHEMA_VERSION
 from test_production_main21_reference import main21,pricing_postgres
 
 
 def test_upgrade99_adds_only_empty_pagination_cursors_and_wave_metadata_replay(main21):
     engine=main21
-    assert migrate(engine,main.Base.metadata)==100
+    assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
         current=rm.state(connection);tenant=current['tenant_id']
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=100'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=100'))
         connection.execute(text('ALTER TABLE console_read_panel_bootstrap DROP COLUMN wave_cursor'))
         connection.execute(text('ALTER TABLE console_read_panel_bootstrap DROP COLUMN waves_done'))
         connection.execute(text('INSERT INTO console_read_panel_bootstrap '
@@ -24,8 +24,8 @@ def test_upgrade99_adds_only_empty_pagination_cursors_and_wave_metadata_replay(m
     def observe(_c,_cur,sql,*_a):statements.append(' '.join(sql.lower().split()))
     event.listen(engine,'before_cursor_execute',observe)
     try:
-        assert migrate(engine,main.Base.metadata)==100
-        assert migrate(engine,main.Base.metadata)==100
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',observe)
     with engine.connect() as connection:
         assert list(connection.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<100 ORDER BY version')))==history

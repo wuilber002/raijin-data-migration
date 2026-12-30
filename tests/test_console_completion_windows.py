@@ -76,7 +76,7 @@ def test_seconds_are_not_truncated_per_page_or_window_and_keep_legacy_float_orde
     expected = main._completion_window_seconds(main._completion_windows(rows))
     # Preserve even the legacy binary-float boundary, rather than introducing
     # an unrelated precision/rounding change while moving work off the GET.
-    assert expected == int(sum([.1]*10))
+    assert expected == 0  # Sequential addition yields 0.9999999999999999.
     assert consume(rows, 1)[0]['active_seconds'] == expected
     tiny = [interval(index*1_000_000, index*1_000_000+600_000) for index in range(3)]
     assert consume(tiny, 1)[0]['active_seconds'] == 1

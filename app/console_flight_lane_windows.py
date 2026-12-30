@@ -69,12 +69,11 @@ def _waves(waves):
 
 
 def positive_winner(waves, candidates):
-    """Collapse per-wave positive heads in the ORIGINAL joined-group order.
+    """Match the board's streaming cursor ordered globally by (start, id).
 
     Candidates contain EVERY selected wave, explicitly None where absent.
-    Greatest segment ID or greatest global timestamp would both be wrong:
-    legacy grouping orders waves by their first *joined* (start,id), then
-    overwrites each queue with that wave's latest positive (start,id).
+    The first joined segment bounds each candidate but cannot determine
+    which retry received credit when an item crossed wave boundaries.
     """
     cohort = _waves(waves)
     if type(candidates) is not dict or candidates.keys() != cohort.keys():
@@ -92,8 +91,8 @@ def positive_winner(waves, candidates):
         first = cohort[identity]['first_segment']
         if first is None or key < first:
             raise ValueError('Positive board candidate precedes its joined group')
-        if winner is None or first > winner[0]:
-            winner = (first, item['id'])
+        if winner is None or key > winner[0]:
+            winner = (key, item['id'])
     return winner[1] if winner is not None else None
 
 

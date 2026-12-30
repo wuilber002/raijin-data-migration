@@ -352,7 +352,7 @@ def test_schema58_empty_tables_only_and_explicit_v15_cleanup_cursor_translation(
             row = connection.execute(select(cleanup.checkpoints).where(cleanup.checkpoints.c.execution_id == identity)).mappings().one()
             # Upgrading to CURRENT traverses every known append-only namespace
             # extension, not only the first V15 -> V16 intermediate contract.
-            assert cleanup.TABLE_CONTRACT == cleanup.V42_TABLE_CONTRACT
+            assert cleanup.TABLE_CONTRACT == cleanup.V55_TABLE_CONTRACT
             assert row['table_contract'] == (cleanup.TABLE_CONTRACT if translated else cleanup.V15_TABLE_CONTRACT)
             assert row['table_index'] == (len(cleanup.TABLES)+index-count if translated and index >= count else index)
             assert row['cursor_json'] == cursor

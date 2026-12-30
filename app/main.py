@@ -20729,13 +20729,20 @@ def _completion_windows(intervals: list[tuple[datetime | None, datetime | None]]
 
 
 def _completion_window_seconds(windows: list[tuple[datetime, datetime]]) -> int:
-    return int(sum((end - start).total_seconds() for start, end in windows))
+    # Match the resumable accumulator even on Python 3.12+, where sum()
+    # compensates float rounding and can change the final whole second.
+    seconds = 0.0
+    for start, end in windows:
+        seconds += (end - start).total_seconds()
+    return int(seconds)
 
 
 def _completion_gap_seconds(windows: list[tuple[datetime, datetime]]) -> int:
     """Only gaps between work count as idle; setup and post-completion do not."""
-    return int(sum(max(0, (right[0] - left[1]).total_seconds())
-                   for left, right in zip(windows, windows[1:])))
+    seconds = 0.0
+    for left, right in zip(windows, windows[1:]):
+        seconds += max(0, (right[0] - left[1]).total_seconds())
+    return int(seconds)
 
 
 def _completion_lane_idle_breakdown(session: Session, source: Source,
@@ -23195,6 +23202,10 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False,
                 request: FastAPIRequest = None) -> dict:
     report = _read_wave_report(wave_id, session, managed_read, request)
+    # Live recovery eligibility belongs to the HTTP response, never to the
+    # persisted projection. Recheck it when serving the published report.
+    if console_read_panels.current(session) is not None:
+        return report
     if isinstance(report, dict):
         report = express_identity.detail(session, report)
         from app.restore_object_observation import LIMIT, observations, recovery
@@ -23202,6 +23213,10 @@ def wave_report(wave_id: int, session: Session = Depends(get_session), managed_r
             RestoreObjectResult.object_id == observations.c.object_id,
             RestoreObjectResult.attempt_id == observations.c.attempt_id,
             RestoreObjectResult.task_status == 'PENDING').exists()
+        # Most waves have no independent observations. Avoid joining the
+        # inventory at all in that case, including for persisted reports.
+        has_observations = session.scalar(select(observations.c.object_id).where(
+            observations.c.wave_id == wave_id).limit(1)) is not None
         rows = session.execute(select(observations, ObjectRecord.object_key,
             and_(ObjectRecord.wave_id == wave_id, ObjectRecord.is_current_revision.is_(True),
                  ObjectRecord.restore_attempt_id == observations.c.attempt_id,
@@ -23217,7 +23232,7 @@ def wave_report(wave_id: int, session: Session = Depends(get_session), managed_r
                 recovery.c.wave_id == observations.c.wave_id, recovery.c.attempt_id == observations.c.attempt_id,
                 recovery.c.object_id == observations.c.object_id)).where(
             observations.c.wave_id == wave_id).order_by(
-            observations.c.attempt_id.desc(), observations.c.object_id).limit(LIMIT + 1)).mappings().all()
+            observations.c.attempt_id.desc(), observations.c.object_id).limit(LIMIT + 1)).mappings().all() if has_observations else []
         attempts = report.get('restore_attempts') or []
         latest = attempts[0].get('id') if attempts else None
         if rows:

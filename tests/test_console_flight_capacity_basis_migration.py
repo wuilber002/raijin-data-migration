@@ -30,7 +30,8 @@ def test_upgrade148_is_empty_and_preserves_root_flags_receipts_jobs_and_cursors(
         'objects','sources','waves','transfer_queue_items','transfer_lane_segments','console_read_contributions','console_flight_live_inputs'))
     with database.connect() as c:
         assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<=148 ORDER BY version')))==receipts
-        assert all(list(c.execute(select(t)))==before[t.name] for t in tables)
+        from queue_migration_checks import assert_queue_republication
+        assert_queue_republication(c, tables, before)
         assert not c.execute(select(basis.jobs)).first() and not c.execute(select(basis.copies)).first()
 
 
