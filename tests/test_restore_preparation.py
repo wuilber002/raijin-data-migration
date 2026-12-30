@@ -1186,6 +1186,55 @@ def test_operator_recovers_availability_without_resubmitting(inventory, monkeypa
         assert len(writes) == (0 if outcome_kind=='already_running' else 1)
 
 
+def test_legacy_auth_poll_requires_later_matching_unlock_and_recovers_once(inventory):
+    inv = inventory
+    session = inv.session
+    task, attempt = legacy_maintenance_poll(inv)
+    attempt.failure_summary = None
+    error = 'ClientError (HTTP 403 InvalidClientTokenId AssumeRole): Invalid token [AWS Request ID: example]'
+    w.fail_permanently(session, task, error)
+    inv.wave.status = 'RESTORE_DRAINING'
+    session.commit()
+    auth = w.aws_auth_blocker
+    assert w.recover_aws_auth_restore_polls(session) == 0
+    assert auth.record_failure(session, inv.source, auth.ClientError(
+        {'Error': {'Code': 'InvalidClientTokenId'}}, 'AssumeRole'))
+    session.commit()
+    assert w.recover_aws_auth_restore_polls(session) == 0
+    session.execute(update(auth.blocks).values(state='CLEARED', unblocked_at=w.utcnow()))
+    session.commit()
+    for row, field, value in (
+        (task, 'error', 'AccessDenied'), (task, 'lease_expires_at', w.utcnow()),
+        (inv.wave, 'status', 'PAUSED'), (inv.source, 'status', 'PAUSED'),
+        (attempt, 'succeeded_objects', 1), (attempt, 'failure_summary', 'unrelated'),
+        (inv.wave, 'restore_reapproval_required', True), (inv.wave, 'batch_job_id', 'other'),
+    ):
+        with session.begin_nested() as point:
+            setattr(row, field, value)
+            session.flush()
+            assert w.recover_aws_auth_restore_polls(session) == 0, field
+            point.rollback()
+    for changes in [dict(context_key='different'), dict(unblocked_at=task.created_at)]:
+        with session.begin_nested() as point:
+            session.execute(update(auth.blocks).values(**changes))
+            assert w.recover_aws_auth_restore_polls(session) == 0
+            point.rollback()
+    with session.begin_nested() as point:
+        session.add(m.Task(wave_id=inv.wave.id, kind='POLL_RESTORE'))
+        session.flush()
+        assert w.recover_aws_auth_restore_polls(session) == 0
+        point.rollback()
+    assert w.recover_aws_auth_restore_polls(session) == 1
+    session.commit()
+    assert w.recover_aws_auth_restore_polls(session) == 0
+    assert task.state == 'FAILED' and task.error == error
+    assert attempt.failure_summary is None and attempt.job_id == inv.wave.batch_job_id
+    assert len(inv.jobs) == 1
+    assert session.scalars(select(m.Task.kind).where(m.Task.state == 'READY')).all() == ['POLL_RESTORE']
+    assert session.scalar(select(func.count(m.Event.id)).where(
+        m.Event.kind == 'RESTORE_POLL_AWS_AUTH_RECOVERED')) == 1
+
+
 def test_legacy_maintenance_poll_recovers_once_and_checks_existing_job(inventory, monkeypatch):
     inv = inventory
     task, attempt = legacy_maintenance_poll(inv)

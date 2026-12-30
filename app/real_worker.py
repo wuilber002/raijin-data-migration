@@ -138,8 +138,8 @@ def restore_poll_maintenance_checkpoint(session):
         raise RestorePollMaintenancePause('Acompanhamento de restore retido em checkpoint.')
 
 
-def recover_maintenance_restore_polls(session):
-    """Requeue only legacy maintenance failures, never a restore submission."""
+def _recoverable_restore_polls():
+    """Common fences for interrupted monitoring of a proven successful Batch job."""
     from sqlalchemy.orm import aliased
 
     other = aliased(Task)
@@ -156,7 +156,7 @@ def recover_maintenance_restore_polls(session):
         MigrationProject, MigrationProject.id == Source.migration_project_id).outerjoin(
         DynamicPipelineRun, DynamicPipelineRun.id == Wave.pipeline_run_id).where(
         Task.state == TaskState.FAILED, Task.kind == 'POLL_RESTORE',
-        Task.error == 'RestorePollMaintenancePause', Task.lease_expires_at.is_(None), ~superseded,
+        Task.lease_expires_at.is_(None), ~superseded,
         Wave.status.in_(('RESTORING', 'RESTORE_DRAINING')), Wave.restore_reapproval_required.is_(False),
         Source.archived_at.is_(None), Source.status != 'PAUSED',
         or_(MigrationProject.id.is_(None), MigrationProject.status != 'PAUSED'),
@@ -164,11 +164,70 @@ def recover_maintenance_restore_polls(session):
         RestoreAttempt.job_id == Wave.batch_job_id, RestoreAttempt.job_id != '',
         RestoreAttempt.aws_region == Source.aws_region, RestoreAttempt.created_at <= Task.created_at,
         RestoreAttempt.job_status == 'Complete', RestoreAttempt.completed_at.is_not(None),
+        RestoreAttempt.expected_objects > 0, RestoreAttempt.failed_objects == 0,
+        RestoreAttempt.succeeded_objects == RestoreAttempt.expected_objects,
+    )
+    return candidates
+
+
+def recover_aws_auth_restore_polls(session):
+    """Recover pre-breaker failures only after a later verified STS unlock."""
+    blocks = aws_auth_blocker.blocks
+    candidates = _recoverable_restore_polls().where(
+        or_(Task.error.startswith('ClientError (HTTP 403 InvalidClientTokenId AssumeRole): '),
+            Task.error.startswith('ClientError (HTTP 403 InvalidClientTokenId GetCallerIdentity): ')),
+        RestoreAttempt.failure_summary == (
+            'Raijin polling/report processing failed after AWS accepted Batch job ' +
+            RestoreAttempt.job_id + ': ' + Task.error),
+        select(blocks.c.context_key).where(
+            blocks.c.connection_id == Source.aws_connection_id,
+            blocks.c.aws_region == Source.aws_region, blocks.c.state == 'CLEARED',
+            blocks.c.unblocked_at > Task.created_at).exists(),
+    ).order_by(Task.id).limit(8)
+    if not session.scalar(candidates.with_only_columns(Task.id).limit(1)):
+        return 0
+    if maintenance.locked_control(session.connection(), shared=True)['active']:
+        return 0
+    recovered = 0
+    for task, wave, attempt in session.execute(candidates.with_for_update(
+            of=(Wave, Task, RestoreAttempt, Source), skip_locked=True).execution_options(populate_existing=True)):
+        source = session.get(Source, wave.source_id, populate_existing=True)
+        scope = aws_auth_blocker.context(source)
+        if not scope:
+            continue
+        # The administrator may have validated via another source sharing this
+        # exact STS profile. Task creation alone does not date the failure.
+        unlocked = session.scalar(select(blocks.c.unblocked_at).where(
+            blocks.c.context_key == scope['context_key'], blocks.c.state == 'CLEARED',
+            blocks.c.error_code == 'InvalidClientTokenId',
+            blocks.c.unblocked_at >= blocks.c.last_failure_at
+        ).with_for_update(skip_locked=True))
+        if not unlocked or not session.scalar(select(Event.id).where(
+                Event.wave_id == wave.id, Event.kind == 'TASK_FAILED_PERMANENTLY',
+                Event.created_at >= task.created_at, Event.created_at < unlocked,
+                Event.message == 'POLL_RESTORE requires operator action: ' + task.error).limit(1)):
+            continue
+        # Keep the real failure and counts for audit. Only monitoring is new.
+        poll = Task(wave_id=wave.id, kind='POLL_RESTORE', state=TaskState.READY,
+                    available_at=max(_utc_timestamp(task.available_at), _utc_timestamp(utcnow())))
+        session.add(poll)
+        attempt.failure_summary = None
+        session.flush()
+        event(session, 'RESTORE_POLL_AWS_AUTH_RECOVERED',
+              f'Polling #{poll.id} resumed after AWS validation; failed task #{task.id}, '
+              f'attempt #{attempt.id} retained. No new restore requested.',
+              source_id=wave.source_id, wave_id=wave.id)
+        recovered += 1
+    return recovered
+
+
+def recover_maintenance_restore_polls(session):
+    """Requeue only legacy maintenance failures, never a restore submission."""
+    candidates = _recoverable_restore_polls().where(
+        Task.error == 'RestorePollMaintenancePause',
         or_(RestoreAttempt.failure_summary.is_(None), RestoreAttempt.failure_summary == (
             'Raijin polling/report processing failed after AWS accepted Batch job ' +
             RestoreAttempt.job_id + ': RestorePollMaintenancePause')),
-        RestoreAttempt.expected_objects > 0, RestoreAttempt.failed_objects == 0,
-        RestoreAttempt.succeeded_objects == RestoreAttempt.expected_objects,
     ).order_by(Task.id).limit(8)
     if not session.scalar(candidates.with_only_columns(Task.id).limit(1)):
         return 0
@@ -7580,6 +7639,8 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
             if reconcile_archived_source_work(session):
                 session.commit()
             recover_maintenance_restore_polls(session)
+            session.commit()
+            recover_aws_auth_restore_polls(session)
             session.commit()
             recover_legacy_namespace_configuration_failures(session)
             if quarantine_legacy_permanent_transfer_failures(session):
