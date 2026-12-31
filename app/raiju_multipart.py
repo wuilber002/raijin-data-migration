@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 
 MIB = 1024**2
 DIRECT_SHA_LIMIT = 16 * MIB
@@ -13,6 +13,13 @@ _lock = threading.Lock()
 _reserved = 0
 _slots = 0
 _waiting = deque()
+_metrics = Counter()
+
+
+def snapshot():
+    """Process counters since boot, plus instantaneous admission gauges."""
+    with _lock:
+        return dict(_metrics, occupied=_slots, reserved_bytes=_reserved, waiting=len(_waiting))
 
 
 def effective_multipart_part_size(total_size: int, configured_size: int) -> int:
@@ -104,6 +111,9 @@ def window(requested, size, capacity, ticket=None):
             _waiting.popleft()
         _reserved += count * cost
         _slots += count
+        if count:
+            _metrics["peak_slots"] = max(_metrics["peak_slots"], _slots)
+            _metrics["windows"] += 1
     try:
         yield count
     finally:
@@ -156,6 +166,7 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
         while offset < len(numbers):
             check()
             with turn() as ticket:
+                queued = time.monotonic()
                 while True:
                     check()
                     with _lock:
@@ -166,6 +177,10 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                         admission = window(min(policy.width, len(numbers) - offset), part_size, capacity(part_size), ticket)
                         with admission as count:
                             if count:
+                                with _lock:
+                                    delay = round((time.monotonic() - queued) * 1000)
+                                    _metrics["wait_ms"] += delay
+                                    _metrics["max_wait_ms"] = max(_metrics["max_wait_ms"], delay)
                                 batch = numbers[offset:offset + count]
                                 if admit_batch is None:
                                     speed = process_window(pool, batch, copy, save, digest, report, report_incomplete)
@@ -200,10 +215,17 @@ def process_window(pool, batch, copy, save, digest, report, report_incomplete=No
                 checkpoint_failed = True
                 raise
             times["checkpoint"] = time.monotonic() - before
+            with _lock:
+                _metrics["parts"] += 1
+                _metrics["bytes"] += len(payload)
+                for phase in ("download", "upload", "checkpoint"):
+                    _metrics[phase + "_ms"] += round(times.get(phase, 0) * 1000)
             total += len(payload)
             for key, value in times.items():
                 stats[key] = stats.get(key, 0) + value
         except Exception as exc:
+            with _lock:
+                _metrics["errors"] += 1
             if error is None:
                 error = exc
     if error is not None:
