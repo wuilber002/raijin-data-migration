@@ -337,6 +337,18 @@ def test_dynamic_p0_resumes_reservations_and_spans_internal_pages(inventory, mon
         db.commit()
         db.expire_all()
         assert db.query(m.ImportPipelineItem).count() == n
+        if n == 250:
+            from app import wave_configuration_totals as totals
+            cfg = m.wave_configurations.configuration_for_run(db, run)
+            import json
+            cfg.parameters_json = json.dumps({**json.loads(cfg.parameters_json),
+                totals.KEY: totals.snapshot(250, 5000)})
+            db.commit()
+            assert totals.persisted_for_page([cfg])[cfg.id]['objects'] is None
+            result = totals.calculate(db, source.id, cfg.id, background=True)
+            assert (result['objects'], result['size_bytes']) == (503, 12 * 6 + 491 * 20)
+            assert totals.persisted_for_page([cfg])[cfg.id]['objects'] == 503
+            db.commit()
     wave = sequence.advance(db, run, m.runtime_settings(db))
     db.commit()
     assert wave.restore_tier == 'BULK'

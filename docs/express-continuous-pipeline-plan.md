@@ -151,6 +151,11 @@ Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL
 
 ### Fase 3 — controle e observabilidade
 
+- [x] P0-15a: totais da seleção dinâmica incluem reservas e objetos elegíveis
+  ainda não reservados. Descartar totais parciais legados sem o marcador
+  de cobertura. Teste com 250 reservas entre 503 arquivos e teste de
+  não duplicação: quatro casos passaram em SQLite e PostgreSQL 16.
+
 - [ ] P0-15 feature/express-production-monitoring: totais e entregas, wave ativa,
   estimativa de waves restantes, capacidade, previsão confiável e motivo de espera.
 - [ ] P0-16 feature/express-admission-diagnostics: planejamento, admissão, despacho
