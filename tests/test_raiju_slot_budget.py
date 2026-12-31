@@ -73,4 +73,15 @@ def test_probes_require_stable_competition_and_measurable_gain():
     assert b.limit == 16 and b.reason == "probe_reverted"
     observe(239, 6, 23)
     observe(299, 6, 31)
+    observe(359, 6, 41)
     assert b.limit == 24
+
+
+def test_retry_pressure_latency_and_pacing_prevent_growth():
+    for signal, reason in [({"retries": 1}, "retry"), ({"paced_reads": 1}, "paced"),
+                           ({"download_ms": 3000}, "latency"), ({}, "pressure")]:
+        b = mp.Budget()
+        b.observe(0, 8, 16, dict(bytes=0, errors=0))
+        b.observe(60, 8, 16, dict(bytes=1000, errors=0, download_ms=500))
+        b.observe(120, 8, 20, dict(bytes=2200, errors=0, **signal), pressure=not signal)
+        assert b.reason == reason and b.limit <= 16

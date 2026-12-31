@@ -4105,6 +4105,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     except Exception as exc:
                         if express_window is not None or attempt or classify_task_error(exc)[0] != "retry":
                             raise
+                        raiju_multipart.record_retry()
                         payload = None
                         clients.discard()
                         _worker_shutdown_requested.wait(.25)

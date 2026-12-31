@@ -20,6 +20,11 @@ _budget = Budget()
 _changed = threading.Condition(_lock)
 
 
+def record_retry():
+    with _lock:
+        _metrics["retries"] += 1
+
+
 @contextmanager
 def participant():
     global _active
@@ -115,9 +120,13 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
         available = max(0, capacity.memory_available_bytes - 1024 * MIB)
         limit = min(MAX_PARTS_IN_FLIGHT, capacity.effective_cap)
         if recycle and hasattr(capacity, "load_ratio"):
-            _budget.observe(time.monotonic(), _active, _slots, _metrics, pressure=capacity.factor < 1)
-            if capacity.factor == 1:
+            pressure = (capacity.factor < 1 or capacity.load_ratio >= .75 or
+                        available < 2 * cost or capacity.memory_total_bytes <= 0)
+            _budget.observe(time.monotonic(), _active, _slots, _metrics, pressure=pressure)
+            if not pressure:
                 limit = _budget.limit
+            _metrics["effective_limit"] = limit
+            _metrics["pressure"] = int(pressure)
         if ticket is not None and _active > 1:
             # Share the lane, but lend idle slots if no other file is waiting.
             share = max(1, limit // _active)
@@ -188,6 +197,8 @@ class ReadBudget:
                 size -= (now - self.last) * rate
                 self.last = now
                 if size > 0:
+                    with _lock:
+                        _metrics["paced_reads"] += 1
                     self.sleep(min(size / rate, .25))
 
 
