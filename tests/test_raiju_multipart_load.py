@@ -60,3 +60,35 @@ def test_concurrent_files_progress_and_checkpoint_exactly_once(monkeypatch, work
     assert stats["peak_slots"] == 16
     assert stats["parts"] == workers * len(parts)
     assert not any(stats[k] for k in ("occupied", "waiting", "participants", "reserved_bytes"))
+
+
+def test_pressure_cooldown_recovery_and_idle_reset():
+    policy = mp.Budget()
+    counters = Counter()
+    def tick(now, amount, pressure=False):
+        counters["bytes"] += amount * mp.MIB
+        policy.observe(now, 8, policy.limit, counters, pressure=pressure)
+        return policy.limit, policy.reason
+
+    assert tick(0, 0) == (16, "bootstrap")
+    assert tick(60, 100) == (20, "probe")
+    assert tick(120, 110) == (24, "probe")
+    assert tick(180, 120, True) == (16, "pressure")
+    assert tick(240, 130) == (16, "hold")
+    assert tick(299, 120) == (16, "hold")
+    assert tick(300, 10) == (20, "probe")
+    assert tick(360, 131) == (16, "probe_reverted")
+    assert tick(420, 130) == (16, "hold")
+    assert tick(480, 130) == (20, "probe")
+    assert tick(540, 150) == (24, "probe")
+    assert tick(631, 0) == (16, "bootstrap")
+    assert policy.baseline is None and policy.rate == 0
+
+
+def test_no_growth_on_idle_or_continuously_paced_link():
+    policy = mp.Budget()
+    for n in range(30):
+        policy.observe(n * 60, 16, 16, Counter(bytes=max(0, n - 5) * mp.MIB,
+                                             paced_reads=max(0, n - 5)))
+        assert policy.limit == 16
+    assert policy.reason == "paced"
