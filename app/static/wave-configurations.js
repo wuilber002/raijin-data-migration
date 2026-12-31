@@ -602,7 +602,7 @@
     const info=item.express_import;
     if(info){
       const reason=info.reason;
-      lines.push('P0');
+      lines[0]+=' P0';
       if(info.revoked)lines.push(p0Text('revoked'));
       else if(reason==='AWAITING_OCI_RECEIPTS')lines.push(p0Text('receipts'));
       else if(reason){

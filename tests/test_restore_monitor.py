@@ -275,6 +275,13 @@ def test_priority_is_global_before_pagination_numeric_and_stable_across_refresh(
         all_ids.extend(row['wave_id'] for row in result['items'])
     assert len(all_ids)==len(set(all_ids))==33
     assert all_ids[:6]==expected+[extra[-4]]
+    with main.SessionLocal() as session:
+        session.get(main.Wave,extra[-4]).planner_mode='P0_IMPORT'
+        session.commit()
+    pinned=client.get(path).json()['items']
+    assert pinned[0]['express_p0']
+    assert [row['wave_id'] for row in pinned]==[extra[-4], *expected[:4]]
+    assert client.get(path+'&page=2').json()['items'][0]['wave_id']==expected[-1]
 
 
 def test_dismissal_clamps_last_page_and_empty_list_has_one_page(samples):

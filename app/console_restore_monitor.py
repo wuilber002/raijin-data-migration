@@ -177,6 +177,11 @@ def navigation(project, tenant=None, *, overview=False):
                                    'RESTORING', 'RESTORE_DRAINING'))
     expiry = case((transferable, deadline.scalar_subquery()))
     order = (priority, expiry.asc().nulls_last(), flags.c.id)
+    if not overview:
+        # Pin P0 before pagination using the same ownership rule as the crown.
+        # Keep lifecycle and expiry order within each group.
+        from app import express_priority
+        order = (case((express_priority.requires_window(flags.c.id), 0), else_=1), *order)
     return select(flags.c.id.label('wave_id'), func.row_number().over(order_by=order).label('position'),
         func.count().over().label('total'),
         func.count(case((restoring, 1))).over().label('restoring_waves'),

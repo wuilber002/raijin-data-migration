@@ -155,7 +155,8 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         }''',catalogs)
         panel=page.locator('.p0-progress')
         revoke=page.locator('[data-p0-action="revoke"]')
-        assert revoke.locator('xpath=ancestor::td').inner_text().splitlines()[-2:]==['P0','Revoke P0']
+        state,action=revoke.locator('xpath=ancestor::td').inner_text().splitlines()
+        assert state.endswith(' P0') and action=='Revoke P0'
         assert 'OCI receipts' in panel.inner_text() and '#150' in panel.inner_text()
         assert '1,300' in panel.inner_text() and '0 · 0 B' in panel.inner_text()
         assert not panel.locator('img').count()
