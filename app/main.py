@@ -24926,6 +24926,10 @@ def retry_restore_evidence(wave_id: int, session: Session = Depends(get_session)
     """Re-read evidence for an accepted Batch job without submitting a new paid restore."""
     wave = wave_or_404(session, wave_id)
     _require_manual_restore_scope(session, wave.id)
+    from app import restore_recovery
+    resumed = restore_recovery.retry_held(session, wave)
+    if resumed:
+        return resumed
     attempt = session.scalar(
         select(RestoreAttempt).where(RestoreAttempt.wave_id == wave.id).order_by(RestoreAttempt.id.desc())
     )

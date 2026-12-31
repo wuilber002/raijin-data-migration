@@ -12,35 +12,42 @@ class Evidence:
     state: str
     archive_status: str | None = None
     expires_at: datetime | None = None
+    reason: str | None = None
 
 
 def inspect(obj, response, now):
     """Never infer a new paid request from ambiguous or stale evidence."""
     from app.real_worker import restore_expiry_from_head_response
 
-    unknown = Evidence('UNVERIFIED')
+    unknown = Evidence('UNVERIFIED', reason='RESTORE_HEADER')
     if not isinstance(response, dict):
-        return unknown
+        return Evidence('UNVERIFIED', reason='RESPONSE')
     tag = source_etag(obj.etag)
     storage = response.get('StorageClass', 'STANDARD')
-    if (response.get('DeleteMarker') or not tag or source_etag(response.get('ETag')) != tag
-            or type(response.get('ContentLength')) is not int or response['ContentLength'] != obj.size_bytes
-            or (obj.version_id and response.get('VersionId') != obj.version_id)
-            or storage != obj.storage_class):
-        return unknown
+    if response.get('DeleteMarker'):
+        return Evidence('UNVERIFIED', reason='DELETE_MARKER')
+    if not tag or source_etag(response.get('ETag')) != tag:
+        return Evidence('UNVERIFIED', reason='ETAG')
+    if type(response.get('ContentLength')) is not int or response['ContentLength'] != obj.size_bytes:
+        return Evidence('UNVERIFIED', reason='SIZE')
+    if obj.version_id and response.get('VersionId') != obj.version_id:
+        return Evidence('UNVERIFIED', reason='VERSION')
+    if storage != obj.storage_class:
+        return Evidence('UNVERIFIED', reason='STORAGE_CLASS')
     if storage == 'INTELLIGENT_TIERING':
         state = tiering_state(response)
         return Evidence(state, response.get('ArchiveStatus') or ('DIRECT_ACCESS' if state == 'AVAILABLE' else None))
     if response.get('ArchiveStatus'):
-        return unknown
+        return Evidence('UNVERIFIED', reason='ARCHIVE_STATUS')
     if storage in ('GLACIER', 'DEEP_ARCHIVE'):
         if 'Restore' not in response:
             return Evidence('ARCHIVED')
         if re.fullmatch(r'ongoing-request\s*=\s*"true"', str(response['Restore']).strip(), re.I):
             return Evidence('IN_PROGRESS')
         expiry = restore_expiry_from_head_response(response)
-        if expiry and expiry > now:
-            return Evidence('AVAILABLE', expires_at=expiry)
+        if expiry and re.fullmatch(r'ongoing-request\s*=\s*"false"\s*,\s*expiry-date\s*=\s*"[^"]+"',
+                                   str(response['Restore']).strip(), re.I):
+            return Evidence('AVAILABLE' if expiry > now else 'EXPIRED', expires_at=expiry)
         return unknown
     if 'Restore' not in response and storage in (
             'STANDARD', 'STANDARD_IA', 'ONEZONE_IA', 'GLACIER_IR', 'REDUCED_REDUNDANCY',
@@ -151,7 +158,8 @@ def classify_page(session, wave, source, objects, client, worker, checkpoint):
             raise ExpressScopeHeld('P0_SELECTION_CHANGED')
         checkpoint()
         evidence = observe(client(), source, obj, worker.utcnow())
-        if evidence.state in ('UNVERIFIED', 'IN_PROGRESS'):
+        # Only selective recovery reconciles an expired copy against prior consent.
+        if evidence.state not in ('ARCHIVED', 'AVAILABLE'):
             raise ImportEvidenceHeld('P0_' + evidence.state)
         if evidence.archive_status:
             obj.archive_status = evidence.archive_status

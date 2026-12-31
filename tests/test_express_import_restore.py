@@ -25,7 +25,10 @@ def test_temporary_copy(storage):
     assert result(storage, Restore='ongoing-request="true"').state == 'IN_PROGRESS'
     valid = result(storage, Restore=READY)
     assert valid.state == 'AVAILABLE' and valid.expires_at == NOW.replace(day=28)
-    for invalid in ('ongoing-request="false"', '', READY.replace('28 Dec', '26 Dec'), READY + ', ' + READY):
+    for day in (26, 27):
+        expired = result(storage, Restore=READY.replace('28 Dec', f'{day} Dec'))
+        assert expired.state == 'EXPIRED' and expired.expires_at == NOW.replace(day=day)
+    for invalid in ('ongoing-request="false"', '', READY + ', ' + READY, READY + ', ongoing-request=invalid'):
         assert result(storage, Restore=invalid).state == 'UNVERIFIED'
 
 
@@ -43,3 +46,4 @@ def test_direct_and_tiering():
                                       dict(DeleteMarker=True), dict(StorageClass='STANDARD')])
 def test_identity_mismatch_never_triggers_restore(headers):
     assert result('DEEP_ARCHIVE', **headers).state == 'UNVERIFIED'
+    assert result('DEEP_ARCHIVE', Restore=READY.replace('28 Dec','26 Dec'), **headers).state == 'UNVERIFIED'

@@ -42,7 +42,11 @@ def test_interrupted_refresh_and_approved_multipart(inventory, monkeypatch):
     task = db.scalars(select(m.Task).where(m.Task.kind == "POLL_RESTORE")).one()
     task.state, task.worker_id = "RUNNING", worker.WORKER_ID
     db.commit()
-    responses = {objects[2].object_key: 'ongoing-request="true"',
+    expired = 'ongoing-request="false", expiry-date="Thu, 31 Dec 2026 00:00:00 GMT"'
+    from datetime import datetime, timezone
+    monkeypatch.setattr(m, 'utcnow', lambda: datetime(2026,12,31,6,43,56,tzinfo=timezone.utc))
+    responses = {objects[0].object_key: expired, objects[1].object_key: expired,
+                 objects[2].object_key: 'ongoing-request="true"',
                  objects[3].object_key: 'ongoing-request="false", expiry-date="Fri, 01 Jan 2100 00:00:00 GMT"'}
     def head(**args):
         result = dict(ETag="abc", ContentLength=1, StorageClass="DEEP_ARCHIVE", VersionId=args.get("VersionId"))
@@ -53,6 +57,10 @@ def test_interrupted_refresh_and_approved_multipart(inventory, monkeypatch):
     monkeypatch.setattr(worker, "aws_clients", lambda *a, **kw: (SimpleNamespace(head_object=head), None, None))
     worker.poll_restore(db, task, inv.settings)
     assert task.state == "READY" and not task.failure_count
+    assert wave.poll_count == 1 and wave.availability_head_requests == 4 and wave.last_poll_at
+    assert wave.last_availability_poll_objects == 4
+    assert wave_health.collect(db)['recovery'][wave.id]['counts'] == {
+        'EXPIRED': 2, 'IN_PROGRESS': 1, 'AVAILABLE': 1}
     assert objects[3].state == "RESTORED"
     with pytest.raises(HTTPException):
         m.reprocess_preview(wave.id, db)
@@ -120,3 +128,25 @@ def test_unknown_first_page_does_not_hide_later_archive(inventory):
     assert inv.task.state == "READY" and not inv.requests
     with pytest.raises(HTTPException):
         m.reprocess_preview(wave.id, db)
+    for n in (2, 3):
+        items[0].retry_at = None
+        inv.task.state = "RUNNING"
+        db.commit()
+        tag = "different"
+        recovery.poll(db, wave, inv.task, inv.settings, s3, lambda: None, worker)
+        db.expire_all()
+        assert inv.task.state == ("READY" if n == 2 else "FAILED")
+    assert not inv.task.failure_count and not inv.requests
+    health = wave_health.collect(db)
+    assert health['waves'][wave.id]['evidence_hold']
+    assert health['recovery'][wave.id]['reasons'] == {'ETAG': 1}
+    recovery.recover(db)
+    assert not db.scalar(select(recovery.live(wave.id)))
+    assert m.retry_restore_evidence(wave.id, db)['affected_objects'] == 1
+    task = db.scalars(select(m.Task).where(m.Task.state == "READY")).one()
+    task.state = 'RUNNING'
+    tag = 'abc'
+    db.commit()
+    recovery.poll(db, wave, task, inv.settings, s3, lambda: None, worker)
+    assert wave.restore_reapproval_required and not inv.requests
+    assert wave.id not in wave_health.collect(db)['waves']

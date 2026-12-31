@@ -1,4 +1,5 @@
 """Operator health snapshot. No inventory, remote calls or scheduling writes."""
+import json
 import logging
 import re
 import threading
@@ -71,7 +72,30 @@ def collect(session):
     if pending and waves.get(pending[0]) == pending[1]['source_id']:
         wid, recovery = pending
         issues.setdefault(wid, {}).update(severity='danger', legacy_dispatch=recovery)
-    return dict(at=utcnow(), incidents=incidents, waves=issues)
+    # Read only worker-produced page summaries, never scan the object inventory.
+    recovery = {}
+    polls = select(func.max(Task.id)).where(Task.wave_id.in_(waves),
+        Task.kind == 'POLL_RESTORE').group_by(Task.wave_id)
+    latest_pages = select(func.max(Event.id)).where(Event.kind == restore_recovery.SUMMARY,
+        Event.wave_id.in_(waves)).group_by(Event.wave_id)
+    for wid, raw, at, tid, state, error in session.execute(
+            select(Event.wave_id, Event.message, Event.created_at, Task.id, Task.state, Task.error)
+            .join(Task, Task.wave_id == Event.wave_id)
+            .where(Event.id.in_(latest_pages), Task.id.in_(polls))):
+        try:
+            page = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if (not isinstance(page, dict) or page.get('task') != tid
+                or not all(isinstance(page.get(k), dict) for k in ('counts', 'reasons'))):
+            continue
+        held = state == 'FAILED' and (error or '').startswith(restore_recovery.HOLD)
+        recovery[wid] = dict(at=at, counts=page['counts'], reasons=page['reasons'], held=held)
+        if held:
+            issue = issues.setdefault(wid, {})
+            issue.pop('missing_restore', None)
+            issue.update(severity='danger', evidence_hold=True)
+    return dict(at=utcnow(), incidents=incidents, waves=issues, recovery=recovery)
 
 
 _lock = threading.Lock()

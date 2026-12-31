@@ -30,10 +30,28 @@
     content.append(pre,copy);
   }
   function describe(issue){
+    if(issue.evidence_hold && issue.incident==null)return tr('evidenceHold');
     if(issue.missing_restore && issue.incident==null)return tr('missingRestore');
     if(issue.legacy_dispatch && issue.incident==null && !issue.task)return tr('legacy');
     return tr(issue.incident!=null?'blocked':issue.severity==='danger'?'failed':'retry')+
       (issue.task?' · '+issue.task:'');
+  }
+  function renderEvidence(root,id){
+    const page=data?.recovery?.[id];
+    if(!page)return;
+    const summary=[...Object.entries(page.counts),...Object.entries(page.reasons)]
+      .map(([code,n])=>tr('evidence.'+code)+': '+n).join(' · ');
+    root.append(node('p',tr('evidencePage',{at:new Date(page.at).toLocaleString(window.raijinLocale?.())})+' · '+summary));
+    if(!page.held)return;
+    root.append(node('p',tr('evidenceHelp')));
+    if(['ADMIN','OPERATOR'].includes(window.raijinConsoleRole)){
+      const retry=node('button',window.t('migrationWaveControl.evidenceAction'));
+      retry.onclick=()=>{
+        if(!modal.classList.contains('hidden'))close.click();
+        window.retryRestoreEvidence(Number(id));
+      };
+      root.append(retry);
+    }
   }
   function details(){
     title.textContent=selected?'#'+selected+' · '+tr('title'):tr('title');
@@ -58,6 +76,7 @@
       if(!selected&&row.incident!=null&&!row.detail&&!row.legacy_dispatch&&!row.missing_restore)continue;
       if(row.missing_restore)content.append(node('p',tr('missingRestoreHelp')));
       if(!selected)content.append(node('p','#'+id+' · '+describe(row)));
+      if(row.evidence_hold)renderEvidence(content,id);
       if(row.legacy_dispatch){
         const grant=row.legacy_dispatch;
         content.append(node('p',tr('scope',{source:grant.source_id,job:grant.job_id})),
@@ -120,7 +139,18 @@
     for(const cell of document.querySelectorAll('#waves tbody tr td:first-child'))
       mark(cell.querySelector('.sw-name')||cell.firstChild,cell.textContent.match(/#(\d+)/)?.[1]);
     const report=document.getElementById('wave-report-title');
-    if(report)mark(report,report.dataset.healthWave);
+    if(report){
+      const id=report.dataset.healthWave;
+      mark(report,id);
+      const root=document.getElementById('wave-report-evidence');
+      if(root){
+        const key=JSON.stringify([id,data.recovery?.[id],window.raijinLocale?.(),window.raijinConsoleRole]);
+        if(root.dataset.key!==key){
+          root.dataset.key=key;root.replaceChildren();renderEvidence(root,id);
+        }
+        root.hidden=!root.childElementCount;
+      }
+    }
   }
   window.RaijinWaveHealth={paint,receive(value){
     if(value&&(!data||Date.parse(value.at)>=Date.parse(data.at))){
