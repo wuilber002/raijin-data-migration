@@ -556,7 +556,16 @@
       if(point.stale)messages.push(window.t('waveHealth.stale'));
       if(point.catching_up)messages.push(tr('rebuilding'));
       if(point.waiting_for_slot)messages.push(tr('slot'));
-      if(point.dispatch_wait&&!point.stale&&point.dispatch_wait!==point.capacity_reason)
+      const auth=point.active?.authorization;
+      if(auth&&!info.revoked){
+        messages.push(tr('authorization',{id:String(auth.object_id),
+          status:tr('auth.'+auth.status),end:auth.expires_at?' · '+date(auth.expires_at):''}));
+      }
+      if(point.dispatch_probe_at&&!point.stale&&!info.revoked){
+        messages.push(tr('probe',{date:date(point.dispatch_probe_at),reason:
+          window.t('expressQueue.reason.'+point.dispatch,{defaultValue:tr('unsafe')})}));
+      }
+      if(point.dispatch_wait&&!point.dispatch_probe_at&&!point.stale&&point.dispatch_wait!==point.capacity_reason)
         messages.push(window.t('expressQueue.reason.'+point.dispatch_wait,{defaultValue:window.t('expressQueue.reason.unknown')}));
       const reason=point.capacity_reason;
       if(reason&&reason!=='WOULD_FIT'&&reason!==info.reason)

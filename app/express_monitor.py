@@ -69,10 +69,12 @@ def operational_issues(db, wave_id):
     return issues
 
 
-def _receipts(db, source, run, wave):
+def _receipts(db, source, run, wave, now):
     from app import main as m
+    from app.express_import_authority import persistent_standard
+    persistent = persistent_standard(db, source, run.id)
     obj, q, item = m.ObjectRecord, m.TransferQueueItem, m.ImportPipelineItem
-    query = (select(obj, q, p.members.c.identity).select_from(item)
+    query = (select(obj, q, p.members.c.identity, p.members.c.available_at, p.members.c.expires_at).select_from(item)
              .join(obj, obj.id == item.object_id)
              .join(p.members, (p.members.c.object_id == obj.id) & (p.members.c.run_id == run.id))
              .outerjoin(q, (q.object_id == obj.id) & (q.wave_id == wave.id))
@@ -85,7 +87,7 @@ def _receipts(db, source, run, wave):
                       load_only(q.source_id, q.state, q.transferred_at, q.size_bytes))
              .limit(p.MAX_FILES + 1).execution_options(yield_per=250))
     result = dict(files=0, volume=0, confirmed=0, confirmed_bytes=0, ready=0, failures=0)
-    for record, row, fingerprint in db.execute(query):
+    for record, row, fingerprint, start, end in db.execute(query):
         result['files'] += 1
         result['volume'] += record.size_bytes
         if sequence.valid_receipt(source, record, row, fingerprint):
@@ -95,6 +97,16 @@ def _receipts(db, source, run, wave):
             result['last_delivery'] = max(result.get('last_delivery', ''), stamp)
         elif row and row.state in ('READY', 'LEASED', 'MULTIPART_RESUME'):
             result['ready'] += 1
+            if row.state == 'LEASED':
+                result['leased'] = True
+            if 'authorization' not in result or row.state == 'LEASED':
+                status = 'UNBOUND'
+                if start and end:
+                    status = 'VALID' if m.utc_timestamp(end) > now else 'EXPIRED'
+                elif start and persistent and record.storage_class == 'STANDARD':
+                    status = 'PERSISTENT'
+                result['authorization'] = dict(object_id=record.id, status=status,
+                    expires_at=m.utc_timestamp(end).isoformat() if end else None)
         elif row and row.state in ('FAILED', 'REAPPROVAL_REQUIRED', 'EXPIRED'):
             result['failures'] += 1
     return result
@@ -121,7 +133,9 @@ def _capacity(db, run, now):
         .join(m.ObjectRecord, m.ObjectRecord.id == item.object_id)
         .where(item.pipeline_run_id == run.id, item.wave_id.is_(None))
         .order_by(item.sequence).limit(1))
-    if next_class not in ('GLACIER', 'DEEP_ARCHIVE'):
+    from app.express_import_authority import persistent_standard
+    if next_class not in ('GLACIER', 'DEEP_ARCHIVE') and not (
+            next_class == 'STANDARD' and persistent_standard(db, run.source, run.id)):
         seconds = min(seconds, 3600)
     if slack is not None:
         seconds = min(seconds, max(0, ceil(slack) - 1))
@@ -155,7 +169,7 @@ def measure(db, run, cfg, previous, now):
     current = db.get(m.Wave, active_id) if active_id else None
     if current and (current.source_id != run.source_id or current.pipeline_run_id != run.id):
         raise ValueError('P0 owner mismatch')
-    live = _receipts(db, source, run, current) if current else {}
+    live = _receipts(db, source, run, current, now) if current else {}
     selected = totals.persisted_for_page([cfg])[cfg.id]
     count, volume = selected['objects'], selected['size_bytes']
     if run.status == 'COMPLETED' and not catching_up and not current and progress['waves']:
@@ -178,11 +192,19 @@ def measure(db, run, cfg, previous, now):
     if current:
         result['issues'] = operational_issues(db, active_id)
         decision = express_decisions.latest(db.connection(), [active_id]).get(active_id)
-        if decision:
+        if decision and now - timedelta(seconds=60) <= decision['observed_at'] <= now:
             result.update(dispatch=decision['reason'], dispatched_at=decision['observed_at'].isoformat())
-            if (decision['reason'] != 'RESERVED' and live['ready']
-                    and now - timedelta(seconds=60) <= decision['observed_at'] <= now):
+            if decision['reason'] != 'RESERVED' and live['ready']:
                 result['dispatch_wait'] = decision['reason']
+        elif live['ready'] and not live.get('leased'):
+            # Read-only probe on the monitor cadence, never a lease or a grant.
+            from app import express_import_authority as auth
+            holds = []
+            item = auth.candidate(db, {source.id}, now, claim=False, holds=holds)
+            result['dispatch'] = 'ELIGIBLE' if item else holds[0][2] if holds else 'NOT_ELIGIBLE'
+            result['dispatch_probe_at'] = now.isoformat()
+            if holds:
+                result['dispatch_wait'] = holds[0][2]
         if (not result['issues'] and not result.get('dispatch_wait')
                 and result['remaining_waves'] == 1 and result.get('mbps') and live['confirmed'] >= 5
                 and live['ready'] and live['ready'] + live['confirmed'] == live['files']

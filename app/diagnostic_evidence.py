@@ -222,11 +222,14 @@ def express_production(session):
             if type(value) in (int, float) and math.isfinite(value):
                 entry[field] = value
         entry['catching_up'] = payload.get('catching_up') is True
+        for key in ('dispatch_probe_at', 'dispatched_at'):
+            if isinstance(payload.get(key), str) and re.fullmatch(r'[0-9T:+.Z-]{10,40}', payload[key]):
+                entry[key] = payload[key]
         runs.append(entry)
 
     kinds = ('P0_WAVE_MATERIALIZED', 'P0_WAVE_DELIVERED', 'P0_RESTORE_CHECK_PENDING',
              'DYNAMIC_RESTORE_DEFERRED', 'DYNAMIC_RESTORE_RELEASED', 'STANDARD_TRANSFER_PREPARATION',
-             'DYNAMIC_RESTORE_DEADLINE_MISSED')
+             'DYNAMIC_RESTORE_DEADLINE_MISSED', 'P0_STANDARD_REVALIDATED')
     events = session.execute(select(event.id, event.wave_id, wave.pipeline_run_id,
         event.kind, event.created_at).join(wave, wave.id == event.wave_id)
         .where(event.kind.in_(kinds), wave.planner_mode == 'P0_IMPORT')
@@ -284,13 +287,19 @@ def express_active_items(session):
     if not owner:
         return result
     result.update(run_id=owner.run_id, wave_id=owner.wave_id)
+    from app.express_import_authority import persistent_standard
+    run = session.get(m.DynamicPipelineRun, owner.run_id)
+    persistent = bool(run and persistent_standard(session, run.source, run.id))
+    b = p.members.c
     query = select(obj.id.label('object_id'), obj.storage_class, obj.size_bytes,
+        b.available_at.label('authorization_start'), b.expires_at.label('authorization_end'),
         obj.state.label('object_state'), obj.planned_transfer_seconds, obj.transfer_progress_bytes,
         obj.delivery_integrity_status, obj.delivery_integrity_verified_at,
         q.id.label('queue_item_id'), q.state.label('queue_state'), q.priority_band, q.priority_score,
         q.available_at, q.restore_expires_at, q.retry_at, q.attempts, q.lease_expires_at,
         q.last_dispatched_at, q.transferred_at, q.updated_at,
-        func.substr(q.priority_details_json, 1, CELL_LIMIT).label('details')).select_from(obj).outerjoin(q,
+        func.substr(q.priority_details_json, 1, CELL_LIMIT).label('details')).select_from(obj).outerjoin(
+            p.members, (b.run_id == owner.run_id) & (b.object_id == obj.id)).outerjoin(q,
             (q.wave_id == obj.wave_id) & (q.object_id == obj.id)).where(obj.wave_id == owner.wave_id
         ).order_by(obj.id).limit(p.MAX_FILES+1)
     for row in session.execute(query).mappings():
@@ -298,6 +307,12 @@ def express_active_items(session):
             result['more'] = True
             break
         item = dict(row)
+        end = item['authorization_end']
+        item['authorization_status'] = 'UNBOUND'
+        if item['authorization_start'] and end:
+            item['authorization_status'] = 'VALID' if m.utc_timestamp(end) > result['collected_at'] else 'EXPIRED'
+        elif item['authorization_start'] and persistent and item['storage_class'] == 'STANDARD':
+            item['authorization_status'] = 'PERSISTENT'
         reason = details_dict(item.pop('details')).get('resume_reason')
         if item['queue_state'] == 'MULTIPART_RESUME' and isinstance(reason, str) and reason in RESUME_REASONS:
             item['resume_reason'] = reason

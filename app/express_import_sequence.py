@@ -146,6 +146,9 @@ def advance(session, run, settings):
     if owner:
         wave = session.get(m.Wave, owner.wave_id, populate_existing=True)
         if not delivered(session, source, run, wave):
+            from app.express_import_authority import reconcile
+            if not approval.revoked_at:
+                reconcile(session, wave, m.utcnow())
             return hold('AWAITING_OCI_RECEIPTS')
         session.execute(p.active.delete().where(p.active.c.slot == 1, p.active.c.wave_id == wave.id))
         m.record_event(session, 'P0_WAVE_DELIVERED', 'All P0 deliveries confirmed by OCI.',
@@ -222,7 +225,9 @@ def advance(session, run, settings):
         return hold('UNKNOWN_BUDGET')
     now = m.utcnow()
     trace['snapshot_version'] = point.get('version')
+    from app.express_import_authority import persistent_standard
     plan = sizing.plan(sizes, settings, run, point['payload'], now, trace=trace,
+                       persistent=persistent_standard(session, source, run.id),
                        scope=approval.scope, profiles=profiles,
                        accepted=approval.risk_scope if approval.risk_at and approval.risk_actor else None)
     if not plan.seconds:

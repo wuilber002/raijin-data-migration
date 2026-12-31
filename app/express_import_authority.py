@@ -1,9 +1,40 @@
 """Durable copy deadlines are distinct from approval of a paid restore."""
-from datetime import timedelta
+import json
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
 from app import express_import as p
+
+# Stable revision for multipart barriers. Never written to the DB or used as
+# the lifetime of a lease, a measurement or a restore.
+PERSISTENT = datetime.max.replace(tzinfo=timezone.utc)
+
+
+def persistent_standard(session, source, run_id):
+    """Only an explicit recurring consent for this exact active scope."""
+    from app import express_discovery as discovery, main as m
+    s, a = discovery.schedules.c, p.approvals.c
+    cfg = m.WaveCreationConfiguration
+    row = session.execute(select(s.policy, s.scope).select_from(discovery.schedules)
+        .join(p.approvals, a.run_id == s.run_id)
+        .join(cfg, cfg.id == a.configuration_id)
+        .where(s.run_id == run_id, s.enabled, s.source_id == source.id,
+               a.source_id == source.id, a.revoked_at.is_(None), a.scope == s.scope,
+               cfg.pipeline_run_id == run_id, cfg.source_id == source.id,
+               cfg.mode == 'dynamic', cfg.revision == a.revision)).first()
+    if not row:
+        return False
+    run = session.get(m.DynamicPipelineRun, run_id)
+    if (not run or run.source_id != source.id or run.planner_version != p.PLANNER
+            or not run.scheduled_restores or run.status not in ('SCHEDULED', 'IN_PROGRESS')
+            or run.completed_at or row.scope != p.dynamic_scope(source, run)):
+        return False
+    try:
+        policy = json.loads(row.policy)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(policy, dict) and policy.get('authorize_future_restores') is True
 
 # A sibling may still be restoring. Only the individually verified member is eligible.
 COPY_STATES = ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING', 'RESTORE_DRAINING',
@@ -16,7 +47,8 @@ def scheduled(queue, now):
     return queue.wave_id.in_(select(slot.wave_id).join(p.approvals, a.run_id == slot.run_id)
         .where(slot.slot == 1, a.revoked_at.is_(None))) & select(b.object_id).join(
             p.active, slot.run_id == b.run_id).where(slot.wave_id == queue.wave_id,
-                b.object_id == queue.object_id, b.available_at <= now, b.expires_at > now).exists()
+                b.object_id == queue.object_id, b.available_at <= now,
+                (b.expires_at > now) | (b.expires_at.is_(None) & queue.restore_expires_at.is_(None))).exists()
 
 
 def candidate(session, source_ids, now, *, claim, holds):
@@ -101,7 +133,7 @@ def dispatch(session, item_id, token, run_id, now, *, lock=False):
     return authority(session, *row, now, lock=lock)
 
 
-def _deadline(obj, now):
+def _deadline(obj, now, persistent=False):
     from app import main as m
     available = m.utc_timestamp(obj.restored_at) if obj.restored_at else None
     if not available or available > now:
@@ -109,6 +141,8 @@ def _deadline(obj, now):
     temporary = obj.storage_class in ('GLACIER', 'DEEP_ARCHIVE')
     if temporary != bool(obj.restore_expires_at):
         return None
+    if persistent and obj.storage_class == 'STANDARD':
+        return PERSISTENT
     until = m.utc_timestamp(obj.restore_expires_at) if temporary else available + timedelta(hours=1)
     return until if until > now else None
 
@@ -142,15 +176,57 @@ def _eligible(wave, obj):
             and not m.express_priority.has_delivery_evidence(obj))
 
 
+def reconcile(session, wave, now):
+    """Upgrade exact pilot bindings under the controller's source/approval fence.
+
+    Only queued objects, never an issued lease. The dispatcher still performs
+    live capacity, scope, checkpoint, deadline and risk checks before any I/O.
+    """
+    from app import main as m, express_priority as priority
+    if (not wave or wave.status not in COPY_STATES or not _active(session, wave)
+            or not persistent_standard(session, wave.source, wave.pipeline_run_id)):
+        return
+    b, q, o = p.members.c, m.TransferQueueItem, m.ObjectRecord
+    rows = session.execute(_members(wave).with_only_columns(b.object_id, b.identity,
+        b.available_at, b.expires_at, o, q)
+        .join(o, o.id == b.object_id)
+        .join(q, (q.object_id == o.id) & (q.wave_id == wave.id))
+        .where(o.storage_class == 'STANDARD', o.restore_expires_at.is_(None),
+               o.state == 'RESTORED', o.restored_at == b.available_at, b.available_at <= now,
+               q.source_id == wave.source_id, q.size_bytes == o.size_bytes,
+               q.restore_expires_at.is_(None), q.lease_token.is_(None),
+               q.state.in_(('MULTIPART_RESUME', 'READY', 'RETRY_WAIT')),
+               priority.no_delivery_evidence(o, q), priority.multipart_ready(o),
+               b.expires_at.is_not(None))
+        .order_by(b.object_id).limit(32).with_for_update(of=(p.members, q, o), skip_locked=True)
+        .execution_options(populate_existing=True)).all()
+    upgraded = []
+    for oid, identity, start, end, obj, item in rows:
+        if (end != start + timedelta(hours=1) or not _eligible(wave, obj)
+                or identity != p.identity(wave.source, obj)):
+            continue
+        upgraded.append(oid)
+        if (item.state == 'MULTIPART_RESUME' and item.retry_at is None
+                and (item.decision_reason or '').startswith('Express multipart window closed;')):
+            item.retry_at = now
+    if upgraded:
+        session.execute(p.members.update().where(b.run_id == wave.pipeline_run_id,
+            b.object_id.in_(upgraded)).values(expires_at=None))
+        m.record_event(session, 'P0_STANDARD_REVALIDATED',
+                       f'Revalidated {len(upgraded)} recurring STANDARD copy authorizations.',
+                       source_id=wave.source_id, wave_id=wave.id)
+
+
 def bind_page(session, wave, objects, now):
     """Freeze once per restored member; never renew a grant on replay."""
     from app import main as m
     from sqlalchemy import bindparam
     if not _active(session, wave):
         return set()
+    persistent = persistent_standard(session, wave.source, wave.pipeline_run_id)
     targets = {}
     for obj in objects:
-        if _eligible(wave, obj) and (end := _deadline(obj, now)):
+        if _eligible(wave, obj) and (end := _deadline(obj, now, persistent)):
             targets[obj.id] = (p.identity(wave.source, obj), m.utc_timestamp(obj.restored_at), end)
     if not targets:
         return set()
@@ -160,7 +236,8 @@ def bind_page(session, wave, objects, now):
     for row in session.execute(query):
         identity, available, end = targets[row.object_id]
         if row.identity == identity and row.available_at is None and row.expires_at is None:
-            pending.append(dict(oid=row.object_id, fingerprint=identity, start_at=available, until=end))
+            pending.append(dict(oid=row.object_id, fingerprint=identity, start_at=available,
+                                until=None if end == PERSISTENT else end))
     if pending:
         session.execute(p.members.update().where(b.run_id == wave.pipeline_run_id,
             b.object_id == bindparam('oid'), b.identity == bindparam('fingerprint'),
@@ -169,8 +246,9 @@ def bind_page(session, wave, objects, now):
     # Read the winning grant after competing updates. Issuance still checks
     # live route, owner, revocation, lease and identity for each object.
     return {row.object_id for row in session.execute(query)
-            if row.available_at and row.expires_at and
-            (row.identity, m.utc_timestamp(row.available_at), m.utc_timestamp(row.expires_at))
+            if row.available_at and
+            (row.identity, m.utc_timestamp(row.available_at),
+             m.utc_timestamp(row.expires_at) if row.expires_at else PERSISTENT)
             == targets[row.object_id]}
 
 
@@ -186,13 +264,18 @@ def authority(session, wave, obj, now, *, lock=False):
     b = p.members.c
     statement = _members(wave).with_only_columns(b.expires_at).where(b.object_id == obj.id,
             b.identity == p.identity(wave.source,obj), b.available_at == obj.restored_at,
-            b.available_at <= now, b.expires_at > now)
+            b.available_at <= now, (b.expires_at > now) | b.expires_at.is_(None))
     if lock:
         statement = statement.with_for_update(of=p.approvals, read=True, skip_locked=True)
-    bound = session.scalar(statement)
+    bound = session.execute(statement).first()
     if not bound:
         return None
-    end = m.utc_timestamp(bound)
+    if bound.expires_at is None:
+        if (obj.storage_class == 'STANDARD' and not obj.restore_expires_at
+                and persistent_standard(session, wave.source, wave.pipeline_run_id)):
+            return PERSISTENT
+        return None
+    end = m.utc_timestamp(bound.expires_at)
     if obj.storage_class in ('GLACIER', 'DEEP_ARCHIVE'):
         return end if obj.restore_expires_at and end == m.utc_timestamp(obj.restore_expires_at) else None
     if not obj.restore_expires_at and end == m.utc_timestamp(obj.restored_at) + timedelta(hours=1):

@@ -51,7 +51,8 @@ def recent_profiles(session, source_id, settings):
             for key, samples in groups.items()}
 
 
-def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=None, trace=None):
+def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=None, trace=None,
+         persistent=False):
     from app import main as m
     selected = []
     total = 0
@@ -91,8 +92,8 @@ def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=
             break
         if size > run.target_max_bytes and run.target_max_bytes < TB:
             return Slice('P0_FILE_OVER_TARGET')
-        if obj.storage_class not in ('GLACIER', 'DEEP_ARCHIVE'):
-            # Non-temporary copies have a separate one-hour authority.
+        if obj.storage_class not in ('GLACIER', 'DEEP_ARCHIVE') and not (
+                persistent and obj.storage_class == 'STANDARD'):
             deadline = min(deadline, 3600)
         seconds, samples = m.predict_size_transfer_seconds(obj.size_bytes, settings, profiles or {})
         # Admission rounds the aggregate up. Rounding each tiny file here

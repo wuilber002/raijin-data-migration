@@ -7,6 +7,72 @@ from app import express_discovery as d, real_worker as w
 NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
 
 
+def test_recurring_standard_resume(inventory, monkeypatch):
+    from app import express_import as p, express_import_authority as auth, express_import_sequence as seq
+    from test_express_admission import AT, observation
+    db, source, records = inventory
+    obj = records[0]
+    obj.object_key, obj.storage_class, obj.etag = 'sample.bam', 'STANDARD', 'a'*32
+    obj.size_bytes = 50 * 1024**3
+    source.migration_project = m.MigrationProject(name='capacity')
+    db.commit()
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
+    payload = m.DynamicWaveCreate(restore_days=3, restore_tier='BULK', extensions=['*.bam'],
+        pipeline_priority=0, express_scope='SOURCE', approved_destination='target',
+        discovery_schedule=dict(authorize_future_restores=True))
+    admin = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1,role='ADMIN')))
+    result = m.create_dynamic_waves(source.id, payload, db, admin)
+    run = db.get(m.DynamicPipelineRun, result['pipeline_run_id'])
+    settings = m.runtime_settings(db)
+    wave = seq.advance(db, run, settings)
+    db.commit()
+    wave.status = 'TRANSFER_DRAINING'
+    obj.restored_at, obj.state = AT, 'RESTORED'
+    db.flush()
+    assert m.enqueue_available_transfer_objects(db, wave, AT) == 1
+    db.commit()
+    later = AT + timedelta(days=2)
+    assert auth.authority(db, wave, obj, later) == auth.PERSISTENT
+    q = db.query(m.TransferQueueItem).one()
+    obj.multipart_upload_id, obj.multipart_upload_marker = 'upload', 'marker'
+    obj.multipart_part_size = obj.transfer_progress_bytes = 192 * 1024**2
+    q.state = 'MULTIPART_RESUME'
+    q.decision_reason = 'Express multipart window closed; delivery evidence preserved'
+    db.execute(p.members.update().values(expires_at=AT + timedelta(hours=1)))
+    db.commit()
+    monkeypatch.setattr(m, 'utcnow', lambda: later)
+    assert not auth.authority(db, wave, obj, later)
+    seq.advance(db, run, settings)
+    db.commit()
+    assert auth.authority(db, wave, obj, later, lock=True) == auth.PERSISTENT
+    assert db.scalar(m.select(m.TransferQueueItem.id).where(auth.scheduled(m.TransferQueueItem, later))) == q.id
+    assert m.utc_timestamp(q.retry_at) == later
+    assert obj.multipart_upload_id == 'upload' and obj.transfer_progress_bytes == 192 * 1024**2
+    from app import diagnostic_evidence, express_monitor, express_decisions
+    express_decisions.record(db, wave.id, q.id, 'UNAVAILABLE', AT)
+    db.commit()
+    cfg = m.wave_configurations.configuration_for_run(db, run)
+    point = express_monitor.measure(db, run, cfg, {}, later)
+    assert point['active']['authorization']['status'] == 'PERSISTENT'
+    assert point['dispatch_probe_at'] == later.isoformat()
+    assert 'dispatched_at' not in point
+    evidence = diagnostic_evidence.express_active_items(db)['items'][0]
+    assert evidence['authorization_status'] == 'PERSISTENT'
+    assert evidence['authorization_end'] is None
+    assert q.state == 'MULTIPART_RESUME' and q.lease_token is None
+    seq.advance(db, run, settings)
+    assert db.query(m.Event).filter_by(kind='P0_STANDARD_REVALIDATED').count() == 1
+    obj.etag = 'changed'
+    assert not auth.authority(db, wave, obj, later)
+    obj.etag = 'a'*32
+    db.execute(d.schedules.update().values(enabled=False))
+    assert not auth.authority(db, wave, obj, later)
+    db.execute(d.schedules.update().values(enabled=True))
+    db.execute(p.approvals.update().values(revoked_at=later))
+    assert not auth.authority(db, wave, obj, later)
+
+
 def test_policy():
     clock = d.Schedule.model_validate_json('{"interval_hours":null,"at":"09:00","weekdays":[6],"authorize_future_restores":true}')
     assert clock.cron == '0 9 * * 0'
