@@ -35,3 +35,22 @@ def test_health_alerts_and_copy(page):
     page.evaluate("RaijinWaveHealth.receive({at:new Date().toISOString(),waves:{},incidents:[]})")
     assert not page.locator('.wave-health-icon,.wave-health-total').count()
     assert not page.locator('#aws-health-banner').is_visible()
+    page.evaluate("""()=>{
+      window.lang='en-US';
+      window.legacy={source_id:32,job_id:104,state:'EXPIRED'};
+      RaijinWaveHealth.receive({at:new Date().toISOString(),incidents:[],
+        waves:{151:{severity:'danger',legacy_dispatch:legacy}}});
+    }""")
+    page.locator('#transfer-queue .wave-health-icon.danger').click()
+    modal=page.locator('#wave-health-modal')
+    assert 'expired' in modal.inner_text().lower() and 'Job #104' in modal.inner_text()
+    assert not modal.get_by_text('Review transfer authorization').count()
+    page.evaluate("""()=>{
+      window.raijinConsoleRole='ADMIN';
+      window.reviewLegacyDispatch=(grant,current,close)=>{if(current()){window.reviewed=grant;close()}};
+      lang='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    modal.get_by_text('Revisar autorização de transferência').click()
+    assert page.evaluate('reviewed.job_id')==104
+    page.evaluate("RaijinWaveHealth.receive({at:new Date().toISOString(),waves:{},incidents:[]})")
+    assert not page.locator('.wave-health-icon,.wave-health-total').count()

@@ -172,6 +172,37 @@ def _delivered():
             queue.state == 'TRANSFERRED', queue.transferred_at.is_not(None)).exists())
 
 
+def pending_legacy_dispatch(session):
+    """Read the single prepared job only. Never infer identity from source alone."""
+    from app import main, incremental_pipeline as inc
+    if not priority.ui_build():
+        return None
+    batch = artifact(session)
+    if not batch:
+        return None
+    obj, wave, runs = main.ObjectRecord, main.Wave, inc.batch_runs.c
+    wid = session.scalar(select(wave.id).join(obj, obj.wave_id == wave.id).where(
+        obj.id == _only_object(batch.job_id), obj.source_id == batch.source_id,
+        wave.source_id == batch.source_id, wave.status.in_(('RESTORE_SCHEDULED', *priority.TRANSFER_STATES)),
+        wave.planner_mode != 'P0_IMPORT', obj.state.not_in(('TRANSFERRED', 'VERIFIED')),
+        wave.pipeline_run_id.in_(select(runs.run_id).where(runs.job_id == batch.job_id, runs.priority == 0))))
+    if wid is None:
+        return None
+    # Keep the global heartbeat independent of checkpoint and index inspection.
+    # Only the administrator panel evaluates readiness for reauthorization.
+    fence = maintenance.control.c
+    row = session.execute(select(dispatch_control, fence.active, fence.generation.label('current_generation'))
+        .join_from(dispatch_control, maintenance.control, fence.id == dispatch_control.c.id)
+        .where(dispatch_control.c.id == 1)).first()
+    if not row or row.job_id != batch.job_id or row.source_id != batch.source_id:
+        return None
+    if not row.revoked_at and not _matches(row, batch):
+        return wid, dict(source_id=batch.source_id, job_id=batch.job_id, state='OTHER_BATCH')
+    state = _state(row, batch, row.active, row.current_generation, runtime_context.boot_identity())
+    if state != 'AUTHORIZED':
+        return wid, dict(source_id=batch.source_id, job_id=batch.job_id, state=state)
+
+
 def previous_dispatch_held():
     """A revoked grant can still own a lease or an upload without a part reservation."""
     from app.main import ObjectRecord as obj, TransferQueueItem as queue

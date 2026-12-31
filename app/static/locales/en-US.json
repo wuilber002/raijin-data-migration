@@ -1,5 +1,10 @@
 {
   "waveHealth.title": "Operational alerts",
+  "waveHealth.legacy": "Legacy P0 transfer blocked",
+  "waveHealth.scope": "Legacy P0 · Source #{{source}} · Job #{{job}}",
+  "waveHealth.review": "Review transfer authorization",
+  "waveHealth.steps": "An administrator must review the pending transfer. Revoke any invalid authorization, then explicitly authorize one hour when eligible. Saved parts are preserved. Raiju still checks capacity.",
+  "waveHealth.unavailable": "Could not open the source. Refresh the list and check the project and source.",
   "waveHealth.close": "Close",
   "waveHealth.missing": "Original AWS message unavailable or withheld for safety.",
   "waveHealth.copy": "Copy evidence",

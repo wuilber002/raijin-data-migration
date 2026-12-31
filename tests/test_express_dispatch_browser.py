@@ -5,6 +5,31 @@ from pathlib import Path
 from test_incremental_pipeline_browser import configure, page
 
 
+def test_health_action_opens_exact_grant_without_writing(page):
+    configure(page, 'ADMIN')
+    page.evaluate("""async()=>{
+      document.body.insertAdjacentHTML('beforeend',
+        '<select id="migration-project-select"><option value="2">Project</option></select>'+
+        '<select id="source-select"><option value="32">Pilot</option></select>');
+      window.sourceListState='ready';sources.push({id:32,name:'Pilot',migration_project_id:2});
+      window.showView=()=>{};window.selectSource=async()=>{};
+      window.raijinSelectedProjectId='1';
+      $('#migration-project-select').onchange=e=>window.raijinSelectedProjectId=e.target.value;
+      window.t=key=>key;
+      window.fetch=async(path,opts={})=>{
+        if(opts.method==='POST')writes.push(path);
+        return new Response(JSON.stringify({items:[],express_dispatch:{
+          revision:1,job_id:104,source_id:32,project_id:2,state:'EXPIRED',restore_index:'READY'}}));
+      };
+      await reviewLegacyDispatch({source_id:32,job_id:104},()=>true,()=>{});
+    }""")
+    panel=page.locator('#express-dispatch')
+    assert panel.is_visible() and panel.evaluate('el=>el.open')
+    assert panel.locator('[data-dispatch-copy="revoke"]').is_visible()
+    assert not panel.locator('[data-dispatch-copy="authorize"]').is_visible()
+    assert page.evaluate('[selectedSource,raijinSelectedProjectId,writes]')==['32','2',[]]
+
+
 def test_dispatch_panel(page):
     configure(page, 'ADMIN')
     panel = page.locator('#express-dispatch')

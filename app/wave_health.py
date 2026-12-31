@@ -62,6 +62,11 @@ def collect(session):
             continue
         issue.update(task=kind, severity='danger' if state == 'FAILED' or 'incident' in issue else 'warning')
         issue['detail'] = safe_message(error) if (error or '').startswith('ClientError (') else None
+    from app.express_dispatch_control import pending_legacy_dispatch
+    pending = pending_legacy_dispatch(session)
+    if pending and waves.get(pending[0]) == pending[1]['source_id']:
+        wid, recovery = pending
+        issues.setdefault(wid, {}).update(severity='danger', legacy_dispatch=recovery)
     return dict(at=utcnow(), incidents=incidents, waves=issues)
 
 
