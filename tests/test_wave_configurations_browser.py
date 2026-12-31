@@ -140,6 +140,31 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.evaluate('completeTotals()')
         page.wait_for_function("document.querySelector('[data-config-data=\"4\"]').textContent.includes('7.654.322')")
         assert 'Tamanho: 1,27 PB' in page.locator('[data-config-data="4"]').inner_text()
+        catalogs={lang:json.loads(Path(f'app/static/locales/{lang}.json').read_text())
+                  for lang in ('en-US','pt-BR')}
+        page.evaluate(r'''async catalogs=>{
+          window.originalLocale=window.raijinLocale;
+          window.lang='en-US';window.raijinLocale=()=>lang;
+          window.t=(key,args={})=>(catalogs[lang][key]||args.defaultValue||key).replace(/{{(\w+)}}/g,(_,k)=>args[k]??'');
+          Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:text=>window.copied=text}});
+          items[0].express_import={progress:{total:1300,total_bytes:1024,confirmed:0,confirmed_bytes:0,
+            active_wave:150,remaining_waves:2,capacity_bytes:512,observed_at:'2026-12-05T10:00:00Z',
+            issues:[{provider:'AWS',code:'AccessDenied',request_id:'test-42',message:'<img src=x> Denied'}]}};
+          await loadWaveConfigurations();
+        }''',catalogs)
+        panel=page.locator('.p0-progress')
+        assert 'OCI receipts' in panel.inner_text() and '#150' in panel.inner_text()
+        assert '1,300' in panel.inner_text() and '0 · 0 B' in panel.inner_text()
+        assert not panel.locator('img').count()
+        panel.locator('[data-p0-copy]').click()
+        assert 'test-42' in page.evaluate('window.copied')
+        page.evaluate("window.lang='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'Recibos OCI' in panel.inner_text() and '1.300' in panel.inner_text()
+        page.evaluate('''async()=>{
+          delete items[0].express_import;delete window.t;window.raijinLocale=window.originalLocale;
+          await loadWaveConfigurations();
+        }''')
+        assert not panel.count()
         page.evaluate('''async()=>{
           window.originalNow=Date.now;window.testNow=Date.now();Date.now=()=>window.testNow;
           window.failTotals=true;window.items.push({...items[3],id:5,data_totals:null});

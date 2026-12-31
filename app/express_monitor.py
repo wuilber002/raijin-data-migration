@@ -1,12 +1,72 @@
 """Bounded, advisory P0 progress. Never used to authorize a transfer."""
 from datetime import timedelta
 import json
+import re
 from math import ceil
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, load_only
 
 from app import express_import as p, express_import_sequence as sequence, restore_slack
+
+
+def _issue(provider, evidence, at, message=None, severity='danger'):
+    from app.wave_health import safe_message
+    def identifier(key, pattern):
+        value = evidence.get(key)
+        if isinstance(value, str) and re.fullmatch(pattern, value) and safe_message(value) == value:
+            return value
+    clean = safe_message(message)
+    status = evidence.get('http_status')
+    return dict(provider=provider, severity=severity,
+                at=restore_slack.timestamp(at).isoformat() if at else None,
+                operation=identifier('operation', r'[a-zA-Z][a-zA-Z0-9_.-]{0,79}'),
+                code=identifier('error_code', r'[a-zA-Z][a-zA-Z0-9_.-]{0,79}'),
+                request_id=identifier('request_id', r'[A-Za-z0-9/_.:+-]{1,256}'),
+                http_status=status if type(status) is int and 100 <= status <= 599 else None,
+                message=clean[:600] if clean else None,
+                limited=bool(message and (not clean or len(clean) > 600 or '[REDACTED' in clean)))
+
+
+def operational_issues(db, wave_id):
+    """Use live blockers and failed rows only; a successful retry clears the alert."""
+    from app import main as m, wave_health
+    health = wave_health.collect(db)
+    current = health['waves'].get(wave_id, {})
+    issues = []
+    if 'incident' in current:
+        block = health['incidents'][current['incident']]
+        issues.append(_issue('AWS', block, block['last_failure_at'], block['message']))
+    elif current.get('task'):
+        detail = current.get('detail')
+        issues.append(_issue('AWS' if detail else 'Raijin', {'operation': current['task']},
+                             None, detail, current['severity']))
+    q = m.TransferQueueItem
+    failed = db.execute(select(q.state, q.updated_at, func.substr(q.priority_details_json, 1, 16384))
+        .where(q.wave_id == wave_id, q.state.in_(['FAILED', 'REAPPROVAL_REQUIRED', 'EXPIRED']))
+        .order_by(q.id.desc()).limit(p.MAX_FILES).execution_options(yield_per=32))
+    providers = set()
+    for state, at, raw in failed:
+        try:
+            error = json.loads(raw or '{}').get('last_transfer_error') or {}
+        except (ValueError, AttributeError, RecursionError):
+            error = {}
+        if not isinstance(error, dict):
+            error = {}
+        provider = next((name for name in ('aws', 'oci') if isinstance(error.get(name), dict)), None)
+        if provider in providers:
+            continue
+        providers.add(provider)
+        details = error[provider] if provider else {'operation': state}
+        try:
+            detected = restore_slack.timestamp(error.get('at')) or at
+        except (TypeError, ValueError, OSError, OverflowError):
+            detected = at
+        issues.append(_issue(provider.upper() if provider else 'Raijin', details, detected,
+                             details.get('provider_message') if provider == 'aws' else None))
+        if len(providers) == 3:
+            break
+    return issues
 
 
 def _receipts(db, source, run, wave):
@@ -116,10 +176,15 @@ def measure(db, run, cfg, previous, now):
     if not run.completed_at:
         result.update(_capacity(db, run, now))
     if current:
+        result['issues'] = operational_issues(db, active_id)
         decision = express_decisions.latest(db.connection(), [active_id]).get(active_id)
         if decision:
             result.update(dispatch=decision['reason'], dispatched_at=decision['observed_at'].isoformat())
-        if (result['remaining_waves'] == 1 and result.get('mbps') and live['confirmed'] >= 5
+            if (decision['reason'] != 'RESERVED' and live['ready']
+                    and now - timedelta(seconds=60) <= decision['observed_at'] <= now):
+                result['dispatch_wait'] = decision['reason']
+        if (not result['issues'] and not result.get('dispatch_wait')
+                and result['remaining_waves'] == 1 and result.get('mbps') and live['confirmed'] >= 5
                 and live['ready'] and live['ready'] + live['confirmed'] == live['files']
                 and current.status in ('TRANSFER_DRAINING', 'TRANSFERRING')
                 and not current.transfer_clock_held and current.transfer_observed_started_at
@@ -167,7 +232,7 @@ def advance(engine):
             previous = json.loads(raw) if raw and same else {}
             point = measure(db, run, config, previous, now)
             values = dict(configuration_id=config.id, source_id=run.source_id, revision=config.revision,
-                          observed_at=now, payload=json.dumps(point, allow_nan=False))
+                          observed_at=now, payload=json.dumps(point, allow_nan=False, ensure_ascii=False))
             if raw is None:
                 db.execute(p.monitor.insert().values(run_id=run.id, **values))
             else:

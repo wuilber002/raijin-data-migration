@@ -750,6 +750,45 @@
     }catch(error){say(()=>p0Text('refresh'),true);}
     finally{creationRequests--;sync();}
   }
+  function progressRow(item) {
+    const info=item.express_import;
+    if(!info)return '';
+    const point=info.progress;
+    const tr=(key,options)=>p0Text('monitor.'+key,options);
+    const field=(key,value)=>`<div><strong>${escape(tr(key))}</strong><br>${escape(value)}</div>`;
+    const amount=(count,size)=>[count==null?null:fmt(count),size==null?null:bytes(size)].filter(Boolean).join(' · ')||tr('unknown');
+    let content=escape(tr('pending'));
+    if(point){
+      const messages=[];
+      if(point.stale)messages.push(window.t('waveHealth.stale'));
+      if(point.catching_up)messages.push(tr('rebuilding'));
+      if(point.waiting_for_slot)messages.push(tr('slot'));
+      if(point.dispatch_wait&&!point.stale&&point.dispatch_wait!==point.capacity_reason)
+        messages.push(window.t('expressQueue.reason.'+point.dispatch_wait,{defaultValue:window.t('expressQueue.reason.unknown')}));
+      const reason=point.capacity_reason;
+      if(reason&&reason!=='WOULD_FIT'&&reason!==info.reason)
+        messages.push(window.t('expressImport.hold.'+reason,{defaultValue:window.t('expressQueue.reason.'+reason,{defaultValue:tr('unsafe')})}));
+      const fields=[field('selection',amount(point.total,point.total_bytes)),
+        field('confirmed',amount(point.confirmed,point.confirmed_bytes)),
+        field('remaining',point.remaining_waves==null?tr('unknown'):fmt(point.remaining_waves)),
+        field('wave',point.active_wave?'#'+point.active_wave:tr('none'))];
+      if(point.run_state!=='COMPLETED'){
+        fields.push(field('capacity',point.capacity_bytes==null?tr('unknown'):bytes(point.capacity_bytes)));
+        if(point.eta)fields.push(field('eta',date(point.eta)));
+      }
+      const issues=(point.issues||[]).map(issue=>{
+        const evidence=[issue.provider,issue.operation,issue.code,issue.http_status?'HTTP '+issue.http_status:'',
+          issue.at?date(issue.at):'',issue.request_id?'Request ID: '+issue.request_id:'',
+          issue.message,issue.provider==='AWS'&&(!issue.message||issue.limited)?tr('protected'):''].filter(Boolean).join(' · ');
+        return `<div role="alert"><strong class="danger">${escape(window.t(issue.severity==='warning'?'waveHealth.retry':'waveHealth.failed'))}</strong>
+          <span>${escape(evidence)}</span> <button type="button" class="secondary" data-p0-copy>${escape(window.t('waveHealth.copy'))}</button></div>`;
+      }).join('');
+      content=`<div class="p0-metrics">${fields.join('')}</div>
+        <small>${escape(tr('observed',{date:date(point.observed_at)}))}</small>
+        ${messages.length?`<div role="status">${escape(messages.join(' · '))}</div>`:''}${issues}`;
+    }
+    return `<tr><td colspan="5"><div class="p0-progress">${content}</div></td></tr>`;
+  }
   function configurationStatus(item) {
     const lines=[ui(states[item.status]||item.status)];
     const info=item.express_import;
@@ -794,7 +833,7 @@
       <td>${configurationStatus(item)}${importActions(item)}</td>
       <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>
       <td>${editAction(item)} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
-    </tr>`).join('')}</tbody></table>` : `<p>${escape(ui('Nenhuma configuração cadastrada para esta source.'))}</p>`;
+    </tr>${progressRow(item)}`).join('')}</tbody></table>` : `<p>${escape(ui('Nenhuma configuração cadastrada para esta source.'))}</p>`;
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
     for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete],[data-incremental]'))button.disabled=!listTrusted||saving||Boolean(creationRequests)||!canWrite();
   }
@@ -1147,6 +1186,13 @@
     sync();
   });
   el('wave-configurations-list').addEventListener('click',event=>{
+    const copy=event.target.closest('[data-p0-copy]');
+    if(copy){
+      const feedback=key=>{copy.textContent=window.t('waveHealth.'+key);};
+      Promise.resolve().then(()=>navigator.clipboard.writeText(copy.previousElementSibling.textContent))
+        .then(()=>feedback('copied'),()=>feedback('manual'));
+      return;
+    }
     const p0=event.target.closest('[data-p0-action]');
     if(p0)return void changeImport(p0);
     const incremental=event.target.closest('[data-incremental]');

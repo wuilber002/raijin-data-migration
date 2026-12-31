@@ -174,15 +174,21 @@ Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL
   de cobertura. Teste com 250 reservas entre 503 arquivos e teste de
   não duplicação: quatro casos passaram em SQLite e PostgreSQL 16.
 
-- [ ] P0-15 feature/express-production-monitoring: totais e entregas, wave ativa,
-  estimativa de waves restantes, capacidade, previsão confiável e motivo de espera.
+- [x] P0-15 feature/express-production-monitoring: no histórico de configurações,
+  seleção, recibos, wave ativa, mínimo de waves restantes, teto de capacidade,
+  previsão condicionada e espera. Leitura ao abrir ou atualizar a lista.
 - [x] P0-16 feature/express-admission-diagnostics: express-production.json
   registra até 100 configurações com limites, margens e razões, 250 eventos
   de planejamento, admissão e entrega e 250 decisões de despacho. Sem texto
   dos eventos, escopos privados ou inventário. Oito testes passaram, incluindo
   a geração do ZIP local e manifesto. Sem Terraform, suíte completa ou produção.
-- [ ] P0-17 feature/express-operational-health: erros AWS e OCI acionáveis,
-  evidências de destino e identidade dourada da P0.
+- [x] P0-17 feature/express-operational-health: erros AWS e OCI da wave ativa,
+  dados de correlação copiáveis e mensagem AWS sanitizada quando disponível.
+  Uma amostra por provedor, retirada na reconciliação após recuperação.
+  Validação local: 13 testes de saúde e progresso; três cenários Chromium
+  do modal e dois na página completa com API e banco locais,
+  incluindo PT-BR/EN-US, troca sem recarga, cópia e escape de HTML. Sem
+  Terraform (não afetado), suíte integral, publicação ou acesso à produção.
 
 ### Fases posteriores — não autorizadas nesta entrega
 

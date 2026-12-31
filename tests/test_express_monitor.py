@@ -141,3 +141,27 @@ def test_eta_requires_recent_verified_progress_and_a_safe_lane(inventory, monkey
     monkeypatch.setattr(m.express_priority, 'risk_pending', lambda *a: True)
     point = measure()
     assert point['eta'] is None and point['capacity_reason'] == 'RESTORE_RISK'
+
+
+def test_active_provider_evidence_is_scoped_sanitized_and_cleared(session):
+    import json
+    from test_aws_auth_blocker import connected
+    source, wave, obj, item = connected(session)
+    _, second, *_ = connected(session, 'another')
+    for provider in ('aws', 'oci'):
+        item.state = 'FAILED'
+        item.priority_details_json = json.dumps({'last_transfer_error': {
+            'message': 'private general exception', provider: {
+                'operation': 'GetObject', 'request_id': 'req-42', 'error_code': 'AccessDenied',
+                'provider_message': 'Access denied at https://example.org/private',
+                'source_bucket': 'private-bucket', 'http_status': 403}}})
+        session.commit()
+        issues = monitor.operational_issues(session, wave.id)
+        assert len(issues) == 1 and issues[0]['provider'] == provider.upper()
+        assert issues[0]['request_id'] == 'req-42' and 'private' not in json.dumps(issues)
+        if provider == 'aws':
+            assert issues[0]['message'].startswith('Access denied') and issues[0]['limited']
+        assert not monitor.operational_issues(session, second.id)
+        item.state = 'TRANSFERRED'
+        session.commit()
+        assert not monitor.operational_issues(session, wave.id)
