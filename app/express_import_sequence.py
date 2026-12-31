@@ -1,7 +1,7 @@
 """One global P0 slot. Never advance on a wave status or byte counter alone."""
 import re
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, tuple_, update
 
 from app import express_import as p, express_import_plan as sizing
 
@@ -71,13 +71,23 @@ def reserve_page(session, source, run, selection, remaining):
     from app import main as m
     from app.express_preparation import source_etag
     item, obj = m.ImportPipelineItem, m.ObjectRecord
-    last = session.scalar(select(item.sequence).where(item.pipeline_run_id == run.id)
-                          .order_by(item.sequence.desc()).limit(1)) or 0
-    rows = session.execute(select(obj, m.express_priority.empty_multipart_checkpoint(obj),
+    tail = session.execute(select(item.sequence, obj.object_key, obj.id)
+        .join(obj, obj.id == item.object_id).where(item.pipeline_run_id == run.id)
+        .order_by(item.sequence.desc()).limit(1)).first()
+    last = tail.sequence if tail else 0
+    candidates = (select(obj, m.express_priority.empty_multipart_checkpoint(obj),
                                   m.express_priority.no_delivery_evidence(obj))
         .where(*m.discovered_object_filters(source.id, selection, run.selection_storage_class),
                obj.wave_id.is_(None)).order_by(obj.object_key, obj.id)
-        .limit(min(remaining, p.RESERVE_PAGE)).with_for_update(of=obj).execution_options(populate_existing=True)).all()
+        .limit(min(remaining, p.RESERVE_PAGE)).with_for_update(of=obj).execution_options(populate_existing=True))
+    # Seek past durable reservations using the source/key/id index. A hold
+    # before the cursor may have expired: wrap before declaring exhaustion.
+    rows = []
+    if tail:
+        rows = session.execute(candidates.where(
+            tuple_(obj.object_key, obj.id) > (tail.object_key, tail.id))).all()
+    if not rows:
+        rows = session.execute(candidates).all()
     if not rows:
         return 'EMPTY'
     prefixes = tuple(m.source_prefix_values(source))

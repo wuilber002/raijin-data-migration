@@ -343,6 +343,28 @@ def test_dynamic_p0_resumes_reservations_and_spans_internal_pages(inventory, mon
     assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).count() == 503
 
 
+def test_p0_cursor_wraps_for_late_eligible_object(inventory):
+    from app import express_import_sequence as sequence
+    db, source, objects = inventory
+    for obj in objects:
+        obj.etag = 'tag'
+    first = objects[0]
+    first.state = 'RESTORED'
+    run = m.DynamicPipelineRun(source_id=source.id, planner_version=m.express_import.PLANNER,
+        scheduled_restores=True, status='SCHEDULED', restore_days=3, restore_tier='BULK')
+    db.add(run)
+    db.commit()
+    assert sequence.reserve_page(db, source, run, '', 250) is None
+    db.commit()
+    assert db.query(m.ImportPipelineItem).count() == 11
+    first.state = 'DISCOVERED'
+    db.commit()
+    assert sequence.reserve_page(db, source, run, '', 250) is None
+    db.commit()
+    assert db.query(m.ImportPipelineItem).filter_by(sequence=12).one().object_id == first.id
+    assert sequence.reserve_page(db, source, run, '', 250) == 'EMPTY'
+
+
 def test_p0_prefixes_cannot_silently_expand():
     from pydantic import ValidationError
     with pytest.raises(ValidationError):

@@ -95,8 +95,24 @@ não são a fila de entregas desta evolução.
   limitar a previsão à autorização de uma hora. Manter uma única wave
   global até comprovação integral de entrega no OCI.
 
-Pendente: ensaio de carga, interrupção durante a revalidação S3 e aceite
-operacional. Não confundir a prévia de volume com garantia de admissão.
+### Acompanhamento da liberação — branch feature/express-wave-production-limits
+
+- [x] Fase 1 · 880a264c: limites, BULK, paginação e planejamento adaptativo.
+  TXT sintético com 10.001 arquivos: 10.000 na wave e um pendente.
+- [x] 81e4b3b5: interrupção no HEAD 101, retomada com nova verificação,
+  um único pedido simulado. Alteração concorrente do checkpoint impede
+  a submissão. Seis casos em SQLite e PostgreSQL.
+- [x] Validação de carga local, PostgreSQL 16: um milhão de objetos gerados
+  mais 12 da fixture, escopo da source inteira. Primeira wave com 10.000,
+  em 40 ciclos consecutivos. Antes/depois do cursor: 71,43/30,16 s de
+  planejamento acumulado; ciclo máximo 8,53/11,07 s. Uma execução por
+  versão, com testes concorrentes, sem incluir carga de dados ou espera
+  entre ciclos. Não é benchmark de produção. Reproduzir com
+  RAIJIN_P0_LOAD=1, RAIJIN_TEST_POSTGRES_URL local isolada e
+  `python3 -m pytest -qs tests/test_express_import_load.py -k postgres`.
+- [ ] Aferir memória, contenção e latência por ciclo na VM antes do aceite.
+- [ ] Fases 2 e 3 da liberação: confirmar escopo. Não confundir com os
+  marcos históricos P0-02 e P0-03 ou com o aceite operacional P0-04.
 
 ### Controle de entregas
 
