@@ -99,6 +99,7 @@ def exercise_controller_preparation(db, monkeypatch):
 @pytest.mark.parametrize('key,consumer', [
     ('shared/only.bin', 'sei'), ('error.parquet', 'sei'),
     ('error.parquet', 'shin'), ('shared/only.bin', 'shin'),
+    ('error.parquet', 'handover'),
 ])
 def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, consumer):
     from app import express_dispatch_control as dispatch, restore_submission
@@ -237,6 +238,59 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
     monkeypatch.setattr(real_worker, 'utcnow', lambda: stamp)
     monkeypatch.setattr(real_worker, 'worker_pause_requested', lambda: False)
     monkeypatch.setattr(priority, 'published', lambda *_, **__: snapshot(stamp))
+    if consumer == 'handover':
+        from app import express_import as p, express_import_authority as grants
+        item.state = 'MULTIPART_RESUME'
+        obj.restored_at = stamp - timedelta(days=4)
+        db.commit()
+        assert dispatch.diagnostics(db)['reason'] == 'ELIGIBLE'
+        item.retry_at = stamp + timedelta(minutes=10)
+        db.flush()
+        assert dispatch.diagnostics(db)['reason'] == 'BACKOFF'
+        assert not real_worker._continuous_ready_item_count(db, source.id, stamp)
+        db.rollback()
+        with pytest.raises(HTTPException):
+            main.manage_express_dispatch(source.id, 'handover', dict(revision=1, job_id=job_id,
+                build=body['build'], confirm=True, wave_id=item.wave_id, boot=state['boot'],
+                generation=state['generation']), request, db)
+        db.rollback()
+        main.manage_express_dispatch(source.id, 'revoke', dict(revision=1, job_id=job_id,
+            build=body['build'], confirm=True), request, db)
+        panel = dispatch.configuration_snapshot(db, source.id)
+        assert panel['handover_wave_id'] == item.wave_id
+        payload = {k: panel[k] for k in ('revision','job_id','build','boot','generation')}
+        payload.update(confirm=True, wave_id=item.wave_id)
+        with pytest.raises(HTTPException):
+            main.manage_express_dispatch(source.id, 'handover', payload | dict(wave_id=-1), request, db)
+        db.rollback()
+        db.execute(p.active.insert().values(slot=1, run_id=999, wave_id=999))
+        with pytest.raises(HTTPException):
+            main.manage_express_dispatch(source.id, 'handover', payload, request, db)
+        db.rollback()
+        main.manage_express_dispatch(source.id, 'handover', payload, request, db)
+        wave = db.get(main.Wave, item.wave_id)
+        assert dispatch.configuration_snapshot(db, source.id) is None
+        assert grants.authority(db, wave, obj, stamp + timedelta(days=1)) == grants.HANDOVER_END
+        assert priority.candidate(db, {source.id}, stamp, claim=True) is item
+        assert (obj.multipart_upload_id, obj.multipart_upload_marker) == ('upload', 'marker')
+        from test_restored_transfer_priority import queued
+        _, other, _, _ = queued(db, 'ordinary-page')
+        db.add_all(main.Task(wave_id=other.id, kind='TRANSFER_CONTINUOUS',
+            available_at=stamp - timedelta(hours=1)) for _ in range(64))
+        db.commit()
+        transfer = real_worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+        assert transfer and transfer.wave_id == wave.id
+        assert real_worker.claim_continuous_transfer_batch(db, source, settings, transfer) == [item]
+        db.commit()
+        gate = real_worker.express_dispatch_options(db, item, source)['express_window']
+        assert dispatch.configuration_snapshot(db, source.id) is None
+        db.commit()
+        with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+            assert gate.issue_hold(('upload', 'marker', 16777216)) is None
+        scope = db.scalar(select(p.approvals.c.scope))
+        p.change(db, source.id, wave.pipeline_run_id, 'revoke', dict(scope=scope, confirm=True), principal['id'])
+        assert grants.authority(db, wave, obj, stamp) is None
+        return
     transfer = real_worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
     assert transfer and real_worker.claim_continuous_transfer_batch(db, source, settings, transfer) == [item]
     db.commit()

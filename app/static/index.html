@@ -672,6 +672,7 @@
     <p id="express-dispatch-state" role="status"></p>
     <p id="express-dispatch-index" class="warning hidden" role="status"></p>
     <button type="button" disabled data-dispatch-copy="authorize"></button>
+    <button type="button" disabled class="hidden" data-dispatch-copy="handover"></button>
     <button type="button" disabled class="secondary" data-dispatch-copy="revoke"></button>
   </details>
   <template id="wave-description-template">
@@ -4311,6 +4312,8 @@ function renderWaveReportOverall(reportData){
   let detail=()=>waveReportText('noFailure'),failed=null;
   if(reportData.restore_reapproval?.required){
     severity='error';detail=()=>waveReportText('approval');
+  }else if(reportData.restore_reprocessing_pending){
+    severity='warning';detail=()=>waveReportText('reprocessingScheduled');
   }else if(reportData.polling?.state==='FAILED'&&reportData.polling.error?.startsWith('RESTORE_EVIDENCE_UNVERIFIED:')){
     severity='error';detail=()=>window.t('waveHealth.evidenceHold');
   }else if(errorStates.has(reportData.status)){

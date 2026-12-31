@@ -124,6 +124,12 @@
       dispatch.restore_index==='INCOMPATIBLE'?'incompatibleIndex':'unknownIndex');
     const canAuthorize=off&&ready;
     const busy=dispatchBusy||!listTrusted||dispatchError||saving||Boolean(creationRequests);
+    const migrate=dispatchPanel.querySelector('[data-dispatch-copy="handover"]');
+    if(migrate){
+      const available=canAuthorize&&dispatch.state==='REVOKED'&&Boolean(dispatch.handover_wave_id);
+      migrate.classList.toggle('hidden',!available);
+      migrate.disabled=busy||!available||!canWrite();
+    }
     const authorize=dispatchPanel.querySelector('[data-dispatch-copy="authorize"]');
     const revoke=dispatchPanel.querySelector('[data-dispatch-copy="revoke"]');
     authorize.classList.toggle('hidden',!canAuthorize);
@@ -137,16 +143,21 @@
     const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
       &&dispatch===snapshot&&window.raijinConsoleRole==='ADMIN'&&!saving&&!creationRequests;
     if(!action||button.disabled||!snapshot||dispatchBusy||dispatchError||!valid())return;
-    const authorize=action==='authorize';
+    const handover=action==='handover',authorize=action==='authorize'||handover;
     const {revision,job_id,build,boot,generation}=snapshot;
     const payload={revision,job_id,build,confirm:true};
+    if(handover){
+      if(snapshot.state!=='REVOKED'||!snapshot.handover_wave_id)return;
+      payload.wave_id=snapshot.handover_wave_id;
+    }
     if(authorize){
       if(!restoreIndexReady(snapshot)||!canWrite()||!['OFF','REVOKED'].includes(snapshot.state))return;
       Object.assign(payload,{boot,generation});
     }
     dispatchBusy=true;renderDispatch();
     try{
-      const prompt=()=>({message:dispatchText(authorize?'confirmAuthorize':'confirmRevoke',{source,job:job_id}),
+      const prompt=()=>({message:dispatchText(handover?'confirmHandover':authorize?'confirmAuthorize':'confirmRevoke',
+        {source,job:job_id,wave:payload.wave_id}),
         confirmLabel:dispatchText(action)});
       const accepted=typeof confirmLocalizedAction==='function'
         ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});

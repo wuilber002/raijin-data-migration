@@ -125,6 +125,11 @@ def test_dispatch_panel(page):
     grant = dict(build='a'*40, confirm=True, job_id=91)
     assert posts[0]['body'] == dict(**grant, revision=0, generation=3, boot='test')
     assert posts[1]['body'] == dict(**grant, revision=1)
+    page.evaluate("grant.handover_wave_id=149;loadWaveConfigurations()")
+    migrate = panel.locator('[data-dispatch-copy="handover"]')
+    migrate.click()
+    assert page.evaluate('writes.at(-1).path') == '/api/express-dispatch/34/handover'
+    assert page.evaluate('writes.at(-1).body') == dict(**grant, revision=2, generation=3, boot='test', wave_id=149)
     page.evaluate('window.dropReply=true')
     authorize.click()
     panel.get_by_text('Não foi possível confirmar a decisão.', exact=False).wait_for()

@@ -145,6 +145,18 @@ def test_private_full_serializer_preserves_report_contract_without_inventory_que
     assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
+def test_scheduled_reprocessing_does_not_reuse_old_batch_diagnosis(prepared):
+    with Session(prepared) as session:
+        wave = session.get(main.Wave, 1)
+        wave.status, wave.batch_job_id = 'RESTORE_SCHEDULED', None
+        attempt = session.get(main.RestoreAttempt, 2)
+        attempt.job_id, attempt.failure_summary = 'previous-job', 'Historical evidence'
+        session.commit()
+        report = main.wave_report(1, session)
+        assert report['restore_reprocessing_pending'] and report['restore_diagnosis'] is None
+        assert report['restore_attempts'][0]['job_id'] == 'previous-job'
+
+
 def test_restore_reapproval_header_keeps_operational_diagnosis_and_counts(prepared):
     with prepared.begin() as connection:
         connection.execute(update(main.TransferQueueItem).where(main.TransferQueueItem.id == 1)

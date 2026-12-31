@@ -317,13 +317,23 @@ def status(session, source_id):
         state = 'PREVIOUS_DISPATCH_HELD'
     elif state == 'REVOKED' and _matches(row, batch) and info.checkpoint_state != 'READY':
         state = info.checkpoint_state or 'CHECKPOINT_HELD'
+    handover_wave_id = None
+    if priority.ui_build() and row and row.revoked_at and _matches(row, batch):
+        q, w = main.TransferQueueItem, main.Wave
+        target = session.execute(select(w.id, w.planner_mode, q.state).join(q, q.wave_id == w.id).where(
+            q.object_id == _only_object(batch.job_id), w.source_id == source_id)).first()
+        if target and target.planner_mode == 'P0_IMPORT':
+            return None
+        if state == 'REVOKED' and target and target.state in ('READY', 'RETRY_WAIT', 'MULTIPART_RESUME'):
+            handover_wave_id = target.id
     return dict(state=state, job_id=batch.job_id, source_id=source_id, project_id=batch.project_id,
+                handover_wave_id=handover_wave_id,
                 size_bytes=batch.max_bytes, revision=row.revision if row else 0, restore_index=info.restore_index,
                 build=main.RAIJIN_BUILD_REVISION, boot=boot, generation=info.current_generation,
                 expires_at=main.utc_timestamp(row.expires_at) if state == 'AUTHORIZED' else None)
 
 
-def change(session, source_id, actor_id, payload, *, revoke):
+def change(session, source_id, actor_id, payload, *, revoke, handover=False):
     """Serialize decisions on a singleton. The worker still enforces all live risk checks."""
     from app import main, wave_configurations
     from app.express_authorization import grants, lock_grant_issuance
@@ -332,6 +342,10 @@ def change(session, source_id, actor_id, payload, *, revoke):
     if not batch or batch.source_id != source_id:
         raise HTTPException(409, 'EXPRESS_DISPATCH_DISABLED')
     required = {'revision', 'job_id', 'build', 'confirm'}
+    if handover:
+        if revoke or not priority.ui_build() or type(payload.get('wave_id')) is not int:
+            raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
+        required.add('wave_id')
     # Frozen pilots retain their original contract. The single-file UI confirms
     # only the operator's decision, never a rehearsal or a capacity measurement.
     require_evidence = not revoke and not priority.ui_build()
@@ -386,6 +400,10 @@ def change(session, source_id, actor_id, payload, *, revoke):
             raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
         if not batch.matches(session, first_dispatch=not reissue):
             raise HTTPException(409, 'EXPRESS_DISPATCH_SCOPE_CHANGED')
+        if handover:
+            if not reissue:
+                raise HTTPException(409, 'EXPRESS_DISPATCH_CHANGED')
+            return _handover(session, batch, payload['wave_id'], actor_id, revision)
         now = _now()
         event = 'EXPRESS_DISPATCH_AUTHORIZED'
         values = dict(revision=revision, issued_at=now, expires_at=now + TTL, revoked_at=None,
@@ -405,3 +423,105 @@ def change(session, source_id, actor_id, payload, *, revoke):
         return dict(state='REVOKED', revision=revision, source_id=source_id, job_id=batch.job_id,
                     build=main.RAIJIN_BUILD_REVISION, expires_at=None)
     return status(session, source_id)
+
+
+def _handover(session, batch, wave_id, actor, revision):
+    """Move ownership in place under the legacy grant and source locks."""
+    from app import main as m, express_import as p, incremental_pipeline as inc
+    from app.express_import_authority import HANDOVER_END
+    from app.express_preparation import destination_route_conflict
+    q, w, o = m.TransferQueueItem, m.Wave, m.ObjectRecord
+    run, cfg = m.DynamicPipelineRun, m.WaveCreationConfiguration
+    if (not session.scalar(select(m.RuntimeSettings.id).where(
+            m.RuntimeSettings.id == 1).with_for_update(nowait=True))
+            or session.scalar(select(p.active.c.slot).limit(1)) is not None):
+        raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
+    row = session.execute(select(q, w, o, run, cfg).select_from(q)
+        .join(w, w.id == q.wave_id).join(o, o.id == q.object_id)
+        .join(run, run.id == w.pipeline_run_id).join(cfg, cfg.id == w.creation_configuration_id)
+        .where(w.id == wave_id, q.object_id == _only_object(batch.job_id),
+               q.source_id == batch.source_id, q.project_id == batch.project_id,
+               q.state.in_(('READY', 'RETRY_WAIT', 'MULTIPART_RESUME')),
+               q.lease_owner.is_(None), q.lease_token.is_(None), q.lease_expires_at.is_(None),
+               q.id.in_(select(q.id).where(q.object_id == _only_object(batch.job_id),
+                   priority.scoped_multipart(q)).correlate(None)), priority.active_wave(w),
+               priority.active_run(run), run.scheduled_restores.is_(True),
+               cfg.mode == inc.CHILD_MODE, cfg.pipeline_run_id == run.id,
+               o.restored_at <= _now()).with_for_update(nowait=True)
+        .execution_options(populate_existing=True)).one_or_none()
+    if not row:
+        raise HTTPException(409, 'EXPRESS_DISPATCH_HELD')
+    item, wave, obj, pipeline, config = row
+    if (not batch.matches_item(session, item) or destination_route_conflict(session, wave.source)
+            or session.scalar(select(w.id).where(w.pipeline_run_id == pipeline.id, w.id != wave.id).limit(1))
+            or session.scalar(select(o.id).where(o.wave_id == wave.id, o.id != obj.id).limit(1))):
+        raise HTTPException(409, 'EXPRESS_DISPATCH_SCOPE_CHANGED')
+    m.require_source_region_alignment(wave.source)
+    identity = p.identity(wave.source, obj)
+    pipeline.planner_version, pipeline.status = p.PLANNER, 'IN_PROGRESS'
+    wave.planner_mode = 'P0_IMPORT'
+    session.execute(p.approvals.insert().values(run_id=pipeline.id, source_id=batch.source_id,
+        configuration_id=config.id, revision=config.revision, scope='legacy:' + identity[:57],
+        actor_id=actor, created_at=_now()))
+    session.execute(p.members.insert().values(run_id=pipeline.id, object_id=obj.id,
+        identity=identity, available_at=obj.restored_at, expires_at=HANDOVER_END))
+    session.execute(p.active.insert().values(slot=1, run_id=pipeline.id, wave_id=wave.id))
+    session.execute(dispatch_control.update().where(dispatch_control.c.id == 1).values(revision=revision))
+    event = 'EXPRESS_PRODUCTION_HANDOVER'
+    m.auth_audit(session, event, actor_user_id=actor, target=f'wave:{wave.id}',
+        detail=dict(job_id=batch.job_id, run_id=pipeline.id, item_id=item.id, revision=revision))
+    m.record_event(session, event, f'Legacy job #{batch.job_id} moved to continuous P0 by #{actor}.',
+                   source_id=batch.source_id, wave_id=wave.id)
+    return dict(state='MIGRATED', wave_id=wave.id, revision=revision)
+
+
+def diagnostics(session):
+    """Advisory only. Collector bounds SQL and rolls back this dataset."""
+    from app import main as m, express_decisions
+    batch = artifact(session)
+    if not batch:
+        return dict(available=True, reason='NO_ARTIFACT')
+    now = m.utcnow()
+    q, w, t = m.TransferQueueItem, m.Wave, m.Task
+    data = dict(available=True, observed_at=now, source_id=batch.source_id, job_id=batch.job_id)
+    item = session.scalar(select(q).where(q.object_id == _only_object(batch.job_id),
+        q.source_id == batch.source_id))
+    if not item:
+        return dict(data, reason='NO_QUEUE_ITEM')
+    wave = session.get(w, item.wave_id)
+    imported = wave.planner_mode == 'P0_IMPORT'
+    panel = {} if imported else status(session, batch.source_id)
+    task = session.execute(select(t.id, t.state, t.available_at, t.attempts).join(w, w.id == t.wave_id)
+        .where(w.source_id == batch.source_id, t.kind == 'TRANSFER_CONTINUOUS',
+               t.state.in_(('READY', 'RUNNING'))).order_by(t.available_at, t.id).limit(1)).first()
+    data.update(wave_id=wave.id, wave_status=wave.status, item_id=item.id, queue_state=item.state,
+        available_at=item.available_at, retry_at=item.retry_at, dispatcher=dict(task._mapping) if task else None,
+        authorization='PRODUCTION' if imported else panel['state'],
+        last_decision=express_decisions.latest(session, [wave.id]).get(wave.id))
+    if item.state not in ('READY', 'MULTIPART_RESUME', 'RETRY_WAIT'):
+        return dict(data, reason=item.state)
+    if not imported and panel['state'] != 'AUTHORIZED':
+        return dict(data, reason=panel['state'])
+    if session.scalar(select(multipart_reserved())):
+        return dict(data, reason='WINDOW_ALREADY_RESERVED')
+    if not session.scalar(select(q.id).where(q.id == item.id, priority.release_time(q) <= now)):
+        return dict(data, reason='BACKOFF')
+    if m.aws_auth_blocker.is_blocked(session, wave.source):
+        return dict(data, reason='AUTH_BLOCKED')
+    if not imported and not batch.matches_item(session, item):
+        return dict(data, reason='PILOT_SCOPE_UNVERIFIED')
+    if not session.scalar(select(q.id).where(q.id == item.id, priority.dispatchable(q, session, now=now))):
+        return dict(data, reason='DISPATCH_SCOPE_HELD')
+    holds = []
+    candidate = priority.candidate(session, {batch.source_id}, now, holds=holds)
+    reason = next((r for wid, iid, r, _ in holds if iid == item.id), 'NOT_ELIGIBLE')
+    if candidate is not None:
+        if candidate.id != item.id:
+            reason = 'OTHER_P0'
+        elif not task:
+            reason = 'NO_DISPATCHER'
+        elif task.state == 'READY' and m.utc_timestamp(task.available_at) > now:
+            reason = 'DISPATCHER_DELAYED'
+        else:
+            reason = 'ELIGIBLE'
+    return dict(data, reason=reason)

@@ -7808,6 +7808,8 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
             "host": {"platform": os.uname().sysname, "release": os.uname().release},
             "settings": settings_dict(runtime_settings(session)),
         }),
+        "express-dispatch.json": capture.get("express-dispatch.json",
+            lambda: express_dispatch_control.diagnostics(session)),
         "host-status.json": capture.get("host-status.json", platform_status, database=False),
         "host-resource-history.json": capture.get("host-resource-history.json", platform_status_history, database=False),
         "container-resources.json": capture.get("container-resources.json", lambda: file_snapshot(
@@ -19870,11 +19872,11 @@ def manage_express_dispatch(source_id: int, action: str, payload: dict, request:
     principal = console_principal(request)
     if principal["role"] != ConsoleRole.ADMIN:
         raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
-    if action not in ("authorize", "revoke"):
+    if action not in ("authorize", "revoke", "handover"):
         raise HTTPException(422, "EXPRESS_INVALID_ACTION")
     try:
         result = express_dispatch_control.change(session, source_id, principal["id"], payload,
-                                                  revoke=action == "revoke")
+                                                  revoke=action == "revoke", handover=action == "handover")
         session.commit()
         return result
     except SQLAlchemyError:
@@ -23609,6 +23611,8 @@ def _calculate_wave_report(wave_id: int, session: Session, *, _frame_policy=None
                 )))
             ),
         }
+    reprocessing_pending = bool(wave.status == 'RESTORE_SCHEDULED' and not wave.batch_job_id
+        and not wave.restore_reapproval_required and any(a.job_id for a in attempts))
     from app.console_wave_report_details import failed_queue_sample, transfer_failure_groups
     if frozen_frame:
         failed_queue_items = []  # Joined later to this exact frame's immutable grouping.
@@ -23655,7 +23659,8 @@ def _calculate_wave_report(wave_id: int, session: Session, *, _frame_policy=None
                 "affected_objects": int(reapproval_count or 0) if wave.restore_reapproval_required else 0,
                 "affected_bytes": int(reapproval_bytes or 0) if wave.restore_reapproval_required else 0,
             },
-            "restore_diagnosis": restore_diagnosis,
+            "restore_diagnosis": None if reprocessing_pending else restore_diagnosis,
+            "restore_reprocessing_pending": reprocessing_pending,
             "restore_attempts": [{"id": attempt.id, "job_id": attempt.job_id, "region": attempt.aws_region, "status": attempt.job_status,
                                   "expected": attempt.expected_objects, "succeeded": attempt.succeeded_objects, "failed": attempt.failed_objects,
                                   "manifest_key": attempt.manifest_key, "report_manifest_key": attempt.report_manifest_key,

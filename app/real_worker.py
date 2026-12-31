@@ -1440,6 +1440,23 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
         ).limit(1))
         if live_dispatcher is None:
             transfer_candidates = [candidate for candidate in candidates if candidate.kind == "TRANSFER_CONTINUOUS"]
+            # A busy ordinary queue must not keep the single authorized
+            # dispatcher outside every page. Reuse the complete claim filters;
+            # global expiry and capacity still decide who gets the slot.
+            if len(transfer_candidates) == 64 and express_priority.ui_build():
+                from app import express_import
+                approved = express_priority.dispatch_scope(session)[1]
+                owners = set(session.scalars(select(Wave.source_id).where(
+                    Wave.id.in_(select(express_import.active.c.wave_id)))))
+                if approved:
+                    owners.add(approved.source_id)
+                owners.difference_update(t.wave.source_id for t in transfer_candidates)
+                for owner_id in sorted(owners):
+                    extra = session.scalar(query.where(Task.kind == 'TRANSFER_CONTINUOUS',
+                        Task.state == TaskState.READY, Source.id == owner_id)
+                        .order_by(Task.available_at, Task.id).with_for_update(skip_locked=True, of=Task).limit(1))
+                    if extra:
+                        transfer_candidates.append(extra)
             holds = []
             selected_item = select_global_transfer_lane_candidate(
                 session, {candidate.wave.source_id for candidate in transfer_candidates}, now,
@@ -6739,7 +6756,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
             record_decision=False, restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
         if urgent is None:
-            urgent = express_priority.candidate(session, ids | {source.id}, now)
+            holds = []
+            urgent = express_priority.candidate(session, ids | {source.id}, now, holds=holds)
+            if holds:
+                from app import express_decisions
+                express_decisions.record(session, *holds[0])
         stable = (guest_task is not None and guest_admissions < SAFE_RESTORE_TURN[0]
                   and time.monotonic() - guest_started_at < SAFE_RESTORE_TURN[1])
         if urgent is not None or not stable:

@@ -411,7 +411,7 @@ def dispatchable(queue, session=None, *, now=None):
     scoped = (window_free & (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
               & queue.wave_id.in_(_approved_waves(approved)) & scoped_multipart(queue))
     if now is not None:
-        scoped &= queue.available_at <= now
+        scoped &= release_time(queue) <= now
     return or_(eligible, scoped)
 
 
