@@ -1,12 +1,9 @@
 """Durable copy deadlines are distinct from approval of a paid restore."""
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from sqlalchemy import select
 
 from app import express_import as p
-
-# Only an explicitly migrated, non-expiring singleton has this boundary.
-HANDOVER_END = datetime(9999, 1, 1, tzinfo=timezone.utc)
 
 # A sibling may still be restoring. Only the individually verified member is eligible.
 COPY_STATES = ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING', 'RESTORE_DRAINING',
@@ -187,19 +184,15 @@ def authority(session, wave, obj, now, *, lock=False):
     if not _eligible(wave, obj) or not _active(session, wave):
         return None
     b = p.members.c
-    statement = _members(wave).with_only_columns(b.expires_at, p.approvals.c.scope, b.identity).where(b.object_id == obj.id,
+    statement = _members(wave).with_only_columns(b.expires_at).where(b.object_id == obj.id,
             b.identity == p.identity(wave.source,obj), b.available_at == obj.restored_at,
             b.available_at <= now, b.expires_at > now)
     if lock:
         statement = statement.with_for_update(of=p.approvals, read=True, skip_locked=True)
-    bound = session.execute(statement).first()
+    bound = session.scalar(statement)
     if not bound:
         return None
-    end = m.utc_timestamp(bound.expires_at)
-    if (end == HANDOVER_END and bound.scope == 'legacy:' + bound.identity[:57]
-            and obj.storage_class == 'STANDARD' and not obj.archive_status
-            and not obj.restore_expires_at and not obj.restore_requested_at and not obj.restore_attempt_id):
-        return end
+    end = m.utc_timestamp(bound)
     if obj.storage_class in ('GLACIER', 'DEEP_ARCHIVE'):
         return end if obj.restore_expires_at and end == m.utc_timestamp(obj.restore_expires_at) else None
     if not obj.restore_expires_at and end == m.utc_timestamp(obj.restored_at) + timedelta(hours=1):

@@ -14,6 +14,8 @@ from test_incremental_pipeline import inventory, page, request_body, session
 
 @pytest.fixture
 def first_batch(inventory, monkeypatch, request):
+    from legacy_express_api import install_pause
+    install_pause(monkeypatch)
     from app import host_resources
     from app.express_preparation import FirstBatch
     # Exercise source holds independently of the test runner's machine load.

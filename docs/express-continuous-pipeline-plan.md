@@ -10,12 +10,12 @@ pipeline contínua existente, não uma fila paralela. O primeiro aceite é a
 entrega de **dois arquivos DEEP_ARCHIVE** na mesma source de uma pipeline
 normal ativa, sem pausar nem esperar a conclusão dessa pipeline.
 
-**Base disponível em `ced08efb`:** o [piloto de arquivo único](express-pilot-readiness.md#admin-controlled-single-file-pilot-schema-172)
-continua limitado a um arquivo STANDARD maior que 16 MiB em source livre,
-sem restore AWS. Sua autorização não vale para lotes ou restores. A revisão
-da [UI-ASYNC](ui-async-delivery-tracker.md) é separada da autorização do
-operador. Os registros de RC1/RC2 abaixo documentam o piloto anterior;
-não são a fila de entregas desta evolução.
+**Schema 178 — piloto encerrado.** Para um ou mais arquivos, prefixos ou a
+source inteira, use a prioridade P0 da pipeline contínua. Os registros de
+RC1/RC2 são históricos. A atualização revoga as autorizações do piloto com
+auditoria e preserva o histórico. Não recria waves nem transfere aprovações.
+Se faltar confirmação da entrega ou houver checkpoint pendente, a migração
+é interrompida: verificar a wave na versão anterior antes de tentar novamente.
 
 ### Regras de execução
 

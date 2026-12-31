@@ -177,6 +177,8 @@ def test_global_slot_waits_for_every_oci_receipt_across_restart(inventory, monke
     wave=sequence.advance(db,run,settings)
     db.commit()
     assert wave and objects[0].wave_id==objects[1].wave_id==wave.id
+    assert m.pause_wave(wave.id, db)['status'] == 'PAUSED'
+    assert m.resume_wave(wave.id, db)['status'] == 'RESTORE_SCHEDULED'
     assert objects[2].wave_id is None and not sequence.advance(db,other,settings)
     wave.status='COMPLETED'
     for obj in objects[:2]:

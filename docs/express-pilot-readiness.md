@@ -1,5 +1,8 @@
 # Express P0 pilot readiness
 
+> Historical reference only. Schema 178 retires this pilot. Do not use these
+> activation instructions. Use the [continuous pipeline](express-continuous-pipeline-plan.md).
+
 **Decision: no live approval by default.** Keep `PILOT_ENABLED = False`.
 OCI evidence verifies an acknowledged commit whose receipt the test discarded;
 it does not resolve an operation still in flight. The legacy build flag

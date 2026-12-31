@@ -74,11 +74,10 @@
     'wave-form':'wave-description','automatic-wave-form':'automatic-wave-description',
     'prefix-wave-form':'prefix-wave-description','priority-import-wave-form':'priority-import-wave-description',
     'dynamic-wave-form':'dynamic-wave-description','wave-configuration-edit-form':'wave-configuration-description',
-    'express-preparation':'express-description'
   })){
     const form=el(container),row=el('wave-description-template').content.firstElementChild.cloneNode(true);
     row.querySelector('input').id=id;
-    const before=container==='express-preparation'?el('express-prep-result'):form.querySelector(':scope > .row');
+    const before=form.querySelector(':scope > .row');
     if(container==='dynamic-wave-form')el('pipeline-identity').prepend(row);
     else form.insertBefore(row,before);
   }
@@ -89,208 +88,6 @@
   const sameSource = () => context && String(selectedSource) === context;
   const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
   const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
-  const dispatchPanel=el('express-dispatch');
-  let recoveryOnly=true;
-  const dispatchText=(key,values={})=>window.t('expressDispatch.'+key,values);
-  const restoreIndexReady=value=>['READY','NOT_REQUIRED'].includes(value.restore_index);
-  let dispatch=null,dispatchBusy=false,dispatchError=false;
-  function resetDispatch(value){
-    dispatch=value;dispatchError=false;
-    if(!value)dispatchPanel.open=false;
-    renderDispatch();
-  }
-  function renderDispatch(){
-    const allowed=dispatch&&window.raijinConsoleRole==='ADMIN'&&sameSource()&&String(dispatch.source_id)===context
-      &&(!recoveryOnly||dispatch.state!=='DELIVERY_RECORDED');
-    dispatchPanel.classList.toggle('hidden',!allowed);
-    if(!allowed)return;
-    for(const node of dispatchPanel.querySelectorAll('[data-dispatch-copy]'))
-      node.textContent=dispatchText(node.dataset.dispatchCopy);
-    window.RaijinPriorityBadge?.prepend(dispatchPanel.querySelector('summary'),window.RaijinPriorityBadge.crown());
-    el('express-dispatch-scope').textContent=dispatchText('scope',{project:dispatch.project_id,source:context,
-      job:dispatch.job_id,size:bytes(dispatch.size_bytes),build:dispatch.build});
-    const state=el('express-dispatch-state');
-    const blocked=['PREPARATION_PENDING','OTHER_BATCH','MULTIPART_PENDING','PREVIOUS_DISPATCH_HELD','CHECKPOINT_HELD','LIFECYCLE_HELD','CONTROL_UNAVAILABLE'].includes(dispatch.state);
-    const partial=dispatch.state==='REVOKE_ONLY'||dispatch.state==='CONTROL_UNAVAILABLE';
-    const delivered=dispatch.state==='DELIVERY_RECORDED';
-    state.className=dispatchError||!listTrusted||blocked||partial?'warning':'hint';
-    state.textContent=dispatchText(dispatchError?'unknown':!listTrusted?'refresh':dispatch.state,
-      {date:date(dispatch.expires_at)});
-    const off=['OFF','REVOKED'].includes(dispatch.state);
-    const indexWarning=el('express-dispatch-index');
-    const ready=restoreIndexReady(dispatch);
-    indexWarning.classList.toggle('hidden',ready||dispatchError||!listTrusted||partial);
-    indexWarning.textContent=ready?'':dispatchText(dispatch.restore_index==='MISSING'?'missingIndex':
-      dispatch.restore_index==='INCOMPATIBLE'?'incompatibleIndex':'unknownIndex');
-    const canAuthorize=off&&ready;
-    const busy=dispatchBusy||!listTrusted||dispatchError||saving||Boolean(creationRequests);
-    const migrate=dispatchPanel.querySelector('[data-dispatch-copy="handover"]');
-    if(migrate){
-      const available=canAuthorize&&dispatch.state==='REVOKED'&&Boolean(dispatch.handover_wave_id);
-      migrate.classList.toggle('hidden',!available);
-      migrate.disabled=busy||!available||!canWrite();
-    }
-    const authorize=dispatchPanel.querySelector('[data-dispatch-copy="authorize"]');
-    const revoke=dispatchPanel.querySelector('[data-dispatch-copy="revoke"]');
-    authorize.classList.toggle('hidden',!canAuthorize);
-    authorize.disabled=busy||!canAuthorize||!canWrite();
-    revoke.classList.toggle('hidden',off||blocked||delivered);
-    revoke.disabled=busy||off||blocked||delivered;
-  }
-  dispatchPanel.addEventListener('click',async event=>{
-    const button=event.target.closest('button');
-    const action=button?.dataset.dispatchCopy,source=context,snapshot=dispatch,token=requestId;
-    const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
-      &&dispatch===snapshot&&window.raijinConsoleRole==='ADMIN'&&!saving&&!creationRequests;
-    if(!action||button.disabled||!snapshot||dispatchBusy||dispatchError||!valid())return;
-    const handover=action==='handover',authorize=action==='authorize'||handover;
-    const {revision,job_id,build,boot,generation}=snapshot;
-    const payload={revision,job_id,build,confirm:true};
-    if(handover){
-      if(snapshot.state!=='REVOKED'||!snapshot.handover_wave_id)return;
-      payload.wave_id=snapshot.handover_wave_id;
-    }
-    if(authorize){
-      if(!restoreIndexReady(snapshot)||!canWrite()||!['OFF','REVOKED'].includes(snapshot.state))return;
-      Object.assign(payload,{boot,generation});
-    }
-    dispatchBusy=true;renderDispatch();
-    try{
-      const prompt=()=>({message:dispatchText(handover?'confirmHandover':authorize?'confirmAuthorize':'confirmRevoke',
-        {source,job:job_id,wave:payload.wave_id}),
-        confirmLabel:dispatchText(action)});
-      const accepted=typeof confirmLocalizedAction==='function'
-        ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
-      if(!accepted||!valid()||(authorize&&!canWrite()))return;
-      await api('/api/express-dispatch/'+source+'/'+action,
-        {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-      if(valid())await loadWaveConfigurations(false,{postMutation:true});
-    }catch{
-      if(valid()){dispatchError=true;listTrusted=false;sync();}
-    }finally{dispatchBusy=false;renderDispatch();}
-  });
-  const prep=el('express-preparation'), proposal=el('express-proposal');
-  const selection=el('express-selection'), inventoryKey=el('express-inventory-key');
-  const exactGrant=()=>control?.state==='AUTHORIZED'&&control.selection==='EXACT_KEY';
-  const prepText=(key,values={})=>window.t('expressPrep.'+key,values);
-  let control=null, review=null, prepError=null, prepBusy=false;
-  function resetPreparation(next){
-    control=next;review=null;prepError=null;proposal.value='';
-    inventoryKey.value='';
-    el('express-description').value='';
-    selection.value='INVENTORY';
-    if(!control)prep.open=false;
-    renderPreparation();
-  }
-  function renderPreparation(){
-    const allowed=control&&window.raijinConsoleRole==='ADMIN'&&sameSource()
-      &&(!recoveryOnly||['AUTHORIZED','BUILD_CHANGED','EXPIRED','MULTIPART_HELD','REVOKE_ONLY'].includes(control.state));
-    prep.classList.toggle('hidden',!allowed);
-    if(!allowed)return;
-    for(const node of prep.querySelectorAll('[data-prep-copy]'))node.textContent=prepText(node.dataset.prepCopy);
-    window.RaijinPriorityBadge?.prepend(prep.querySelector('summary'),window.RaijinPriorityBadge.crown());
-    const state=control.enabled?control.state:'disabled';
-    const status=el('express-prep-state');
-    const guided=control.inventory_only===true;
-    const prepared=guided&&dispatch?.state==='PREPARATION_PENDING';
-    const message=prepared&&state==='AUTHORIZED'?'prepared':guided&&state==='AUTHORIZED'?'checkingFile':state;
-    status.textContent=prepText(message,{date:date(control.expires_at)});
-    status.classList.toggle('warning',['OTHER_SOURCE','DISPATCH_PENDING','MULTIPART_PENDING','PREVIOUS_DISPATCH_HELD','MULTIPART_HELD','CONTROL_UNAVAILABLE','REVOKE_ONLY'].includes(state));
-    const busy=prepBusy||!listTrusted||saving||creationRequests;
-    const button=key=>prep.querySelector('[data-prep-copy="'+key+'"]');
-    const open=!recoveryOnly&&control.state==='OFF'&&!(guided&&dispatch&&!['DELIVERY_RECORDED'].includes(dispatch.state));
-    if(guided&&!open&&control.state==='OFF')status.textContent=prepText('dispatchReady');
-    selection.closest('label').classList.toggle('hidden',!open||guided);
-    selection.disabled=!!busy;
-    const inventory=selection.value==='INVENTORY';
-    inventoryKey.closest('label').classList.toggle('hidden',!open||!inventory);
-    inventoryKey.disabled=!!busy;
-    el('express-description').closest('label').classList.toggle('hidden',!guided||!open||!!review?.resume_job);
-    el('express-description').disabled=!!busy;
-    proposal.closest('label').classList.toggle('hidden',!open||inventory);
-    proposal.disabled=!!busy;
-    button('review').classList.toggle('hidden',!open);
-    button('review').disabled=!!busy||(inventory?!inventoryKey.value:!proposal.files.length);
-    button('authorize').classList.toggle('hidden',!open||!control.enabled);
-    if(guided&&!review?.resume_job)button('authorize').textContent=prepText('checkS3');
-    if(prepared)button('revoke').textContent=prepText('finish');
-    button('authorize').disabled=!!busy||!review?.local_checks_passed;
-    button('revoke').classList.toggle('hidden',!['AUTHORIZED','BUILD_CHANGED','EXPIRED','MULTIPART_HELD','REVOKE_ONLY'].includes(state));
-    button('revoke').disabled=!!busy;
-    const result=el('express-prep-result');
-    result.className=prepError||review&&!review.local_checks_passed?'warning':'hint';
-    result.textContent=prepError?prepText(prepError):!review?'':review.resume_job
-      ?prepText('resume',{job:review.resume_job}):review.local_checks_passed
-      ?prepText('passed',{source:review.source_id,project:review.project_id,size:bytes(review.size_bytes)})
-      :review.reason==='DESTINATION_CONFLICT'?prepText('destinationConflict')
-      :inventory&&['NOT_IN_INVENTORY','OUTSIDE_FIRST_FILE_SCOPE','REVIEW_REVISION','RESERVED','DELIVERED'].includes(review.reason)
-      ?prepText(review.reason):prepText('failed',{reason:review.reason});
-  }
-  selection.onchange=inventoryKey.oninput=proposal.onchange=()=>{review=null;prepError=null;renderPreparation();};
-  inventoryKey.onpaste=event=>{
-    if(/[\r\n]/.test(event.clipboardData?.getData('text/plain')||'')){
-      event.preventDefault();inventoryKey.value='';review=null;prepError='invalidKey';renderPreparation();
-    }
-  };
-  prep.addEventListener('click',async event=>{
-    const action=event.target.closest('button')?.dataset.prepCopy;
-    if(recoveryOnly&&action!=='revoke')return;
-    const source=context, snapshot=control, token=requestId, file=proposal.files[0];
-    const mode=selection.value, key=inventoryKey.value;
-    const valid=()=>visible()&&listTrusted&&sameSource()&&source===context&&token===requestId
-      &&mode===selection.value&&key===inventoryKey.value&&file===proposal.files[0]
-      &&control===snapshot&&window.raijinConsoleRole==='ADMIN'&&!saving&&!creationRequests;
-    if(!action||!snapshot||prepBusy||!valid()||event.target.closest('button').disabled)return;
-    prepBusy=true;prepError=null;renderPreparation();
-    try{
-      const checking=action==='review',revoke=action==='revoke';
-      const payload={};
-      if(!revoke&&mode==='INVENTORY'){
-        if(!key)return;
-        payload.inventory_key=key;
-      }else if(!revoke){
-        if(!file||file.size>16384)throw new Error();
-        payload.selection=mode;
-        payload.proposal=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
-      }
-      if(!checking){
-        if(!revoke){
-          if(!review?.local_checks_passed||!snapshot.enabled)return;
-          payload.fingerprint=review.candidate_fingerprint;
-          if(review.resume_job)payload.resume_job=review.resume_job;
-        }
-        Object.assign(payload,{revision:snapshot.revision,build:snapshot.build,confirm:true});
-        const finish=revoke&&snapshot.inventory_only&&dispatch?.state==='PREPARATION_PENDING';
-        const start=!revoke&&snapshot.inventory_only&&!payload.resume_job;
-        if(start&&el('express-description').value.trim())payload.description=el('express-description').value.trim();
-        const prompt=()=>({message:prepText(finish?'confirmFinish':revoke?'confirmRevoke':payload.resume_job?'confirmResume':
-          start?'confirmCheckS3':
-          mode!=='PREFIX'?'confirmExact':'confirmAuthorize',
-          {source,job:payload.resume_job}),
-          confirmLabel:prepText(finish?'finish':start?'checkS3':action)});
-        if(!valid())return;
-        const accepted=typeof confirmLocalizedAction==='function'
-          ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
-        if(!accepted)return;
-      }
-      if(!valid())return;
-      const result=await api('/api/express-preparation/'+source+'/'+action,
-        {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-      if(!valid())return;
-      if(checking)review=result;
-      else if(await loadWaveConfigurations(false,{postMutation:true})){
-        if(revoke&&sameSource()&&source===context&&dispatch?.state==='OFF')dispatchPanel.open=true;
-      }
-    }catch(error){
-      if(valid()){
-        review=null;
-        if(action!=='review')prepError='unknown';
-        else if(mode!=='INVENTORY')prepError='invalid';
-        else prepError=error?.status===422&&error.message==='EXPRESS_INVALID_PROPOSAL'?'invalidKey':'checkFailed';
-        if(action!=='review'){listTrusted=false;sync();}
-      }
-    }finally{prepBusy=false;renderPreparation();}
-  });
   let draftEpoch=0, creationRequests=0;
   const draftChannels=new Map(), draftControllers=new Set(), initialControls=new Map();
   const previewDefaults=new Map([...document.querySelectorAll('#wave-creation-card [id$="-preview"]')].map(node=>[node,node.textContent]));
@@ -493,7 +290,7 @@
     if(!incrementalToggle)return;
     const source=currentSource();
     const dynamic=el('wave-creation-method').value==='dynamic';
-    const enabled=incrementalEnabled&&!control?.inventory_only&&dynamic&&canWrite()&&!!source;
+    const enabled=incrementalEnabled&&dynamic&&canWrite()&&!!source;
     el('incremental-option').classList.toggle('hidden',!enabled);
     incrementalToggle.disabled=!enabled||!listTrusted||saving||!!creationRequests||el('pipeline-filter-enabled').checked;
     const active=incrementalToggle.checked&&dynamic;
@@ -512,10 +309,6 @@
       }
     }
     if(active&&source){
-      el('incremental-prefix').closest('label').classList.toggle('hidden',exactGrant());
-      el('incremental-prefix-note').classList.toggle('hidden',exactGrant());
-      el('incremental-exact-note').classList.toggle('hidden',!exactGrant());
-      if(exactGrant())el('incremental-exact-note').textContent=prepText('exactNote');
       el('incremental-prefix').placeholder='s3://'+source.s3_bucket+'/'+ inc('prefixExample',"prefixo")+'/';
       el('incremental-route').textContent=inc('route',"Destino: {{uri}}",{uri:'oci://'+source.destination_bucket+'/'+(source.destination_prefix||'')});
     }
@@ -524,7 +317,7 @@
     if(!incrementalToggle?.checked||!sameSource()||!visible()||creationState().blocked)return;
     const source=currentSource(),id=context;
     const payload={incremental:true,storage_class:'STANDARD',
-      ...(exactGrant()?{preparation_revision:control.revision}:{prefix_uri:el('incremental-prefix').value}),
+      prefix_uri:el('incremental-prefix').value,
       pipeline_priority:Number(el('incremental-priority').value),max_bytes:dynamicWaveMaxBytes(),
       size_unit:el('dynamic-wave-unit').value,destination_bucket:source.destination_bucket,
       destination_prefix:source.destination_prefix};
@@ -556,7 +349,7 @@
       if(!listTrusted||!incrementalEnabled||!source.destination_bucket||typeof source.destination_prefix!=='string'
         ||el('wave-creation-method').value!=='dynamic'||el('pipeline-filter-enabled').checked)
         return blocked('INCREMENTAL_UNAVAILABLE',inc('unavailable',"Atualize a configuração da origem antes de continuar."));
-      if(!exactGrant()&&(!uri.startsWith(root)||uri.length<=root.length||!uri.endsWith('/')))
+      if((!uri.startsWith(root)||uri.length<=root.length||!uri.endsWith('/')))
         return blocked('INCREMENTAL_PREFIX',inc('prefix',"Informe a URI de um prefixo desta origem terminado em /."));
       if(!dynamicWaveMaxBytes())return blocked('INVALID_PARAMETERS',inc('size',"Informe um tamanho válido até 10 TB."));
       return {blocked:false,code:'READY',message:''};
@@ -589,8 +382,6 @@
   }
   let lastCreationState=null;
   function sync() {
-    renderDispatch();
-    renderPreparation();
     const source = currentSource();
     launch.disabled = !source || saving || Boolean(creationRequests);
     el('wave-configuration-new').disabled = !source || !canWrite() || saving || Boolean(creationRequests);
@@ -696,7 +487,6 @@
     if(!incrementalEnabled||!canWrite()||item.preparation_mode==='OUT_OF_SCOPE')return escape(inc('readOnly',"Somente consulta"));
     if(['LISTING','LISTED'].includes(item.status))return escape(inc('working',"Em andamento"));
     const button=(action,label)=>`<button type="button" class="secondary" data-incremental="${item.id}" data-action="${action}">${label}</button>`;
-    if(item.status==='PREVIEW'&&control?.inventory_only)return button('INCLUDE_LISTED',escape(prepText('createWave')));
     if(item.status==='PREVIEW')return button('NEW_ONLY',escape(inc('newOnly',"Somente novos")))+' '+button('INCLUDE_LISTED',escape(inc('include',"Incluir histórico listado")));
     if(item.preparation_mode==='SINGLE_USE'&&item.incremental)return escape(t('incrementalConfig.singleUseDone'));
     return button('DISCOVER',escape(inc('discover',"Executar discovery incremental")));
@@ -706,14 +496,6 @@
     const item=rows.find(row=>row.id===Number(button.dataset.incremental)&&row.mode==='incremental');
     if(!item)return;
     const source=context,action=button.dataset.action,discovery=action==='DISCOVER';
-    if(!discovery&&control?.inventory_only){
-      const snapshot=control;
-      const prompt=()=>({message:prepText('confirmWave',{source,job:item.incremental.job_id}),
-        confirmLabel:prepText('createWave')});
-      const accepted=typeof confirmLocalizedAction==='function'
-        ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
-      if(!accepted||control!==snapshot||!listTrusted||!sameSource()||!visible()||!canWrite()||creationRequests)return;
-    }
     const key=source+':'+item.id+':'+item.revision;
     if(discovery&&!discoveryRequests.has(key)){
       const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
@@ -851,7 +633,7 @@
   function dataMarkup(item) {
     if(item.mode==='incremental'){
       const info=item.incremental;
-      const prefix=item.parameters.selection==='EXACT_KEY'?escape(prepText('inventory')):
+      const prefix=item.parameters.selection==='EXACT_KEY'?escape(t('expressPrep.inventory')):
         `<code style="overflow-wrap:anywhere">${escape(item.parameters.prefix_uri)}</code>`;
       if(!info)return prefix+'<br>'+escape(inc('empty',"Sem listagem até agora."));
       const observed=`<br>${escape(inc('observed',"Listagem #{{id}}: {{files}} arquivos · {{size}}",{id:info.job_id,files:fmt(info.observed_objects),size:bytes(info.observed_bytes)}))}`;
@@ -861,7 +643,7 @@
       const warning=info.destination_conflict?'expressPrep.destinationConflict':
         info.listing_conflict?'incrementalConfig.listingConflict':info.preparation_held?'incrementalConfig.preparationHeld':null;
       const preview=item.preparation_mode==='SINGLE_USE'&&item.status==='PREVIEW';
-      const notice=preview?`<br><small class="warning">${escape(t(control?.inventory_only?'expressPrep.preview':'incrementalConfig.singleUsePreview'))}</small>`
+      const notice=preview?`<br><small class="warning">${escape(t('incrementalConfig.singleUsePreview'))}</small>`
         :warning?`<br><small class="warning">${escape(t(warning))}</small>`:'';
       return prefix+observed+history+result+notice+`<br>${escape(inc('admitted',"Reservados: {{files}} · {{size}}",{files:fmt(info.admitted_objects),size:bytes(info.admitted_bytes)}))}<br>${escape(inc('excluded',"Fora do filtro: {{count}}",{count:fmt(info.excluded_count)}))}`+runs;
     }
@@ -957,8 +739,6 @@
     if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
     const source = context, token = ++requestId;
     listController?.abort();listTrusted=false;
-    renderDispatch();
-    renderPreparation();
     const controller=new AbortController();listController=controller;
     // A confirmed write must not keep the editor locked indefinitely while
     // a managed read waits for admission or the transport stops responding.
@@ -984,13 +764,10 @@
         ?await RaijinPanelReads.retryTransient(read,controller.signal,{visible,visibilityTarget:options.visibilityTarget}):await read();
       if(controller.signal.aborted||token!==requestId||!sameSource()||context!==source||!visible())return false;
       incrementalEnabled=data.incremental_enabled===true;
-      recoveryOnly=data.express_recovery_only!==false;
-      resetPreparation(data.express_control);
       nextIncremental=data.next_before_incremental===true;
       rows = append ? [...rows,...data.items] : data.items;
       nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;
-      resetDispatch(data.express_dispatch);
-      readingLabels.delete(list);render();renderPreparation();syncIncremental();scheduleTotals(source,token);return true;
+      readingLabels.delete(list);render();syncIncremental();scheduleTotals(source,token);return true;
     } catch(error) {
       if(!controller.signal.aborted&&token===requestId&&sameSource()&&visible()) {
         if(!listLoaded)readLabel(list,'failed',{details:error.message});
@@ -1003,42 +780,10 @@
       if(!retained)note.remove();
     }
   };
-  window.reviewLegacyDispatch = async function(grant,current,closeAlert) {
-    if(window.raijinConsoleRole!=='ADMIN'||!current())return;
-    const id=String(grant.source_id);
-    const find=()=>sources.find(row=>String(row.id)===id);
-    if(!find()||sourceListState!=='ready')await loadSources({waitForSource:false});
-    if(!current())return;
-    const project=String(find()?.migration_project_id||'');
-    const selector=el('migration-project-select');
-    const available=()=>[...selector.options].some(option=>option.value===project);
-    if(!project)throw Error();
-    if(!available())await window.raijinRefreshProjectCatalog();
-    if(!current())return;
-    if(!available()||String(find()?.migration_project_id)!==project||saving||creationRequests)throw Error();
-    closeAlert();
-    showView('migrations',{load:false,scroll:false});
-    selectedSource=id;
-    selector.value=project;
-    if(String(window.raijinSelectedProjectId)!==project)
-      selector.dispatchEvent(new Event('change',{bubbles:true}));
-    else void applyProjectSourceContext();
-    if(String(selectedSource)!==id||String(window.raijinSelectedProjectId)!==project||
-        el('source-select').value!==id)return say(()=>window.t('waveHealth.unavailable'),true);
-    void selectSource().catch(()=>say(()=>window.t('waveHealth.unavailable'),true));
-    const loaded=await window.openWaveConfigurations();
-    if(!loaded||!visible()||context!==id||!sameSource())return;
-    if(dispatch?.job_id!==grant.job_id||dispatch.state==='AUTHORIZED'||dispatchPanel.classList.contains('hidden'))
-      return say(()=>window.t('waveHealth.resolved'),false);
-    dispatchPanel.open=true;
-    dispatchPanel.querySelector('summary').focus();
-  };
   window.openWaveConfigurations = function() {
     if(saving||creationRequests)return say('Há uma alteração de configuração em andamento. Aguarde a confirmação antes de abrir outra edição.',true);
     if(!selectedSource)return say('Selecione uma origem.',true);
     rememberDefaults();resetDraft();
-    resetPreparation(null);
-    resetDispatch(null);
     incrementalEnabled=false;
     context = String(selectedSource);editing=null;syncSourceDependentControls();
     el('wave-configuration-removal-status').classList.add('hidden');
@@ -1204,8 +949,6 @@
     }
     localizeDescriptions();
     if(el('import-pipeline-priority')?.value==='0')sync();
-    renderDispatch();
-    renderPreparation();
     if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)
       el('wave-configuration-removal-message').textContent=removalCopy();
     if(!visible()||!sameSource())return;

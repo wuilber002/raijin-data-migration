@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 177
+PRODUCTION_SCHEMA_VERSION = 178
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -188,6 +188,7 @@ MIGRATION_DESCRIPTIONS = {
     175: "Persist rolling Raiju display samples separately from independent control windows",
     176: "Queue uncached configuration totals for background calculation",
     177: "Persist bounded P0 monitoring snapshots independently of transfer authority",
+    178: "Retire single-file pilot grants without changing continuous P0 or delivery evidence",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2630,11 +2631,72 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (177, :description, :checksum)"
             ), {"description": description, "checksum": migration_checksum(177, description)})
             revision = 177
+        if revision < 178:
+            retire_legacy_express(connection)
+            description = MIGRATION_DESCRIPTIONS[178]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (178, :description, :checksum)"
+            ), {"description": description, "checksum": migration_checksum(178, description)})
+            revision = 178
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
             raise ProductionMigrationError(f"No migration path from revision {revision}")
     return revision
+
+
+def retire_legacy_express(connection):
+    """Require settlement before removing the only recovery path, under the migration lock."""
+    import json
+    from app import express_dispatch_control as old, main as m
+    from app.express_authorization import grants
+    from app.express_window_reservation import reservation, commit_intent
+
+    def singleton(table):
+        return connection.execute(select(table).where(table.c.id == 1).with_for_update()).first()
+
+    preparation = singleton(grants)
+    dispatch = singleton(old.dispatch_control)
+    prepared = singleton(old.prepared_file)
+    obj, q = m.ObjectRecord, m.TransferQueueItem
+    targets = {(row.source_id, row.job_id) for row in (prepared, dispatch) if row}
+    # Pre-UI builds could freeze a batch without the singleton control row.
+    # Scan only wave metadata, never the source inventory.
+    wave, batch = m.Wave, m.incremental_pipeline.batch_runs
+    policies = m.express_priority.policies
+    if (connection.scalar(select(policies.c.wave_id).where(policies.c.priority == 0).limit(1)) is not None
+            or connection.scalar(select(batch.c.run_id).where(batch.c.priority == 0).limit(1)) is not None):
+        pending = select(wave.id, wave.source_id, batch.c.job_id).outerjoin(
+            batch, batch.c.run_id == wave.pipeline_run_id).where(
+                wave.planner_mode != 'P0_IMPORT', wave.status.not_in(('COMPLETED', 'VERIFIED', 'SUPERSEDED')),
+                (batch.c.priority == 0) | wave.id.in_(select(policies.c.wave_id).where(policies.c.priority == 0)))
+        for wid, source_id, job_id in connection.execute(pending):
+            if (source_id, job_id) not in targets:
+                raise ProductionMigrationError(f"Legacy P0 wave #{wid}: unresolved pilot before update")
+    for source_id, job_id in targets:
+        settled = select(obj.id).where(
+            obj.id == old._only_object(job_id), obj.source_id == source_id, old._delivered(),
+            ~select(q.id).where(q.object_id == obj.id, (
+                (q.state == 'LEASED') | q.lease_token.is_not(None) | q.lease_owner.is_not(None)
+                | q.lease_expires_at.is_not(None) | q.id.in_(select(reservation.c.item_id)))).exists(),
+            ~select(commit_intent.c.token).where(commit_intent.c.object_id == obj.id).exists())
+        if connection.scalar(settled) is None:
+            raise ProductionMigrationError(
+                f"Legacy P0 job #{job_id}: confirm OCI delivery and settle checkpoints before updating")
+
+    def audit(row, kind):
+        connection.execute(m.ConsoleAuthAuditEvent.__table__.insert().values(
+            event_type=kind, target=f"source:{row.source_id}",
+            detail_json=json.dumps(dict(revision=row.revision + 1, reason="PILOT_RETIRED"))))
+
+    if dispatch and dispatch.revoked_at is None:
+        connection.execute(old.dispatch_control.update().where(old.dispatch_control.c.id == 1)
+                           .values(revision=dispatch.revision + 1, revoked_at=m.utcnow()))
+        audit(dispatch, "EXPRESS_DISPATCH_REVOKED")
+    if preparation and preparation.proposal is not None:
+        connection.execute(grants.update().where(grants.c.id == 1)
+                           .values(revision=preparation.revision + 1, proposal=None))
+        audit(preparation, "EXPRESS_PREPARATION_REVOKED")
 
 
 def prepare_transfer_queue_republication(connection):

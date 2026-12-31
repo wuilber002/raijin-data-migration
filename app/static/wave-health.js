@@ -32,7 +32,6 @@
   function describe(issue){
     if(issue.evidence_hold && issue.incident==null)return tr('evidenceHold');
     if(issue.missing_restore && issue.incident==null)return tr('missingRestore');
-    if(issue.legacy_dispatch && issue.incident==null && !issue.task)return tr('legacy');
     return tr(issue.incident!=null?'blocked':issue.severity==='danger'?'failed':'retry')+
       (issue.task?' · '+issue.task:'');
   }
@@ -73,29 +72,10 @@
     });
     for(const [id,row] of Object.entries(data.waves)){
       if(selected&&selected!==id)continue;
-      if(!selected&&row.incident!=null&&!row.detail&&!row.legacy_dispatch&&!row.missing_restore)continue;
+      if(!selected&&row.incident!=null&&!row.detail&&!row.missing_restore)continue;
       if(row.missing_restore)content.append(node('p',tr('missingRestoreHelp')));
       if(!selected)content.append(node('p','#'+id+' · '+describe(row)));
       if(row.evidence_hold)renderEvidence(content,id);
-      if(row.legacy_dispatch){
-        const grant=row.legacy_dispatch;
-        content.append(node('p',tr('scope',{source:grant.source_id,job:grant.job_id})),
-          node('p',window.t('expressDispatch.'+grant.state)),node('p',tr('steps')));
-        if(window.raijinConsoleRole==='ADMIN'){
-          const review=node('button',tr('review'));
-          review.onclick=async()=>{
-            review.disabled=true;
-            const current=()=>review.isConnected&&!modal.classList.contains('hidden')&&
-              window.raijinConsoleRole==='ADMIN'&&data.waves[id]?.legacy_dispatch?.job_id===grant.job_id;
-            try{
-              await window.reviewLegacyDispatch(grant,current,()=>close.click());
-            }catch{
-              if(current())content.append(node('p',tr('unavailable')));
-            }finally{review.disabled=false;}
-          };
-          content.append(review);
-        }
-      }
       if(row.detail)copyable(row.detail);
       if(row.task==='POLL_RESTORE'&&row.severity==='danger')content.append(node('p',tr('poll')));
     }

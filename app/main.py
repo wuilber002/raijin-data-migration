@@ -2918,7 +2918,7 @@ def login_throttled(failures_in_window: int, failures_in_short_window: int) -> b
 
 def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     """Central deny-by-default route policy; keep worker APIs out of human RBAC."""
-    if (path.startswith(("/api/express-preparation/", "/api/express-dispatch/", "/api/express-import/"))
+    if (path.startswith("/api/express-import/")
             or (method == "POST" and express_priority.ui_build() and path.startswith("/api/sources/")
                 and path.endswith(("/waves/incremental", "/incremental-scope", "/incremental-discovery")))):
         return ConsoleRole.ADMIN
@@ -7801,15 +7801,12 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
             "build_revision": RAIJIN_BUILD_REVISION,
             "boot_id": boot_identity(),
             "express_pilot_enabled": express_priority.PILOT_ENABLED is True,
-            "express_ui_single_file": express_priority.ui_build(),
             "express_grants": express_grant_observation.bundle_snapshot(session),
             "express_restore_index": express_restore_index.bundle_status(session),
             "express_preparation_enabled": express_priority.OPERATIONAL_PREPARATION or express_priority.preparation_scope() is not None,
             "host": {"platform": os.uname().sysname, "release": os.uname().release},
             "settings": settings_dict(runtime_settings(session)),
         }),
-        "express-dispatch.json": capture.get("express-dispatch.json",
-            lambda: express_dispatch_control.diagnostics(session)),
         "host-status.json": capture.get("host-status.json", platform_status, database=False),
         "host-resource-history.json": capture.get("host-resource-history.json", platform_status_history, database=False),
         "container-resources.json": capture.get("container-resources.json", lambda: file_snapshot(
@@ -19865,68 +19862,6 @@ def control_express_import(source_id: int, run_id: int, action: str, payload: di
     return {"pipeline_run_id": run_id, "action": action}
 
 
-@app.post("/api/express-dispatch/{source_id}/{action}")
-def manage_express_dispatch(source_id: int, action: str, payload: dict, request: FastAPIRequest,
-                            session: Session = Depends(get_session)) -> dict:
-    from sqlalchemy.exc import SQLAlchemyError
-    principal = console_principal(request)
-    if principal["role"] != ConsoleRole.ADMIN:
-        raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
-    if action not in ("authorize", "revoke", "handover"):
-        raise HTTPException(422, "EXPRESS_INVALID_ACTION")
-    try:
-        result = express_dispatch_control.change(session, source_id, principal["id"], payload,
-                                                  revoke=action == "revoke", handover=action == "handover")
-        session.commit()
-        return result
-    except SQLAlchemyError:
-        session.rollback()
-        raise HTTPException(409, "EXPRESS_REFRESH_REQUIRED") from None
-
-
-@app.post("/api/express-preparation/{source_id}/{action}")
-def manage_express_preparation(source_id: int, action: str, payload: dict, request: FastAPIRequest,
-                               session: Session = Depends(get_session)) -> dict:
-    from sqlalchemy.exc import SQLAlchemyError
-    principal = console_principal(request)
-    if principal["role"] != ConsoleRole.ADMIN:
-        raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
-    try:
-        if action in ("review", "authorize") and "inventory_key" in payload:
-            if "proposal" in payload or "selection" in payload:
-                raise ValueError("Conflicting file selection")
-            payload = payload.copy()
-            payload["proposal"] = express_authorization.InventoryFile(source_id, payload.pop("inventory_key"))
-        elif action in ("review", "authorize") and "selection" in payload:
-            payload = payload.copy()
-            payload["proposal"] = express_authorization.selected_proposal(
-                payload.get("proposal"), payload.pop("selection"))
-        if action == "review" and payload.keys() == {"proposal"}:
-            return express_authorization.review(session, source_id, payload["proposal"])
-        required = {"revision", "build", "confirm"}
-        if action == "authorize":
-            required.update(("proposal", "fingerprint"))
-            if "resume_job" in payload:
-                required.add("resume_job")
-            elif "description" in payload and express_priority.ui_build():
-                required.add("description")
-        if (action not in ("authorize", "revoke") or payload.keys() != required
-                or payload["confirm"] is not True):
-            raise ValueError("Invalid confirmation")
-        result = express_authorization.change(session, source_id, principal["id"],
-            revision=payload["revision"], build=payload["build"], revoke=action == "revoke",
-            proposal=payload.get("proposal"), fingerprint=payload.get("fingerprint"),
-            resume_job=payload.get("resume_job"))
-        if action == "authorize" and express_priority.ui_build() and not payload.get("resume_job"):
-            result["discovery"] = express_authorization.start_file(
-                session, source_id, result["revision"], description=payload.get("description", ""))
-        session.commit()
-        return result
-    except (ValueError, OverflowError, RecursionError):
-        raise HTTPException(422, "EXPRESS_INVALID_PROPOSAL") from None
-    except SQLAlchemyError:
-        session.rollback()
-        raise HTTPException(409, "EXPRESS_REFRESH_REQUIRED") from None
 
 
 @app.get("/api/sources/{source_id}/wave-configurations")
@@ -19957,7 +19892,7 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     wave_counts = wave_configurations.page_wave_counts(session, rows[:limit], runs=runs)
     totals = (wave_configurations.data_totals.persisted_for_page(rows[:limit]) if persisted_only
               else wave_configurations.data_totals.for_page(session, rows[:limit]))
-    preparation, preparation_status = express_authorization.configuration_snapshot(session, source)
+    preparation = None
     summaries = incremental_pipeline.summaries_for_page(session, rows[:limit], scope=preparation)
     holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
     principal = getattr(request.state, "console_principal", None) if request else None
@@ -19965,9 +19900,6 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     controls = express_import.controls(session, runs, admin)
     return {"source_id": source_id, "incremental_enabled": bool((admin or not express_priority.ui_build())
             and express_priority.discovery_in_scope(source, preparation)),
-            **({"express_recovery_only": True, "express_control": preparation_status,
-                "express_dispatch": express_dispatch_control.configuration_snapshot(session, source_id)}
-               if principal and principal["role"] == ConsoleRole.ADMIN else {}),
             "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
                 preparation_scope=preparation,
                 totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
@@ -24150,6 +24082,21 @@ def _express_wave_held() -> None:
     }, headers={"X-Raijin-Error-Code": code})
 
 
+def _resume_express_checkpoint(session, wave, stage):
+    from app import express_import_authority
+    if (wave.status != "PAUSED" or wave.planner_mode != "P0_IMPORT"
+            or wave.restore_reapproval_required
+            or not session.execute(express_import_authority._members(wave).limit(1)).first()
+            or session.scalar(select(express_window_reservation_table.c.id).limit(1))
+            or session.scalar(select(TransferQueueItem.id).where(
+                TransferQueueItem.wave_id == wave.id,
+                or_(TransferQueueItem.state == "LEASED", TransferQueueItem.lease_token.is_not(None),
+                    TransferQueueItem.lease_owner.is_not(None), TransferQueueItem.lease_expires_at.is_not(None))
+            ).limit(1))):
+        _express_wave_held()
+    wave.status = stage
+
+
 def _change_express_wave_pause(session: Session, wave: Wave, *, resume: bool) -> dict:
     """Change admission only. Never cancel a lease, issue a grant or reconstruct a queue."""
     wave_configurations.lock_source(session, wave.source_id, nowait=True, allow_reference_inserts=True)
@@ -24174,39 +24121,7 @@ def _change_express_wave_pause(session: Session, wave: Wave, *, resume: bool) ->
             Event.kind.in_((*markers, resumed))).order_by(Event.id.desc()).limit(1))
         if marker not in markers:
             _reject_express_restore()
-        batch = express_dispatch_control.artifact(session)
-        if (wave.status != "PAUSED" or not batch or not batch.matches(session, required_wave_id=wave.id)
-                or session.scalar(select(express_window_reservation_table.c.id).limit(1))):
-            _express_wave_held()
-        checkpoint = session.scalar(select(express_dispatch_control.paused_checkpoint(batch, wave.id)))
-        items = session.scalars(select(TransferQueueItem).where(
-            TransferQueueItem.wave_id == wave.id).limit(2).execution_options(populate_existing=True)).all()
-        if len(items) > 1:
-            _express_wave_held()
-        item = items[0] if items else None
-        if checkpoint == "DELIVERY_RECORDED":
-            # A final commit already in flight at pause can still settle.
-            wave.status = "COMPLETED"
-        elif checkpoint != "READY":
-            _express_wave_held()
-        elif markers[marker] == scheduled:
-            # An interrupted Sei cannot park its own task after a crash. Let
-            # normal lease recovery reclaim it, without changing its owner here.
-            expired = and_(Task.state == TaskState.RUNNING, Task.lease_expires_at.is_not(None),
-                           Task.lease_expires_at < utcnow())
-            if item or session.scalar(select(Task.id).where(
-                    Task.wave_id == wave.id, Task.kind == "PREPARE_STANDARD",
-                    Task.state != TaskState.READY, ~expired).limit(1)):
-                _express_wave_held()
-            wave.status = scheduled
-        elif (not item or item.state not in ("READY", "RETRY_WAIT", "MULTIPART_RESUME")
-              or item.lease_token or item.lease_owner or item.lease_expires_at
-              or item.project_id != batch.project_id or item.source_id != batch.source_id
-              or not session.scalar(select(TransferQueueItem.id).where(
-                  TransferQueueItem.id == item.id, express_priority.scoped_multipart(TransferQueueItem)))):
-            _express_wave_held()
-        else:
-            wave.status = markers[marker]
+        _resume_express_checkpoint(session, wave, markers[marker])
         kind = resumed
         message = "Express P0 wave pause lifted. Dispatch still requires a valid grant and safe window."
     record_event(session, kind, message, source_id=wave.source_id, wave_id=wave.id)

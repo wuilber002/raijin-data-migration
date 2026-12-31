@@ -67,11 +67,6 @@ def collect(session):
     for wid in session.scalars(restore_recovery.missing()):
         if wid in waves:
             issues.setdefault(wid, {}).update(severity='danger', missing_restore=True)
-    from app.express_dispatch_control import pending_legacy_dispatch
-    pending = pending_legacy_dispatch(session)
-    if pending and waves.get(pending[0]) == pending[1]['source_id']:
-        wid, recovery = pending
-        issues.setdefault(wid, {}).update(severity='danger', legacy_dispatch=recovery)
     # Read only worker-produced page summaries, never scan the object inventory.
     recovery = {}
     polls = select(func.max(Task.id)).where(Task.wave_id.in_(waves),

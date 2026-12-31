@@ -1334,19 +1334,11 @@ def task_lease_heartbeat(task_id: int, lease_seconds: int):
         thread.join()
 
 
-def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None = None,
-               *, express_preparation_only: bool = False) -> Task | None:
+def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None = None) -> Task | None:
     from app.main import source_region_aligned_condition
     if maintenance.locked_control(session.connection(), shared=True)["active"]:
         session.rollback()
         return None
-    if express_preparation_only:
-        # Shin may help with one local preparation, never Sei's general queue.
-        # Use the same task lock, lease and admission filters as the regular consumer.
-        approved_wave = express_priority.standard_preparable(Task.wave_id, session, express_only=True)
-        if approved_wave is False:
-            return None
-        allowed_kinds = frozenset({'PREPARE_STANDARD'})
     now = utcnow()
     # The worker id is stable for this single-VM architecture.  After a
     # controlled service/VM restart, the replacement process can therefore
@@ -1383,11 +1375,8 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
             Wave.pipeline_run_id.not_in(import_pipeline_pool.blocked_submission_runs())))
         # Recover RUNNING leases so Sei can park their checkpoint on rollback.
         # Do not spend attempts or hide accepted-job polls behind held READY work.
-        if express_preparation_only:
-            query = query.where(approved_wave, or_(Task.state == TaskState.READY, Task.worker_id == WORKER_ID))
-        else:
-            query = query.where(or_(Task.state != TaskState.READY,
-                Task.kind != 'PREPARE_STANDARD', express_priority.standard_preparable(Task.wave_id, session)))
+        query = query.where(or_(Task.state != TaskState.READY,
+            Task.kind != 'PREPARE_STANDARD', express_priority.standard_preparable(Task.wave_id, session)))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
     if (not express_priority.PILOT_ENABLED or express_priority.APPROVED_BATCH is not None) and (
@@ -1410,7 +1399,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
                                 express_priority.ordinary(Task.wave_id), ready))
     candidates = list(session.scalars(
         query.order_by(Task.available_at, Task.id)
-        .with_for_update(skip_locked=True, of=Task).limit(1 if express_preparation_only else 64)
+        .with_for_update(skip_locked=True, of=Task).limit(64)
     ))
     task = None
     # An interrupted dispatcher always resumes its own durable task before a
@@ -1445,11 +1434,8 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
             # global expiry and capacity still decide who gets the slot.
             if len(transfer_candidates) == 64 and express_priority.ui_build():
                 from app import express_import
-                approved = express_priority.dispatch_scope(session)[1]
                 owners = set(session.scalars(select(Wave.source_id).where(
                     Wave.id.in_(select(express_import.active.c.wave_id)))))
-                if approved:
-                    owners.add(approved.source_id)
                 owners.difference_update(t.wave.source_id for t in transfer_candidates)
                 for owner_id in sorted(owners):
                     extra = session.scalar(query.where(Task.kind == 'TRANSFER_CONTINUOUS',
@@ -7897,9 +7883,8 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
         database_activity.mark(session,role,'task')
         if role == 'raikou-shin':
             controller_checkpoint()
-            task = claim_task(session, settings.task_lease_seconds, express_preparation_only=True)
-        else:
-            task = claim_task(session, settings.task_lease_seconds, allowed_task_kinds)
+            return
+        task = claim_task(session, settings.task_lease_seconds, allowed_task_kinds)
         if not task:
             return
         try:

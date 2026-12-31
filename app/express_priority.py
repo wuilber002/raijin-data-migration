@@ -8,8 +8,7 @@ from sys import float_info
 from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, and_, case, func, or_, select, true
 from sqlalchemy.exc import NoResultFound
 
-# Legacy frozen artifacts remain isolated from the admin-controlled single-file path.
-UI_SINGLE_FILE = True
+# Frozen values are retained for offline scenario replay only.
 APPROVED_BATCH = None
 PILOT_OPERATOR_APPROVED = False
 PREPARATION_SCOPE = None
@@ -59,8 +58,8 @@ def observer_build():
 
 
 def ui_build():
-    """Capability only. Neither preparation nor transfer is granted at startup."""
-    return UI_SINGLE_FILE and observer_build()
+    """Continuous imports use their own persisted, per-run approvals."""
+    return observer_build()
 
 
 def dispatch_capable():
@@ -73,10 +72,8 @@ def protect_restores(session):
         return True
     if not ui_build():
         return False
-    from app.express_dispatch_control import prepared_file
     from app.express_import import active
-    return session.scalar(select(select(prepared_file.c.id).where(prepared_file.c.id == 1).exists()
-                                 | select(active.c.slot).where(active.c.slot == 1).exists()))
+    return session.scalar(select(select(active.c.slot).where(active.c.slot == 1).exists()))
 
 
 def operational_build():
@@ -369,12 +366,9 @@ def dispatch_scope(session, *, lock=False):
     return (True, window.batch) if window and window.batch else (False, None)
 
 
-def standard_preparable(wave_id, session=None, *, express_only=False):
-    """Screen work before paging; Shin can help only the authorized UI singleton."""
+def standard_preparable(wave_id, session=None):
+    """Only ordinary waves and approved continuous imports can be prepared."""
     permitted, approved = dispatch_scope(session)
-    if express_only:
-        return (ui_build() and permitted and approved is not None and approved.max_objects == 1
-                and wave_id.in_(_approved_waves(approved, preparation=True)))
     eligible = ordinary(wave_id)
     if ui_build() and session is not None:
         from app import express_import as p

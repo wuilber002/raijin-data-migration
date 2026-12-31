@@ -482,11 +482,9 @@ def test_console_audit_covers_backend_event_codes_in_both_locales():
 
     source = (ROOT / "app/main.py").read_text(encoding="utf-8")
     events = set(re.findall(r"""auth_audit\(session, ["']([A-Z_0-9]+)["']""", source))
-    for module in ('express_authorization', 'express_dispatch_control'):
-        code = (ROOT / f"app/{module}.py").read_text(encoding="utf-8")
-        for line in code.splitlines():
-            if line.strip().startswith("event = "):
-                events.update(re.findall(r"""["'](EXPRESS_[A-Z_]+)["']""", line))
+    # Retired audit records must remain readable after the pilot is removed.
+    events.update({'EXPRESS_PREPARATION_RESUMED', 'EXPRESS_PREPARATION_REVOKED',
+                   'EXPRESS_DISPATCH_REVOKED', 'EXPRESS_DISPATCH_AUTHORIZED'})
     assert {'LOGIN_SUCCEEDED', 'EXPRESS_PREPARATION_RESUMED', 'EXPRESS_DISPATCH_REVOKED'} <= events
     for lang in ('pt-BR','en-US'):
         catalog = json.loads((ROOT / f"app/static/locales/{lang}.json").read_text(encoding="utf-8"))

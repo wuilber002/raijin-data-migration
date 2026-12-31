@@ -165,6 +165,28 @@ def test_dispatch_control_upgrade_never_seeds_authority(timeline_database):
             assert connection.execute(select(dispatch_control)).first() is None
 
 
+def test_pilot_retirement_disables_routes_and_revokes_only_once(timeline_database):
+    from app import main, express_authorization, express_dispatch_control
+    paths = {route.path for route in main.app.routes}
+    assert not any(path.startswith(('/api/express-dispatch/', '/api/express-preparation/')) for path in paths)
+    assert any(path.startswith('/api/express-import/') for path in paths)
+    grants = express_authorization.grants
+    with timeline_database.begin() as c:
+        c.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 178"))
+        c.execute(grants.insert().values(id=1, source_id=32, revision=1, build='a'*40,
+            fingerprint='a'*64, proposal='private', expires_at=main.utcnow()))
+        assert express_authorization.active_scope(c) is None
+        assert express_dispatch_control.active_window(c) is None
+    for _ in range(2):
+        assert migrate(timeline_database, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with timeline_database.connect() as c:
+            assert c.execute(select(grants.c.revision, grants.c.proposal)).one() == (2, None)
+            audit = main.ConsoleAuthAuditEvent
+            details = c.execute(select(audit.detail_json).where(
+                audit.event_type == 'EXPRESS_PREPARATION_REVOKED')).scalar_one()
+            assert json.loads(details) == {'revision': 2, 'reason': 'PILOT_RETIRED'}
+
+
 def test_p0_monitor_upgrade_preserves_authority_and_is_repeatable(timeline_database):
     from app.express_import import monitor, active
     with timeline_database.begin() as connection:

@@ -107,6 +107,10 @@ class Configuration(wave_configurations.DescribedWaveConfiguration):
         return value
 
 
+def record_materialization(session, scope, job_id):
+    scope.verify_materialization(session, job_id)
+
+
 def validate_route(session, source, payload, *, exact_key=None):
     from app import main as m
     m.active_source_or_409(session, source.id)
@@ -653,9 +657,7 @@ def _reconcile(session, source_id, identity):
         job.state, job.completed_at = 'SUCCEEDED', m.utcnow()
         session.execute(batches.update().where(batches.c.job_id == job.id).values(state=state, cursor=None))
         if scope is not None and state == 'ADMITTED':
-            from app.express_dispatch_control import freeze_file
-            fingerprint = scope.verify_materialization(session, job.id)
-            freeze_file(session, scope, job.id, fingerprint)
+            record_materialization(session, scope, job.id)
     session.commit()
 
 

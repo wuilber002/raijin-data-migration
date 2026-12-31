@@ -8,7 +8,8 @@ import pytest
 from sqlalchemy import select
 
 from app import express_priority as priority, incremental_pipeline as inc, main, real_worker
-from app import express_authorization as control
+import legacy_preparation as control
+import legacy_express_api
 from test_express_dispatch_control import stable_discovery_resources
 from test_express_first_file import proposed
 from test_incremental_pipeline import inventory, session, request_body
@@ -16,6 +17,7 @@ from test_incremental_pipeline import inventory, session, request_body
 
 @pytest.fixture
 def operator(proposed, monkeypatch):
+    legacy_express_api.install(monkeypatch)
     db, source, record = proposed
     monkeypatch.setattr(main, 'RAIJIN_BUILD_REVISION', 'a' * 40)
     admin = main.ConsoleUser(username='owner', password_hash='unused', role='ADMIN')
@@ -25,7 +27,7 @@ def operator(proposed, monkeypatch):
     request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
 
     def post(action, **payload):
-        return main.manage_express_preparation(source.id, action, payload, request, db)
+        return legacy_express_api.manage_express_preparation(source.id, action, payload, request, db)
 
     proposal = json.dumps(record)
     result = post('review', proposal=proposal)
@@ -37,7 +39,7 @@ def operator(proposed, monkeypatch):
 
 def test_normal_release_read_only_and_admin_boundary(operator):
     db, source, post, body, principal = operator
-    assert main.auth_route_requirement('/api/express-preparation/1/review', 'POST') == main.ConsoleRole.ADMIN
+    assert not hasattr(main, 'manage_express_preparation')
     assert control.status(db, source.id)['inventory_only'] is True
     with pytest.raises(HTTPException) as error:
         post('authorize', **body)
@@ -53,9 +55,8 @@ def test_normal_release_read_only_and_admin_boundary(operator):
 
 
 def exercise_controller_preparation(db, monkeypatch):
-    """Sei is busy on a different wave; only the approved singleton may pass."""
+    """Shin must not take over local pilot tasks even when Sei is busy."""
     from sqlalchemy.orm import sessionmaker
-    from app import express_dispatch_control as dispatch
     from test_restored_transfer_priority import queued
 
     task = db.scalars(select(main.Task)).one()
@@ -77,32 +78,22 @@ def exercise_controller_preparation(db, monkeypatch):
                      'replan_controller_sources', 'materialize_dynamic_pipeline_horizon',
                      'reconcile_restored_transfer_lane'):
             controller.setattr(real_worker, name, lambda *a, **kw: None)
-        with monkeypatch.context() as expired:
-            expired.setattr(dispatch, '_now', lambda: main.utcnow() + timedelta(hours=2))
-            assert real_worker.claim_task(db, 300, express_preparation_only=True) is None
-            db.rollback()
-        if db.bind.dialect.name == 'postgresql':
-            # An overlapping Sei claim has not yet committed its lease.
-            with sessionmaker(bind=db.bind)() as sei:
-                sei.execute(select(main.Task.id).where(main.Task.id == task.id).with_for_update())
-                assert real_worker.claim_task(db, 300, express_preparation_only=True) is None
-                db.rollback()
         real_worker.run_once('raikou-shin')
         db.expire_all()
-        assert (task.state, task.worker_id, task.attempts) == ('SUCCEEDED', 'shin', 1), task.error
+        assert (task.state, task.attempts) == ('READY', 0)
         assert (poll.state, poll.worker_id) == ('RUNNING', 'sei')
         assert (ordinary.state, ordinary.attempts) == ('READY', 0)
-        assert real_worker.claim_task(db, 300, express_preparation_only=True) is None
-        db.rollback()
+        db.delete(ordinary)
+        db.commit()
 
 
 @pytest.mark.parametrize('key,consumer', [
     ('shared/only.bin', 'sei'), ('error.parquet', 'sei'),
     ('error.parquet', 'shin'), ('shared/only.bin', 'shin'),
-    ('error.parquet', 'handover'),
 ])
 def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, consumer):
-    from app import express_dispatch_control as dispatch, restore_submission
+    import legacy_dispatch as dispatch
+    from app import restore_submission
     from app.express_window_reservation import WindowUnavailable, commit_intent
     from sqlalchemy.orm import sessionmaker
     from test_express_dispatch_window import publish_test_budget
@@ -174,7 +165,7 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
     def authorize(**overrides):
         payload = {k: state[k] for k in ('revision', 'job_id', 'build', 'generation', 'boot')}
         payload.update(confirm=True)
-        return main.manage_express_dispatch(source.id, 'authorize', payload | overrides, request, db)
+        return legacy_express_api.manage_express_dispatch(source.id, 'authorize', payload | overrides, request, db)
 
     for invalid in (dict(job_id=job_id+1), dict(confirm=False), dict(boot='b'*36),
                     dict(gates_accepted=dict.fromkeys(dispatch.GATES, True))):
@@ -195,10 +186,9 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
                         lambda *_: pytest.fail('P0 must not aggregate the entire source'))
     if consumer == 'shin':
         exercise_controller_preparation(db, monkeypatch)
-    else:
-        task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
-        assert task and task.kind == 'PREPARE_STANDARD'
-        restore_submission.submit(db, task, settings, real_worker)
+    task = real_worker.claim_task(db, 300, real_worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task and task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, real_worker)
     db.expire_all()
     item = db.scalars(select(main.TransferQueueItem)).one()
     assert item.state == 'READY' and not db.scalar(select(main.RestoreAttempt.id))
@@ -219,78 +209,13 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
     assert not wave_health.collect(db)['waves']
     with monkeypatch.context() as expired:
         expired.setattr(dispatch, '_now', lambda: stamp + timedelta(hours=2))
-        alert = wave_health.collect(db)['waves'][item.wave_id]
-        assert alert == dict(severity='danger', legacy_dispatch=dict(
-            source_id=source.id, job_id=job_id, state='EXPIRED'))
-        expired.setattr(dispatch.runtime_context, 'boot_identity', lambda: 'b'*36)
-        assert wave_health.collect(db)['waves'][item.wave_id]['legacy_dispatch']['state'] == 'CHANGED'
-        wave = db.get(main.Wave, item.wave_id)
-        original = wave.status
-        for hidden in ('PAUSED', 'COMPLETED'):
-            wave.status = hidden
-            db.flush()
-            assert item.wave_id not in wave_health.collect(db)['waves']
-        wave.status = original
-        db.flush()
+        assert not wave_health.collect(db)['waves']
     assert not wave_health.collect(db)['waves']
     assert (obj.multipart_upload_id, obj.multipart_upload_marker) == ('upload', 'marker')
     monkeypatch.setattr(real_worker, 'SessionLocal', sessionmaker(bind=db.bind))
     monkeypatch.setattr(real_worker, 'utcnow', lambda: stamp)
     monkeypatch.setattr(real_worker, 'worker_pause_requested', lambda: False)
     monkeypatch.setattr(priority, 'published', lambda *_, **__: snapshot(stamp))
-    if consumer == 'handover':
-        from app import express_import as p, express_import_authority as grants
-        item.state = 'MULTIPART_RESUME'
-        obj.restored_at = stamp - timedelta(days=4)
-        db.commit()
-        assert dispatch.diagnostics(db)['reason'] == 'ELIGIBLE'
-        item.retry_at = stamp + timedelta(minutes=10)
-        db.flush()
-        assert dispatch.diagnostics(db)['reason'] == 'BACKOFF'
-        assert not real_worker._continuous_ready_item_count(db, source.id, stamp)
-        db.rollback()
-        with pytest.raises(HTTPException):
-            main.manage_express_dispatch(source.id, 'handover', dict(revision=1, job_id=job_id,
-                build=body['build'], confirm=True, wave_id=item.wave_id, boot=state['boot'],
-                generation=state['generation']), request, db)
-        db.rollback()
-        main.manage_express_dispatch(source.id, 'revoke', dict(revision=1, job_id=job_id,
-            build=body['build'], confirm=True), request, db)
-        panel = dispatch.configuration_snapshot(db, source.id)
-        assert panel['handover_wave_id'] == item.wave_id
-        payload = {k: panel[k] for k in ('revision','job_id','build','boot','generation')}
-        payload.update(confirm=True, wave_id=item.wave_id)
-        with pytest.raises(HTTPException):
-            main.manage_express_dispatch(source.id, 'handover', payload | dict(wave_id=-1), request, db)
-        db.rollback()
-        db.execute(p.active.insert().values(slot=1, run_id=999, wave_id=999))
-        with pytest.raises(HTTPException):
-            main.manage_express_dispatch(source.id, 'handover', payload, request, db)
-        db.rollback()
-        main.manage_express_dispatch(source.id, 'handover', payload, request, db)
-        wave = db.get(main.Wave, item.wave_id)
-        assert dispatch.configuration_snapshot(db, source.id) is None
-        assert grants.authority(db, wave, obj, stamp + timedelta(days=1)) == grants.HANDOVER_END
-        assert priority.candidate(db, {source.id}, stamp, claim=True) is item
-        assert (obj.multipart_upload_id, obj.multipart_upload_marker) == ('upload', 'marker')
-        from test_restored_transfer_priority import queued
-        _, other, _, _ = queued(db, 'ordinary-page')
-        db.add_all(main.Task(wave_id=other.id, kind='TRANSFER_CONTINUOUS',
-            available_at=stamp - timedelta(hours=1)) for _ in range(64))
-        db.commit()
-        transfer = real_worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
-        assert transfer and transfer.wave_id == wave.id
-        assert real_worker.claim_continuous_transfer_batch(db, source, settings, transfer) == [item]
-        db.commit()
-        gate = real_worker.express_dispatch_options(db, item, source)['express_window']
-        assert dispatch.configuration_snapshot(db, source.id) is None
-        db.commit()
-        with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
-            assert gate.issue_hold(('upload', 'marker', 16777216)) is None
-        scope = db.scalar(select(p.approvals.c.scope))
-        p.change(db, source.id, wave.pipeline_run_id, 'revoke', dict(scope=scope, confirm=True), principal['id'])
-        assert grants.authority(db, wave, obj, stamp) is None
-        return
     transfer = real_worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
     assert transfer and real_worker.claim_continuous_transfer_batch(db, source, settings, transfer) == [item]
     db.commit()
@@ -298,7 +223,7 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
     db.commit()
     with gate.admit((100,), part_numbers=(1,), request_ids={}, upload_id='upload'):
         assert gate.issue_hold(('upload', 'marker', 16777216)) is None
-        main.manage_express_dispatch(source.id, 'revoke', dict(revision=1, job_id=job_id,
+        legacy_express_api.manage_express_dispatch(source.id, 'revoke', dict(revision=1, job_id=job_id,
             build=body['build'], confirm=True), request, db)
         assert gate.issue_hold(('upload', 'marker', 16777216)) == 'DISPATCH_PAUSED'
     assert not priority.dispatch_permitted(db)
@@ -462,7 +387,7 @@ def test_expired_commit_reservation_blocks_preparation_not_revocation(enabled, a
     assert db.scalar(select(reservation.c.token)) == 'private'
 
 
-def test_configuration_page_reads_one_preparation_snapshot(enabled, monkeypatch):
+def test_configuration_page_ignores_old_authorizations(enabled, monkeypatch):
     from sqlalchemy import event
 
     db, source, post, body, principal = enabled
@@ -486,28 +411,13 @@ def test_configuration_page_reads_one_preparation_snapshot(enabled, monkeypatch)
         finally:
             event.remove(db.bind, 'before_cursor_execute', record)
         assert len(statements) == reads
-        assert ('express_control' in result) == (role == 'ADMIN')
+        assert 'express_dispatch' not in result and 'express_control' not in result
         assert 'private-etag' not in str(result) and body['fingerprint'] not in str(result)
         return result
 
     for role in ('ADMIN', 'OPERATOR', 'VIEWER'):
-        result = page(role, 1)
-        assert result['incremental_enabled'] and result['items'][0]['preparation_mode'] == 'SINGLE_USE'
-    from app.express_window_reservation import reservation
-    db.execute(reservation.insert().values(id=1, item_id=123, token='private-token', lease_token='lease',
-        part_count=0, reserved_bytes=0, valid_until=main.utcnow()))
-    held = page('ADMIN', 1)
-    assert held['express_control']['state'] == 'MULTIPART_HELD'
-    assert not held['incremental_enabled'] and 'preparation_mode' not in held['items'][0]
-    assert 'private-token' not in str(held)
-    db.rollback()
-    post('revoke', revision=1, build=body['build'], confirm=True)
-    result = page('ADMIN', 1)
-    assert result['express_control']['state'] == 'OFF'
-    assert not result['incremental_enabled'] and 'preparation_mode' not in result['items'][0]
-    monkeypatch.setattr(priority, 'OPERATIONAL_PREPARATION', False)
-    monkeypatch.setattr(priority, 'UI_SINGLE_FILE', False)
-    assert not page('ADMIN', 0)['express_control']['enabled']
+        result = page(role, 0)
+        assert not result['incremental_enabled'] and 'preparation_mode' not in result['items'][0]
 
 
 def test_postgres_competing_authorization_preserves_revocation(enabled):
@@ -541,7 +451,7 @@ def test_revoke_preparation_does_not_wait_for_reservation_metadata(enabled):
         assert not result['incremental_enabled']
         assert body['fingerprint'] not in str(result) and 'private-etag' not in str(result)
         assert db.connection().exec_driver_sql("SHOW lock_timeout").scalar() == '350ms'
-        return result['express_control']
+        return control.configuration_snapshot(db, source)[1]
 
     with db.bind.connect() as blocker:
         blocker.exec_driver_sql('LOCK express_multipart_window_reservations IN ACCESS EXCLUSIVE MODE')

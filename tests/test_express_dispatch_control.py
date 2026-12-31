@@ -8,7 +8,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from app import express_dispatch_control as control, express_priority as priority, main, real_worker
+from app import express_priority as priority, main, real_worker
+import legacy_dispatch as control
+import legacy_express_api
 from app import express_window_reservation as windows, maintenance, restore_submission
 from test_express_first_batch import inventory, session, first_batch, prepared
 from test_express_dispatch_window import publish_test_budget
@@ -24,6 +26,7 @@ def stable_discovery_resources(monkeypatch):
 
 @pytest.fixture
 def pilot(first_batch, prepared, monkeypatch):
+    legacy_express_api.install(monkeypatch)
     db, scope, *_ = first_batch
     monkeypatch.setattr(priority, 'PREPARATION_SCOPE', None)
     monkeypatch.setattr(priority, 'PREPARATION_OPERATOR_APPROVED', False)
@@ -53,7 +56,7 @@ def pilot(first_batch, prepared, monkeypatch):
         if action == 'authorize':
             payload['gates_accepted'] = dict.fromkeys(control.GATES, True)
         payload.update(confirm=True, revision=revision)
-        return main.manage_express_dispatch(scope.source_id, action, payload | changes, request, db)
+        return legacy_express_api.manage_express_dispatch(scope.source_id, action, payload | changes, request, db)
     return db, prepared, principal, post
 
 
@@ -199,16 +202,15 @@ def test_missing_restore_index_blocks_grant_but_not_revocation(pilot):
 def test_admin_fence_and_stale_decisions(pilot, monkeypatch):
     db, batch, principal, post = pilot
     def controls():
-        request = SimpleNamespace(state=SimpleNamespace(console_principal=principal))
-        return main.list_wave_configurations(batch.source_id, before_id=None, limit=20,
-            persisted_only=True, defer_editability=True, request=request, session=db)
+        return (dict(express_dispatch=control.configuration_snapshot(db, batch.source_id))
+                if principal['role'] == 'ADMIN' else {})
     assert controls()['express_dispatch']['state'] == 'OFF'
     with monkeypatch.context() as disabled:
         disabled.setattr(priority, 'PILOT_OPERATOR_APPROVED', False)
         assert controls()['express_dispatch'] is None
         with pytest.raises(HTTPException, match='EXPRESS_DISPATCH_DISABLED'):
             post('authorize')
-    assert main.auth_route_requirement('/api/express-dispatch/1/authorize', 'POST') == 'ADMIN'
+    assert not hasattr(main, 'manage_express_dispatch')
     for role in ['OPERATOR', 'VIEWER']:
         principal['role'] = role
         assert 'express_dispatch' not in controls()
@@ -716,6 +718,31 @@ def test_reauthorization_rejects_uncertain_multipart_identity(leased, invalid):
             obj.multipart_parts_json, obj.transfer_progress_bytes) == checkpoint
 
 
+def test_retirement_requires_exact_receipt_then_revokes_once(leased):
+    from app.production_migrations import retire_legacy_express, ProductionMigrationError
+    db, _, _, _ = leased
+    item = db.scalars(select(main.TransferQueueItem)).one()
+    obj = db.get(main.ObjectRecord, item.object_id)
+    with pytest.raises(ProductionMigrationError):
+        retire_legacy_express(db.connection())
+    assert db.scalar(select(control.dispatch_control.c.revoked_at)) is None
+    obj.multipart_upload_id = obj.multipart_upload_marker = None
+    obj.state, item.state = 'TRANSFERRED', 'TRANSFERRED'
+    obj.transferred_at = item.transferred_at = main.utcnow()
+    obj.delivery_integrity_verified_at = obj.transferred_at
+    obj.delivery_integrity_checksum = real_worker.sha256_b64(b'complete')
+    obj.delivery_integrity_algorithm, obj.delivery_integrity_status = 'SHA256_MULTIPART', 'OCI_ACCEPTED'
+    item.lease_token = item.lease_owner = item.lease_expires_at = None
+    db.flush()
+    for _ in range(2):
+        retire_legacy_express(db.connection())
+    assert db.scalar(select(control.dispatch_control.c.revoked_at)) is not None
+    audit = main.ConsoleAuthAuditEvent
+    assert len(db.scalars(select(audit).where(audit.detail_json.contains('PILOT_RETIRED'))).all()) == 1
+    db.expire_all()
+    assert obj.state == 'TRANSFERRED' and obj.delivery_integrity_status == 'OCI_ACCEPTED'
+
+
 def test_reauthorization_distinguishes_completed_delivery_from_orphaned_parts(leased):
     db, post, _, _ = leased
     item = db.scalars(select(main.TransferQueueItem)).one()
@@ -813,7 +840,7 @@ def test_live_grant_checked_again_in_new_snapshot(leased):
 
 
 def test_postgres_competing_grants_before_first_row(pilot):
-    from app.express_authorization import lock_grant_issuance
+    from legacy_preparation import lock_grant_issuance
     from sqlalchemy.orm import Session
 
     db, batch, _, post = pilot
@@ -838,8 +865,7 @@ def test_revoke_dispatch_does_not_wait_for_checkpoint_metadata(pilot, monkeypatc
 
     def page():
         db.connection().exec_driver_sql("SET LOCAL lock_timeout = '350ms'")
-        result = main.list_wave_configurations(batch.source_id, None, 50, db, persisted_only=True,
-                                                defer_editability=True, request=request)
+        result = dict(express_dispatch=control.configuration_snapshot(db, batch.source_id))
         assert batch.expected_candidate not in str(result) and batch.expected_fingerprint not in str(result)
         assert db.connection().exec_driver_sql("SHOW lock_timeout").scalar() == '350ms'
         return result['express_dispatch']
