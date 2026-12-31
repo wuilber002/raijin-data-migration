@@ -7,7 +7,7 @@
 #wave-configurations-modal .modal-header{align-items:center}
 #wave-configurations-modal #wave-configurations-list{margin:1rem 0}
 #wave-configurations-modal .wave-configuration-actions{
-  justify-content:flex-start;gap:.5rem;flex-wrap:wrap;margin:1.4rem 0 2.25rem;padding-left:.75rem
+  justify-content:flex-start;gap:.5rem;flex-wrap:wrap;margin:1rem 0
 }
 #wave-configurations-modal .wave-creation-header{
   display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin:0 0 1rem
@@ -20,9 +20,11 @@
   flex:0 0 auto;width:auto;max-width:100%;min-height:42px;white-space:nowrap
 }
 #wave-configurations-modal #dynamic-wave-form{
-  grid-template-columns:minmax(0,1.45fr) minmax(0,1.05fr) minmax(0,.87fr) minmax(0,.62fr) minmax(0,1.05fr) minmax(0,1.25fr);
+  grid-template-columns:minmax(0,1fr) 140px 114px 120px 164px 218px;
   gap:12px;align-items:end
 }
+#wave-configurations-modal #dynamic-wave-form>.field{min-width:0}
+#wave-configurations-modal #dynamic-wave-form select{padding-inline:6px;width:100%}
 #wave-configurations-modal #dynamic-wave-form>.field{align-self:end;gap:.4rem}
 #wave-configurations-modal .wave-description-field:not(.hidden){
   display:grid;grid-column:1/-1;grid-template-columns:auto minmax(0,1fr);
@@ -72,8 +74,13 @@
 #incremental-fields .row{align-items:end;flex-wrap:wrap}
 #incremental-fields input{width:100%;min-width:15rem}
 #incremental-route{overflow-wrap:anywhere}
-#pipeline-filter{display:grid;grid-template-columns:19% minmax(0,1fr);gap:12px;margin-top:12px;align-items:start}
-#pipeline-filter label{display:block;font-size:13px;line-height:20px;margin-bottom:6px}
+#pipeline-filter{display:grid;grid-template-columns:minmax(210px,22%) minmax(0,1fr);gap:12px;margin-top:12px;align-items:start}
+#pipeline-filter:has(#pipeline-extensions:not([hidden])){grid-template-columns:minmax(260px,32%) minmax(0,1fr)}
+#pipeline-filter :is(#pipeline-prefix-panel,#p0-auto-policy,#p0-auto-policy>div){min-width:0}
+#pipeline-filter :is(.field,#pipeline-prefix-panel)>label:first-child{min-height:22px;display:flex;align-items:center;gap:4px}
+#pipeline-filter input[type=checkbox]{margin:0;flex:none}
+#pipeline-filter #pipeline-extension-note{display:block;margin-top:6px;line-height:20px}
+#pipeline-filter label{display:block;flex-direction:row;font-size:13px;line-height:20px;margin-bottom:6px}
 #pipeline-filter>.field{gap:0}
 #pipeline-filter select,#pipeline-filter .pipeline-line>*:not(datalist){height:42px;min-width:0}
 #pipeline-filter select{width:100%}
@@ -99,8 +106,12 @@
 #pipeline-result .pipeline-import-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 @media(max-width:900px){#pipeline-result:not(:empty){min-height:0}}
 #pipeline-suffixes{width:100%;flex:1}
-#pipeline-extensions{margin-top:8px}
-#suffix-list{background:#0c1424;border:1px solid #526481;border-radius:5px;height:140px;overflow:auto;padding:5px;margin:6px 0}
+#pipeline-extensions{margin-top:8px;display:flex;flex-wrap:wrap;column-gap:12px}
+#pipeline-extensions .pipeline-line,#suffix-list{flex:0 0 100%;min-width:0}
+#pipeline-filter #pipeline-extensions label{display:flex;align-items:center;gap:5px;margin:0}
+#pipeline-extensions:not([hidden]){min-width:0}
+#suffix-list{background:#0c1424;border:1px solid #526481;border-radius:5px;height:92px;overflow:auto;padding:5px;margin:6px 0}
+#pipeline-filter:has(#pipeline-extensions:not([hidden])) #pipeline-list{height:142px;min-height:0}
 #suffix-list>div{display:grid;grid-template-columns:2ch minmax(0,1fr) repeat(3,24px);align-items:center;font-size:13px;gap:2px}
 #suffix-list strong{overflow-wrap:anywhere}
 #suffix-list button{margin:0;padding:0;min-height:24px;height:24px;background:transparent;border:0}
@@ -118,19 +129,24 @@
 #p0-revision-confirm{padding:12px;background:#312817;border:1px solid #c69739;border-radius:8px}
 #p0-revision-confirm button{display:block;margin-top:12px}
 @media(max-width:750px){#p0-revisions .p0-edit-grid,#p0-edit-fields{grid-template-columns:1fr}}
-#p0-auto{grid-column:1/-1;display:grid;grid-template-columns:19% minmax(0,1fr);gap:12px}
-#p0-auto-policy{display:grid;grid-template-columns:minmax(0,1fr) 205px;gap:8px}
+#p0-auto{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;border-top:1px solid #34435a;padding-top:12px}
+#pipeline-filter #p0-auto label:has(input){display:flex;gap:6px;align-items:baseline;margin:0}
+#p0-auto-policy{display:grid;grid-template-columns:minmax(0,1fr) 224px;gap:8px 16px}
 #p0-auto-policy>.row,#p0-auto .row{flex-wrap:wrap;justify-content:space-between;align-items:center}
-#pipeline-filter #p0-zone{width:auto;height:34px}
-#p0-cron{display:grid;grid-template-columns:0.7fr 1.3fr 1fr 1fr 1.2fr;gap:8px;margin-top:6px}
-#p0-cron label{min-width:0;display:flex;flex-direction:column;justify-content:end}
+#pipeline-filter #p0-zone{width:218px;max-width:100%;flex:0 1 auto;height:42px;padding:4px 6px}
+#p0-cron{display:grid;grid-template-columns:.72fr 1fr 1fr 1.15fr 1.4fr;gap:8px;margin-top:6px}
+#pipeline-filter #p0-cron label{min-width:0;display:flex;flex-direction:column;justify-content:end}
 #p0-cron select{padding:4px;font-size:13px}
-#p0-next{font-size:13px;align-self:center}
+#pipeline-filter #p0-auto-policy>label{align-items:flex-start}
+#pipeline-filter #p0-auto-policy>label input{margin-top:4px}
+#p0-next{font-size:13px;line-height:1.5;overflow-wrap:anywhere;align-self:stretch;padding:10px;background:#0c1424;border:1px solid #34435a;border-radius:6px}
 #p0-next ul{margin:6px 0;padding-left:18px}
 #p0-auto-policy>small,#p0-auto-policy>label{grid-column:1/-1}
-@media(max-width:960px){#p0-auto,#p0-auto-policy{grid-template-columns:1fr}#p0-cron{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:1020px){#p0-auto-policy{grid-template-columns:minmax(0,1fr)}#p0-next ul{display:flex;flex-wrap:wrap;gap:4px 28px}}
+@media(max-width:780px){#p0-cron{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:460px){#p0-cron{grid-template-columns:minmax(0,1fr)}}
 #pipeline-filter [hidden]{display:none!important}
-@media(max-width:900px){#pipeline-filter{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:900px){#pipeline-filter,#pipeline-filter:has(#pipeline-extensions:not([hidden])){grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1020px){
   #wave-configurations-modal #wave-configuration-edit-form{grid-template-columns:repeat(3,minmax(0,1fr))}
   #wave-configurations-modal #dynamic-wave-form{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:1rem}
@@ -153,6 +169,7 @@
 #wave-configurations-modal #pipeline-identity .wave-description-field:not(.hidden){
   grid-column:auto;grid-template-columns:minmax(0,1fr);gap:.4rem
 }
-#pipeline-identity select{height:42px;min-width:155px}
+#pipeline-identity select{height:42px;min-width:0;width:100%}
+@media(min-width:1021px){#pipeline-identity{grid-template-columns:minmax(0,1fr) 218px}}
 #dynamic-wave-form:has(+ #incremental-fields:not(.hidden)) #pipeline-identity>.field{display:none}
 @media(max-width:560px){#pipeline-identity{grid-template-columns:minmax(0,1fr)}}

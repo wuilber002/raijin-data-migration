@@ -97,6 +97,35 @@ def test_prefix_atomic_import_and_mode_changes(console):
 
 
 @pytest.mark.parametrize("console", ["ADMIN"], indirect=True)
+def test_express_schedule_layout(console, tmp_path):
+    page, _, errors, _, _ = console
+    page.select_option('#pipeline-filter-type', 'extensions')
+    page.select_option('#import-pipeline-priority', '0')
+    page.fill('#pipeline-suffixes', '*.bam')
+    page.click('#suffix-add')
+    page.check('#p0-auto-enable')
+    page.wait_for_selector('#p0-next li:nth-child(3)')
+    assert page.is_hidden('#wave-creation-readiness')
+    assert page.is_disabled('#wave-create-submit')
+    for language in ('pt', 'en'):
+        page.evaluate('lang=>setLanguage(lang)', language)
+        for width in (1060, 900, 390):
+            page.set_viewport_size(dict(width=width, height=940))
+            panel = page.locator('#wave-configurations-modal .modal-panel')
+            page.locator('#p0-consent').scroll_into_view_if_needed()
+            panel.screenshot(path=str(tmp_path / f'pipeline-{language}-{width}.png'))
+            for selector in ('#dynamic-wave-form', '#pipeline-filter', '#p0-auto-policy'):
+                assert page.locator(selector).evaluate('e=>e.scrollWidth<=e.clientWidth+1'), (selector, width)
+            if width == 1060:
+                def rect(selector):
+                    return page.locator(selector).bounding_box()
+                assert abs(rect('#pipeline-filter-type')['y']-rect('#pipeline-key')['y']) < 2
+                assert abs(rect('#suffix-list')['y']+rect('#suffix-list')['height']-
+                           rect('#pipeline-list')['y']-rect('#pipeline-list')['height']) < 2
+    assert not errors
+
+
+@pytest.mark.parametrize("console", ["ADMIN"], indirect=True)
 def test_schedule_requires_explicit_consent(console):
     page, requests, errors, _, _ = console
     page.uncheck('#pipeline-filter-enabled')

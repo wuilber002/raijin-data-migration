@@ -201,7 +201,8 @@
     draw();
   }
   window.pipelineFilter={blocked,render,extensions,schedule,prefixes:()=>active()&&entries.length?[...entries]:undefined,
-    inlineHint:message=>validating||pending||message===emptyHint||message===type.options[0].text};
+    inlineHint:hint=>validating||pending||hint===emptyHint||hint===type.options[0].text||
+      (auto.checked&&recurring()&&hint===message('consent'))};
   enabled.onchange=type.onchange=switchFilter;
   document.addEventListener('raijin:wave-draft-reset',()=>{
     if(priority)priority.value='source';
