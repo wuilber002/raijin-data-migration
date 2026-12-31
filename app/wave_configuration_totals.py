@@ -216,6 +216,11 @@ def start(engine, stop):
     def run():
         while not stop.wait(5):
             try:
+                from app import express_monitor
+                express_monitor.advance(engine)
+            except Exception as exc:
+                print("express monitor:", type(exc).__name__, flush=True)
+            try:
                 advance(engine)
             except Exception as exc:
                 print("configuration totals worker:", type(exc).__name__, flush=True)

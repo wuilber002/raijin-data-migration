@@ -245,12 +245,32 @@ def _risk(session, approval):
 
 
 def controls(session, runs, admin):
+    from app import main as m
+    from app.console_read_facts import timestamp
     ids = [r.id for r in runs.values() if r.planner_version == PLANNER]
     if not ids:
         return {}
     result = {}
-    for row in session.execute(select(approvals).where(approvals.c.run_id.in_(ids))).mappings():
+    a, s = approvals.c, monitor.c
+    now = m.utcnow()
+    cfg = m.WaveCreationConfiguration
+    for row in session.execute(select(approvals, s.payload).select_from(approvals)
+            .outerjoin(cfg, cfg.id == a.configuration_id).outerjoin(monitor,
+            (s.run_id == a.run_id) & (s.source_id == a.source_id) &
+            (s.revision == cfg.revision) & (s.source_id == cfg.source_id) &
+            (s.configuration_id == a.configuration_id) & (s.revision == a.revision))
+            .where(a.run_id.in_(ids))).mappings():
         control = dict(revoked=bool(row.revoked_at), reason=row.hold_reason)
+        if row.payload:
+            point = json.loads(row.payload)
+            age = (now - timestamp(point['observed_at'])).total_seconds()
+            point['stale'] = point['run_state'] != 'COMPLETED' and not 0 <= age <= 60
+            expiry = timestamp(point.get('valid_until'))
+            if point['stale'] or expiry and now >= expiry or row.revoked_at or runs[row.run_id].completed_at:
+                point.update(capacity_bytes=None, eta=None, capacity_reason=None)
+            if row.hold_reason not in (None, 'AWAITING_OCI_RECEIPTS') or point['catching_up']:
+                point['eta'] = None
+            control['progress'] = point
         if admin and not row.revoked_at and not runs[row.run_id].completed_at:
             control['scope'] = row.scope
             if row.hold_reason == 'RISK_APPROVAL_REQUIRED':

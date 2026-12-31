@@ -159,6 +159,15 @@ Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL
   acompanhamento e não considerar a suíte completa validada.
 - P0-15b: contrato de leitura v177, tabela express_import_monitor com
   uma observação limitada por execução, sem efeito de autorização.
+- P0-15c: coletor no worker de estatísticas, uma execução por ciclo,
+  leitura da wave ativa e reconciliação de uma wave histórica por vez.
+  Só contabiliza comprovantes OCI com identidade e integridade válidas.
+  A leitura da página usa o snapshot na consulta de autorizações; a
+  estimativa de capacidade é um teto, não uma admissão. Previsão apenas
+  na última wave com pelo menos cinco entregas, progresso recente e
+  orçamento válido. Testes: 6 passaram (SQLite e PostgreSQL 16); totais
+  e importação: 48 passaram, 43 pulados, 2 de escala fora do recorte.
+  Sem Terraform (não afetado), suíte completa, publicação ou nuvem.
 
 - [x] P0-15a: totais da seleção dinâmica incluem reservas e objetos elegíveis
   ainda não reservados. Descartar totais parciais legados sem o marcador
