@@ -2,16 +2,75 @@
 import hashlib
 import json
 import re
+from dataclasses import dataclass, replace
 from urllib.parse import unquote
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, func, select
+from sqlalchemy import Boolean, case, func, or_, select
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
 MAX_PREFIXES = 2000
 MARKER = 'raijin:prefix-list:v1:'
+EXT_MARKER = 'raijin:extensions:v1:'
+
+
+@dataclass(frozen=True)
+class Extensions:
+    prefixes: tuple
+    patterns: tuple
+    sensitive: bool
+    ordered: bool
+
+    def rank(self, column):
+        key = column if self.sensitive else func.lower(column)
+        return case(*[(func.substr(key, func.length(key) - len(suffix) + 1) == suffix, index)
+                      for index, suffix in enumerate(self.patterns)])
+
+    def first_group(self, session, run, pending=False):
+        """Keep a partially reserved P0 page in its original group after restart."""
+        from app import main as m
+        if not self.ordered:
+            return self
+        obj, item = m.ObjectRecord, m.ImportPipelineItem
+        if pending:
+            rank = session.scalar(select(self.rank(obj.object_key)).join_from(item, obj, obj.id == item.object_id)
+                .where(item.pipeline_run_id == run.id, item.wave_id.is_(None)).limit(1))
+            if rank is None:
+                raise ValueError('Reserved object outside extension scope')
+        else:
+            filters = m.discovered_object_filters(run.source_id, list(self.prefixes) or '', run.selection_storage_class)
+            # Stop at the first nonempty group; avoid sorting the inventory.
+            rank = next((i for i, suffix in enumerate(self.patterns) if session.scalar(
+                select(obj.id).where(*filters, obj.wave_id.is_(None),
+                    predicate(obj.object_key, replace(self, patterns=(suffix,), prefixes=()))).limit(1))
+                is not None), None)
+        return replace(self, patterns=(self.patterns[rank],)) if rank is not None else self
+
+
+def suffixes(values, sensitive):
+    if not values or len(values) > 64:
+        raise ValueError('Expected 1–64 extensions')
+    result = []
+    for pattern in values:
+        if len(pattern) > 100 or not re.fullmatch(r'\*\.[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*', pattern):
+            raise ValueError('Expected *.bam or *.vcf.gz')
+        suffix = pattern[1:] if sensitive else pattern[1:].lower()
+        if suffix in result:
+            raise ValueError('Duplicate extension')
+        result.append(suffix)
+    return tuple(result)
+
+
+def extension_marker(uris, patterns, sensitive, ordered):
+    return EXT_MARKER + hashlib.sha256(json.dumps([uris, patterns, sensitive, ordered]).encode()).hexdigest()
+
+
+def run_marker(payload):
+    if payload.extensions:
+        return extension_marker(payload.prefixes, payload.extensions, payload.case_sensitive, payload.extension_priority)
+    return marker(payload.prefixes) if payload.prefixes else payload.prefix.strip()
 
 
 class PrefixRequest(BaseModel):
@@ -65,6 +124,14 @@ def _sqlite_match(element, compiler, **kw):
 
 
 def predicate(column, keys):
+    if isinstance(keys, Extensions):
+        key = column if keys.sensitive else func.lower(column)
+        groups = {}
+        for suffix in keys.patterns:
+            groups.setdefault(len(suffix), []).append(suffix)
+        matched = or_(*(func.substr(key, func.length(key) - width + 1).in_(suffixes)
+                        for width, suffixes in groups.items()))
+        return matched & predicate(column, keys.prefixes) if keys.prefixes else matched
     if not keys or not all(keys):
         raise ValueError('Empty prefix filter')
     return PrefixMatch(column, json.dumps(keys))
@@ -155,6 +222,14 @@ def suggestions(session, source, query):
 
 
 def validated(session, source, payload):
+    keys = validated_prefixes(session, source, payload)
+    if getattr(payload, 'extensions', None):
+        return Extensions(tuple(keys), suffixes(payload.extensions, payload.case_sensitive),
+                          payload.case_sensitive, payload.extension_priority)
+    return keys
+
+
+def validated_prefixes(session, source, payload):
     if payload.prefixes is None:
         return payload.prefix
     if payload.prefix or any(len(u) > 3200 or not u.startswith('s3://') or
@@ -173,6 +248,16 @@ def marker(uris):
 def selection(session, run):
     from app import wave_configurations
     value = run.selection_prefix or ''
+    if value.startswith(EXT_MARKER):
+        config = wave_configurations.configuration_for_run(session, run)
+        params = json.loads(config.parameters_json) if config else {}
+        uris, patterns = params.get('prefixes'), params.get('extensions')
+        sensitive, ordered = params.get('case_sensitive'), params.get('extension_priority')
+        if not config or config.source_id != run.source_id or extension_marker(
+                uris, patterns, sensitive, ordered) != value:
+            raise ValueError('Extension scope changed')
+        return Extensions(tuple(parse(uri, run.source.s3_bucket) for uri in uris or []),
+                          suffixes(patterns, sensitive), sensitive, ordered)
     if not value.startswith(MARKER) or len(value) != len(MARKER)+64:
         return value
     config = wave_configurations.configuration_for_run(session, run)

@@ -1,4 +1,10 @@
 {
+  "pipelinePrefix.extensions": "Extensões de arquivo",
+  "pipelinePrefix.patterns": "Extensões · uma por linha, em ordem de prioridade",
+  "pipelinePrefix.sensitive": "Diferenciar maiúsculas e minúsculas",
+  "pipelinePrefix.ordered": "Concluir cada extensão antes da próxima",
+  "pipelinePrefix.optional": "Prefixos opcionais. Sem prefixos, o filtro vale para toda a origem.",
+  "pipelinePrefix.invalidExtensions": "Informe de 1 a 64 extensões distintas, como *.bam ou *.vcf.gz.",
   "waveHealth.evidenceHold": "Verificação de evidências do S3 interrompida",
   "waveHealth.evidenceHelp": "Três verificações inconclusivas do mesmo arquivo. Confira o inventário e os metadados do S3 antes de verificar novamente. Nenhum novo restore foi solicitado.",
   "waveHealth.evidencePage": "Recuperação S3 · Último lote verificado em {{at}}",

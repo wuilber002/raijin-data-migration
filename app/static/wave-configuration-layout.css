@@ -98,6 +98,9 @@
 #pipeline-result button{margin:0;padding:.55rem .35rem;min-width:0;white-space:normal}
 #pipeline-result .pipeline-import-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 @media(max-width:900px){#pipeline-result:not(:empty){min-height:0}}
+#pipeline-suffixes{width:100%;resize:vertical;min-height:60px}
+#pipeline-extensions{margin-bottom:10px}
+#pipeline-extensions .row{gap:16px;flex-wrap:wrap}
 #pipeline-filter [hidden]{display:none!important}
 @media(max-width:900px){#pipeline-filter{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1020px){

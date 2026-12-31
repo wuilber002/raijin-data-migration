@@ -782,11 +782,21 @@
       <option value="" disabled selected>Selecione o filtro</option>
       <option value="objects">Importar arquivo</option>
       <option value="prefixes">Especificar prefixo</option>
+      <option value="extensions">Extensões de arquivo</option>
     </select>
     <div id="pipeline-revalidate"></div>
     <div id="pipeline-result" role="status"></div>
   </div>
   <div id="pipeline-prefix-panel" class="hidden">
+    <section id="pipeline-extensions" hidden>
+      <label for="pipeline-suffixes"></label>
+      <textarea id="pipeline-suffixes" rows="3" maxlength="6528" placeholder="*.bam&#10;*.vcf.gz"></textarea>
+      <div class="row">
+        <label><input id="pipeline-ordered" type="checkbox"> <span></span></label>
+        <label><input id="pipeline-case" type="checkbox"> <span></span></label>
+      </div>
+      <small id="pipeline-extension-note"></small>
+    </section>
     <label class="field" for="pipeline-key"><span>Prefixos S3 <span class="help" tabindex="0" data-help="Digite um prefixo ou importe um TXT com uma URI s3://bucket/prefixo por linha. A lista inteira precisa ser válida, sem duplicações nem sobreposições.">i</span></span></label>
     <div class="pipeline-line">
       <input id="pipeline-key" list="pipeline-options" autocomplete="off" placeholder="Ex.: Smoke_test/">
@@ -6123,6 +6133,7 @@ previewDynamicWaves=async function(){
   if($('#wave-creation-method').value==='import-pipeline')return previewImportPipelineFile();
   const draft=window.raijinWaveDraft?.capture('dynamic-wave-preview');if(draft&&!draft.current())return;
   const prefixes=window.pipelineFilter?.prefixes();
+  const filters=window.pipelineFilter?.extensions?.()||{};
   if(window.pipelineFilter?.blocked()){$('#dynamic-wave-preview').textContent='';return}
   const target=$('#dynamic-wave-preview'),sourceId=String(selectedSource||''),restoreDays=Number($('#dynamic-restore-days').value),maxBytes=dynamicWaveMaxBytes();
   if(!sourceId){target.textContent='Selecione uma origem para calcular a previsão.';return}
@@ -6136,9 +6147,9 @@ previewDynamicWaves=async function(){
     return;
   }
   const path=`/api/sources/${sourceId}/waves/dynamic-preview?restore_days=${restoreDays}&restore_tier=${$('#dynamic-restore-tier').value}&storage_class=${encodeURIComponent(storageClassValue())}&max_bytes=${maxBytes}`;
-  const display=window.raijinWaveDraft.estimateDisplay(target,path+JSON.stringify(prefixes),'Calculando previsão por objeto…');
+  const display=window.raijinWaveDraft.estimateDisplay(target,path+JSON.stringify([prefixes,filters]),'Calculando previsão por objeto…');
   try{
-    const d=prefixes?await api('/api/sources/'+sourceId+'/waves/prefix-preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prefixes,restore_days:restoreDays,restore_tier:$('#dynamic-restore-tier').value,storage_class:storageClassValue(),max_bytes:maxBytes})}):await api(path);
+    const d=prefixes||filters.extensions?await api('/api/sources/'+sourceId+'/waves/prefix-preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...filters,prefixes,restore_days:restoreDays,restore_tier:$('#dynamic-restore-tier').value,storage_class:storageClassValue(),max_bytes:maxBytes})}):await api(path);
     if(prefixes&&!Array.isArray(d.waves))throw Error('Prévia indisponível.');
     if(String(selectedSource)!==sourceId||(draft&&!draft.current()))return;
     const render=()=>{
@@ -6165,6 +6176,8 @@ async function submitDynamicWaves(){
   if($('#pipeline-filter-enabled').checked&&!window.pipelineFilter)return say(()=>copy('reloadFilter'),true);
   if(window.pipelineFilter?.blocked())return;
   const prefixes=window.pipelineFilter?.prefixes();
+  const filters=window.pipelineFilter?.extensions?.()||{};
+  const suffixInfo=filters.extensions?' · '+filters.extensions.join(filters.extension_priority?' → ':', '):'';
   const sourceId=String(selectedSource||''),restoreDays=Number($('#dynamic-restore-days').value),maxBytes=dynamicWaveMaxBytes();
   if(!sourceId)return say(()=>copy('source'),true);
   if(!restoreDays)return say(()=>copy('retention'),true);
@@ -6179,22 +6192,23 @@ async function submitDynamicWaves(){
     if(express&&!destination)return say(()=>window.t('expressImport.destinationMissing'),true);
     const prompt=()=>{
       if(express)return {message:window.t('expressImport.dynamicConfirm',{
-        scope:prefixes?copy('prefixCount',{count:fmt(prefixes.length)}):window.t('expressImport.wholeSource'),
+        scope:(prefixes?copy('prefixCount',{count:fmt(prefixes.length)}):window.t('expressImport.wholeSource'))+suffixInfo,
         source:source.s3_bucket,bucket:destination,tier,days:fmt(restoreDays),size:bytes(maxBytes)
       }),confirmLabel:copy('start')};
       const selection=prefixes?copy('prefixCount',{count:fmt(prefixes.length)})
         :Number.isSafeInteger(count)&&count>=0&&!['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)
           ?copy('inventoryCount',{count:fmt(count)}):'';
-      return {message:copy('dynamicConfirm',{size:bytes(maxBytes),selection}),confirmLabel:copy('start')};
+      return {message:copy('dynamicConfirm',{size:bytes(maxBytes),selection:selection+suffixInfo}),confirmLabel:copy('start')};
     };
     if(!await (typeof confirmLocalizedAction==='function'?confirmLocalizedAction(prompt):ask(prompt().message,{confirmLabel:prompt().confirmLabel})))return;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId||waveName!==(nameField?.value.trim()||''))return;
     if(window.pipelineFilter?.blocked()||JSON.stringify(prefixes)!==JSON.stringify(window.pipelineFilter?.prefixes())||$('#wave-creation-method').value!=='dynamic')return;
+    if(JSON.stringify(filters)!==JSON.stringify(window.pipelineFilter?.extensions?.()||{}))return;
     if(express!==isExpress()||selectedClass!==storageClassValue()||tier!==$('#dynamic-restore-tier').value||
       maxBytes!==dynamicWaveMaxBytes()||restoreDays!==Number($('#dynamic-restore-days').value)||$('#incremental-enabled')?.checked)return;
     const priority=express?{pipeline_priority:0,express_scope:prefixes?'PREFIXES':'SOURCE',approved_destination:destination}:{};
     setDynamicWaveCreationBusy(true);submitting=true;
-    const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...priority,prefixes,wave_name:waveName,restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
+    const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...priority,...filters,prefixes,wave_name:waveName,restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
     if(source)source.pipeline_scheduled_restores=true;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId)return;
     setDynamicWaveCreationBusy(false);submitting=false;

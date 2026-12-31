@@ -38,7 +38,19 @@
     pruneLabels();
     resultLabels.forEach(({apply})=>apply());
   });
-  const active=()=>method.value==='dynamic'&&enabled.checked&&type.value==='prefixes';
+  const active=()=>method.value==='dynamic'&&enabled.checked&&['prefixes','extensions'].includes(type.value);
+  const ext=()=>active()&&type.value==='extensions';
+  const suffixes=el('pipeline-suffixes'),ordered=el('pipeline-ordered'),exact=el('pipeline-case');
+  const extensions=()=>ext()?{extensions:suffixes.value.split(/[\s,;]+/).filter(Boolean),
+    extension_priority:ordered.checked,case_sensitive:exact.checked}:undefined;
+  for(const [selector,key] of [['option[value="extensions"]','extensions'],['label[for="pipeline-suffixes"]','patterns'],
+    ['#pipeline-case + span','sensitive'],['#pipeline-ordered + span','ordered'],['#pipeline-extension-note','optional']]){
+    bindLabel(el('pipeline-filter').querySelector(selector),()=>message(key));
+  }
+  for(const field of [suffixes,ordered,exact])field.oninput=()=>{
+    sync();window.raijinWaveDraft?.capture('dynamic-wave-preview');
+    clearTimeout(field.previewTimer);field.previewTimer=setTimeout(()=>previewDynamicWaves(),350);
+  };
   const node=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
   const button=(text,click)=>{
     const b=node('button',text);b.type='button';b.className='secondary';b.onclick=click;return b;
@@ -47,10 +59,15 @@
   const path=()=>'/api/sources/'+selectedSource+'/waves/';
   function blocked(){
     if(method.value!=='dynamic'||!enabled.checked)return '';
-    if(type.value!=='prefixes')return type.options[0].text;
+    if(!active())return type.options[0].text;
+    if(ext()){
+      const patterns=extensions().extensions;
+      if(!patterns.length||patterns.length>64||patterns.some(v=>v.length>100||!/^\*\.[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*$/.test(v))
+        ||new Set(patterns.map(v=>exact.checked?v:v.toLowerCase())).size!==patterns.length)return message('invalidExtensions');
+    }
     if(validating||pending)return 'Conclua a validação da lista de prefixos.';
     if(input.value.trim())return 'Adicione o prefixo digitado ou limpe o campo.';
-    return entries.length?'':emptyHint;
+    return entries.length||ext()?'':emptyHint;
   }
   function cancelSearch(){
     clearTimeout(timer);search?.abort();el('pipeline-options').replaceChildren();
@@ -64,7 +81,7 @@
     list.replaceChildren();
     pruneLabels();
     list.append(entries.length?bindLabel(node('small',''),()=>count('selected',entries.length)):node('small','Nenhum prefixo adicionado.'));
-    if(!entries.length)list.append(node('p',emptyHint));
+    if(!entries.length&&!ext())list.append(node('p',emptyHint));
     entries.forEach((item,i)=>{
       const row=node('div',''),remove=button('×',()=>{clear();entries.splice(i,1);draw();previewDynamicWaves()});
       bindLabel(remove,()=>message('remove',{prefix:item}),'aria-label');
@@ -79,6 +96,7 @@
     type.disabled=!enabled.checked;
     el('wave-method-import-pipeline').classList.toggle('hidden',!importing);
     el('pipeline-prefix-panel').classList.toggle('hidden',!active());
+    el('pipeline-extensions').hidden=!ext();
     el('dynamic-wave-preview').classList.toggle('hidden',importing);
     if(importing)el('pipeline-revalidate').append(revalidate);else anchor.after(revalidate);
     if(!active())clear();
@@ -90,11 +108,12 @@
     method.dispatchEvent(new Event('change',{bubbles:true}));
     draw();
   }
-  window.pipelineFilter={blocked,render,prefixes:()=>active()?[...entries]:undefined,
+  window.pipelineFilter={blocked,render,extensions,prefixes:()=>active()&&entries.length?[...entries]:undefined,
     inlineHint:message=>validating||pending||message===emptyHint||message===type.options[0].text};
   enabled.onchange=type.onchange=switchFilter;
   document.addEventListener('raijin:wave-draft-reset',()=>{
     if(priority)priority.value='source';
+    suffixes.value='';ordered.checked=exact.checked=false;
     clear();cache.clear();entries=[];input.value='';list.replaceChildren();
     enabled.checked=false;type.disabled=true;type.value='';
     el('pipeline-filename').textContent='Selecione um arquivo TXT de URIs S3';

@@ -1,4 +1,10 @@
 {
+  "pipelinePrefix.extensions": "File extensions",
+  "pipelinePrefix.patterns": "Extensions · one per line, in priority order",
+  "pipelinePrefix.sensitive": "Case-sensitive",
+  "pipelinePrefix.ordered": "Finish each extension before the next",
+  "pipelinePrefix.optional": "Optional prefixes. Without prefixes, the filter applies to the entire source.",
+  "pipelinePrefix.invalidExtensions": "Enter 1–64 distinct extensions, such as *.bam or *.vcf.gz.",
   "waveHealth.evidenceHold": "S3 evidence check stopped",
   "waveHealth.evidenceHelp": "Three inconclusive checks for the same file. Review the inventory and S3 metadata before checking again. No new restore was submitted.",
   "waveHealth.evidencePage": "S3 recovery · Last batch checked at {{at}}",

@@ -95,6 +95,24 @@ def test_prefix_atomic_import_and_mode_changes(console):
     assert not errors
 
 
+def test_extensions_require_valid_patterns_and_allow_optional_prefixes(console):
+    page, requests, errors, _, _ = console
+    page.select_option('#pipeline-filter-type','extensions')
+    assert page.is_disabled('#wave-create-submit')
+    page.fill('#pipeline-suffixes','*.bam\n*.BAM')
+    assert page.is_disabled('#wave-create-submit')
+    page.check('#pipeline-case')
+    page.check('#pipeline-ordered')
+    assert page.is_enabled('#wave-create-submit')
+    assert page.evaluate('pipelineFilter.extensions()') == dict(
+        extensions=['*.bam','*.BAM'],case_sensitive=True,extension_priority=True)
+    assert not page.evaluate('pipelineFilter.prefixes()')
+    page.select_option('#pipeline-filter-type','prefixes')
+    assert page.is_disabled('#wave-create-submit')
+    assert not page.evaluate('pipelineFilter.extensions()')
+    assert not errors
+
+
 def test_save_only_confirmed_prefixes(console):
     page, requests, errors, _, _ = console
     page.fill('#dynamic-restore-days','5')

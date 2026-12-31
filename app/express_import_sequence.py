@@ -165,6 +165,8 @@ def advance(session, run, settings):
             .where(item.pipeline_run_id == run.id, item.wave_id.is_(None))).one()
         room = min(p.MAX_FILES, run.max_objects) - count
         if room > 0 and (volume or 0) < min(p.TB, run.target_max_bytes):
+            if isinstance(selection, m.pipeline_prefixes.Extensions):
+                selection = selection.first_group(session, run, pending=bool(count))
             reason = reserve_page(session, source, run, selection, room)
             if reason == 'EMPTY' and not count:
                 run.status, run.completed_at = 'COMPLETED', m.utcnow()

@@ -2450,6 +2450,12 @@ class DynamicWaveCreate(wave_configurations.NamedWaveConfiguration):
 
     @model_validator(mode="after")
     def confirm_priority_scope(self):
+        if self.extensions:
+            if self.prefix:
+                raise ValueError("Use prefixes with extensions")
+            pipeline_prefixes.suffixes(self.extensions, self.case_sensitive)
+        elif self.extension_priority or self.case_sensitive:
+            raise ValueError("Missing extension list")
         if self.pipeline_priority == 0:
             if (self.prefix or self.express_scope != ("PREFIXES" if self.prefixes else "SOURCE")
                     or not self.approved_destination or self.transfer_strategy != "AS_OBJECTS_AVAILABLE"):
@@ -2464,6 +2470,9 @@ class DynamicWaveCreate(wave_configurations.NamedWaveConfiguration):
     max_bytes: int = Field(default=DYNAMIC_PLATFORM_MAX_BYTES, ge=1, le=DYNAMIC_PLATFORM_MAX_BYTES)
     prefix: str = Field(default="", max_length=1024)
     prefixes: list[str] | None = Field(default=None, min_length=1, max_length=pipeline_prefixes.MAX_PREFIXES)
+    extensions: list[str] | None = Field(default=None, min_length=1, max_length=64)
+    case_sensitive: bool = Field(default=False, strict=True)
+    extension_priority: bool = Field(default=False, strict=True)
     storage_class: str = Field(default="", max_length=64)
 
 
@@ -18653,7 +18662,7 @@ def discovered_object_filters(source_id: int, prefix: str = "", storage_class: s
         ImportPipelineItem.wave_id.is_(None),
         DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL),
     ).exists())
-    if isinstance(prefix, list):
+    if isinstance(prefix, (list, pipeline_prefixes.Extensions)):
         filters.append(pipeline_prefixes.predicate(ObjectRecord.object_key, prefix))
     elif prefix.strip():
         filters.append(ObjectRecord.object_key.startswith(prefix.strip()))
@@ -19244,15 +19253,25 @@ def dynamic_wave_plan(session: Session, source_id: int, max_bytes: int, target_t
                       "exclusive": exclusive})
         current_count, bytes_total, predicted_sum, sample_count = 0, 0, 0.0, 0
 
+    ordered = isinstance(prefix, pipeline_prefixes.Extensions) and prefix.ordered
+    group = prefix.rank(ObjectRecord.object_key) if ordered else None
     inventory = select(ObjectRecord.size_bytes).where(
         *discovered_object_filters(source_id, prefix, storage_class)
-    ).order_by(ObjectRecord.object_key, ObjectRecord.id)
+    )
+    if ordered:
+        inventory = inventory.add_columns(group).order_by(group)
+    inventory = inventory.order_by(ObjectRecord.object_key, ObjectRecord.id)
     if read_only:
         # A stale discovery checkpoint must never turn an interactive GET
         # into an unbounded plan or a partial forecast presented as complete.
         inventory = inventory.limit(DYNAMIC_PREVIEW_MAX_OBJECTS + 1).execution_options(yield_per=5000)
     rows = session.execute(inventory).yield_per(5000)
-    for index, (size_bytes,) in enumerate(rows):
+    last_group = None
+    for index, row in enumerate(rows):
+        size_bytes = row[0]
+        if ordered and row[1] != last_group:
+            flush()
+            last_group = row[1]
         if read_only and index >= DYNAMIC_PREVIEW_MAX_OBJECTS:
             rows.close()
             _dynamic_preview_unavailable()
@@ -19701,6 +19720,11 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
     config = wave_configurations.configuration_for_run(session, run)
     wave_name = wave_configurations.custom_wave_name(config)
     limit = materialization_limit(session, run, active, horizon)
+    if isinstance(selection, pipeline_prefixes.Extensions) and selection.ordered:
+        if active:
+            return []
+        selection = selection.first_group(session, run)
+        limit = min(limit, 1)
     while len(active) < limit and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         if max_new_waves is not None and len(created) >= max_new_waves:
             break
@@ -19717,7 +19741,7 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
             run, existing, scheduler_now, settings,
             restore_complete_seconds=restore_complete,
         )
-        name = automatic_wave_name(session, source, '' if isinstance(selection, list) else selection,
+        name = automatic_wave_name(session, source, selection if isinstance(selection, str) else '',
                                    run.next_sequence, wave_name=wave_name)
         run.next_sequence = int(name.rsplit("-", 1)[1]) + 1
         wave = Wave(
@@ -21520,6 +21544,8 @@ def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSetti
     ``DISCOVERED`` and packing them again is safe, deterministic and fully
     auditable.  Anything submitted to AWS is deliberately excluded.
     """
+    if (run.selection_prefix or '').startswith(pipeline_prefixes.EXT_MARKER):
+        return 0  # Keep the materialized extension group immutable.
     if run.restore_validation_wave_id is not None:
         return 0  # preserve the withheld wave identities until operator release
     configuration = wave_configurations.configuration_for_run(session, run)
@@ -22516,7 +22542,7 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
         max_objects=DYNAMIC_PLATFORM_MAX_OBJECTS, restore_safety_seconds=settings.dynamic_restore_safety_seconds,
         restore_days=payload.restore_days, restore_tier=payload.restore_tier,
         transfer_strategy=payload.transfer_strategy, scheduled_restores=True,
-        selection_prefix=pipeline_prefixes.marker(payload.prefixes) if payload.prefixes else payload.prefix.strip(),
+        selection_prefix=pipeline_prefixes.run_marker(payload),
         selection_storage_class=selected_class,
         discovery_generation=int(source.discovery_generation or 0), next_sequence=1,
         restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
