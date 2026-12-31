@@ -30,6 +30,18 @@ def test_monitor_tracks_only_confirmed_deliveries(inventory, monkeypatch):
     assert first['confirmed'] == 0
     assert first['capacity_bytes'] == 12
     assert first['remaining_waves'] == 2
+    import json
+    from app import diagnostic_evidence, express_decisions
+    express_decisions.record(db, wave.id, 123, 'RESERVED', AT)
+    m.record_event(db, 'DYNAMIC_RESTORE_RELEASED', 'private/object', wave_id=wave.id)
+    db.flush()
+    evidence = diagnostic_evidence.express_production(db)
+    assert evidence['runs'][0]['capacity_bytes'] == 12
+    assert evidence['dispatch'][0]['reason'] == 'RESERVED'
+    assert {row['kind'] for row in evidence['events']} >= {'DYNAMIC_RESTORE_RELEASED', 'P0_WAVE_MATERIALIZED'}
+    encoded = json.dumps(evidence, default=str)
+    assert 'private/object' not in encoded and scope not in encoded and objects[0].object_key not in encoded
+    db.commit()
     assert monitor.advance(db.bind) is None
     for obj in objects[:2]:
         obj.state = 'TRANSFERRED'

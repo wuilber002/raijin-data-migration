@@ -173,6 +173,51 @@ def restore_risk_history(session):
                 latest=state.get('latest'), history=state.get('history', [])[-64:])
 
 
+def express_production(session):
+    """Bounded P0 decisions only. Never export scope hashes, keys or provider text."""
+    from app import express_decisions, express_import as p, main as m
+    a, s, d = p.approvals.c, p.monitor.c, express_decisions.history.c
+    wave, event = m.Wave, m.Event
+
+    def code(value):
+        return value if isinstance(value, str) and re.fullmatch('[A-Z][A-Z0-9_]{0,47}', value) else None
+
+    query = (select(a.run_id, a.source_id, a.configuration_id, a.revision,
+                    a.created_at, a.revoked_at, a.hold_reason, s.observed_at, s.payload)
+             .select_from(p.approvals).outerjoin(p.monitor, (s.run_id == a.run_id)
+                 & (s.source_id == a.source_id) & (s.configuration_id == a.configuration_id)
+                 & (s.revision == a.revision))
+             .order_by(s.observed_at.desc().nulls_last(), a.run_id.desc()).limit(101))
+    runs = []
+    for row in session.execute(query).mappings():
+        entry = dict(row)
+        payload = json.loads(entry.pop('payload') or '{}')
+        entry['hold_reason'] = code(entry['hold_reason'])
+        for field in ('capacity_reason', 'run_state', 'active_state', 'dispatch'):
+            entry[field] = code(payload.get(field))
+        for field in ('total', 'total_bytes', 'remaining_waves', 'confirmed', 'confirmed_bytes',
+                      'active_wave', 'capacity_bytes', 'mbps', 'slack_seconds'):
+            value = payload.get(field)
+            if type(value) in (int, float) and math.isfinite(value):
+                entry[field] = value
+        entry['catching_up'] = payload.get('catching_up') is True
+        runs.append(entry)
+
+    kinds = ('P0_WAVE_MATERIALIZED', 'P0_WAVE_DELIVERED', 'P0_RESTORE_CHECK_PENDING',
+             'DYNAMIC_RESTORE_DEFERRED', 'DYNAMIC_RESTORE_RELEASED', 'STANDARD_TRANSFER_PREPARATION',
+             'DYNAMIC_RESTORE_DEADLINE_MISSED')
+    events = session.execute(select(event.id, event.wave_id, wave.pipeline_run_id,
+        event.kind, event.created_at).join(wave, wave.id == event.wave_id)
+        .where(event.kind.in_(kinds), wave.planner_mode == 'P0_IMPORT')
+        .order_by(event.id.desc()).limit(251)).mappings().all()
+    dispatch = session.execute(select(d.id, d.wave_id, d.queue_item_id, d.reason, d.observed_at)
+        .select_from(express_decisions.history).join(wave, wave.id == d.wave_id)
+        .where(wave.planner_mode == 'P0_IMPORT').order_by(d.id.desc()).limit(251)).mappings().all()
+    return dict(available=True, runs=runs[:100], events=[dict(row) for row in events[:250]],
+                dispatch=[dict(row, reason=code(row.reason)) for row in dispatch[:250]],
+                more=dict(runs=len(runs)>100, events=len(events)>250, dispatch=len(dispatch)>250))
+
+
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
     from app import backup_config
@@ -183,6 +228,8 @@ def operational_snapshots(session, capture):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
     # Physical lane only: no per-source rates, object identities or JSON bodies.
     lane = main.RuntimeLaneMeasurement.__table__
+    entries['express-production.json'] = capture.get('express-production.json',
+        lambda: express_production(session))
     entries['restore-risk-decisions.json'] = capture.get('restore-risk-decisions.json',
         lambda: restore_risk_history(session))
     entries['raiju-wave-samples.json'] = capture.get('raiju-wave-samples.json',

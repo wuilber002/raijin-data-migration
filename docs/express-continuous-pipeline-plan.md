@@ -176,8 +176,11 @@ Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL
 
 - [ ] P0-15 feature/express-production-monitoring: totais e entregas, wave ativa,
   estimativa de waves restantes, capacidade, previsão confiável e motivo de espera.
-- [ ] P0-16 feature/express-admission-diagnostics: planejamento, admissão, despacho
-  e conclusão nos bundles, sem chaves privadas de objetos.
+- [x] P0-16 feature/express-admission-diagnostics: express-production.json
+  registra até 100 configurações com limites, margens e razões, 250 eventos
+  de planejamento, admissão e entrega e 250 decisões de despacho. Sem texto
+  dos eventos, escopos privados ou inventário. Oito testes passaram, incluindo
+  a geração do ZIP local e manifesto. Sem Terraform, suíte completa ou produção.
 - [ ] P0-17 feature/express-operational-health: erros AWS e OCI acionáveis,
   evidências de destino e identidade dourada da P0.
 
