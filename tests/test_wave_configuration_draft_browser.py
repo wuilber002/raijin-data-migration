@@ -73,6 +73,7 @@ def page():
         page.add_script_tag(content=shell[offset:shell.index('\n};',offset)+3])
         page.add_script_tag(content=Path('app/static/action-menu.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
+        page.add_script_tag(content=Path('app/static/schedule-editor.js').read_text())
         page.add_script_tag(content=Path('app/static/pipeline-filter.js').read_text())
         open_configuration(page)
         page.get_by_role('button',name='Nova configuração',exact=True).click()

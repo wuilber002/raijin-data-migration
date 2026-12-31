@@ -34,6 +34,7 @@ def page():
             return {items:structuredClone(items),legacy_enabled:false};
           };
         }""")
+        page.add_script_tag(content=Path('app/static/schedule-editor.js').read_text())
         for name in ('action-menu.js','status-led.js','console-panel-reads.js','executive-automation.js','executive-report-configurations.js'):page.add_script_tag(content=Path('app/static/'+name).read_text())
         yield page
         browser.close()

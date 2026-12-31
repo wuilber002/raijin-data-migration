@@ -171,22 +171,7 @@
     const addProject=button('addProject',()=>{if(projectCombo.value){selected.add(Number(projectCombo.value));renderProjects()}});
     projectList=el('ul',undefined,'report-export-projects');accessible(projectList,'selected');projectRow.append(projectCombo,addProject,projectList);projects.append(projectRow);
     const schedule=el('section',undefined,'report-editor-schedule');schedule.append(text('h3','schedule'));const cronGrid=el('div',undefined,'report-editor-cron');
-    const sequence=(n,start=0)=>Array.from({length:n},(_,i)=>[String(i+start),String(i+start).padStart(2,'0')]);
-    const options=[['minute',sequence(60)],['hour',[['*',()=>copy('allHours')],...sequence(24)]],
-      ['day',[['*',()=>copy('allDays')],...sequence(31,1)]],
-      ['month',[['*',()=>copy('allMonths')],...sequence(12,1).map(([n,padded])=>[n,()=>{
-        const name=calendar('month',Number(n));
-        return padded+' - '+name[0].toLocaleUpperCase(raijinLocale())+name.slice(1);
-      }])]],
-      ['weekday',[['*',()=>copy('allDays')],...sequence(7).map(([n])=>[n,()=>calendar('weekday',Number(n))])]]];
-    for(const [name,values] of options){
-      const wrap=el('label',undefined,'report-editor-cron-field'),select=el('select');select.name=name;
-      for(const [value,render] of values){
-        const opt=typeof render==='function'?text('option',render):el('option',render);
-        opt.value=value;select.append(opt);
-      }
-      wrap.append(text('span',name),select);cronGrid.append(wrap);fields[name]=select;select.addEventListener('change',queuePreview);
-    }
+    window.RaijinScheduleEditor.mount(cronGrid,{fields,el,text,copy,calendar,queuePreview});
     schedule.append(cronGrid);preview=el('div',undefined,'report-editor-preview hint');preview.setAttribute('role','status');body.append(projects,schedule,preview);form.append(body);fields.timezone.addEventListener('input',queuePreview);
     form.append(text('p','cronNote','report-editor-cron-note hint'));
     const parSection=el('section',undefined,'report-editor-par');parSection.append(text('h3','parTitle'));
@@ -222,7 +207,7 @@
     for(const id of selected)if(!catalog.some(p=>p.id===id))projectList.append(projectEntry(id,()=>copy('missingProject',{id})));
     if([...projectCombo.options].some(o=>o.value===previous))projectCombo.value=previous;controls();
   }
-  function cron(){return ['minute','hour','day','month','weekday'].map(n=>fields[n].value).join(' ')}
+  function cron(){return window.RaijinScheduleEditor.expression(fields)}
   function queuePreview(){clearTimeout(previewTimer);previewReader?.abort();bind(preview,'checking');previewTimer=setTimeout(previewSchedule,300)}
   async function previewSchedule(){
     if(!editorShown())return;
