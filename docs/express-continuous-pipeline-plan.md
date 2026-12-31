@@ -162,14 +162,23 @@ Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL
   de precedência do titular. FAST local: 22 passaram. Sem Terraform
   (não afetado), suíte integral do projeto ou publicação.
 
-### Fase 3 — controle e observabilidade
-
 - Revalidação P0-11 a 13 com PostgreSQL 16 descartável e SQLite: 96
   casos passaram. Suíte separada test_express_raiju_restart interrompida
   após 3 passarem: postgres-before-commit-one-file observou uma espera
   CONTROLLER_UNAVAILABLE antes de RESTORE_RISK. Na repetição individual
   passou (146,65 s). Causa da contenção ainda não comprovada; manter
-  acompanhamento e não considerar a suíte completa validada.
+  acompanhamento da intermitência.
+- [x] Nova rodada integral de tests/test_express_raiju_restart.py em
+  56e7c6dc: 10 passaram no PostgreSQL 16, 10 variantes SQLite ignoradas
+  por exigirem processos com banco compartilhado, 4 avisos, 28min35s.
+  Inclui before-commit, revogação, retomada multipart e pressão de capacidade.
+- Escopo: a suíte de reinício usa o fluxo do piloto para validar a proteção
+  compartilhada dos Raijus. Para a pipeline contínua, os testes de reserva,
+  reenvio idempotente do restore e recibos OCI são independentes. Não
+  substituem a homologação de ponta a ponta da fase 4.
+
+### Fase 3 — controle e observabilidade
+
 - P0-15b: contrato de leitura v177, tabela express_import_monitor com
   uma observação limitada por execução, sem efeito de autorização.
 - P0-15c: coletor no worker de estatísticas, uma execução por ciclo,
