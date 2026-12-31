@@ -63,12 +63,14 @@ class ConfigurationEdit(NamedWaveConfiguration):
 
 def lock_source(session, source_id, *, nowait=False, allow_reference_inserts=False):
     from app import main as m
+    # NO KEY UPDATE serializes edits without blocking Raiju FK checks.
+    allow_reference_inserts |= "packing_deadline" in session.info
     try:
         source = session.scalar(select(m.Source).where(m.Source.id == source_id)
                                 .with_for_update(nowait=nowait, key_share=allow_reference_inserts)
                                 .execution_options(populate_existing=True))
     except DBAPIError as error:
-        if getattr(error.orig, 'sqlstate', None) == '55P03':
+        if getattr(error.orig, 'sqlstate', None) == '55P03' and "packing_deadline" not in session.info:
             raise HTTPException(409, "Source is materializing or changing a configuration; refresh and try again",
                                 headers={"X-Raijin-Error-Code": SOURCE_BUSY_CODE}) from error
         raise

@@ -7713,55 +7713,48 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
                 print(f'P0 discovery scheduling: {safe_worker_error_summary(exc)}', flush=True)
             controller_checkpoint()
             database_activity.mark(session,role,'materialize')
-            for run in list(session.scalars(select(DynamicPipelineRun).join(Source).outerjoin(
+            from app import express_import, express_import_sequence, materialization_guard
+            run_ids = list(session.scalars(select(DynamicPipelineRun.id).join(Source).outerjoin(
                 MigrationProject, Source.migration_project_id == MigrationProject.id
             ).where(
                 DynamicPipelineRun.scheduled_restores.is_(True),
                 DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"]),
                 or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
             ).order_by(DynamicPipelineRun.source_id,
-                wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id))):
-                controller_checkpoint()
-                from app import express_import, express_import_sequence
-                if run.planner_version == express_import.PLANNER:
-                    express_import_sequence.advance(session, run, settings)
-                    session.commit()
-                    continue
-                if not wave_configurations.admit_run(session, run):
-                    # Admission takes the source fence even when it refuses
-                    # work. End this run's transaction before another source
-                    # or the global restore pass can inherit that row lock.
-                    session.commit()
-                    continue
-                if import_pipeline_run(run):
-                    materialize_dynamic_pipeline_horizon(session, settings, run)
-                    # An empty horizon is still an admitted, locked probe.
-                    session.commit()
-                    continue
-                if not session.scalar(select(Wave.id).where(
-                    Wave.pipeline_run_id == run.id
-                ).limit(1)):
-                    start_message = f"Dynamic pipeline run {run.id} started materializing its initial horizon."
-                    if not session.scalar(select(Event.id).where(
-                        Event.source_id == run.source_id,
-                        Event.kind == "DYNAMIC_PIPELINE_MATERIALIZATION_STARTED",
-                        Event.message == start_message,
-                    ).limit(1)):
-                        record_event(session, "DYNAMIC_PIPELINE_MATERIALIZATION_STARTED",
-                                     start_message,
-                                     source_id=run.source_id)
-                        session.commit()
-                # Each large wave is independently durable. A second wave can
-                # take minutes to pack; it must not hide or roll back the first.
+                wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id)))
+            session.commit()
+            for run_id in run_ids:
+                def pack():
+                    session.expire_all()
+                    run = session.get(DynamicPipelineRun, run_id)
+                    if not run or not run.scheduled_restores:
+                        return False
+                    current = runtime_settings(session)
+                    if run.planner_version == express_import.PLANNER:
+                        express_import_sequence.advance(session, run, current)
+                        return False
+                    if not wave_configurations.admit_run(session, run) or not run.scheduled_restores:
+                        return False
+                    if not import_pipeline_run(run):
+                        if not session.scalar(select(Wave.id).where(
+                            Wave.pipeline_run_id == run.id
+                        ).limit(1)):
+                            start_message = f"Dynamic pipeline run {run.id} started materializing its initial horizon."
+                            if not session.scalar(select(Event.id).where(
+                                Event.source_id == run.source_id,
+                                Event.kind == "DYNAMIC_PIPELINE_MATERIALIZATION_STARTED",
+                                Event.message == start_message,
+                            ).limit(1)):
+                                record_event(session, "DYNAMIC_PIPELINE_MATERIALIZATION_STARTED",
+                                             start_message,
+                                             source_id=run.source_id)
+                    return bool(materialize_dynamic_pipeline_horizon(
+                        session, current, run, max_new_waves=1))
+
                 for _ in range(CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON):
                     controller_checkpoint()
-                    created = materialize_dynamic_pipeline_horizon(
-                        session, settings, run, max_new_waves=1
-                    )
-                    if not created:
-                        session.commit()
+                    if not materialization_guard.run_unit(session, run_id, controller_checkpoint, pack):
                         break
-                    session.commit()
             database_activity.mark(session,role,'restore-release')
             controller_checkpoint()
             release_dynamic_restore_horizon(session, settings,maintenance_checkpoint=controller_checkpoint)

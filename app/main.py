@@ -19327,7 +19327,8 @@ def next_dynamic_wave_plan(session: Session, source_id: int, max_bytes: int,
     rows = session.execute(select(ObjectRecord.size_bytes).where(
         *discovered_object_filters(source_id, prefix, storage_class),
         *express_import.ordinary_exclusions(session, source_id)
-    ).order_by(ObjectRecord.object_key, ObjectRecord.id)).yield_per(5000)
+    ).order_by(ObjectRecord.object_key, ObjectRecord.id).limit(max_objects + 1)
+        .execution_options(stream_results=True)).yield_per(5000)
     for (size_bytes,) in rows:
         predicted, samples = predict_size_transfer_seconds(size_bytes, settings, profiles)
         projected_bytes = bytes_total + size_bytes
@@ -19383,13 +19384,16 @@ def assign_dynamic_wave_objects(session: Session, wave: Wave, source_id: int, pr
     rows = session.execute(select(ObjectRecord.id, ObjectRecord.size_bytes).where(
         *discovered_object_filters(source_id, prefix, storage_class),
         *express_import.ordinary_exclusions(session, source_id)
-    ).order_by(ObjectRecord.object_key, ObjectRecord.id).limit(plan["object_count"])).yield_per(5000)
+    ).order_by(ObjectRecord.object_key, ObjectRecord.id).limit(plan["object_count"])
+        .execution_options(stream_results=True)).yield_per(5000)
     for object_id, size_bytes in rows:
         prediction, _samples = predict_size_transfer_seconds(size_bytes, settings, profiles)
         mappings.append({"id": object_id, "wave_id": wave.id,
                          "state": ObjectState.WAVE_ASSIGNED,
                          "planned_transfer_seconds": prediction})
         if len(mappings) >= 5000:
+            from app import materialization_guard
+            materialization_guard.check(session)
             session.bulk_update_mappings(ObjectRecord, mappings)
             assigned += len(mappings)
             mappings.clear()
@@ -19558,10 +19562,10 @@ def project_restore_admission_allocations(session: Session, settings: RuntimeSet
 
 
 def next_import_pipeline_wave_objects(session: Session, run: DynamicPipelineRun,
-                                      settings: RuntimeSettings) -> tuple[list[tuple[ImportPipelineItem, ObjectRecord, float]], dict]:
+                                      settings: RuntimeSettings, *, history=None) -> tuple[list[tuple[ImportPipelineItem, ObjectRecord, float]], dict]:
     """Pack the next unassigned import-list slice without touching other discovery rows."""
-    profiles = transfer_history_profiles(session, run.source_id, settings.multipart_part_size_mib)
-    lane_profile = hierarchical_lane_capacity_profile(session, run.source_id, settings.max_throughput_mbps)
+    profiles = history[0] if history else transfer_history_profiles(session, run.source_id, settings.multipart_part_size_mib)
+    lane_profile = history[1] if history else hierarchical_lane_capacity_profile(session, run.source_id, settings.max_throughput_mbps)
     selected: list[tuple[ImportPipelineItem, ObjectRecord, float]] = []
     total_bytes = prediction_samples = 0
     predicted_sum = 0.0
@@ -19574,7 +19578,8 @@ def next_import_pipeline_wave_objects(session: Session, run: DynamicPipelineRun,
         ObjectRecord.source_id==run.source_id,
         ObjectRecord.wave_id.is_(None),
         ObjectRecord.state == ObjectState.DISCOVERED,
-    ).order_by(ImportPipelineItem.sequence).with_for_update(skip_locked=True)).yield_per(5000)
+    ).order_by(ImportPipelineItem.sequence).limit(run.max_objects + 1)
+        .with_for_update(skip_locked=True).execution_options(stream_results=True)).yield_per(5000)
     for item, obj in rows:
         predicted, samples = predict_size_transfer_seconds(obj.size_bytes, settings, profiles)
         projected_bytes = total_bytes + obj.size_bytes
@@ -19644,10 +19649,12 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
     wave_name = wave_configurations.custom_wave_name(config)
     limit = materialization_limit(session, run, active, horizon)
     while len(active) < limit and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
-        selected, plan = next_import_pipeline_wave_objects(session, run, settings)
+        from app import materialization_guard
+        history = materialization_guard.inputs(session, run, settings)
+        selected, plan = next_import_pipeline_wave_objects(session, run, settings, history=history)
         if not selected:
             break
-        restore_first, restore_complete, samples = observed_restore_forecast_seconds(
+        restore_first, restore_complete, samples = history[2] if history else observed_restore_forecast_seconds(
             session, source.id, run.restore_tier
         )
         restore_at, transfer_at = dynamic_wave_schedule(
@@ -19684,6 +19691,8 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         existing.append(wave); active.append(wave); created.append(wave)
         prior.append(wave)
         future += 1
+        if history:
+            break  # Controller commits one wave per bounded unit.
     session.flush()
     wave_configurations.seal_generation(session, run)
     refresh_dynamic_pipeline_run(session, run)
@@ -19734,13 +19743,16 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
     while len(active) < limit and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         if max_new_waves is not None and len(created) >= max_new_waves:
             break
+        from app import materialization_guard
+        history = materialization_guard.inputs(session, run, settings)
         plan, profiles, planner_settings = next_dynamic_wave_plan(
             session, source.id, run.target_max_bytes, run.target_transfer_seconds,
             run.max_objects, selection, run.selection_storage_class,
+            **({"_profiles": history[0], "_lane_profile": history[1]} if history else {}),
         )
         if not plan:
             break
-        restore_first, restore_complete, _restore_samples = observed_restore_forecast_seconds(
+        restore_first, restore_complete, _restore_samples = history[2] if history else observed_restore_forecast_seconds(
             session, source.id, run.restore_tier
         )
         restore_at, transfer_at = dynamic_wave_schedule(
