@@ -278,7 +278,7 @@ def test_import_rechecks_archive_member_before_each_part(archive_dispatch):
         gate.check_unresolved()
 
 
-@pytest.mark.parametrize('case', ['short', 'expired', 'revoke'])
+@pytest.mark.parametrize('case', ['short', 'expired', 'revoke', 'refresh'])
 def test_archive_transfer_revalidates_before_remote_writes(archive_dispatch, monkeypatch, case):
     from app import express_import as p
     sessions, source, item, gate, s3, dest, at = archive_dispatch
@@ -286,6 +286,16 @@ def test_archive_transfer_revalidates_before_remote_writes(archive_dispatch, mon
         pytest.skip('The part executor uses independent database sessions')
     if case == 'short':
         monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 16)
+    elif case == 'refresh':
+        original = gate.before_part_call
+        calls = []
+        def renew(issuance, upload, number, request_id):
+            calls.append(number)
+            if len(calls) == 1:
+                raise windows.WindowUnavailable('NEW_INPUT')
+            original(issuance, upload, number, request_id)
+        monkeypatch.setattr(gate, 'before_part_call', renew)
+        monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', lambda seconds: False)
     elif case == 'expired':
         s3.head_object.return_value.pop('Restore')
     else:
@@ -302,8 +312,11 @@ def test_archive_transfer_revalidates_before_remote_writes(archive_dispatch, mon
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
             item.object_id, 0, False, configured_multipart_part_size=16, express_window=gate)
 
-    if case == 'short':
+    if case in ('short', 'refresh'):
         transfer()
+        if case == 'refresh':
+            assert calls == [1, 1]
+            dest.create_multipart_upload.assert_called_once()
         dest.upload_part.assert_called_once()
         dest.commit_multipart_upload.assert_called_once()
         with sessions() as db:

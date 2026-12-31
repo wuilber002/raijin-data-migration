@@ -645,20 +645,39 @@ def observed_submissions(view):
         or_(changes.source_id.in_(sources), changes.previous_source_id.in_(sources),
             changes.source_id.is_(None))).limit(MAX_GROUPS + 1).subquery()
     ledger = models.ledger.c
-    updates = view.connection.execute(select(func.substr(ledger.payload_json, 1, 8193))
+    fields = ('source_id', 'wave_id', 'size_bytes', 'state', 'is_current_revision',
+              'storage_class', 'archive_status')
+    updates = view.connection.execute(select(pending.c.entity_id, func.substr(ledger.payload_json, 1, 8193))
         .select_from(pending)
         .outerjoin(models.ledger, (ledger.entity_id == pending.c.entity_id)
-                   & (ledger.tenant_id == view.tenant) & (ledger.entity_type == 'objects'))).scalars().all()
+                   & (ledger.tenant_id == view.tenant) & (ledger.entity_type == 'objects'))).all()
     if len(updates) > MAX_GROUPS or models.membership.blocked(view.connection, view.tenant, sources):
         return []
     blocked = set()
-    for raw in updates:
+    live = view.restore_checkpoint_details(identity for identity, _ in updates) if updates else {}
+    for identity, raw in updates:
+        row = live.get(identity)
+        if not row:
+            return []
         if not raw or len(raw) > 8192:
             return []
         previous = json.loads(raw)
         if not isinstance(previous, dict) or 'w' not in previous:
             return []
-        blocked.add(previous['w'])
+        # A newer checkpoint on the same active restore only decreases
+        # remaining work. The published, older byte count is conservative.
+        expiry = timestamp(row['restore_expires_at'])
+        progress = previous.get('p')
+        if (row['state'] == 'TRANSFERRING' and row['is_current_revision'] and expiry
+                and row['transferred_at'] is None and previous.get('x') is None
+                and previous.get('forecast_expires_at') == expiry.isoformat()
+                and type(progress) is int and row['transfer_progress_bytes'] is not None
+                and 0 <= progress <= row['transfer_progress_bytes'] <= row['size_bytes']
+                and all(previous.get(models.OBJECT_FIELDS[k]) == row[k] for k in fields)
+                and previous.get('q') == models._epoch(row['restore_requested_at'])
+                and previous.get('r') == models._epoch(row['restored_at'])):
+            continue
+        blocked.update((previous['w'], row['wave_id']))
     return sorted(row.entity_id for row in rows if row.id not in blocked)
 def recent_samples(connection):
     from app.main import RuntimeLaneMeasurement as lane

@@ -474,7 +474,8 @@ class ExpressReceiptUnconfirmed(RuntimeError):
                 and not obj.multipart_upload_id and not obj.multipart_upload_marker)
 
 
-def release_express_window_at_checkpoint(item, obj):
+def release_express_window_at_checkpoint(item, obj, reason=None):
+    from app.transfer_retry_report import EXPRESS_HOLDS, EXPRESS_REFRESH
     release_transfer_at_checkpoint(item, obj)
     from app.transfer_retry_report import remember_resume
     if obj and obj.multipart_upload_marker and not obj.multipart_upload_id:
@@ -483,8 +484,27 @@ def release_express_window_at_checkpoint(item, obj):
         remember_resume(item, item.decision_reason)
         return
     item.decision_reason = "Express multipart window closed; delivery evidence preserved"
+    if reason in EXPRESS_REFRESH:
+        item.retry_at = utcnow() + timedelta(seconds=5)
+    if reason in EXPRESS_HOLDS:
+        item.decision_reason += ": " + reason
     if item.state == TransferQueueState.MULTIPART_RESUME:
-        remember_resume(item, "EXPRESS_WINDOW_CLOSED")
+        remember_resume(item, reason if reason in EXPRESS_HOLDS else "EXPRESS_WINDOW_CLOSED")
+
+
+def revalidate_express(operation, check):
+    """Retry only at a settled boundary, never inside a grant or an SDK call."""
+    from app.transfer_retry_report import EXPRESS_REFRESH
+    from app.express_window_reservation import WindowUnavailable
+    for attempt in range(5):
+        try:
+            return operation()
+        except (ExpressMultipartWindowClosed, WindowUnavailable) as exc:
+            if str(exc) not in EXPRESS_REFRESH or attempt == 4:
+                raise
+            check()
+            _worker_shutdown_requested.wait(2)
+            check()
 
 
 def request_worker_shutdown(_signal_number=None, _frame=None) -> None:
@@ -3659,15 +3679,21 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     """
     with SessionLocal() as worker_session, ExitStack() as final_window:
         from app import checkpoint_guard
-        checkpoint_guard.limit(worker_session)
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
         if express_window is not None and hasattr(express_window, "check_unresolved"):
             from app.express_window_reservation import WindowUnavailable
             try:
-                express_window.check_unresolved()
+                if getattr(express_window, 'import_run_id', None):
+                    def check_start():
+                        if worker_pause_requested():
+                            raise GracefulWorkerShutdown("Stopped during Express revalidation")
+                    revalidate_express(express_window.check_unresolved, check_start)
+                else:
+                    express_window.check_unresolved()
             except WindowUnavailable as exc:
                 raise ExpressMultipartWindowClosed(str(exc)) from exc
+        checkpoint_guard.limit(worker_session)
         from app import incremental_pipeline
         from app.main import WaveCreationConfiguration as configuration
         # Read membership together with the object, including after pilot shutdown.
@@ -4110,6 +4136,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         clients.discard()
                         _worker_shutdown_requested.wait(.25)
 
+            checkpointed = set()
+
             def checkpoint(number, evidence):
                 record_progress(evidence["size"], (number, evidence))
                 persisted_parts[str(number)] = evidence
@@ -4117,6 +4145,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     # record_progress commits the receipt. A failed commit or
                     # missing response must leave this exact request pending.
                     part_issuance.checkpointed(number, express_part_request_ids[number])
+                    checkpointed.add(number)
 
             def report(*values):
                 if _transfer_timing_settings.enabled:
@@ -4162,9 +4191,30 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     evidence['issuance'] = part_issuance
                 return admit_window(tuple(expected_part_size(size, number, part_size) for number in batch), **evidence)
 
+            resumed_window = False
             with DirectCopyClients() as clients:
                 timing_options = {"report_incomplete": report_incomplete} if _transfer_timing_settings.enabled else {}
-                if express_window is not None:
+                if imported:
+                    # Release host slots and settle all issued requests before waiting.
+                    # On re-entry the full lease, scope, risk and capacity gates run again.
+                    worker_session.commit()
+                    def run_remaining():
+                        nonlocal resumed_window
+                        if resumed_window:
+                            express_window.check_unresolved()
+                        try:
+                            raiju_multipart.run([n for n in missing if n not in checkpointed],
+                                part_size, _raiju_host_capacity, check_pause, copy_part, checkpoint,
+                                None if completed_bytes or resumed_window else full_digest, report,
+                                admit_batch=admit_batch, **timing_options)
+                        except ExpressMultipartWindowClosed:
+                            resumed_window = True
+                            raise
+                    try:
+                        revalidate_express(run_remaining, check_pause)
+                    except WindowUnavailable as exc:
+                        raise ExpressMultipartWindowClosed(str(exc)) from exc
+                elif express_window is not None:
                     raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
                                         copy_part, checkpoint, None if completed_bytes else full_digest, report,
                                         admit_batch=admit_batch, **timing_options)
@@ -4256,7 +4306,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         # source ranges, so a linear source SHA-256 is unavailable in that run.
         # Per-part SHA-256 evidence and OCI acceptance remain the normal
         # cryptographic control; a deep audit can request a full reread later.
-        checksum = full_digest.hexdigest() if direct or not completed_bytes else None
+        checksum = full_digest.hexdigest() if direct or not (completed_bytes or resumed_window) else None
         obj.metadata_json, obj.tags_json = json.dumps(response.get("Metadata", {})), tags_json
         obj.source_checksum, obj.destination_checksum = checksum, None
         # OCI independently verifies the submitted SHA-256 before accepting a
@@ -6440,7 +6490,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         try:
             dispatch_options = express_dispatch_options(session, item, source)
         except WindowUnavailable as error:
-            release_express_window_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+            release_express_window_at_checkpoint(item, session.get(ObjectRecord, item.object_id), str(error))
             item.decision_reason = str(error)
             return False
         checked_at = _continuous_source_now(source)
@@ -6575,7 +6625,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                         and delivery.size == obj.size_bytes):
                     account_delivery(delivery, segment.started_at)
         elif isinstance(error, ExpressMultipartWindowClosed):
-            release_express_window_at_checkpoint(item, obj)
+            release_express_window_at_checkpoint(item, obj, str(error))
             from app import express_decisions
             reason = str(error)
             express_decisions.record(session, item.wave_id, item.id,

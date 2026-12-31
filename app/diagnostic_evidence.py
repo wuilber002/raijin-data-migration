@@ -277,6 +277,7 @@ def express_plans(session):
 
 def express_active_items(session):
     from app import main as m, express_import as p
+    from app.transfer_retry_report import details_dict, RESUME_REASONS
     obj, q = m.ObjectRecord, m.TransferQueueItem
     owner = session.execute(select(p.active).where(p.active.c.slot == 1)).mappings().first()
     result = dict(available=True, collected_at=m.utcnow(), items=[], more=False, limit=p.MAX_FILES)
@@ -288,14 +289,19 @@ def express_active_items(session):
         obj.delivery_integrity_status, obj.delivery_integrity_verified_at,
         q.id.label('queue_item_id'), q.state.label('queue_state'), q.priority_band, q.priority_score,
         q.available_at, q.restore_expires_at, q.retry_at, q.attempts, q.lease_expires_at,
-        q.last_dispatched_at, q.transferred_at, q.updated_at).select_from(obj).outerjoin(q,
+        q.last_dispatched_at, q.transferred_at, q.updated_at,
+        func.substr(q.priority_details_json, 1, CELL_LIMIT).label('details')).select_from(obj).outerjoin(q,
             (q.wave_id == obj.wave_id) & (q.object_id == obj.id)).where(obj.wave_id == owner.wave_id
         ).order_by(obj.id).limit(p.MAX_FILES+1)
     for row in session.execute(query).mappings():
         if len(result['items']) == p.MAX_FILES:
             result['more'] = True
             break
-        result['items'].append(dict(row))
+        item = dict(row)
+        reason = details_dict(item.pop('details')).get('resume_reason')
+        if item['queue_state'] == 'MULTIPART_RESUME' and isinstance(reason, str) and reason in RESUME_REASONS:
+            item['resume_reason'] = reason
+        result['items'].append(item)
     return result
 
 

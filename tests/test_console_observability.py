@@ -276,6 +276,21 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
     assert len(final['windows']) == 1 and final['windows'][0]['remaining_bytes'] == 100
     assert facts.timestamp(final['windows'][0]['expires_at']) == at+timedelta(hours=70)
     assert 'estimated_pending_expiry_at' not in final['windows'][0]
+    with factory.begin() as session:
+        obj = session.get(main.ObjectRecord, identity)
+        obj.state = 'TRANSFERRING'
+        obj.transfer_progress_bytes = 20
+    settle(engine)
+    with engine.begin() as c:
+        tenant = rm.state(c)['tenant_id']
+        change = main.ObjectRecord.__table__.update().where(main.ObjectRecord.id == identity)
+        for values, expected in [
+                (dict(transfer_progress_bytes=40), [submission.id]),
+                (dict(transfer_progress_bytes=10), []),
+                (dict(transfer_progress_bytes=50, restore_expires_at=at+timedelta(hours=40)), [])]:
+            c.execute(change.values(**values))
+            with rm.panels.building(c, tenant) as view:
+                assert restore_slack.observed_submissions(view) == expected
 
 
 def test_full_dto_matches_legacy_failures_activity_forecast_and_deadlines(fixture, monkeypatch):

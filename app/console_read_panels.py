@@ -195,6 +195,25 @@ class View:
         finally:
             _point_read.reset(token)
 
+    def restore_checkpoint_details(self, identities):
+        """Verify pending progress by PK only; never use live bytes for the forecast."""
+        from app.main import ObjectRecord
+        ids = set(identities)
+        if (current(self.session) is not self or len(ids) > 512
+                or any(type(i) is not int or i <= 0 for i in ids)):
+            raise ValueError('Invalid restore checkpoint identities')
+        if not ids:
+            return {}
+        c = ObjectRecord.__table__.c
+        query = select(c.id, c.source_id, c.wave_id, c.size_bytes, c.state, c.is_current_revision,
+                       c.storage_class, c.archive_status, c.restore_requested_at, c.restored_at,
+                       c.restore_expires_at, c.transfer_progress_bytes, c.transferred_at).where(c.id.in_(ids))
+        token = _point_read.set((self.connection, 'objects'))
+        try:
+            return {row.id: row for row in self.connection.execute(query).mappings()}
+        finally:
+            _point_read.reset(token)
+
     def report_object_details(self, identities, wave_id):
         """At most twenty derived member IDs, fixed bounded revision metadata."""
         from app import main
