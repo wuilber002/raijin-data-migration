@@ -212,12 +212,55 @@ Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL
   incluindo PT-BR/EN-US, troca sem recarga, cópia e escape de HTML. Sem
   Terraform (não afetado), suíte integral, publicação ou acesso à produção.
 
-### Fases posteriores — não autorizadas nesta entrega
+### Fase 4 — homologação isolada
 
 4. Homologar com simuladores antes de qualquer restore pago: #150 (dois recibos),
    10.000/10.001 STANDARD, 1 TB e 5 TB, 100 mil e um milhão de arquivos,
    GLACIER/DEEP_ARCHIVE, Intelligent-Tiering, reinício em restore/multipart,
    autenticação, concorrência e falta de capacidade. Exigir autorização específica para custos.
+**Ensaios reproduzíveis (sem acesso a provedores):**
+
+- `tests/test_express_import.py`: com histórico P75 de 250 ms e folga,
+  10.000 STANDARD cabem em uma hora; com 10.001, sobra exatamente um.
+  Sem histórico, manter a estimativa conservadora. O custo de rede fracionário
+  é arredondado na admissão agregada, não por arquivo.
+- Cinco objetos sintéticos de 1 TB formam cinco waves BULK sequenciais.
+  A ausência de orçamento bloqueia a criação; a próxima avaliação com folga
+  permite prosseguir. Status de conclusão sem recibo não libera a vaga.
+- Em PostgreSQL 16 local descartável, com `RAIJIN_TEST_POSTGRES_URL` apontando
+  apenas para a base de testes: `RAIJIN_P0_LOAD=1 python3 -m pytest -qs
+  tests/test_express_import_load.py -k million`. Para 100 mil e 1 milhão
+  de objetos adicionais, respectivamente: 29,38 s e 36,53 s até a primeira
+  wave de 10 mil em 40 ciclos; ciclo máximo 9,82 s e 9,77 s. Pico acumulado
+  do pytest de 364.056 KiB nas duas leituras. Não inclui o RSS do banco,
+  nem comprova a drenagem integral. Tempos excluem a geração do inventário.
+- `test_express_import_restore.py`, `test_restore_preparation.py`,
+  `test_express_dispatch_window.py` e `test_aws_auth_blocker.py`: classificação
+  GLACIER, DEEP_ARCHIVE e Intelligent-Tiering, retomada, autenticação e
+  limites da janela. Simulação não mede latência real da AWS.
+
+**Piloto #150:** o diagnóstico de 31/12 registra a wave e a execução #75
+concluídas. Para validar os dois recibos persistidos (não é uma nova leitura
+do OCI), executar na instalação de origem. Só aceitar com resultado True.
+O comando não exibe chaves, checksums ou dados de clientes.
+
+```sh
+sudo podman exec -i -e PYTHONPATH=/app raijin-app python3 - <<'PY'
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from app import main as m, express_import_sequence as sequence
+with Session(m.engine) as db:
+    db.execute(text("SET TRANSACTION READ ONLY"))
+    wave = db.get(m.Wave, 150)
+    run = db.get(m.DynamicPipelineRun, 75)
+    print(bool(wave and run and run.source_id == wave.source_id
+               and db.query(m.ObjectRecord).filter_by(wave_id=150).count() == 2
+               and sequence.delivered(db, db.get(m.Source, wave.source_id), run, wave)))
+PY
+```
+
+### Fase 5 — não autorizada nesta entrega
+
 5. Produção assistida (100 arquivos/10 GB), limitada (1.000/100 GB), ampliada
    (10.000/1 TB), contínua e geral. Só avançar por evidência de entrega e estabilidade.
 

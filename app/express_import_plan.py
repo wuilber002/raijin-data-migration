@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
-from math import ceil, isfinite
+from math import isfinite
 from sqlalchemy import select
 
 from app import express_admission, restore_slack
@@ -82,7 +82,9 @@ def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=
             # Non-temporary copies have a separate one-hour authority.
             deadline = min(deadline, 3600)
         seconds, _ = m.predict_size_transfer_seconds(obj.size_bytes, settings, profiles or {})
-        cost = max(seconds, ceil(obj.size_bytes * 8 / 1_000_000 / rate))
+        # Admission rounds the aggregate up. Rounding each tiny file here
+        # would discard measured sub-second profiles and cap STANDARD at 3600.
+        cost = max(seconds, obj.size_bytes * 8 / 1_000_000 / rate)
         if elapsed + cost > deadline:
             if selected:
                 break
