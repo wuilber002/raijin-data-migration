@@ -398,7 +398,14 @@ def test_restore_expiry_clock_thresholds_and_live_popup(browser):
     clock.hover()
     assert 'deadline reached' in popup.inner_text()
     page.emulate_media(reduced_motion='reduce')
-    assert clock.evaluate('el=>getComputedStyle(el).animationName') == 'none'
+    assert clock.evaluate('el=>getComputedStyle(el).animationName') == 'wave-expiry-pulse'
+    assert clock.evaluate('el=>getComputedStyle(el).animationIterationCount') == 'infinite'
+    assert clock.evaluate("""el=>{
+      const pulse=el.getAnimations()[0], duration=pulse.effect.getTiming().duration;
+      pulse.pause();
+      const opacityAt=t=>{pulse.currentTime=t;return Number(getComputedStyle(el).opacity)};
+      return [opacityAt(0),opacityAt(duration/2),opacityAt(duration)];
+    }""") == pytest.approx([1,.65,1])
     page.emulate_media(reduced_motion='no-preference')
     page.evaluate("""()=>{
       items[0].expiry_clock.expires_at=new Date(Date.now()+3600000).toISOString();

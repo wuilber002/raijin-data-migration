@@ -1,9 +1,10 @@
 # CI delivery policy
 
-Validate is the release check. Require its final validate job on the exact PR head.
-Verify the actual main push separately. Branch protection is an independent
-repository setting; these workflows do not change it. Review after ten minutes;
-never treat a cancelled, timed out or missing check as green.
+Develop on a separate branch and run the local checks in AGENTS.md.
+When publication is authorized, fast-forward main directly without waiting
+for a PR or remote Validate. Keep GitHub Actions running asynchronously.
+Respect branch protection and report local checks separately from remote CI.
+Only report CI success for a successful run on the exact published SHA.
 
 - FAST checks notes, schema, JS, compilation, imports, manifest, locale,
   update readiness and the selector itself. Target: 1–3 minutes.

@@ -7655,9 +7655,9 @@ async function saveAwsConnectionRegion(event){
   .wave-expiry-icon{display:grid;place-items:center;color:#94a3b8;cursor:help}
   .wave-expiry-icon[data-expiry-level="critical"]{color:#f87171}
   .wave-expiry-icon[data-expiry-level="expired"]{color:#ff4545;animation:wave-expiry-pulse 1.2s ease-in-out infinite}
-  @keyframes wave-expiry-pulse{50%{opacity:.35}}
+  @keyframes wave-expiry-pulse{50%{opacity:var(--expiry-pulse-low,.35)}}
   @media(prefers-reduced-motion:reduce){
-    .wave-expiry-icon[data-expiry-level="expired"]{animation:none;outline:1px solid currentColor;border-radius:50%}
+    .wave-expiry-icon[data-expiry-level="expired"]{animation-duration:2.4s;--expiry-pulse-low:.65}
   }
   .wave-expiry-icon[data-expiry-level="warning"]{color:#facc15}
   .wave-expiry-icon[data-expiry-level="caution"]{color:#fb923c}
