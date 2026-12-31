@@ -148,7 +148,10 @@ def parent_rows(payload,category):
             type='RESTORE_SUBMISSION_DEADLINE_MISSED',state='ACTION_REQUIRED',
             message=f"A submissão do restore está atrasada em {main.format_duration(row['delay_seconds'])}.",
             wave_id=row['wave_id'],delay_seconds=row['delay_seconds']) for row in payload['planning']['waves']]
+    risk = payload['restore_expiry']
     return [dict(occurred_at=row['expires_at'],source=row['source_name'],wave=row['wave_name'],type='RESTORE_EXPIRY',
+        rate_mbps=risk.get('rate_mbps'),capacity_mbps=risk.get('capacity_mbps'),basis=risk.get('basis'),
+        workload=risk.get('workload'),margin_seconds=row.get('margin_seconds'),
         state=row['severity'],message='A previsão da lane alcança ou ultrapassa a expiração do restore.',
         predicted_remaining_seconds=row['predicted_remaining_seconds']) for row in payload['restore_expiry']['waves']]
 
