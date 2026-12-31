@@ -4487,8 +4487,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     A handoff probe uses the identical ordering without recording a selection
     or changing fairness. It does not claim or reserve the returned item.
     Restored-only probes never fetch/sort an ordinary source's backlog.
-    Resume-only probes report an ordinary turn changed by recovery or completion
-    preference; completion-only probes require a winning finishing tail.
+    Resume-only probes report a preferred handoff (deadline, fairness turn,
+    recovery or completion); completion-only probes require a winning tail.
     Urgent-only probes ignore safe restored work.
     """
     if not source_ids:
@@ -4565,8 +4565,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     }
     # Recompute deadline risk at the decision boundary. A stored score can
     # be old, and an unknown duration is not evidence that a temporary copy
-    # is safe to postpone. Outside urgent risk, durable source rotation avoids
-    # starving ordinary work; restored work wins ties.
+    # is safe to postpone. Safe temporary copies precede ordinary preferences
+    # except for a bounded rotation after consecutive safe dispatch batches.
     settings = session.get(RuntimeSettings, 1)
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     def candidate_order(item: TransferQueueItem) -> tuple:
@@ -4661,9 +4661,24 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             selected = express
     if urgent_only and not conservative_risk_bound and selected is not express and candidate_order(selected)[0] != 0:
         return None
+    ordinary_policy = (not urgent_only and not restored_only and not conservative_risk_bound
+                       and selected is not express and candidate_order(selected)[0] != 0)
+    deadline_winner = rotation_winner = False
+    if ordinary_policy:
+        timed = [item for item in candidates if item.restore_expires_at is not None and item is not express]
+        if timed:
+            selected = min(timed, key=lambda item: (utc_timestamp(item.restore_expires_at), candidate_order(item)))
+            deadline_winner = True
+            if transfer_resume_preference.ordinary_due(session):
+                ordinary = [item for query in eligible_queries.values() if (item := session.scalar(
+                    query.where(TransferQueueItem.restore_expires_at.is_(None))
+                    .order_by(TransferQueueItem.priority_score.desc(), TransferQueueItem.available_at,
+                              TransferQueueItem.id).limit(1))) is not None]
+                if ordinary:
+                    selected = min(ordinary, key=candidate_order)
+                    deadline_winner, rotation_winner = False, True
     completion_winner = False
-    if (not urgent_only and not restored_only and not conservative_risk_bound and selected is not express
-            and candidate_order(selected)[0] != 0):
+    if ordinary_policy and not (deadline_winner or rotation_winner):
         from app import wave_completion_preference as completion
         finishing = completion.wave_ids(session, source_ids, reference)
         finishing_active = completion.active_wave_ids(session, finishing, reference)
@@ -4681,8 +4696,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             completion_winner = True
             if all(item.id != selected.id for item in candidates):
                 candidates.append(selected)
-    if (not urgent_only and not restored_only and not conservative_risk_bound and selected is not express
-            and not completion_winner and candidate_order(selected)[0] != 0):
+    if ordinary_policy and not (completion_winner or deadline_winner or rotation_winner):
         if not transfer_resume_preference.fresh_due(session):
             retries = [retry for query in eligible_queries.values()
                        if (retry := transfer_resume_preference.candidate(
@@ -4702,7 +4716,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                 selected = fresh_choice
     if completion_only and not completion_winner:
         return None
-    if resume_only and not (resume_winner or fresh_winner or completion_winner):
+    if resume_only and not (resume_winner or fresh_winner or completion_winner or deadline_winner or rotation_winner):
         return None
     # A profile can change while candidates are inspected. Do not persist a
     # stale decision; the next scheduling turn will choose again.
@@ -4720,6 +4734,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             slack = transfer_priority(expiry, prediction, settings, reference)[3]['slack_seconds']
         return dict(wave_id=item.wave_id, slack_seconds=slack, selected=item.id == selected.id)
 
+    if all(item.id != selected.id for item in candidates):
+        candidates.append(selected)
     candidate_summary = [{
         **scheduling_evidence(item),
         "item_id": item.id, "source_id": item.source_id, "project_id": item.project_id,
@@ -4733,6 +4749,10 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         reason = "Source selected by restore deadline risk or unknown duration; " + reason
     elif selected is express:
         reason = "Express P0 within protected restore capacity; " + reason
+    elif deadline_winner:
+        reason = transfer_resume_preference.DEADLINE_REASON + "; " + reason
+    elif rotation_winner:
+        reason = "Ordinary turn after safe restore batches; " + reason
     elif completion_winner:
         reason = completion.REASON + "; " + reason
     elif resume_winner:
@@ -4744,6 +4764,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     else:
         reason = "Ordinary work selected by source rotation when no urgent restore wins; " + reason
     rule = ('RESTORE_RISK' if conservative_risk_bound else 'EXPRESS' if selected is express
+            else 'RESTORE_DEADLINE' if deadline_winner else 'ORDINARY_ROTATION' if rotation_winner
             else 'FINISHING' if completion_winner else 'RESUME' if resume_winner
             else 'FRESH' if fresh_winner else 'SOURCE_ROTATION')
     for entry in candidate_summary:

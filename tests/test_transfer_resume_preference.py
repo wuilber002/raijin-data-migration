@@ -59,9 +59,9 @@ def test_global_preference_keeps_transfer_safety_gates(session, case):
     main.runtime_settings(session)
     session.commit()
     winner = main.select_global_transfer_lane_candidate(session, {source.id, recovery.id}, now)
-    assert winner.id == (retry.id if case == 'safe-restore' else restore.id)
+    assert winner.id == restore.id
     if case == 'safe-restore':
-        assert session.scalar(select(main.TransferLaneDecision.reason)).startswith(preference.REASON)
+        assert session.scalar(select(main.TransferLaneDecision.reason)).startswith(preference.DEADLINE_REASON)
         assert preference.spend(session)
         session.commit()
         assert main.select_global_transfer_lane_candidate(session, {source.id, recovery.id}, now).id == restore.id
