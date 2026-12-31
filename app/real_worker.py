@@ -3658,6 +3658,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     tuple for final commit authorization.
     """
     with SessionLocal() as worker_session, ExitStack() as final_window:
+        from app import checkpoint_guard
+        checkpoint_guard.limit(worker_session)
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
         if express_window is not None and hasattr(express_window, "check_unresolved"):
@@ -3779,17 +3781,30 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         progress_bytes = 0
         elapsed_baseline = time.monotonic()
 
-        def record_progress(size: int) -> None:
+        def record_progress(size: int, part=None) -> None:
             nonlocal progress_bytes, elapsed_baseline
-            progress_bytes += size
             now = time.monotonic()
-            obj.transfer_progress_bytes = progress_bytes
-            obj.transfer_progress_at = utcnow()
-            obj.transfer_elapsed_seconds += max(0, now - elapsed_baseline)
+            elapsed = obj.transfer_elapsed_seconds + max(0, now - elapsed_baseline)
+            rate = recent_rate.record(size, now)
+            stamp = utcnow()
+
+            def write():
+                if part:
+                    number, evidence = part
+                    worker_session.merge(MultipartCheckpointPart(
+                        object_id=object_id, part_number=number, etag=evidence["etag"],
+                        size_bytes=size, checksum_sha256=evidence["sha256"], updated_at=stamp,
+                    ))
+                    obj.multipart_updated_at = stamp
+                obj.transfer_progress_bytes = progress_bytes + size
+                obj.transfer_progress_at = stamp
+                obj.transfer_elapsed_seconds = elapsed
+                obj.transfer_rate_mbps = rate
+                transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
+
+            checkpoint_guard.persist(worker_session, write)
+            progress_bytes += size
             elapsed_baseline = now
-            obj.transfer_rate_mbps = recent_rate.record(size, now)
-            transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
-            worker_session.commit()
             sampler.accepted(sample_key, size)
 
         if not direct or direct_clients is None:
@@ -3854,6 +3869,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 raise
             # A direct PUT has no intermediate checkpoint. Persist progress
             # and delivery evidence atomically in the final commit below.
+            checkpoint_guard.limit(worker_session)
             transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
             delivery_algorithm, delivery_checksum = "SHA256", checksum_b64
         else:
@@ -3880,9 +3896,18 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     ))
             remote_parts: dict[int, dict] = {}
             if upload_id:
-                reconciled_parts = reconcile_multipart_checkpoint(
-                    oci_client, namespace, destination_bucket, destination_key, upload_id
-                )
+                try:
+                    reconciled_parts = reconcile_multipart_checkpoint(
+                        oci_client, namespace, destination_bucket, destination_key, upload_id
+                    )
+                except RuntimeError as exc:
+                    # Ambiguous 404: keep both the grant and upload identity.
+                    cause = exc.__cause__
+                    if (hasattr(express_window, "prepare_commit")
+                            and isinstance(cause, oci.exceptions.ServiceError)
+                            and cause.status == 404 and cause.code == "NotFound"):
+                        raise ExpressMultipartWindowClosed("EXPRESS_UPLOAD_UNCONFIRMED") from exc
+                    raise
                 if reconciled_parts is None:
                     if hasattr(express_window, "prepare_commit"):
                         raise ExpressMultipartWindowClosed("EXPRESS_UPLOAD_UNCONFIRMED")
@@ -4085,13 +4110,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         _worker_shutdown_requested.wait(.25)
 
             def checkpoint(number, evidence):
+                record_progress(evidence["size"], (number, evidence))
                 persisted_parts[str(number)] = evidence
-                worker_session.merge(MultipartCheckpointPart(
-                    object_id=object_id, part_number=number, etag=evidence["etag"],
-                    size_bytes=evidence["size"], checksum_sha256=evidence["sha256"], updated_at=utcnow(),
-                ))
-                obj.multipart_updated_at = utcnow()
-                record_progress(evidence["size"])
                 if part_issuance is not None:
                     # record_progress commits the receipt. A failed commit or
                     # missing response must leave this exact request pending.
@@ -4222,6 +4242,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             )
             if commit_started is not None:
                 provider_seconds = time.monotonic() - call_started
+            checkpoint_guard.limit(worker_session)
             if hasattr(express_window, "stage_delivery"):
                 express_window.stage_delivery(worker_session, object_id=object_id, checksum=delivery_checksum)
             obj.multipart_upload_id, obj.multipart_updated_at = None, utcnow()
