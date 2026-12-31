@@ -216,6 +216,26 @@ def test_operational_metadata_does_not_read_inventory_or_artifact_bodies(http_ru
     assert 'parameters_json' not in sql and 'owner_label' not in sql and 'request_key' not in sql
     assert 'restore_submission_preparations.context_json' not in sql
     assert all(item['available'] for item in result.values()),capture.errors
+    assert result['express-discovery.json'] == {'available': True, 'runs': {}}
+
+
+def test_discovery_dataset_preserves_runs_and_isolates_failures(http_runtime, monkeypatch):
+    from app import express_discovery
+    engine, _ = http_runtime
+    name = 'express-discovery.json'
+    with Session(engine) as session:
+        monkeypatch.setattr(express_discovery, 'summaries', lambda db: {42: {'enabled': True}})
+        data = evidence.operational_snapshots(session, Collector(session))[name]
+        assert json.loads(json.dumps(data)) == {'available': True, 'runs': {'42': {'enabled': True}}}
+
+        def unavailable(db):
+            raise RuntimeError('private-provider-message')
+        monkeypatch.setattr(express_discovery, 'summaries', unavailable)
+        capture = Collector(session)
+        result = evidence.operational_snapshots(session, capture)
+        assert not result[name]['available'] and name in capture.errors
+        assert 'private-provider-message' not in str(result[name])
+        assert result['raiju-display-samples.json']['available']
 
 
 def test_collection_errors_expose_sqlstate_not_sql_or_binds():

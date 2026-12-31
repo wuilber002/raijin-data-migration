@@ -242,6 +242,8 @@ def test_busy_response_is_explicit_and_next_http_request_rechecks_maintenance(co
     original=m.wave_configurations.lock_source
     def busy(session, source_id, **kwargs):
         class BusySession:
+            info = session.info
+
             def scalar(self, _query):
                 error=DBAPIError('held source',{},Exception('busy'))
                 error.orig=SimpleNamespace(sqlstate='55P03')
