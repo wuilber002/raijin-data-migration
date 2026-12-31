@@ -4,7 +4,7 @@ import json
 import re
 from math import ceil
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.orm import Session, load_only
 
 from app import express_import as p, express_import_sequence as sequence, restore_slack
@@ -111,9 +111,9 @@ def _capacity(db, run, now):
     settings = db.get(m.RuntimeSettings, 1)
     if not settings or express_priority.risk_pending(db, settings, now):
         return dict(result, capacity_reason='RESTORE_RISK')
+    if restore_slack.bandwidth_limit_changed(budget, settings.max_throughput_mbps):
+        return dict(result, capacity_reason='BANDWIDTH_LIMIT_CHANGED')
     rate = budget['conservative_mbps']
-    if settings.max_throughput_mbps:
-        rate = min(rate, settings.max_throughput_mbps)
     slack = restore_slack.remaining_file_slack(budget, 0, now)
     seconds = min(run.target_transfer_seconds, run.restore_days * 21600)
     item = m.ImportPipelineItem
@@ -224,7 +224,9 @@ def advance(engine):
                            s.source_id != r.source_id, s.observed_at < r.completed_at,
                            (r.completed_at.is_(None) | s.payload.like('%"catching_up": true%'))
                            & (s.observed_at < now - timedelta(seconds=15))))
-                .order_by(s.observed_at.asc().nulls_first(), r.id.desc()).limit(1)).first()
+                .order_by(case((r.id == select(p.active.c.run_id).where(
+                    p.active.c.slot == 1).scalar_subquery(), 0), else_=1),
+                    s.observed_at.asc().nulls_first(), r.id.desc()).limit(1)).first()
             if not row:
                 return
             run, config, raw, revision, config_id, source_id = row

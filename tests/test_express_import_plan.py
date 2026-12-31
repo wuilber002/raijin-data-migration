@@ -51,6 +51,11 @@ def test_largest_safe_prefix_preserves_order():
     assert size(unit, unit, unit, unit, budget=budget).size == 2 * unit
 
 
+def test_planning_waits_for_observation_of_changed_bandwidth_cap():
+    budget = dict(observation(), bandwidth_limit_mbps=0)
+    assert size(1, budget=budget).reason == 'BANDWIDTH_LIMIT_CHANGED'
+
+
 @pytest.mark.parametrize('budget', [{}, observation([(AT+timedelta(hours=1), TB)]),
                                     dict(observation(), healthy_samples=1)])
 def test_no_release_without_capacity(budget):

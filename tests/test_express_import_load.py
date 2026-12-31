@@ -73,9 +73,30 @@ def test_p0_small_dispatch_pages(inventory, monkeypatch):
     db.flush()
     assert m.enqueue_available_transfer_objects(db, ordinary, AT) == 1
     db.commit()
+    # Exercise the continuous contract, not the retired pilot grant. A
+    # finishing wave keeps its preference only below expiry risk and P0.
+    from datetime import timedelta
+    from test_wave_completion_preference import point as finishing
+    from test_restored_transfer_priority import queued
+    finishing(db, ordinary)
+    other, _, archive, urgent = queued(db, 'urgent', restored=True, expires=True)
+    urgent.available_at = archive.restored_at = AT
+    urgent.predicted_transfer_seconds = 120
+    urgent.restore_expires_at = archive.restore_expires_at = AT + timedelta(minutes=10)
+    db.commit()
+    sources = {source.id, other.id}
+    def winner():
+        return m.select_global_transfer_lane_candidate(db, sources, AT, record_decision=False)
+    assert winner().id == urgent.id
+    assert not m.express_priority.candidate(db, {source.id}, AT, claim=True)
+    db.rollback()
+    urgent.restore_expires_at = archive.restore_expires_at = AT + timedelta(days=3)
+    db.commit()
+    assert winner().wave_id == wave.id
     first = worker.claim_continuous_transfer_batch(db, source, settings, task, max_items=1)
     assert len(first) == 1 and first[0].wave_id == wave.id
     db.commit()
+    assert winner().wave_id == ordinary.id
     second = worker.claim_continuous_transfer_batch(db, source, settings, task, max_items=1)
     assert len(second) == 1 and second[0].wave_id == ordinary.id
 

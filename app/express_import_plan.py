@@ -65,6 +65,8 @@ def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=
         reason = restore_slack.simulate(budget, 0, now)
         if reason != 'WOULD_FIT':
             return Slice(reason)
+        if restore_slack.bandwidth_limit_changed(budget, settings.max_throughput_mbps):
+            return Slice('BANDWIDTH_LIMIT_CHANGED')
         rate = budget['conservative_mbps']
     except (KeyError, TypeError, ValueError, ArithmeticError):
         return Slice('UNKNOWN_BUDGET')

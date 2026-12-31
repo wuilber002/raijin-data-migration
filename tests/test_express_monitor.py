@@ -107,6 +107,24 @@ def test_completed_run_rebuilds_history_incrementally(inventory, monkeypatch):
     assert monitor.advance(db.bind) is None
 
 
+def test_global_owner_is_sampled_before_newer_waiting_run(inventory, monkeypatch):
+    db, source, objects = inventory
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
+    def reserve(obj):
+        data = request_for(source, [obj])
+        scope = m.preview_prioritized_wave_import(source.id, data, session=db)['express']['scope']
+        return p.reserve(db, source.id, data, actor_id=1, scope=scope)
+    active, waiting = reserve(objects[0]), reserve(objects[1])
+    assert sequence.advance(db, active, m.runtime_settings(db))
+    db.commit()
+    assert monitor.advance(db.bind) == active.id
+    assert monitor.advance(db.bind) == waiting.id
+    info = p.controls(db, {waiting.id: waiting}, False)[waiting.id]['express_import']
+    assert info['progress']['waiting_for_slot']
+    assert monitor.advance(db.bind) is None
+
+
 def test_eta_requires_recent_verified_progress_and_a_safe_lane(inventory, monkeypatch):
     db, source, objects = inventory
     monkeypatch.setattr(m, 'utcnow', lambda: AT)
@@ -138,6 +156,9 @@ def test_eta_requires_recent_verified_progress_and_a_safe_lane(inventory, monkey
     def measure():
         return monitor.measure(db, run, cfg, {}, AT)
     assert measure()['eta'] == (AT + timedelta(seconds=30)).isoformat()
+    settings.max_throughput_mbps = 10
+    assert measure()['capacity_reason'] == 'BANDWIDTH_LIMIT_CHANGED'
+    settings.max_throughput_mbps = 1500
     monkeypatch.setattr(m.express_priority, 'risk_pending', lambda *a: True)
     point = measure()
     assert point['eta'] is None and point['capacity_reason'] == 'RESTORE_RISK'

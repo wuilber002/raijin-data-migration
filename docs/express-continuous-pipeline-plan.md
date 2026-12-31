@@ -149,6 +149,19 @@ não são a fila de entregas desta evolução.
 
 Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL.
 
+- Revisão integrada: o mesmo teste de 2.001 arquivos confirmou em SQLite
+  e PostgreSQL que uma expiração a dez minutos ganha da P0 e impede seu
+  claim. Alterado o prazo simulado para três dias, a P0 recebe uma vaga
+  e a wave convencional em finalização recebe a próxima.
+- Se o limite de banda mudou desde a medição, tanto o dimensionamento
+  quanto o painel aguardam uma amostra compatível, como o despacho. O
+  coletor prioriza o titular da vaga global quando há leituras vencidas,
+  sem impedir a leitura das demais configurações entre medições.
+  Validação: 51 casos de dimensionamento, monitoramento, importação e
+  despacho passaram (quatro de escala fora do recorte), mais dois casos
+  de precedência do titular. FAST local: 22 passaram. Sem Terraform
+  (não afetado), suíte integral do projeto ou publicação.
+
 ### Fase 3 — controle e observabilidade
 
 - Revalidação P0-11 a 13 com PostgreSQL 16 descartável e SQLite: 96
