@@ -20,7 +20,7 @@ class Decision:
 
 
 def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
-             unobserved_bytes, continuity_due, deferred=()):
+             unobserved_bytes, continuity_due, deferred=(), express_seconds=None):
     """Test the new restore at immediate availability and every later deadline.
 
     Work already leased is included in occupancy or unobserved_bytes, never
@@ -40,6 +40,16 @@ def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
         status = restore_slack.simulate(budget, unobserved_bytes, now)
         if status != 'WOULD_FIT':
             return Decision(status)
+        if express_seconds is not None:
+            # P0 can run ahead of any existing deadline. Charge the larger
+            # of measured link time and the per-file forecast, not both.
+            if (type(express_seconds) not in (float, int) or not isfinite(express_seconds)
+                    or express_seconds < 0):
+                return Decision('UNKNOWN_DEMAND')
+            margin = restore_slack.remaining_file_slack(budget, unobserved_bytes, now)
+            cost = max(ceil(express_seconds), ceil(size_bytes * 8 / 1_000_000 / rate))
+            if margin is not None and margin <= cost:
+                return Decision('INSUFFICIENT_SLACK', False, margin - cost)
         expiry = now + timedelta(days=retention_days)
         due = {}
         for window in budget['windows']:
@@ -421,5 +431,6 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
             return Decision('ORDINARY_COLD_START', True)
         return Decision('STALE_BUDGET')
     return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
+                    express_seconds=wave.predicted_transfer_seconds if imported else None,
                     queued_express_bytes=volume, deferred=deferred,
                     unobserved_bytes=extra, continuity_due=continuity_due)

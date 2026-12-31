@@ -281,6 +281,15 @@ def test_p0_manifest_rechecked_before_first_paid_request(inventory, monkeypatch,
         assert len(inv.requests) == len(inv.uploads) == 1
 
 
+def test_p0_rechecks_forecast_against_earlier_expiry_before_issue(inventory, monkeypatch):
+    _express_wave(inventory, monkeypatch, [{}])
+    inventory.wave.predicted_transfer_seconds = 601
+    inventory.session.commit()
+    with pytest.raises(prep.ExpressCapacityHeld, match='INSUFFICIENT_SLACK'):
+        run(inventory)
+    assert not inventory.requests and len(inventory.uploads) == 1
+
+
 def test_p0_in_progress_no_duplicate(inventory, monkeypatch):
     inv=inventory
     _express_wave(inv, monkeypatch, [dict(Restore='ongoing-request="true"')])

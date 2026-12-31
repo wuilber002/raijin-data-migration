@@ -38,6 +38,13 @@ def test_risk_acceptance_is_bound_to_single_file_and_cannot_buy_capacity():
     assert size(10*TB).reason=='COPY_TARGET_EXCEEDED'
 
 
+def test_tiny_files_consume_deadline_slack_even_when_bytes_are_negligible():
+    from express_test_window import set_slack
+    budget = set_slack(observation(), 4)
+    assert len(size(1, 1, 1, 1, budget=budget).seconds) == 2
+    assert size(1, budget=budget, now=AT+timedelta(seconds=2)).reason == 'INSUFFICIENT_SLACK'
+
+
 def test_largest_safe_prefix_preserves_order():
     budget = observation([(AT + timedelta(hours=2), 100_000_000_000)])
     unit = 100_000_000_000

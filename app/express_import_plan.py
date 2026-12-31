@@ -57,6 +57,7 @@ def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=
     total = 0
     elapsed = 0
     volumes = []
+    durations = []
     deadline = min(run.target_transfer_seconds, run.restore_days * 21600)
     if not scope or not objects or not 1 <= run.restore_days <= 30 or run.target_max_bytes <= 0:
         return Slice('INVALID_SELECTION')
@@ -87,29 +88,29 @@ def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=
         elapsed += cost
         selected.append(cost)
         volumes.append(size)
+        durations.append(elapsed)
         total = size
         if total >= min(run.target_max_bytes, TB):
             break
     if not selected:
         return Slice('INVALID_SELECTION')
 
-    def admission(size):
-        reason = restore_slack.simulate(budget, size, now)
-        if reason != 'WOULD_FIT':
-            return reason
+    def admission(count):
+        size = volumes[count - 1]
         decision = express_admission.evaluate(budget, now, size_bytes=size, retention_days=run.restore_days,
+            express_seconds=durations[count - 1],
             queued_express_bytes=0, unobserved_bytes=0, continuity_due=False)
         return 'WOULD_FIT' if decision.allow else decision.reason
 
     # On a fixed observation each extra byte can only reduce available slack.
     # Check the full prefix first; avoid scanning every deadline per object.
     count = len(selected)
-    reason = admission(total)
+    reason = admission(count)
     if reason != 'WOULD_FIT':
         low, high = 0, count
         while high - low > 1:
             mid = (low + high) // 2
-            reason = admission(volumes[mid - 1])
+            reason = admission(mid)
             if reason == 'WOULD_FIT':
                 low = mid
             else:

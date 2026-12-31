@@ -121,8 +121,16 @@ não são a fila de entregas desta evolução.
 
 ### Fase 2 — proteção operacional e desempenho
 
-- [ ] P0-11 fix/express-capacity-forecast: vazão estabilizada e histórico por perfil.
-- [ ] P0-12 fix/express-restore-expiry-protection: risco global e nova avaliação antes de cada restore.
+- [x] P0-11 fix/express-capacity-forecast: vazão conservadora com duas
+  observações saudáveis e P75 por faixa de tamanho (83b28576). O custo
+  acumulado por arquivo também limita o lote pela folga das outras waves.
+- [x] P0-12 fix/express-restore-expiry-protection: antes de cada novo
+  CreateJob P0, após verificar o manifesto, descontar da folga global o
+  maior custo entre a previsão da wave e os bytes à taxa atual. Preservar
+  a reconciliação idempotente de pedidos possivelmente já emitidos.
+  Validação local: 54 testes passaram, 40 variantes sem PostgreSQL foram
+  puladas (express_import, express_import_plan, express_admission e
+  restore_preparation com filtro "p0 or express"). Sem chamadas reais.
 - [ ] P0-13 fix/express-checkpoint-recovery: reinício e atualização sem duplicar pedidos, reservas ou entregas.
 - [ ] P0-14 perf/express-dispatch-throughput: milhares de arquivos pequenos e progresso convencional.
 
