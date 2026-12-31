@@ -259,6 +259,40 @@ with Session(m.engine) as db:
 PY
 ```
 
+### Auditoria de prontidão — 31/12/2026
+
+Escopo: pipeline contínua, não o piloto legado. A validação de recibos
+persistidos acima retornou `True` para a wave #150, execução #75, conforme
+saída fornecida pelo operador. Não é uma releitura do OCI nem comprovação
+do discovery recorrente. Não há liberação geral nesta auditoria.
+
+- [x] Conferir o limite de 10.000 itens / 1 TB decimal, a reserva paginada,
+  o bloqueio da vaga global até a confirmação dos recibos e a revisão do
+  escopo. Referências: `express_import.py` e `express_import_sequence.py`.
+- [x] Exercitar em simulação extensões, hierarquia, case, prefixos, cron,
+  atraso, geração divergente, edição e revogação. Reproduzir com
+  `python3 -m pytest -q tests/test_pipeline_extensions.py tests/test_express_discovery.py tests/test_express_revisions.py tests/test_express_import.py`.
+  Para as variantes PostgreSQL, usar apenas a base descartável de testes.
+- [ ] Após a atualização, registrar revisão instalada, manutenção liberada,
+  índice READY e amostras recentes de capacidade. Suspender o piloto com
+  evidência vencida, folga insuficiente, erro de autenticação ou risco de
+  expiração. Não reativar os controles legados.
+- [ ] Em ambiente autorizado, começar com prefixo isolado, somente STANDARD,
+  até 100 arquivos e 10 GB no escopo de teste. Usar arquivos de controle
+  dentro e fora do prefixo, extensões com caixa distinta e um item já entregue.
+  Comparar seleção, destino e recibos. Verificar progresso da fila comum.
+- [ ] Só ativar a recorrência com autorização persistente explícita, que
+  também abrange restores pagos futuros. Validar três horários em
+  America/Sao_Paulo, intervalo mínimo de seis horas e dois ciclos reais:
+  um sem novidades e outro com um novo arquivo autorizado. Conferir que
+  nenhum item entregue foi reenviado; revogar e confirmar que não há disparos.
+  Não executar restores reais sem autorização específica.
+- [ ] Comparar o bundle anterior e o posterior: `express-discovery.json`
+  (`available` e `runs`), `express-production.json` e
+  `raiju-display-samples.json`. Comparar deltas de contadores apenas no
+  mesmo processo. Dados indisponíveis não provam ausência de trabalho.
+  Confirmar latência, vazão e retries em carga mista antes de ampliar.
+
 ### Fase 5 — não autorizada nesta entrega
 
 5. Produção assistida (100 arquivos/10 GB), limitada (1.000/100 GB), ampliada
