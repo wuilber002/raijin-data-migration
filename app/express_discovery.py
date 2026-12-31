@@ -1,7 +1,8 @@
 """Opt-in, configuration-bound discovery. Never advance a source-wide generation."""
 from datetime import datetime, timedelta, timezone
 from typing import Literal
-from zoneinfo import ZoneInfo
+import re
+from app.schedule_engine import DiscoverySchedule
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Integer, MetaData,
@@ -27,28 +28,49 @@ cycles = Table('express_discovery_cycles', metadata,
 
 class Schedule(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
-    interval_hours: Literal[6, 12, 24] | None = 24
-    at: str | None = Field(default=None, pattern=r'^([01][0-9]|2[0-3]):[0-5][0-9]$')
-    weekdays: list[int] = Field(default_factory=list, max_length=7)
+    cron: str | None = Field(default=None, max_length=160)
     zone: Literal['America/Sao_Paulo', 'UTC'] = 'America/Sao_Paulo'
     authorize_future_restores: StrictBool
+    # Existing rolling intervals are elapsed time, not fixed wall-clock hours.
+    interval_hours: Literal[6, 12, 24] | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def upgrade_calendar(cls, data):
+        if not isinstance(data, dict) or 'cron' in data:
+            return data
+        data = dict(data)
+        clock = data.pop('at', None)
+        days = data.pop('weekdays', [])
+        if (not isinstance(days, list) or len(days) > 7
+                or any(type(day) is not int or day not in range(7) for day in days)):
+            raise ValueError('Invalid weekdays')
+        if clock is None and not days:
+            data.setdefault('interval_hours', 24)
+        elif (isinstance(clock, str) and re.fullmatch(r'([01][0-9]|2[0-3]):[0-5][0-9]', clock)
+              and 'interval_hours' in data and data.pop('interval_hours') is None):
+            hour, minute = map(int, clock.split(':'))
+            weekdays = ','.join(str((day+1)%7) for day in days) or '*'
+            data['cron'] = f'{minute} {hour} * * {weekdays}'
+        else:
+            raise ValueError('Invalid legacy schedule')
+        return data
 
     @model_validator(mode='after')
     def validate_policy(self):
-        if (not self.authorize_future_restores or (self.interval_hours is None) != bool(self.at)
-                or (self.weekdays and not self.at) or not set(self.weekdays) <= set(range(7))):
+        if not self.authorize_future_restores or (self.cron is None) == (self.interval_hours is None):
             raise ValueError('Invalid discovery schedule or missing authorization')
+        if self.cron is not None:
+            DiscoverySchedule(self.cron, self.zone).next(datetime.now(timezone.utc))
         return self
 
-    def following(self, now: datetime):
+    def following(self, now: datetime, *, dispatched=False):
         if self.interval_hours:
             return now + timedelta(hours=self.interval_hours)
-        local = now.astimezone(ZoneInfo(self.zone))
-        h, minute = map(int, self.at.split(':'))
-        candidate = local.replace(hour=h, minute=minute, second=0, microsecond=0)
-        while candidate <= local or self.weekdays and candidate.weekday() not in self.weekdays:
-            candidate += timedelta(days=1)
-        return candidate.astimezone(timezone.utc)
+        engine = DiscoverySchedule(self.cron, self.zone)
+        due = engine.next(now)
+        # A controller poll a few seconds late must not halve a six-hour cadence.
+        return max(due, now + timedelta(hours=6)) if dispatched else due
 
 
 def register(db, source, run, policy):
@@ -103,6 +125,16 @@ def tick(db, now):
         m.lock_inventory_writer(db, source)
         run, prefixes, _ = authorized(db, source, rule)
         policy = Schedule.model_validate_json(rule.policy)
+        if rule.job_id:
+            previous = db.get(m.DiscoveryJob, rule.job_id)
+            if previous:
+                started = previous.processing_started_at or previous.created_at
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                earliest = started + timedelta(hours=6)
+                if now < earliest:
+                    db.execute(update.values(next_at=earliest, reason='P0_IMPORT_HELD'))
+                    return
     except (m.HTTPException, RuntimeError, ValueError) as exc:
         db.execute(update.values(next_at=now + timedelta(minutes=5),
             reason='P0_SELECTION_CHANGED' if isinstance(exc, ValueError) else 'P0_IMPORT_HELD'))
@@ -116,7 +148,8 @@ def tick(db, now):
     db.add(job)
     db.flush()
     db.execute(cycles.insert().values(job_id=job.id, run_id=run.id, position=0))
-    db.execute(update.values(job_id=job.id, next_at=policy.following(now), reason=None))
+    db.execute(update.values(job_id=job.id, policy=policy.model_dump_json(),
+        next_at=policy.following(now, dispatched=True), reason=None))
     m.record_event(db, 'P0_DISCOVERY_SCHEDULED', f'P0 #{run.id}: discovery #{job.id}', source_id=source.id)
 
 

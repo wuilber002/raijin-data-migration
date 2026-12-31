@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from app import executive_exports as exports, executive_automation_store as store, executive_par as par
 from app.console_export_http import ExportRoute
 from app.executive_cron import Invalid as InvalidCron
-from app.executive_cron import Schedule
+from app.schedule_engine import Schedule, DiscoverySchedule
 
 
 class AutomationRoute(ExportRoute):
@@ -113,12 +113,18 @@ def _revision(c,value):
 
 
 @router.get('/preview')
-def preview(cron:str=Query(min_length=1,max_length=160),timezone:str=Query(min_length=1,max_length=80)):
+def preview(cron:str=Query(min_length=1,max_length=160),timezone:str=Query(min_length=1,max_length=80),
+            discovery:bool=False):
     """Validate the draft before saving. No database writes, capture or cloud."""
     try:
+        if discovery:
+            schedule=DiscoverySchedule(cron,timezone)
+            return {'cron':schedule.expression,'timezone':timezone,'next_occurrences':schedule.upcoming(exports.now(),3)}
         schedule=Schedule(cron,timezone)
         return {'cron':schedule.expression,'timezone':timezone,'next_occurrences':schedule.upcoming(exports.now())}
     except InvalidCron as error:
+        if discovery:
+            return JSONResponse(status_code=422, content={'code':str(error),'detail':'P0_INVALID_SCHEDULE'})
         return failure(error)
 
 

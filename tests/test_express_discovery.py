@@ -8,6 +8,15 @@ NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
 
 
 def test_policy():
+    clock = d.Schedule.model_validate_json('{"interval_hours":null,"at":"09:00","weekdays":[6],"authorize_future_restores":true}')
+    assert clock.cron == '0 9 * * 0'
+    assert d.Schedule.model_validate_json(clock.model_dump_json()) == clock
+    plan = d.Schedule(cron='0 */6 * * *', authorize_future_restores=True)
+    assert plan.following(NOW + timedelta(minutes=1), dispatched=True) == NOW + timedelta(hours=6, minutes=1)
+    assert plan.following(NOW) == NOW + timedelta(hours=3)
+    for expr in ['0 */3 * * *', '0 23,2 * * *', '0 3 31 2 *']:
+        with pytest.raises(ValueError):
+            d.Schedule(cron=expr, authorize_future_restores=True)
     assert d.Schedule(authorize_future_restores=True).following(NOW) == NOW + timedelta(days=1)
     assert d.Schedule(authorize_future_restores=True, interval_hours=None, at='09:00',
                       weekdays=[3]).following(NOW) == NOW + timedelta(days=7)
@@ -38,6 +47,8 @@ def test_cycle(inventory, monkeypatch, invalidate):
     db.commit()
     job = db.query(m.DiscoveryJob).one()
     assert d.incomplete(db, run.id)
+    d.tick(db, NOW + timedelta(days=2))
+    assert db.query(m.DiscoveryJob).count() == 1
     seen = []
     def listing(**req):
         seen.append((req['Prefix'], req.get('ContinuationToken')))
@@ -72,3 +83,23 @@ def test_cycle(inventory, monkeypatch, invalidate):
     summary = m.express_import.controls(db, {run.id:run}, True)[run.id]['express_import']
     m.express_import.change(db, source.id, run.id, 'revoke', dict(scope=summary['scope']), 1)
     assert not d.summaries(db)[run.id]['enabled']
+    d.tick(db, NOW + timedelta(days=4))
+    assert db.query(m.DiscoveryJob).count() == 1
+
+
+def test_delayed_claim_preserves_six_hour_floor(inventory, monkeypatch):
+    db, source, records = inventory
+    monkeypatch.setattr(m, 'utcnow', lambda: NOW)
+    payload = m.DynamicWaveCreate(restore_days=3, restore_tier='BULK', pipeline_priority=0,
+        express_scope='SOURCE', approved_destination='target',
+        discovery_schedule=dict(cron='0 */6 * * *', zone='UTC', authorize_future_restores=True))
+    admin = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1,role='ADMIN')))
+    m.create_dynamic_waves(source.id, payload, db, admin)
+    d.tick(db, NOW + timedelta(hours=6))
+    job = db.query(m.DiscoveryJob).one()
+    job.processing_started_at, job.state = NOW + timedelta(hours=8), 'SUCCEEDED'
+    db.commit()
+    d.tick(db, NOW + timedelta(hours=12))
+    assert db.query(m.DiscoveryJob).count() == 1
+    d.tick(db, NOW + timedelta(hours=14))
+    assert db.query(m.DiscoveryJob).count() == 2

@@ -117,6 +117,10 @@ def test_schedule_preview_validates_before_save_without_writes_or_cloud(automate
     assert viewer.get(BASE+'/preview',params={'cron':'0 * * * *','timezone':'America/Sao_Paulo'}).status_code==403
     response=admin.get(BASE+'/preview',params={'cron':'*/15 * * * *','timezone':'America/Sao_Paulo'})
     assert response.status_code==200 and len(response.json()['next_occurrences'])==5
+    data = dict(discovery=True, timezone='America/Sao_Paulo', cron='0 */6 * * *')
+    assert len(admin.get(BASE+'/preview', params=data).json()['next_occurrences']) == 3
+    data['cron'] = '0 */4 * * *'
+    assert admin.get(BASE+'/preview', params=data).status_code == 422
     response=admin.get(BASE+'/preview',params={'cron':'*/5 * * * *','timezone':'America/Sao_Paulo'})
     assert response.status_code==422 and response.json()['code']=='CRON_MINIMUM_15_MINUTES'
     assert admin.get(BASE+'/preview',params={'cron':'0 * * * *','timezone':'invalid'}).status_code==422
