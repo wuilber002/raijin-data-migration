@@ -12,6 +12,13 @@ TB = 10**12
 MAX_FILES = 10_000
 RESERVE_PAGE = 250
 metadata = MetaData()
+monitor = Table('express_import_monitor', metadata,
+    Column('run_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('configuration_id', BigInteger, nullable=False),
+    Column('revision', Integer, nullable=False),
+    Column('source_id', BigInteger, nullable=False),
+    Column('observed_at', DateTime(timezone=True), nullable=False),
+    Column('payload', String(8192), nullable=False))
 approvals = Table('express_import_approvals', metadata,
     Column('run_id', BigInteger, primary_key=True, autoincrement=False),
     Column('source_id', BigInteger, nullable=False),

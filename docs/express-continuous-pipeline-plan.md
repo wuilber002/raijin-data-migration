@@ -151,6 +151,15 @@ Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL
 
 ### Fase 3 — controle e observabilidade
 
+- Revalidação P0-11 a 13 com PostgreSQL 16 descartável e SQLite: 96
+  casos passaram. Suíte separada test_express_raiju_restart interrompida
+  após 3 passarem: postgres-before-commit-one-file observou uma espera
+  CONTROLLER_UNAVAILABLE antes de RESTORE_RISK. Na repetição individual
+  passou (146,65 s). Causa da contenção ainda não comprovada; manter
+  acompanhamento e não considerar a suíte completa validada.
+- P0-15b: contrato de leitura v177, tabela express_import_monitor com
+  uma observação limitada por execução, sem efeito de autorização.
+
 - [x] P0-15a: totais da seleção dinâmica incluem reservas e objetos elegíveis
   ainda não reservados. Descartar totais parciais legados sem o marcador
   de cobertura. Teste com 250 reservas entre 503 arquivos e teste de
