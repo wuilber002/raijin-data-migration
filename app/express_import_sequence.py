@@ -167,6 +167,13 @@ def advance(session, run, settings):
             .select_from(item).join(m.ObjectRecord, m.ObjectRecord.id == item.object_id)
             .where(item.pipeline_run_id == run.id, item.wave_id.is_(None))).one()
         room = min(p.MAX_FILES, run.max_objects) - count
+        from app import express_revisions
+        revision = express_revisions.pending(session, run.id)
+        if revision:
+            if not count:
+                express_revisions.apply(session, source, run, cfg, approval, revision)
+                return None
+            room = 0  # Drain already frozen reservations, never refill from the old selection.
         if room > 0 and (volume or 0) < min(p.TB, run.target_max_bytes):
             if isinstance(selection, m.pipeline_prefixes.Extensions):
                 selection = selection.first_group(session, run, pending=bool(count))

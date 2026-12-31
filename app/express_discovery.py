@@ -121,6 +121,10 @@ def tick(db, now):
     if not rule:
         return
     update = schedules.update().where(s.run_id == rule.run_id)
+    from app import express_revisions
+    if express_revisions.pending(db, rule.run_id) and not incomplete(db, rule.run_id):
+        db.execute(update.values(next_at=now + timedelta(minutes=5), reason='P0_IMPORT_HELD'))
+        return
     try:
         m.lock_inventory_writer(db, source)
         run, prefixes, _ = authorized(db, source, rule)

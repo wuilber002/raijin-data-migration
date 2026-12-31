@@ -254,15 +254,20 @@ def controls(session, runs, admin):
     a, s = approvals.c, monitor.c
     from app.express_discovery import summaries
     schedules = summaries(session, ids)
+    from app.express_revisions import history
+    waiting = dict(session.execute(select(history.c.run_id, history.c.revision).where(
+        history.c.run_id.in_(ids), history.c.state == 'PENDING')).all())
     now = m.utcnow()
     cfg = m.WaveCreationConfiguration
-    for row in session.execute(select(approvals, s.payload).select_from(approvals)
+    for row in session.execute(select(approvals, s.payload, cfg.mode).select_from(approvals)
             .outerjoin(cfg, cfg.id == a.configuration_id).outerjoin(monitor,
             (s.run_id == a.run_id) & (s.source_id == a.source_id) &
             (s.revision == cfg.revision) & (s.source_id == cfg.source_id) &
             (s.configuration_id == a.configuration_id) & (s.revision == a.revision))
             .where(a.run_id.in_(ids))).mappings():
         control = dict(revoked=bool(row.revoked_at), reason=row.hold_reason)
+        if row.run_id in waiting:
+            control['pending_revision'] = waiting[row.run_id]
         if row.run_id in schedules:
             control['discovery'] = schedules[row.run_id]
         if row.payload:
@@ -275,7 +280,8 @@ def controls(session, runs, admin):
             if row.hold_reason not in (None, 'AWAITING_OCI_RECEIPTS') or point['catching_up']:
                 point['eta'] = None
             control['progress'] = point
-        if admin and not row.revoked_at and (not runs[row.run_id].completed_at or row.run_id in schedules):
+        if admin and not row.revoked_at and (not runs[row.run_id].completed_at or row.run_id in schedules
+                                             or row.mode == 'dynamic'):
             control['scope'] = row.scope
             if row.hold_reason == 'RISK_APPROVAL_REQUIRED':
                 control['risk'] = _risk(session, row)
@@ -293,6 +299,9 @@ def change(session, source_id, run_id, action, payload, actor):
     if not row or row.revoked_at or payload.get('scope') != row.scope:
         raise HTTPException(409, 'P0_SELECTION_CHANGED')
     if action == 'revoke':
+        from app.express_revisions import history
+        session.execute(history.update().where(history.c.run_id == run_id,
+            history.c.state == 'PENDING').values(state='CANCELLED'))
         from app.express_discovery import schedules
         session.execute(schedules.update().where(schedules.c.run_id == run_id).values(enabled=False))
         changes = dict(revoked_at=m.utcnow(), revoked_by=actor, hold_reason='P0_IMPORT_HELD')

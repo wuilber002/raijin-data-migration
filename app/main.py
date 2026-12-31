@@ -400,8 +400,9 @@ from app import aws_auth_blocker
 from app import wave_configurations
 wave_configurations.data_totals.jobs.to_metadata(Base.metadata)
 from app import express_priority, incremental_pipeline, express_decisions, express_identity
-from app import express_authorization, express_import, express_discovery
-for table in express_import.metadata.sorted_tables + express_discovery.metadata.sorted_tables:
+from app import express_authorization, express_import, express_discovery, express_revisions
+for table in (express_import.metadata.sorted_tables + express_discovery.metadata.sorted_tables
+              + express_revisions.metadata.sorted_tables):
     table.to_metadata(Base.metadata)
 from app import express_dispatch_control, express_restore_index
 express_dispatch_control.dispatch_control.to_metadata(Base.metadata)
@@ -19886,6 +19887,10 @@ def control_express_import(source_id: int, run_id: int, action: str, payload: di
     principal = console_principal(request)
     if principal["role"] != ConsoleRole.ADMIN:
         raise HTTPException(403, "EXPRESS_ADMIN_REQUIRED")
+    if action in ('edit', 'preview-edit', 'history'):
+        result = express_revisions.command(session, source_id, run_id, action, payload, principal)
+        session.commit()
+        return result
     express_import.change(session, source_id, run_id, action, payload, principal['id'])
     session.commit()
     return {"pipeline_run_id": run_id, "action": action}
