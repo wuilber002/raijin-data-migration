@@ -1,4 +1,8 @@
 {
+  "pipelinePrefix.cronRule": "Minimum interval: 6 hours. If both day of month and weekday are set, either triggers discovery.",
+  "pipelinePrefix.cronInvalid": "Invalid schedule. Check dates and the minimum 6-hour interval.",
+  "pipelinePrefix.cronUnavailable": "Preview unavailable. Change a field to retry.",
+  "pipelinePrefix.cronRequired": "Validate the schedule before saving.",
   "pipelinePrefix.every24": "Every 24 hours",
   "pipelinePrefix.every12": "Every 12 hours",
   "pipelinePrefix.every6": "Every 6 hours",

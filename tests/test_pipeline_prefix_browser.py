@@ -1,4 +1,5 @@
 import csv
+import pytest
 import json
 from test_import_pipeline_full_console_browser import console, http_runtime, pytestmark, m
 
@@ -95,20 +96,26 @@ def test_prefix_atomic_import_and_mode_changes(console):
     assert not errors
 
 
+@pytest.mark.parametrize("console", ["ADMIN"], indirect=True)
 def test_schedule_requires_explicit_consent(console):
     page, requests, errors, _, _ = console
     page.uncheck('#pipeline-filter-enabled')
     page.select_option('#import-pipeline-priority','0')
     page.check('#p0-auto-enable')
     assert page.is_disabled('#wave-create-submit')
+    page.wait_for_selector('#p0-next li:nth-child(3)', timeout=6000)
     page.check('#p0-consent')
-    assert page.evaluate('pipelineFilter.schedule()') == dict(interval_hours=24, authorize_future_restores=True)
-    page.select_option('#p0-frequency','clock')
+    assert page.evaluate('pipelineFilter.schedule()') == dict(cron='0 3 * * *',
+        zone='America/Sao_Paulo', authorize_future_restores=True)
+    page.select_option('#p0-cron select[name=hour]','*/6')
     assert not page.is_checked('#p0-consent')
-    page.check('#p0-days input[value="2"]')
+    page.select_option('#p0-cron select[name=weekday]','3')
+    page.wait_for_selector('#p0-next li:nth-child(3)', timeout=6000)
+    page.evaluate("setLanguage('en')")
+    assert 'Next runs' in page.inner_text('#p0-next')
     page.check('#p0-consent')
-    assert page.evaluate('pipelineFilter.schedule()') == dict(interval_hours=None, at='09:00',
-        zone='America/Sao_Paulo', weekdays=[2], authorize_future_restores=True)
+    assert page.evaluate('pipelineFilter.schedule()') == dict(cron='0 */6 * * 3',
+        zone='America/Sao_Paulo', authorize_future_restores=True)
     page.select_option('#import-pipeline-priority','source')
     assert page.is_hidden('#p0-auto')
     assert not page.evaluate('pipelineFilter.schedule()')

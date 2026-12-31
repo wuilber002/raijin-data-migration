@@ -675,6 +675,7 @@ def console(http_runtime, monkeypatch, request):
                 controls['held'].append(r)
                 return
             core=path.startswith(('/api/sources','/api/express-import/')) or path in [
+                '/api/admin/executive-automation/preview',
                 '/api/auth/me','/api/settings','/api/global-aws-pricing/settings','/api/migration-projects','/api/maintenance']
             if core:
                 headers={k:v for k,v in r.request.headers.items() if k in ['content-type','x-raijin-csrf-token']}

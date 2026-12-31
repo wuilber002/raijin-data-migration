@@ -583,9 +583,7 @@
     const plan=info.discovery;
     if(plan){
       const policy=plan.cadence;
-      const days=policy.weekdays.map(i=>new Intl.DateTimeFormat(window.raijinLocale(),{
-        weekday:'short',timeZone:'UTC'}).format(Date.UTC(2024,0,i+1))).join(', ');
-      const cadence=policy.interval_hours?policy.interval_hours+' h':[policy.at,policy.zone,days||window.t('pipelinePrefix.daily')].join(' · ');
+      const cadence=policy.interval_hours?policy.interval_hours+' h':policy.cron+' · '+policy.zone;
       const next=plan.enabled?date(plan.next_at):p0Text('revoked');
       const reason=plan.reason?window.t('expressImport.hold.'+plan.reason,{defaultValue:plan.reason}):'';
       content+='<div><strong>'+escape(p0Text('nextScan'))+'</strong> · '+escape([next,cadence,reason].filter(Boolean).join(' · '))+'</div>';

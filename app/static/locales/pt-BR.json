@@ -1,4 +1,8 @@
 {
+  "pipelinePrefix.cronRule": "Intervalo mínimo: 6 horas. Se definir dia do mês e da semana, qualquer um deles dispara o discovery.",
+  "pipelinePrefix.cronInvalid": "Agenda inválida. Confira as datas e o intervalo mínimo de 6 horas.",
+  "pipelinePrefix.cronUnavailable": "Prévia indisponível. Altere um campo para tentar novamente.",
+  "pipelinePrefix.cronRequired": "Valide a agenda antes de salvar.",
   "pipelinePrefix.every24": "A cada 24 horas",
   "pipelinePrefix.every12": "A cada 12 horas",
   "pipelinePrefix.every6": "A cada 6 horas",

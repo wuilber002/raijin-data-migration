@@ -119,10 +119,10 @@
     bind(previewText,'checking');
     previewTimer=setTimeout(previewDraft,350);
   }
-  async function readSchedule(expression,zone,signal,target,owner){
+  async function readSchedule(expression,zone,signal,target,owner,discovery=false){
     const done=window.RaijinPanelReads.progress(target,signal);
     try{
-      const path=root+'/preview?'+new URLSearchParams({cron:expression,timezone:zone});
+      const path=root+'/preview?'+new URLSearchParams({cron:expression,timezone:zone,...(discovery?{discovery:true}:{})});
       const data=await window.RaijinPanelReads.fetchLong(path,{
         signal,visible:()=>!owner.classList.contains('hidden'),visibilityTarget:owner});
       if(data?.timezone!==zone||!Array.isArray(data.next_occurrences)||!data.next_occurrences.length
