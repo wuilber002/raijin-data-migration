@@ -166,6 +166,15 @@
   };
   const alerts = (refreshTicker = true) => {
     const data = globalOperations, rows = [];
+    const frame = data?.activity;
+    if (Date.parse(frame?.transfer_sample_valid_until) > Date.now()) {
+      const health = frame.transfer_health;
+      for (const key of ['blocked', 'stalled']) {
+        const n = health?.[key];
+        if (Number.isSafeInteger(n) && n > 0)
+          rows.push(['transfer-'+key, 'bad', t('topAlerts.'+key, {n:fmt(n)})]);
+      }
+    }
     const missingBackup = missingBackupConfirmed(platform);
     const failed = number(data?.tasks?.ACTIONABLE_FAILED), stale = number(observation?.tasks?.stale_leases);
     const free = number(data?.disk?.free), risk = platform ? backupHeadroomAlert(platform) : null;
@@ -280,7 +289,7 @@
     clearTimeout(rateExpiryTimer);
     const rateRemaining = (firstSampleUntil || Date.parse(data.activity?.transfer_sample_valid_until)) - Date.now();
     if (rateRemaining > 0 && rateRemaining <= 2_147_483_647)
-      rateExpiryTimer = setTimeout(activity, rateRemaining + 1);
+      rateExpiryTimer = setTimeout(() => {activity(); alerts(false);}, rateRemaining + 1);
     clearTimeout(planningExpiryTimer);
     const remaining = Date.parse(data.activity?.transfer_planning_rate?.valid_until) - Date.now();
     if (remaining > 0 && remaining <= 2_147_483_647)
@@ -304,7 +313,7 @@
     }, render: acceptHost, after: () => recovered('host'), onError: () => failed('host')});
   const queueVisible = () => Boolean(document.querySelector('#view-queue.active'));
   const frameFields = data => Object.fromEntries(['transfer_live_mbps','transfer_live_window_seconds',
-    'transfer_sample_at','transfer_sample_valid_until','transfer_worker_rates'].map(key=>[key,data[key]]));
+    'transfer_sample_at','transfer_sample_valid_until','transfer_worker_rates','transfer_health'].map(key=>[key,data[key]]));
   // Refresh only the indexed frame, not the inventory or the complete Queue.
   let readingFrame = false;
   const liveQueue = () => queueVisible() && !document.hidden &&
@@ -323,8 +332,9 @@
       if (frame.transfer_sample_at) firstSampleUntil = 0;
       clearTimeout(rateExpiryTimer);
       const remaining = Date.parse(frame.transfer_sample_valid_until)-Date.now();
-      if (remaining > 0) rateExpiryTimer = setTimeout(activity,remaining+1);
+      if (remaining > 0) rateExpiryTimer = setTimeout(() => {activity(); alerts(false);},remaining+1);
       activity();
+      alerts(false);
     } catch { /* Keep the last frame only until its existing expiry. */ }
     finally { clearTimeout(timeout); readingFrame = false; }
   }, 5000);

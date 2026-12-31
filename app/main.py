@@ -12560,10 +12560,12 @@ def current_lane_rate(session, now):
         at = utc_timestamp(row.observed_at)
         until = at + timedelta(seconds=raiju_throughput.WINDOW)
         valid = now < until and _valid_lane_rate(row.mbps)
+        rates = json.loads(row.rates) if valid else {}
+        health = rates.pop("_health", {})
         return dict(transfer_live_mbps=row.mbps if valid else None,
                     transfer_live_window_seconds=raiju_throughput.WINDOW,
                     transfer_sample_at=at if valid else None, transfer_sample_valid_until=until,
-                    transfer_worker_rates=json.loads(row.rates) if valid else {})
+                    transfer_health=health, transfer_worker_rates=rates)
     gap = timedelta(seconds=transfer_planning_rate.MAX_GAP_SECONDS)
     for at, rate in session.execute(_lane_samples(now - gap, now, 8)):
         at = utc_timestamp(at)

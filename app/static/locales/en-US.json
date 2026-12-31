@@ -1,4 +1,6 @@
 {
+  "topAlerts.blocked": "PostgreSQL: Raijin sessions waiting for locks on queries over 15 s: {{n}}. Check database blockers.",
+  "topAlerts.stalled": "Raijus without confirmed progress for at least 2 minutes: {{n}}. Check transfers in Queue.",
   "revision.edit": "Edit",
   "revision.history": "History",
   "revision.close": "Close",

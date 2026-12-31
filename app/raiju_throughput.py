@@ -6,11 +6,12 @@ import json
 from threading import Event, Lock, Thread
 import time
 
-from sqlalchemy import Column, DateTime, Float, MetaData, Table, Text, delete
+from sqlalchemy import Column, DateTime, Float, MetaData, Table, Text, delete, text
 
 
 WINDOW = 15
 STEP = 5
+BLOCK_SECONDS = 15
 points = Table("raiju_display_samples", MetaData(),
                Column("observed_at", DateTime(timezone=True), primary_key=True),
                Column("mbps", Float, nullable=False),
@@ -27,16 +28,19 @@ class Sampler:
         self.started = clock()
         self.lock = Lock()
         self.active = set()
+        self.progress = {}
         self.events = deque()
         self.dirty = False
 
     def begin(self, key):
         with self.lock:
             self.active.add(key)
+            self.progress[key] = self.clock()
 
     def finish(self, key):
         with self.lock:
             self.active.discard(key)
+            self.progress.pop(key, None)
 
     def _expire(self, now):
         while self.events and self.events[0][0] <= now - WINDOW:
@@ -46,6 +50,8 @@ class Sampler:
         if size > 0:
             with self.lock:
                 now = self.clock()
+                if key in self.active:
+                    self.progress[key] = now
                 self._expire(now)
                 self.events.append((now, key, size))
                 self.dirty = True
@@ -65,16 +71,41 @@ class Sampler:
                 if key in self.active:
                     sizes[key] += size
             self.dirty = bool(self.events)
+            rates = {k: round(sizes[k] * 8 / WINDOW / 1e6, 2) for k in self.active}
+            stalled = sum(now - at >= 120 for at in self.progress.values())
+            if stalled:
+                rates["_health"] = {"stalled": stalled}
             return dict(observed_at=datetime.now(timezone.utc),
                         mbps=round(total * 8 / WINDOW / 1e6, 2),
-                        rates=json.dumps({k: round(sizes[k] * 8 / WINDOW / 1e6, 2)
-                                          for k in self.active}))
+                        rates=json.dumps(rates))
 
 
 sampler = Sampler()
 
 
 def persist(session, row):
+    if session.get_bind().dialect.name == 'postgresql':
+        # Independent sampler, not a query on the dashboard path. A failed
+        # probe must never suppress a valid throughput frame.
+        try:
+            with session.begin_nested():
+                session.execute(text("SET LOCAL statement_timeout='300ms'"))
+                blocked = session.scalar(text("""
+                    SELECT count(*) FROM pg_stat_activity
+                    WHERE datname=current_database() AND wait_event_type='Lock'
+                      AND split_part(application_name, ':', 1) IN
+                          ('raiju','worker-all','raikou-shin','raikou-sei','raikou-ko',
+                           'raikou-kai','raikou-kei','web-api')
+                      AND query_start <= clock_timestamp()-:threshold * interval '1 second'
+                      AND cardinality(pg_blocking_pids(pid)) > 0
+                """), {"threshold": BLOCK_SECONDS})
+                session.execute(text("SET LOCAL statement_timeout=DEFAULT"))
+            if blocked:
+                rates = json.loads(row["rates"])
+                rates.setdefault("_health", {})["blocked"] = blocked
+                row = dict(row, rates=json.dumps(rates))
+        except Exception as exc:
+            print(f"Lock probe skipped: {type(exc).__name__}", flush=True)
     session.execute(points.insert().values(**row))
     session.execute(delete(points).where(points.c.observed_at < row["observed_at"] - timedelta(hours=7)))
     session.commit()

@@ -29,6 +29,26 @@ def test_shared_lane_rate_expires_without_refresh(health,locale,help_text):
     assert not card.get_by_role('status').count()
 
 
+def test_transfer_health_alerts(health):
+    health.evaluate("""async()=>{
+      Object.assign(ops.activity,{transfer_health:{blocked:3,stalled:5},
+        transfer_sample_valid_until:new Date(Date.now()+15000).toISOString()});
+      await RaijinHealthPanels.refreshCore();
+    }""")
+    assert 'PostgreSQL' in health.inner_text('#alerts')
+    assert 'sem progresso' in health.inner_text('#alerts')
+    health.evaluate("""()=>{window.raijinLocale=()=>'en-US';
+        document.dispatchEvent(new Event('raijin:language-changed'));}""")
+    assert 'without confirmed progress' in health.inner_text('#alerts')
+    health.evaluate("""async()=>{
+      ops.activity.transfer_health={};
+      ops.time='recovered';
+      await RaijinHealthPanels.refreshCore();
+    }""")
+    assert 'PostgreSQL' not in health.inner_text('#alerts')
+    assert 'without confirmed progress' not in health.inner_text('#alerts')
+
+
 def test_frame_updates_worker_and_total_together(health):
     health.evaluate("""async()=>{
       document.querySelector('#view-queue').insertAdjacentHTML('beforeend',

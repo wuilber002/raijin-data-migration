@@ -113,6 +113,13 @@ def display_frames(session, now):
         result.append(frame)
         try:
             rates = json.loads(raw) if len(raw) <= CELL_LIMIT else None
+            if isinstance(rates, dict) and "_health" in rates:
+                health = rates.pop("_health")
+                if not isinstance(health, dict) or any(
+                        k not in ("blocked", "stalled") or type(v) is not int or v < 0
+                        for k, v in health.items()):
+                    raise ValueError
+                frame["health"] = health
             if (not isinstance(rates, dict) or len(rates)>128 or
                     not all(re.fullmatch(r'[0-9]+:[0-9]+', key) for key in rates) or
                     not all(type(r) in (int, float) and math.isfinite(r) and r>=0
