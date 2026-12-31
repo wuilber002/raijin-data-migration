@@ -12562,6 +12562,7 @@ def current_lane_rate(session, now):
         valid = now < until and _valid_lane_rate(row.mbps)
         rates = json.loads(row.rates) if valid else {}
         health = rates.pop("_health", {})
+        rates.pop("_multipart", None)
         return dict(transfer_live_mbps=row.mbps if valid else None,
                     transfer_live_window_seconds=rates.pop("_window", raiju_throughput.WINDOW),
                     transfer_sample_at=at if valid else None, transfer_sample_valid_until=until,

@@ -97,7 +97,8 @@ def file_snapshot(path, fields=None, *, cap=131072):
 
 def display_frames(session, now):
     """Recent UI frames, anonymous within a bundle; never serialize raw attempt keys."""
-    from app.raiju_throughput import points, WINDOW, STEP
+    from app.raiju_throughput import points, WINDOW, STEP, MULTIPART_WINDOW
+    from app.raiju_multipart import COUNTERS, DECISIONS
     from app.main import utc_timestamp
     limit = 1000
     samples = session.execute(select(points.c.observed_at, points.c.mbps,
@@ -115,9 +116,17 @@ def display_frames(session, now):
             rates = json.loads(raw) if len(raw) <= CELL_LIMIT else None
             if isinstance(rates, dict):
                 window = rates.pop("_window", WINDOW)
-                if type(window) is not int or not WINDOW <= window <= 30:
+                if type(window) is not int or not WINDOW <= window <= MULTIPART_WINDOW:
                     raise ValueError
                 frame["window_seconds"] = window
+                if "_multipart" in rates:
+                    lane = rates.pop("_multipart")
+                    if (not isinstance(lane, dict) or lane.get("decision") not in DECISIONS
+                            or any(k not in COUNTERS or type(v) not in (int, float)
+                                   or not math.isfinite(v) or v < 0
+                                   for k, v in lane.items() if k != "decision")):
+                        raise ValueError
+                    frame["multipart"] = lane
             if isinstance(rates, dict) and "_health" in rates:
                 health = rates.pop("_health")
                 if not isinstance(health, dict) or any(

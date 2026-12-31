@@ -133,6 +133,12 @@ def publishing(sessions):
             try:
                 row = sampler.sample()
                 if row:
+                    from app.raiju_multipart import snapshot
+                    lane = snapshot()
+                    if lane.get("windows") or lane["participants"]:
+                        rates = json.loads(row["rates"])
+                        rates["_multipart"] = lane
+                        row["rates"] = json.dumps(rates)
                     with sessions() as session:
                         persist(session, row)
             except Exception as exc:

@@ -17,6 +17,12 @@ _waiting = deque()
 _metrics = Counter()
 _active = 0
 _budget = Budget()
+COUNTERS = frozenset("""
+    occupied reserved_bytes waiting participants budget measured_mbps effective_limit pressure
+    peak_slots windows wait_ms max_wait_ms parts bytes download_ms upload_ms checkpoint_ms
+    errors retries paced_reads load_pct available_mib
+""".split())
+DECISIONS = frozenset("bootstrap pressure retry latency paced probe_reverted low_demand probe hold".split())
 _changed = threading.Condition(_lock)
 
 
@@ -127,9 +133,16 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
                 limit = _budget.limit
             _metrics["effective_limit"] = limit
             _metrics["pressure"] = int(pressure)
+            _metrics["load_pct"] = round(capacity.load_ratio * 100)
+            _metrics["available_mib"] = capacity.memory_available_bytes // MIB
         if ticket is not None and _active > 1:
             # Share the lane, but lend idle slots if no other file is waiting.
+            # Divide the remainder across the queue instead of giving all
+            # surplus to the last file. No preemption of admitted requests.
             share = max(1, limit // _active)
+            if len(_waiting) > 1:
+                share = max(share, min((limit + _active - 1) // _active,
+                                       limit - _slots - share * (len(_waiting) - 1)))
             if len(_waiting) == 1:
                 share = max(share, min(4, limit - _slots))
             requested = min(requested, share)

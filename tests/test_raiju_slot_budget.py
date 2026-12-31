@@ -103,3 +103,33 @@ def test_multipart_smoothing_preserves_total_and_expires():
     assert json.loads(s.sample()["rates"])["1:2"] == 0
     clock[0] = 40
     assert s.sample()["mbps"] == 0
+
+
+def test_six_files_share_network_budget_without_exceeding_memory(monkeypatch):
+    from contextlib import ExitStack
+    b = mp.Budget()
+    monkeypatch.setattr(mp, "_budget", b)
+    cap = host()
+    cap.load_ratio = .2
+    with ExitStack() as stack:
+        for _ in range(6):
+            stack.enter_context(mp.participant())
+        tickets = [stack.enter_context(mp.turn()) for _ in range(6)]
+        widths = [stack.enter_context(mp.window(8, 64 << 20, cap, ticket, recycle=True))[0]
+                  for ticket in tickets]
+        assert widths == [3, 3, 3, 3, 2, 2]
+        assert mp.snapshot()["occupied"] == 16
+        cap.factor = .5
+        with mp.window(8, 64 << 20, cap, recycle=True) as (count, _):
+            assert not count
+    assert not mp._reserved and not mp._slots
+
+
+def test_budget_never_exceeds_32_or_drops_below_8():
+    b = mp.Budget()
+    for n in range(12):
+        b.observe(n * 60, 16, b.limit, dict(bytes=n**2 * 100000000, errors=0))
+    assert b.limit == 32
+    for n in range(12, 20):
+        b.observe(n * 60, 16, b.limit, dict(bytes=n**2 * 100000000, errors=n))
+    assert b.limit == 8

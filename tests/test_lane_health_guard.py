@@ -9,6 +9,21 @@ from app import main as m, diagnostic_evidence
 from test_restored_transfer_priority import session
 
 
+def test_bundle_separates_slot_evidence_and_rejects_unknown_keys(session):
+    from app.raiju_multipart import snapshot
+    now = m.utcnow()
+    lane = snapshot()
+    for n, data in enumerate([lane, dict(lane, private="not-exported")]):
+        m.raiju_throughput.persist(session, dict(observed_at=now - timedelta(seconds=n),
+            mbps=8, rates=json.dumps({"1:1": 8, "_multipart": data, "_window": 30})))
+    frame = m.current_lane_rate(session, now)
+    assert frame["transfer_worker_rates"] == {"1:1": 8}
+    assert frame["transfer_live_window_seconds"] == 30
+    rows = diagnostic_evidence.display_frames(session, now)["rows"]
+    assert rows[0]["valid"] and rows[0]["multipart"] == lane
+    assert not rows[1]["valid"] and "not-exported" not in str(rows)
+
+
 def test_stall_is_per_attempt_and_expires(session):
     clock = [0]
     sampler = m.raiju_throughput.Sampler(lambda: clock[0])
