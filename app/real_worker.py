@@ -5274,6 +5274,15 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                 candidates = verified_candidates
     if not candidates:
         ordinary_turn = minimum_priority is None and not protect_restore
+        if ordinary_turn and risk_key is not None:
+            permanent = ordinary_eligible.where(TransferQueueItem.restore_expires_at.is_(None))
+            if transfer_resume_preference.ordinary_due(session) and session.scalar(
+                    permanent.order_by(None).with_only_columns(TransferQueueItem.id).limit(1)) is not None:
+                ordinary_eligible = query = permanent
+                candidate_limit = 1
+            else:
+                ordinary_turn = False
+                query = query.where(TransferQueueItem.restore_expires_at.is_not(None))
         if ordinary_turn:
             claim_stage('completion')
             finishing = wave_completion_preference.wave_ids(session, {source.id}, claim_now)
@@ -5357,6 +5366,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                             else selected[0].decision_reason or "priority refresh")
     if completion_turn:
         lead_priority_reason = wave_completion_preference.REASON + "; " + lead_priority_reason
+    elif risk_key is not None and not protect_restore and minimum_priority is None and selected[0].restore_expires_at:
+        lead_priority_reason = transfer_resume_preference.DEADLINE_REASON + "; " + lead_priority_reason
     dispatch_batch = TransferDispatchBatch(
         source_id=source.id,
         wave_id=selected[0].wave_id,
@@ -5431,7 +5442,9 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         Task, Task.wave_id == Wave.id
     ).join(Source, Source.id == Wave.source_id).where(
         Task.kind == "TRANSFER_CONTINUOUS", Task.state == TaskState.READY,
-        Task.available_at <= reference, Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]),
+        # A shared task may be anchored to an expired sibling. Queue rows
+        # still require their own eligible wave and a valid deadline.
+        Task.available_at <= reference, Wave.status != "PAUSED",
         Wave.source_id != source_id, source_region_aligned_condition(),
     ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
@@ -5466,7 +5479,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     competing = session.scalar(eligible.where(TransferQueueItem.source_id.in_(runnable_sources)).limit(1))
     if competing is None:
         return False
-    # Retain an executable finishing tail even against safe restored work.
+    # Retain an executable finishing tail only against ordinary work.
     # The selector still checks actual expiry risk and P0 admission first.
     if wave_completion_preference.wave_ids(session, {source_id}, reference):
         finishing = select_global_transfer_lane_candidate(session, runnable_sources | {source_id},
@@ -6698,7 +6711,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         eligible = select(Task).join(Wave).where(
             Task.kind == 'TRANSFER_CONTINUOUS', Task.state == TaskState.READY,
             Task.available_at <= now, Wave.source_id != source.id,
-            Wave.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']))
+            Wave.status != 'PAUSED')
         ids = set(session.scalars(eligible.with_only_columns(Wave.source_id).distinct()))
         if guest_task is not None:
             ids.add(guest_task.wave.source_id)
@@ -6784,7 +6797,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             MigrationProject, Source.migration_project_id == MigrationProject.id).where(
             Task.id == guest_task.id, Task.state == TaskState.RUNNING, Task.worker_id == WORKER_ID,
             Task.lease_expires_at > utcnow(), Wave.source_id == owner.id,
-            Wave.status.not_in(['PAUSED','RESTORE_REAPPROVAL_REQUIRED']), Source.archived_at.is_(None),
+            Wave.status != 'PAUSED', Source.archived_at.is_(None),
             or_(MigrationProject.id.is_(None), MigrationProject.status != 'PAUSED')))
         if not valid or worker_pause_requested():
             finish_guest()
