@@ -106,7 +106,8 @@ def test_p0_small_dispatch_pages(inventory, monkeypatch):
 
 
 @pytest.mark.skipif(os.getenv('RAIJIN_P0_LOAD') != '1', reason='opt-in million-row test')
-def test_p0_million_inventory(inventory, monkeypatch):
+@pytest.mark.parametrize("count", [100_000, 1_000_000])
+def test_p0_million_inventory(inventory, monkeypatch, count):
     db, source, objects = inventory
     if db.get_bind().dialect.name != 'postgresql':
         pytest.skip('PostgreSQL only')
@@ -120,8 +121,8 @@ def test_p0_million_inventory(inventory, monkeypatch):
             transfer_rate_mbps, multipart_parts_json, audit_progress_bytes, audit_rate_mbps)
         SELECT :source, 'data/' || lpad(i::text, 7, '0'), '', 1024, 'DEEP_ARCHIVE',
             'DISCOVERED', 'tag', true, '{}', '{}', 0, 0, 0, 0, '{}', 0, 0
-        FROM generate_series(1, 1000000) AS i
-    """), {'source': source.id})
+        FROM generate_series(1, :count) AS i
+    """), {'source': source.id, 'count': count})
     db.execute(text('ANALYZE objects'))
     db.commit()
     monkeypatch.setattr(m, 'utcnow', lambda: AT)
@@ -144,7 +145,7 @@ def test_p0_million_inventory(inventory, monkeypatch):
             db.expunge_all()
     assert wave is not None
     from resource import getrusage, RUSAGE_SELF
-    print(f'P0 planning: {time.monotonic()-start:.2f}s; max cycle: {max(timings):.2f}s; '
+    print(f'P0 planning ({count}): {time.monotonic()-start:.2f}s; max cycle: {max(timings):.2f}s; '
           f'reserve max: {max(timings[:-1]):.2f}s; final: {timings[-1]:.2f}s; '
           f'pytest peak RSS (Linux KiB): {getrusage(RUSAGE_SELF).ru_maxrss}')
     assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).count() == 10000

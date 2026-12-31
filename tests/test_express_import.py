@@ -13,24 +13,36 @@ def request_for(source, objects):
         transfer_release_policy='AS_OBJECTS_AVAILABLE')
 
 
-def test_bulk_txt_crosses_ten_thousand_without_losing_tail(inventory, monkeypatch):
+@pytest.mark.parametrize("tier,count", [
+    ("DEEP_ARCHIVE", 10001), ("STANDARD", 10000), ("STANDARD", 10001)])
+def test_bulk_txt_crosses_ten_thousand_without_losing_tail(inventory, monkeypatch, tier, count):
     from sqlalchemy import insert
     from app import express_import_sequence as sequence
     from test_express_admission import observation, AT
-    db, source, _ = inventory
+    db, source, history = inventory
     monkeypatch.setattr(m, 'utcnow', lambda: AT)
     monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
-    keys = [f'bulk/{i:05d}' for i in range(10001)]
+    if tier == "STANDARD":
+        prior = m.Wave(source_id=source.id, name="prior", max_bytes=100, status="COMPLETED",
+                       restore_days=3, restore_tier="BULK")
+        db.add(prior)
+        db.flush()
+        for obj in history:
+            obj.wave_id, obj.state, obj.transferred_at = prior.id, "TRANSFERRED", AT
+            obj.storage_class, obj.transfer_elapsed_seconds = tier, 0.25
+            db.add(m.TransferQueueItem(source_id=source.id, wave_id=prior.id, object_id=obj.id,
+                size_bytes=obj.size_bytes, state="TRANSFERRED", transferred_at=AT))
+    keys = [f'bulk/{i:05d}' for i in range(count)]
     db.execute(insert(m.ObjectRecord), [
         dict(source_id=source.id, object_key=key, size_bytes=6,
-             storage_class='DEEP_ARCHIVE', state=m.ObjectState.DISCOVERED) for key in keys])
+             storage_class=tier, state=m.ObjectState.DISCOVERED) for key in keys])
     db.commit()
     data = m.PrioritizedWaveImport(
         content='\n'.join(f's3://{source.s3_bucket}/{key}' for key in keys),
         pipeline_priority=0, max_bytes=10**12, restore_days=3, restore_tier='BULK',
         transfer_release_policy='AS_OBJECTS_AVAILABLE')
     preview = m.preview_prioritized_wave_import(source.id, data, session=db)
-    assert preview['estimated_waves'] == 2
+    assert preview['estimated_waves'] == (1 if count == 10000 else 2)
     run = m.express_import.reserve(db, source.id, data, actor_id=1, scope=preview['express']['scope'])
     db.commit()
     wave = sequence.advance(db, run, m.runtime_settings(db))
@@ -38,8 +50,52 @@ def test_bulk_txt_crosses_ten_thousand_without_losing_tail(inventory, monkeypatc
     assert wave and wave.restore_tier == 'BULK'
     items = db.query(m.ImportPipelineItem).filter_by(pipeline_run_id=run.id)
     assert items.filter_by(wave_id=wave.id).count() == 10000
+    if count == 10000:
+        assert not items.filter_by(wave_id=None).count()
+        return
     assert items.filter_by(wave_id=None).one().object_id == db.query(m.ObjectRecord).filter_by(
         source_id=source.id, object_key=keys[-1]).one().id
+
+
+def test_five_tb_waits_for_capacity_and_each_receipt(inventory, monkeypatch):
+    from app import express_import_sequence as sequence
+    from test_express_admission import observation, AT, TB
+    db, source, objects = inventory
+    monkeypatch.setattr(m, "utcnow", lambda: AT)
+    points = []
+    monkeypatch.setattr(m.express_priority, "published", lambda *a, **kw: points[-1] if points else None)
+    for obj in objects[:5]:
+        obj.size_bytes = TB
+    db.commit()
+    data = request_for(source, objects[:5])
+    data.restore_tier = "BULK"
+    scope = m.preview_prioritized_wave_import(source.id, data, session=db)["express"]["scope"]
+    run = m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
+    settings = m.runtime_settings(db)
+    db.commit()
+    seen = set()
+    for obj in objects[:5]:
+        assert not sequence.advance(db, run, settings)
+        points.append(dict(payload=observation()))
+        wave = sequence.advance(db, run, settings)
+        db.commit()
+        assert wave and wave.id not in seen and obj.wave_id == wave.id
+        seen.add(wave.id)
+        assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).count() == 1
+        wave.status = "COMPLETED"
+        obj.state, obj.transferred_at, obj.transfer_progress_bytes = "TRANSFERRED", AT, TB
+        db.commit()
+        db.expire_all()
+        assert not sequence.advance(db, run, settings)
+        obj.delivery_integrity_status, obj.delivery_integrity_verified_at = "OCI_ACCEPTED", AT
+        obj.delivery_integrity_algorithm, obj.delivery_integrity_checksum = "SHA256", "A"*43 + "="
+        db.add(m.TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=obj.id,
+            size_bytes=TB, state="TRANSFERRED", transferred_at=AT))
+        db.commit()
+        assert not sequence.advance(db, run, settings)
+        db.commit()
+        points.clear()
+    assert run.status == "COMPLETED"
 
 
 def test_preview_binds_current_versions_and_route(inventory):
