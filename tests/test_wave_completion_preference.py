@@ -35,7 +35,7 @@ def test_untrusted_counts_do_not_grant_preference(metrics):
     assert not completion.nearly_finished(metrics)
 
 
-def test_global_and_local_selection_finish_standard_tail_before_safe_restore(session):
+def test_global_and_local_selection_prefer_safe_restore_before_standard_tail(session):
     owner, wave, _, tail = queued(session, "finishing", score=1)
     _, _, _, safe = queued(session, "safe-restore", source=owner, restored=True, expires=True, score=89)
     safe.predicted_transfer_seconds = 60
@@ -47,14 +47,14 @@ def test_global_and_local_selection_finish_standard_tail_before_safe_restore(ses
     session.add(task)
     session.commit()
     selected = main.select_global_transfer_lane_candidate(session, {owner.id, other.id})
-    assert selected.id == tail.id
+    assert selected.id == safe.id
     session.flush()
     decision = session.scalars(select(main.TransferLaneDecision).order_by(main.TransferLaneDecision.id.desc())).first()
-    assert decision.reason.startswith(completion.REASON)
+    assert 'RESTORE_DEADLINE' in decision.candidates_json
     claims = worker.claim_continuous_transfer_batch(session, owner, settings, task, max_items=1)
-    assert claims == [tail] and safe.state == "READY"
-    batch = session.get(main.TransferDispatchBatch, tail.dispatch_batch_id)
-    assert batch.reason.startswith(completion.REASON)
+    assert claims == [safe] and tail.state == "READY"
+    batch = session.get(main.TransferDispatchBatch, safe.dispatch_batch_id)
+    assert batch.reason.startswith(worker.transfer_resume_preference.DEADLINE_REASON)
 
 
 @pytest.mark.parametrize("unknown", [False, True])
@@ -74,7 +74,7 @@ def test_expiry_risk_still_wins_globally_and_locally(session, unknown):
     assert tail.state == "READY"
 
 
-def test_finishing_source_keeps_its_turn_but_yields_to_risk(session):
+def test_finishing_source_yields_to_safe_and_urgent_deadlines(session):
     owner, wave, _, tail = queued(session, "current-tail")
     other, other_wave, _, candidate = queued(session, "next-safe", restored=True, expires=True)
     candidate.predicted_transfer_seconds = 60
@@ -82,7 +82,7 @@ def test_finishing_source_keeps_its_turn_but_yields_to_risk(session):
     point(session, wave)
     main.runtime_settings(session)
     session.commit()
-    assert not worker.global_lane_should_yield_after_fill(session, owner.id, 1000, 4, elapsed_seconds=1000)
+    assert worker.global_lane_should_yield_after_fill(session, owner.id, 1000, 4, elapsed_seconds=1000)
     candidate.restore_expires_at = main.utcnow()+timedelta(minutes=15)
     candidate.predicted_transfer_seconds = 600
     session.commit()
@@ -117,7 +117,7 @@ def test_handoff_probe_is_readonly_and_guest_does_not_take_finishing_capacity(se
     assert not worker.running_guest_needs_spare_slots(session, owner.id, guest.id,
         main.utcnow(), guest_has_active_copy=True)
     assert main.select_global_transfer_lane_candidate(session, {owner.id, guest.id},
-        record_decision=False, resume_only=True).id == tail.id
+        record_decision=False, resume_only=True).id == safe.id
     assert session.scalar(select(main.TransferLaneDecision.id).limit(1)) is None
     assert session.scalar(select(main.ProjectSchedulerState.project_id).limit(1)) is None
 

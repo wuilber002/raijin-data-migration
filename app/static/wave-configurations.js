@@ -992,6 +992,36 @@
       if(!retained)note.remove();
     }
   };
+  window.reviewLegacyDispatch = async function(grant,current,closeAlert) {
+    if(window.raijinConsoleRole!=='ADMIN'||!current())return;
+    const id=String(grant.source_id);
+    const find=()=>sources.find(row=>String(row.id)===id);
+    if(!find()||sourceListState!=='ready')await loadSources({waitForSource:false});
+    if(!current())return;
+    const project=String(find()?.migration_project_id||'');
+    const selector=el('migration-project-select');
+    const available=()=>[...selector.options].some(option=>option.value===project);
+    if(!project)throw Error();
+    if(!available())await window.raijinRefreshProjectCatalog();
+    if(!current())return;
+    if(!available()||String(find()?.migration_project_id)!==project||saving||creationRequests)throw Error();
+    closeAlert();
+    showView('migrations',{load:false,scroll:false});
+    selectedSource=id;
+    selector.value=project;
+    if(String(window.raijinSelectedProjectId)!==project)
+      selector.dispatchEvent(new Event('change',{bubbles:true}));
+    else void applyProjectSourceContext();
+    if(String(selectedSource)!==id||String(window.raijinSelectedProjectId)!==project||
+        el('source-select').value!==id)return say(()=>window.t('waveHealth.unavailable'),true);
+    void selectSource().catch(()=>say(()=>window.t('waveHealth.unavailable'),true));
+    const loaded=await window.openWaveConfigurations();
+    if(!loaded||!visible()||context!==id||!sameSource())return;
+    if(dispatch?.job_id!==grant.job_id||dispatch.state==='AUTHORIZED'||dispatchPanel.classList.contains('hidden'))
+      return say(()=>window.t('waveHealth.resolved'),false);
+    dispatchPanel.open=true;
+    dispatchPanel.querySelector('summary').focus();
+  };
   window.openWaveConfigurations = function() {
     if(saving||creationRequests)return say('Há uma alteração de configuração em andamento. Aguarde a confirmação antes de abrir outra edição.',true);
     if(!selectedSource)return say('Selecione uma origem.',true);
@@ -1005,7 +1035,7 @@
     el('wave-creation-card').classList.add('hidden');
     el('wave-configuration-editor').classList.add('hidden');
     localizeFilterHelp();
-    openModal(modalId);void loadWaveConfigurations();
+    openModal(modalId);return loadWaveConfigurations();
   };
   window.cancelWaveConfigurationEdit = function(){if(!saving)closeEditor();};
   window.newWaveConfiguration = function() {

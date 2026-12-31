@@ -111,7 +111,6 @@ def risk_reference(connection,stamp,budget):
             obj.c.transfer_progress_at.is_not(None),obj.c.transfer_progress_at>=stamp-timedelta(minutes=2))) or 0
     from app import restore_risk_display
     estimate=restore_risk_display.estimate(connection,stamp,main.planning_mbps(cap,float(live)),cap)
-    rate=estimate['rate_mbps']
     pending=select(task.c.wave_id).where(task.c.kind=='SUBMIT_BATCH_RESTORE',task.c.state.in_(('READY','RUNNING')))
     missed=connection.execute(select(wave.c.id,wave.c.name,source.c.name.label('source'),wave.c.restore_submission_deadline_at)
         .join(source,wave.c.source_id==source.c.id).where(source.c.archived_at.is_(None),wave.c.status=='RESTORE_SCHEDULED',
@@ -124,23 +123,19 @@ def risk_reference(connection,stamp,budget):
         budget(value);deadlines.append(value)
     expiry=obj.c.restore_expires_at
     statement=select(wave.c.id,wave.c.name,source.c.name.label('source'),expiry.label('expiry'),
-        func.coalesce(func.sum(obj.c.size_bytes),0).label('bytes'),func.coalesce(func.sum(obj.c.transfer_progress_bytes),0).label('progress'))
+        func.coalesce(func.sum(obj.c.size_bytes),0).label('bytes'),func.coalesce(func.sum(obj.c.transfer_progress_bytes),0).label('progress'),
+        *restore_risk_display.small_profile(obj.c.size_bytes,obj.c.transfer_progress_bytes))
     statement=statement.select_from(wave.join(source,wave.c.source_id==source.c.id).join(obj,obj.c.wave_id==wave.c.id))
     statement=statement.where(source.c.archived_at.is_(None),obj.c.restore_expires_at.is_not(None),
         obj.c.state.not_in(('TRANSFERRED','VERIFIED'))).group_by(wave.c.id,wave.c.name,source.c.name,expiry).order_by(expiry,wave.c.id)
-    cumulative=0;buckets=[]
+    rows=[]
     stream=connection.execute(statement.execution_options(stream_results=True,yield_per=100))
     try:
         for row in stream:
             budget(dict(row._mapping))
-            remaining=max(0,int(row.bytes)-int(row.progress))
-            if not remaining:continue
-            cumulative+=remaining
-            seconds=max(0,int(cumulative*8/max(1.0,(rate or 1)*1_000_000)))
-            expires=facts.timestamp(row.expiry)
-            buckets.append(dict(wave_id=row.id,wave_name=row.name,source_name=row.source,expires_at=expires,
-                predicted_remaining_seconds=seconds, projected_complete_at=stamp+timedelta(seconds=seconds)))
+            rows.append(tuple(row))
     finally:stream.close()
+    buckets=restore_risk_display.forecast_rows(rows,stamp,estimate)
     alerts,_=restore_risk_display.stabilize(buckets,estimate,restore_risk_display.previous(connection),stamp)
     return dict(planning=dict(waves=deadlines),restore_expiry=alerts)
 

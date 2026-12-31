@@ -448,6 +448,17 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         assert icon.evaluate('(el)=>getComputedStyle(el).stroke') == health.locator(
             f'#activity .hour-{series}').first.evaluate('(el)=>getComputedStyle(el).color')
     plot = health.locator('#activity .hour-plot')
+    cursor = plot.locator('line').last
+    files = health.locator('#activity .hour-files b')
+    assert files.inner_text() == '59'
+    assert cursor.get_attribute('visibility') == 'hidden'
+    plot.hover(position={'x': 1, 'y': 40})
+    assert files.inner_text() == '0'
+    assert cursor.get_attribute('visibility') == 'visible'
+    assert plot.locator('.hour-reading').bounding_box()['width'] == 1
+    health.mouse.move(1, 1)
+    assert files.inner_text() == '59'
+    assert cursor.get_attribute('visibility') == 'hidden'
     plot.focus()
     assert '150 Mbps' in plot.inner_text()
     health.keyboard.press('ArrowLeft')

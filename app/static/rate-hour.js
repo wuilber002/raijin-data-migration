@@ -11,9 +11,10 @@
     const clock = new Intl.DateTimeFormat(locale, {hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
     const tick = new Intl.NumberFormat(locale, {notation:'compact',maximumFractionDigits:1});
     const focused = card.contains(document.activeElement);
-    card.innerHTML = '<div class="hour-heading"><span class="hour-net"></span>1h<span class="hour-files"></span></div>';
-    card.querySelector('.hour-net').textContent = label('rate') + ' · Mbps';
-    card.querySelector('.hour-files').textContent = label('files') + '/min';
+    card.innerHTML = '<div class="hour-heading"><span class="hour-net"><b></b> Mbps</span><span class="hour-files"><b></b> /min</span></div>';
+    const network = card.querySelector('.hour-net b'), count = card.querySelector('.hour-files b');
+    const number = new Intl.NumberFormat(locale,{maximumFractionDigits:2});
+    const fit = (value, length) => number.format(value).length > length ? tick.format(value) : number.format(value);
     const plot = document.createElement('div');
     plot.className = 'hour-plot';
     card.append(plot);
@@ -43,7 +44,9 @@
     }
     const x = i => 38 + 188*i/59;
     for (const y of [8,48,88]) add('line',{x1:38,x2:226,y1:y,y2:y,stroke:'#36465f'});
-    for (const i of [0,29,59]) add('text',{x:x(i),y:106,'text-anchor':'middle',fill:'#cbd5e1','font-size':11},clock.format(samples[i].time));
+    for (const i of [0,59]) add('text',{x:x(i),y:106,'text-anchor':'middle',fill:'#cbd5e1','font-size':11},clock.format(samples[i].time));
+    add('rect',{x:104,y:93,width:56,height:18,rx:3,fill:'#0d1523',stroke:'#8392a9'});
+    const time = add('text',{x:132,y:106,'text-anchor':'middle',fill:'white','font-size':12,'font-weight':700});
     for (const [key,color,left] of [['mbps',net,true],['files',files,false]]) {
       const max = Math.max(0,...samples.map(p=>p[key] ?? 0));
       const step = 10**Math.floor(Math.log10(max || 1));
@@ -64,27 +67,29 @@
     const reading = document.createElement('div');
     reading.className = 'hour-reading';
     reading.setAttribute('role','status');
-    reading.hidden = true;
     plot.append(reading);
     let index = 59;
-    function show(at) {
+    function show(at, inspect=true) {
       index = Math.min(59, Math.max(0,at));
       const p = samples[index];
       cursor.setAttribute('x1',x(index));
       cursor.setAttribute('x2',x(index));
-      cursor.setAttribute('visibility','visible');
+      cursor.setAttribute('visibility',inspect?'visible':'hidden');
+      network.textContent = p.mbps == null ? '—' : fit(p.mbps,8);
+      count.textContent = fit(p.files,6);
+      time.textContent = clock.format(p.time);
       reading.textContent = clock.format(p.time)+' · '+label('rate')+': '+
         (p.mbps == null ? window.t('activityMeasure.missing') : fmt(p.mbps)+' Mbps')+
         ' · '+label('files')+': '+fmt(p.files)+'/min';
-      reading.hidden = false;
     }
-    function hide() {reading.hidden=true;cursor.setAttribute('visibility','hidden');}
+    function hide() {show(59,false);}
+    hide();
     plot.onpointermove = plot.onpointerdown = e => {
       const matrix = svg.getScreenCTM();
       if(matrix) show(Math.round(((e.clientX-matrix.e)/matrix.a-38)*59/188));
     };
     plot.onfocus = () => show(index);
-    plot.onblur = plot.onpointerleave = hide;
+    plot.onblur = plot.onpointerleave = plot.onpointercancel = hide;
     plot.onkeydown = e => {
       if(e.key==='Escape') hide();
       if(['ArrowRight','ArrowLeft'].includes(e.key)) {

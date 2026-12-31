@@ -6,6 +6,7 @@ from sqlalchemy import select, text
 
 from app import express_priority, incremental_pipeline as inc, main
 from app.express_pilot_scope import ApprovedBatch, inspect_batch as inspect_scope
+from test_express_dispatch_control import stable_discovery_resources
 from test_express_dispatch_window import publish_test_budget, seed_boundary_load
 from express_test_window import set_slack
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session

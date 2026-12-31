@@ -96,6 +96,10 @@ def test_p0_small_dispatch_pages(inventory, monkeypatch):
     first = worker.claim_continuous_transfer_batch(db, source, settings, task, max_items=1)
     assert len(first) == 1 and first[0].wave_id == wave.id
     db.commit()
+    # A non-urgent temporary restore precedes ordinary completion work
+    # globally. Once that peer leaves the lane, the local source can drain.
+    assert winner().id == urgent.id
+    sources.remove(other.id)
     assert winner().wave_id == ordinary.id
     second = worker.claim_continuous_transfer_batch(db, source, settings, task, max_items=1)
     assert len(second) == 1 and second[0].wave_id == ordinary.id

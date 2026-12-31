@@ -7,6 +7,17 @@ turn = Table('transfer_resume_preference', metadata,
     Column('fresh_due', Boolean, nullable=False, server_default=false()),
     CheckConstraint('id = 1'))
 REASON = 'Eligible retry/resume preferred in the next ordinary slot'
+DEADLINE_REASON = 'Temporary restore selected before ordinary work'
+DEADLINE_BATCHES = 8
+
+
+def ordinary_due(session):
+    """Only actual admissions count; probes and restarts do not change the turn."""
+    from app.main import TransferDispatchBatch as Batch
+
+    reasons = list(session.scalars(select(Batch.reason).order_by(Batch.id.desc()).limit(DEADLINE_BATCHES)))
+    return len(reasons) == DEADLINE_BATCHES and all(
+        (reason or '').startswith(DEADLINE_REASON) for reason in reasons)
 
 
 def fresh_due(session):

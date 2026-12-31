@@ -1309,6 +1309,9 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
     session.add(guest)
     if competing:
         monkeypatch.setattr(worker, 'SAFE_RESTORE_TURN', (2, 1000))
+        # Exercise a conventional turn while the temporary backlog is still
+        # nonempty, at the same reduced quantum as the guest handoff.
+        monkeypatch.setattr(worker.transfer_resume_preference, 'DEADLINE_BATCHES', 2)
         for item in small:
             item.predicted_transfer_seconds = 30
         third, third_wave, third_obj, competitor = queued(session, 'third', restored=mode == 'urgent')
@@ -1435,8 +1438,59 @@ def test_nonurgent_restored_source_rotates_after_quantum(session):
     assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).id == restored.id
     session.flush()
     assert not worker.global_lane_should_yield_after_fill(session, source.id, 64, 4, elapsed_seconds=31)
+    assert not worker.global_lane_should_yield_after_fill(session, source.id, 512, 4, elapsed_seconds=119)
+    pref = worker.transfer_resume_preference
+    session.add_all(main.TransferDispatchBatch(source_id=source.id, reason=pref.DEADLINE_REASON)
+                    for _ in range(pref.DEADLINE_BATCHES))
+    session.commit()
     assert worker.global_lane_should_yield_after_fill(session, source.id, 512, 4, elapsed_seconds=119)
     assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False).id == ordinary.id
+
+
+def test_expired_anchor_dispatches_only_eligible_sibling_before_standard_resume(session):
+    owner, _, obj, resume = queued(session, 'standard-resume')
+    resume.state = 'MULTIPART_RESUME'
+    obj.multipart_upload_id = 'upload'
+    session.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1, etag='part',
+        size_bytes=1, checksum_sha256='receipt'))
+    source, anchor, _, expired = queued(session, 'expired-anchor', restored=True, expires=True)
+    anchor.status = 'RESTORE_REAPPROVAL_REQUIRED'
+    expired.restore_expires_at = main.utcnow() - timedelta(minutes=1)
+    _, _, _, sibling = queued(session, 'safe-sibling', source=source, restored=True, expires=True)
+    sibling.predicted_transfer_seconds = 60
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state='READY')
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    assert worker.global_lane_has_competing_ready_item(session, owner.id)
+    assert main.select_global_transfer_lane_candidate(session, {owner.id, source.id}).id == sibling.id
+    task.state = 'RUNNING'
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=2) == [sibling]
+    assert expired.state == 'REAPPROVAL_REQUIRED' and resume.state == 'MULTIPART_RESUME'
+    assert obj.multipart_upload_id == 'upload'
+    assert session.scalar(select(main.MultipartCheckpointPart.checksum_sha256).where(
+        main.MultipartCheckpointPart.object_id == obj.id)) == 'receipt'
+
+
+def test_same_source_rotation_admits_one_ordinary_unless_urgent(session):
+    source, wave, _, timed = queued(session, 'temporary', restored=True, expires=True)
+    _, _, _, permanent = queued(session, 'ordinary', source=source)
+    pref = worker.transfer_resume_preference
+    session.add_all(main.TransferDispatchBatch(source_id=source.id, reason=pref.DEADLINE_REASON)
+                    for _ in range(pref.DEADLINE_BATCHES))
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    session.add(task)
+    settings = main.runtime_settings(session)
+    timed.predicted_transfer_seconds = 600
+    timed.restore_expires_at = main.utcnow() + timedelta(minutes=15)
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {source.id}).id == timed.id
+    timed.restore_expires_at = main.utcnow() + timedelta(days=3)
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {source.id}).id == permanent.id
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=2) == [permanent]
+    session.flush()
+    assert not pref.ordinary_due(session)
 
 
 def test_urgent_restore_precedes_fairness_even_with_stale_score(session):

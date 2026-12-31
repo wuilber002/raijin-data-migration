@@ -214,6 +214,25 @@ def test_ui_file_through_dispatch_and_revocation(operator, monkeypatch, key, con
     obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'marker', 16777216
     publish_test_budget(db, snapshot(stamp))
     db.commit()
+    from app import wave_health
+    assert not wave_health.collect(db)['waves']
+    with monkeypatch.context() as expired:
+        expired.setattr(dispatch, '_now', lambda: stamp + timedelta(hours=2))
+        alert = wave_health.collect(db)['waves'][item.wave_id]
+        assert alert == dict(severity='danger', legacy_dispatch=dict(
+            source_id=source.id, job_id=job_id, state='EXPIRED'))
+        expired.setattr(dispatch.runtime_context, 'boot_identity', lambda: 'b'*36)
+        assert wave_health.collect(db)['waves'][item.wave_id]['legacy_dispatch']['state'] == 'CHANGED'
+        wave = db.get(main.Wave, item.wave_id)
+        original = wave.status
+        for hidden in ('PAUSED', 'COMPLETED'):
+            wave.status = hidden
+            db.flush()
+            assert item.wave_id not in wave_health.collect(db)['waves']
+        wave.status = original
+        db.flush()
+    assert not wave_health.collect(db)['waves']
+    assert (obj.multipart_upload_id, obj.multipart_upload_marker) == ('upload', 'marker')
     monkeypatch.setattr(real_worker, 'SessionLocal', sessionmaker(bind=db.bind))
     monkeypatch.setattr(real_worker, 'utcnow', lambda: stamp)
     monkeypatch.setattr(real_worker, 'worker_pause_requested', lambda: False)
