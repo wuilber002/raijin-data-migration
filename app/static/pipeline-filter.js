@@ -41,9 +41,10 @@
   const active=()=>method.value==='dynamic'&&enabled.checked&&['prefixes','extensions'].includes(type.value);
   const ext=()=>active()&&type.value==='extensions';
   const suffixes=el('pipeline-suffixes'),ordered=el('pipeline-ordered'),exact=el('pipeline-case');
-  const extensions=()=>ext()?{extensions:suffixes.value.split(/[\s,;]+/).filter(Boolean),
+  let patterns=[];
+  const extensions=()=>ext()?{extensions:[...patterns],
     extension_priority:ordered.checked,case_sensitive:exact.checked}:undefined;
-  for(const [selector,key] of [['option[value="extensions"]','extensions'],['label[for="pipeline-suffixes"]','patterns'],
+  for(const [selector,key] of [['option[value="extensions"]','extensions'],
     ['#pipeline-case + span','sensitive'],['#pipeline-ordered + span','ordered'],['#pipeline-extension-note','optional']]){
     bindLabel(el('pipeline-filter').querySelector(selector),()=>message(key));
   }
@@ -58,6 +59,36 @@
   const uri=key=>'s3://'+sources.find(s=>String(s.id)===String(selectedSource)).s3_bucket+'/'+key.split('/').map(encodeURIComponent).join('/');
   const path=()=>'/api/sources/'+selectedSource+'/waves/';
   const auto=el('p0-auto-enable'), consent=el('p0-consent'), frequency=el('p0-frequency');
+  for(const [field,key] of [[frequency,'frequency'],[el('p0-zone'),'zone'],[suffixes,'extensions'],[el('suffix-add'),'addSuffix']])
+    bindLabel(field,()=>message(key),'aria-label');
+  function drawPatterns(){
+    const box=el('suffix-list');
+    box.replaceChildren();pruneLabels();
+    patterns.forEach((pattern,i)=>{
+      const row=node('div','');row.setAttribute('role','listitem');
+      row.append(node('span',String(i+1)),node('strong',pattern));
+      for(const [icon,step,key] of [['▲',-1,'up'],['▼',1,'down'],['×',0,'deleteSuffix']]){
+        const control=button(icon,()=>{
+          if(step)[patterns[i],patterns[i+step]]=[patterns[i+step],patterns[i]];
+          else patterns.splice(i,1);
+          drawPatterns();suffixes.oninput();
+          box.children[i+step]?.querySelector('button:not(:disabled)')?.focus();
+        });
+        control.disabled=i+step<0||i+step>=patterns.length;
+        bindLabel(control,()=>message(key)+' '+pattern,'aria-label');
+        row.append(control);
+      }
+      box.append(row);
+    });
+  }
+  function addPatterns(){
+    const draft=suffixes.value.split(/[\s,;]+/).filter(Boolean);
+    if(!draft.length||draft.length+patterns.length>64)return;
+    patterns.push(...draft);suffixes.value='';drawPatterns();suffixes.oninput();suffixes.focus();
+    el('suffix-list').lastElementChild.scrollIntoView({block:'nearest'});
+  }
+  el('suffix-add').onclick=addPatterns;
+  suffixes.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addPatterns()}};
   const recurring=()=>method.value==='dynamic'&&priority?.value==='0'&&!el('incremental-enabled')?.checked;
   for(let i=0;i<7;i++){
     const label=node('label',''),check=document.createElement('input'),name=node('span','');
@@ -69,6 +100,7 @@
     el('p0-auto').hidden=!recurring();
     if(!recurring())auto.checked=false;
     if(!auto.checked)consent.checked=false;
+    frequency.disabled=!auto.checked;
     el('p0-auto-policy').hidden=!auto.checked;
     el('p0-clock').hidden=frequency.value!=='clock';
   }
@@ -89,6 +121,7 @@
     if(method.value!=='dynamic'||!enabled.checked)return '';
     if(!active())return type.options[0].text;
     if(ext()){
+      if(suffixes.value.trim())return message('pendingSuffix');
       const patterns=extensions().extensions;
       if(!patterns.length||patterns.length>64||patterns.some(v=>v.length>100||!/^\*\.[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*$/.test(v))
         ||new Set(patterns.map(v=>exact.checked?v:v.toLowerCase())).size!==patterns.length)return message('invalidExtensions');
@@ -126,6 +159,7 @@
     el('wave-method-import-pipeline').classList.toggle('hidden',!importing);
     el('pipeline-prefix-panel').classList.toggle('hidden',!active());
     el('pipeline-extensions').hidden=!ext();
+    el('pipeline-extension-note').hidden=!ext();
     el('dynamic-wave-preview').classList.toggle('hidden',importing);
     if(importing)el('pipeline-revalidate').append(revalidate);else anchor.after(revalidate);
     if(!active())clear();
@@ -145,7 +179,7 @@
     frequency.value='24';auto.checked=consent.checked=false;
     el('p0-at').value='09:00';el('p0-zone').selectedIndex=0;
     el('p0-days').querySelectorAll('input').forEach(n=>n.checked=false);renderSchedule();
-    suffixes.value='';ordered.checked=exact.checked=false;
+    patterns=[];drawPatterns();suffixes.value='';ordered.checked=exact.checked=false;
     clear();cache.clear();entries=[];input.value='';list.replaceChildren();
     enabled.checked=false;type.disabled=true;type.value='';
     el('pipeline-filename').textContent='Selecione um arquivo TXT de URIs S3';

@@ -766,23 +766,6 @@
         </label>
       </div>
     </form>
-    <div id="p0-auto" hidden>
-      <label><input type="checkbox" id="p0-auto-enable"> <span data-auto="auto"></span></label>
-      <div id="p0-auto-policy" hidden>
-        <div class="row">
-          <label class="field"><span data-auto="frequency"></span>
-            <select id="p0-frequency"><option value="24">24 h</option><option value="12">12 h</option><option value="6">6 h</option><option value="clock" data-auto="clock"></option></select>
-          </label>
-          <div id="p0-clock" hidden>
-            <label><span data-auto="clock"></span> <input id="p0-at" type="time" value="09:00"></label>
-            <select id="p0-zone" aria-label="Timezone"><option>America/Sao_Paulo</option><option>UTC</option></select>
-            <div class="row" id="p0-days"></div>
-            <small data-auto="daily"></small>
-          </div>
-        </div>
-        <label><input type="checkbox" id="p0-consent"> <span data-auto="consent"></span></label>
-      </div>
-    </div>
     <div id="incremental-fields" class="hidden">
       <div class="row">
         <label class="field" style="flex:1"><span>Prefixo S3 aprovado</span><input id="incremental-prefix" maxlength="3200" placeholder="s3://bucket/prefixo/" autocomplete="off"></label>
@@ -801,19 +784,19 @@
       <option value="prefixes">Especificar prefixo</option>
       <option value="extensions">Extensões de arquivo</option>
     </select>
+    <section id="pipeline-extensions" hidden>
+      <div class="pipeline-line">
+        <input id="pipeline-suffixes" maxlength="6528" placeholder="*.csv" autocomplete="off">
+        <button id="suffix-add" type="button" class="secondary">+</button>
+      </div>
+      <div id="suffix-list" role="list"></div>
+      <label><input id="pipeline-ordered" type="checkbox"> <span></span></label>
+      <label><input id="pipeline-case" type="checkbox"> <span></span></label>
+    </section>
     <div id="pipeline-revalidate"></div>
     <div id="pipeline-result" role="status"></div>
   </div>
   <div id="pipeline-prefix-panel" class="hidden">
-    <section id="pipeline-extensions" hidden>
-      <label for="pipeline-suffixes"></label>
-      <textarea id="pipeline-suffixes" rows="3" maxlength="6528" placeholder="*.bam&#10;*.vcf.gz"></textarea>
-      <div class="row">
-        <label><input id="pipeline-ordered" type="checkbox"> <span></span></label>
-        <label><input id="pipeline-case" type="checkbox"> <span></span></label>
-      </div>
-      <small id="pipeline-extension-note"></small>
-    </section>
     <label class="field" for="pipeline-key"><span>Prefixos S3 <span class="help" tabindex="0" data-help="Digite um prefixo ou importe um TXT com uma URI s3://bucket/prefixo por linha. A lista inteira precisa ser válida, sem duplicações nem sobreposições.">i</span></span></label>
     <div class="pipeline-line">
       <input id="pipeline-key" list="pipeline-options" autocomplete="off" placeholder="Ex.: Smoke_test/">
@@ -823,6 +806,27 @@
       <input id="pipeline-file" type="file" accept=".txt,text/plain" hidden>
     </div>
     <div id="pipeline-list"></div>
+    <small id="pipeline-extension-note" hidden></small>
+  </div>
+  <div id="p0-auto" hidden>
+    <div class="row">
+      <select id="p0-frequency" disabled>
+        <option value="24" data-auto="every24"></option>
+        <option value="12" data-auto="every12"></option>
+        <option value="6" data-auto="every6"></option>
+        <option value="clock" data-auto="clock"></option>
+      </select>
+      <label><input type="checkbox" id="p0-auto-enable"> <span data-auto="auto"></span></label>
+    </div>
+    <div id="p0-auto-policy" hidden>
+      <div id="p0-clock" hidden>
+        <label><span data-auto="clock"></span> <input id="p0-at" type="time" value="09:00"></label>
+        <select id="p0-zone"><option>America/Sao_Paulo</option><option>UTC</option></select>
+        <div class="row" id="p0-days"></div>
+        <small data-auto="daily"></small>
+      </div>
+      <label><input type="checkbox" id="p0-consent"> <span data-auto="consent"></span></label>
+    </div>
   </div>
   <div id="wave-method-import-pipeline" class="hidden">
     <form id="import-pipeline-wave-form">

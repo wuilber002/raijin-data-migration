@@ -119,7 +119,10 @@ def test_extensions_require_valid_patterns_and_allow_optional_prefixes(console):
     page, requests, errors, _, _ = console
     page.select_option('#pipeline-filter-type','extensions')
     assert page.is_disabled('#wave-create-submit')
-    page.fill('#pipeline-suffixes','*.bam\n*.BAM')
+    page.fill('#pipeline-suffixes','*.bam')
+    page.click('#suffix-add')
+    page.fill('#pipeline-suffixes','*.BAM')
+    page.press('#pipeline-suffixes','Enter')
     assert page.is_disabled('#wave-create-submit')
     page.check('#pipeline-case')
     page.check('#pipeline-ordered')
@@ -127,6 +130,10 @@ def test_extensions_require_valid_patterns_and_allow_optional_prefixes(console):
     assert page.evaluate('pipelineFilter.extensions()') == dict(
         extensions=['*.bam','*.BAM'],case_sensitive=True,extension_priority=True)
     assert not page.evaluate('pipelineFilter.prefixes()')
+    page.click('#suffix-list > div:first-child button:nth-of-type(2)')
+    assert page.evaluate('pipelineFilter.extensions().extensions') == ['*.BAM','*.bam']
+    page.click('#suffix-list > div:first-child button:last-child')
+    assert page.evaluate('pipelineFilter.extensions().extensions') == ['*.bam']
     page.select_option('#pipeline-filter-type','prefixes')
     assert page.is_disabled('#wave-create-submit')
     assert not page.evaluate('pipelineFilter.extensions()')
