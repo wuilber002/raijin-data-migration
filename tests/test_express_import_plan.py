@@ -7,13 +7,25 @@ from app.express_import_plan import plan, TB, MAX_FILES
 from test_express_admission import observation, AT
 
 
-def size(*sizes, classes=(), budget=None, accepted=None, scope='original', now=AT):
+def size(*sizes, classes=(), budget=None, accepted=None, scope='original', now=AT, trace=None):
     objects=[Row(id=i, size_bytes=n, storage_class=classes[i] if classes else 'DEEP_ARCHIVE')
              for i,n in enumerate(sizes)]
     run=Row(id=1, target_transfer_seconds=64800, target_max_bytes=4*TB, max_objects=500000, restore_days=3)
     settings=Row(multipart_part_size_mib=1024, max_throughput_mbps=20000)
     return plan(objects, settings, run, budget if budget is not None else observation(), now,
-                scope=scope, accepted=accepted)
+                scope=scope, accepted=accepted, trace=trace)
+
+
+def test_trace_distinguishes_copy_time_from_admission():
+    trace = {}
+    size(1, TB-1, classes=['STANDARD','STANDARD'], trace=trace)
+    assert trace['stop']=='COPY_TARGET_EXCEEDED' and trace['selected_files']==1
+    assert trace['attempted_seconds']>trace['deadline_seconds']==3600
+    from express_test_window import set_slack
+    trace = {}
+    size(1,1,1,1,budget=set_slack(observation(),4),trace=trace)
+    assert trace['rejection']=='INSUFFICIENT_SLACK'
+    assert trace['selected_files']==2 and trace['rejected_files']==3
 
 
 def test_scope_is_not_wave_and_mixed_tiers_share_one_ceiling():

@@ -151,6 +151,9 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
         body = archive.read('raiju-display-samples.json')
         assert 'express-production.json' in json.loads(archive.read('manifest.json'))['contains']
         assert json.loads(archive.read('express-production.json'))['available']
+        for name in ('express-planning.json', 'express-active-items.json', 'transfer-active-leases.json'):
+            assert name in json.loads(archive.read('manifest.json'))['contains']
+            assert json.loads(archive.read(name))['available']
         decisions = json.loads(archive.read('raiju-scheduling.json'))
         assert decisions['available'] and decisions['coverage']['limit'] == 250
         assert json.loads(archive.read('raiju-dispatches.json'))['available']

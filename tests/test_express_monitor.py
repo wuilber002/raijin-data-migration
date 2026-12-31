@@ -36,6 +36,25 @@ def test_monitor_tracks_only_confirmed_deliveries(inventory, monkeypatch):
     m.record_event(db, 'DYNAMIC_RESTORE_RELEASED', 'private/object', wave_id=wave.id)
     db.flush()
     evidence = diagnostic_evidence.express_production(db)
+    m.record_event(db, 'P0_PLAN_DECISION', '{"result":"HELD","key":"private/object"}')
+    m.record_event(db, 'P0_PLAN_DECISION', 'broken')
+    db.flush()
+    plans = diagnostic_evidence.express_plans(db)
+    assert plans['coverage']['invalid'] == 1
+    plan = next(d for d in plans['decisions'] if d['result']=='PLANNED')
+    assert plan['wave_id']==wave.id and plan['run_id']==run.id
+    assert plan['stop']=='BYTE_LIMIT' and plan['selected_bytes']==12
+    active = diagnostic_evidence.express_active_items(db)
+    assert len(active['items'])==2 and active['items'][0]['queue_state'] is None
+    assert 'private/object' not in json.dumps([plans, active], default=str)
+    db.add(m.TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=objects[0].id,
+        size_bytes=6, state='LEASED', lease_token='private-lease'))
+    db.flush()
+    from sqlalchemy import delete
+    leases = diagnostic_evidence.active_leases(db)
+    assert 'private-lease' not in json.dumps(leases, default=str)
+    assert leases['rows'][0]['state']=='LEASED'
+    db.execute(delete(m.TransferQueueItem).where(m.TransferQueueItem.wave_id==wave.id))
     assert evidence['runs'][0]['capacity_bytes'] == 12
     assert evidence['dispatch'][0]['reason'] == 'RESERVED'
     assert {row['kind'] for row in evidence['events']} >= {'DYNAMIC_RESTORE_RELEASED', 'P0_WAVE_MATERIALIZED'}
@@ -58,6 +77,7 @@ def test_monitor_tracks_only_confirmed_deliveries(inventory, monkeypatch):
     assert read()['capacity_bytes'] is None
     assert monitor.advance(db.bind) == run.id
     partial = read()
+    assert diagnostic_evidence.express_active_items(db)['items'][0]['queue_state']=='TRANSFERRED'
     assert partial['confirmed'] == 1 and partial['confirmed_bytes'] == 6
     assert partial['capacity_bytes'] is None
     assert partial['eta'] is None

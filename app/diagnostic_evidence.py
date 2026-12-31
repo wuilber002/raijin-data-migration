@@ -239,6 +239,76 @@ def express_production(session):
                 more=dict(runs=len(runs)>100, events=len(events)>250, dispatch=len(dispatch)>250))
 
 
+def express_plans(session):
+    """Only structured planner metrics; never forward raw audit messages."""
+    from app.main import Event
+    limit = 2000
+    history = session.execute(select(Event.id, Event.source_id, Event.wave_id, Event.created_at,
+        func.substr(Event.message, 1, 4096)).where(Event.kind == 'P0_PLAN_DECISION')
+        .order_by(Event.id.desc()).limit(limit+1)).all()
+    numeric = set("""run_id configuration_id revision snapshot_version candidates file_limit byte_limit
+        initial_seconds historical_files conservative_mbps healthy_samples window_count excluded_bytes
+        minimum_slack_seconds margin_seconds pending_restore_bytes
+        deadline_seconds last_prediction_seconds last_profile_samples last_cost_seconds last_bytes
+        attempted_seconds before_admission_files before_admission_bytes before_admission_seconds
+        accepted_margin_seconds rejected_files rejected_bytes rejected_margin_seconds
+        selected_files selected_bytes selected_seconds""".split())
+    decisions = []
+    invalid = 0
+    for identity, source, wave, at, raw in history[:limit]:
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or not re.fullmatch('[A-Z][A-Z0-9_]{0,63}', str(data.get('result'))):
+            invalid += 1
+            continue
+        record = dict(event_id=identity, source_id=source, wave_id=wave, at=at)
+        for key, value in data.items():
+            if key in numeric and type(value) in (int, float) and -1e30 < value < 1e30:
+                record[key] = value
+            if key in ('result', 'stop', 'last_tier', 'rejection') and isinstance(value, str) and re.fullmatch(
+                    '[A-Z][A-Z0-9_]{0,63}', value):
+                record[key] = value
+        decisions.append(record)
+    return dict(available=True, decisions=decisions, coverage=dict(limit=limit, more=len(history)>limit,
+                invalid=invalid, returned=len(decisions), mode='MATERIALIZATION_AND_HOLD_TRANSITIONS'))
+
+
+def express_active_items(session):
+    from app import main as m, express_import as p
+    obj, q = m.ObjectRecord, m.TransferQueueItem
+    owner = session.execute(select(p.active).where(p.active.c.slot == 1)).mappings().first()
+    result = dict(available=True, collected_at=m.utcnow(), items=[], more=False, limit=p.MAX_FILES)
+    if not owner:
+        return result
+    result.update(run_id=owner.run_id, wave_id=owner.wave_id)
+    query = select(obj.id.label('object_id'), obj.storage_class, obj.size_bytes,
+        obj.state.label('object_state'), obj.planned_transfer_seconds, obj.transfer_progress_bytes,
+        obj.delivery_integrity_status, obj.delivery_integrity_verified_at,
+        q.id.label('queue_item_id'), q.state.label('queue_state'), q.priority_band, q.priority_score,
+        q.available_at, q.restore_expires_at, q.retry_at, q.attempts, q.lease_expires_at,
+        q.last_dispatched_at, q.transferred_at, q.updated_at).select_from(obj).outerjoin(q,
+            (q.wave_id == obj.wave_id) & (q.object_id == obj.id)).where(obj.wave_id == owner.wave_id
+        ).order_by(obj.id).limit(p.MAX_FILES+1)
+    for row in session.execute(query).mappings():
+        if len(result['items']) == p.MAX_FILES:
+            result['more'] = True
+            break
+        result['items'].append(dict(row))
+    return result
+
+
+def active_leases(session):
+    from app.main import TransferQueueItem
+    queue = TransferQueueItem.__table__
+    return rows(session, queue,
+        ('id', 'source_id', 'wave_id', 'object_id', 'size_bytes', 'state', 'attempts',
+         'lease_expires_at', 'last_dispatched_at', 'restore_expires_at', 'priority_band',
+         'priority_score', 'predicted_transfer_seconds', 'preemption_count', 'updated_at'),
+        predicate=queue.c.state == 'LEASED', order=[queue.c.id], limit=1000)
+
+
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
     from app import backup_config
@@ -247,10 +317,13 @@ def operational_snapshots(session, capture):
     entries = {}
     def add(name, table, fields, **options):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
-    # Physical lane only: no per-source rates, object identities or JSON bodies.
+    # Active leases can be older than the latest 1,000 queue inserts.
+    entries['transfer-active-leases.json'] = capture.get('transfer-active-leases.json', lambda: active_leases(session))
     lane = main.RuntimeLaneMeasurement.__table__
     entries['express-production.json'] = capture.get('express-production.json',
         lambda: express_production(session))
+    entries['express-planning.json'] = capture.get('express-planning.json', lambda: express_plans(session))
+    entries['express-active-items.json'] = capture.get('express-active-items.json', lambda: express_active_items(session))
     from app import express_discovery
     entries['express-discovery.json'] = capture.get('express-discovery.json',
         lambda: dict(available=True, runs=express_discovery.summaries(session)))

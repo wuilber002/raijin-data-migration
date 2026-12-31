@@ -1,4 +1,5 @@
 """One global P0 slot. Never advance on a wave status or byte counter alone."""
+import json
 import re
 
 from sqlalchemy import column, func, select, tuple_, update, values
@@ -128,8 +129,17 @@ def advance(session, run, settings):
             or source.migration_project and (source.migration_project.archived_at or source.migration_project.status == 'PAUSED')
             or run.status not in ('SCHEDULED', 'IN_PROGRESS') or not run.scheduled_restores):
         return None
+    trace = dict(run_id=run.id, configuration_id=cfg.id, revision=cfg.revision)
+
+    def log_plan(result, wave_id=None):
+        m.record_event(session, 'P0_PLAN_DECISION', json.dumps(dict(trace, result=result),
+            separators=(',', ':')), source_id=source.id, wave_id=wave_id,
+            migration_project_id=source.migration_project_id)
+
     def hold(reason):
         if approval.hold_reason != reason:
+            if reason:
+                log_plan(reason, owner.wave_id if owner else None)
             session.execute(p.approvals.update().where(p.approvals.c.run_id == run.id).values(hold_reason=reason))
         return None
 
@@ -211,7 +221,8 @@ def advance(session, run, settings):
     if not point:
         return hold('UNKNOWN_BUDGET')
     now = m.utcnow()
-    plan = sizing.plan(sizes, settings, run, point['payload'], now,
+    trace['snapshot_version'] = point.get('version')
+    plan = sizing.plan(sizes, settings, run, point['payload'], now, trace=trace,
                        scope=approval.scope, profiles=profiles,
                        accepted=approval.risk_scope if approval.risk_at and approval.risk_actor else None)
     if not plan.seconds:
@@ -246,6 +257,7 @@ def advance(session, run, settings):
     run.status = 'IN_PROGRESS'
     cfg.activated_at = cfg.activated_at or now
     hold(None)
+    log_plan(plan.reason, wave.id)
     m.record_event(session, 'P0_WAVE_MATERIALIZED', f'P0: {len(plan.seconds)} files, {plan.size} bytes.',
                    source_id=source.id, wave_id=wave.id)
     return wave
