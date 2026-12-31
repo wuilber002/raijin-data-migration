@@ -290,6 +290,35 @@ def test_p0_rechecks_forecast_against_earlier_expiry_before_issue(inventory, mon
     assert not inventory.requests and len(inventory.uploads) == 1
 
 
+def test_p0_fresh_session_reconciles_lost_create_response_with_same_token(inventory, monkeypatch):
+    inv = inventory
+    _express_wave(inv, monkeypatch, [{}, {}])
+    session = inv.session
+    task_id = inv.task.id
+    batch = w.aws_clients()[1]
+    create = batch.create_job
+
+    def lose_response(**kwargs):
+        create(**kwargs)
+        raise Crash()
+
+    monkeypatch.setattr(batch, 'create_job', lose_response)
+    with pytest.raises(Crash):
+        run(inv)
+    session.rollback()
+    assert receipt(inv)['families']['GLACIER']['issue_started']
+    session.rollback()
+    monkeypatch.setattr(batch, 'create_job', create)
+    with Session(session.get_bind()) as restarted:
+        task = restarted.get(m.Task, task_id)
+        w.submit_restore(restarted, task, restarted.get(m.RuntimeSettings, 1))
+        assert task.state == 'SUCCEEDED'
+        assert task.wave.batch_job_id == 'job-1'
+        assert list(restarted.scalars(select(m.ObjectRecord.state))) == ['RESTORE_REQUESTED'] * 2
+    assert len(inv.uploads) == len(inv.jobs) == 1
+    assert len(inv.requests) == 2 and inv.requests[0] == inv.requests[1]
+
+
 def test_p0_in_progress_no_duplicate(inventory, monkeypatch):
     inv=inventory
     _express_wave(inv, monkeypatch, [dict(Restore='ongoing-request="true"')])

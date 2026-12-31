@@ -131,7 +131,12 @@ não são a fila de entregas desta evolução.
   Validação local: 54 testes passaram, 40 variantes sem PostgreSQL foram
   puladas (express_import, express_import_plan, express_admission e
   restore_preparation com filtro "p0 or express"). Sem chamadas reais.
-- [ ] P0-13 fix/express-checkpoint-recovery: reinício e atualização sem duplicar pedidos, reservas ou entregas.
+- [x] P0-13: retomada de reservas paginadas, autorização sem renovação
+  automática e exigência de todos os recibos antes da próxima wave. Teste
+  com perda da resposta CreateJob e nova sessão: duas chamadas com o mesmo
+  token e parâmetros, um único job simulado, um manifesto e dois objetos
+  reconciliados. Cinco casos SQLite passaram. A confirmação em provedor
+  real e atualização da VM pertencem à homologação, não a estes testes.
 - [ ] P0-14 perf/express-dispatch-throughput: milhares de arquivos pequenos e progresso convencional.
 
 Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL.
