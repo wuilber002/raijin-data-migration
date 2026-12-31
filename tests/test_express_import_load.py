@@ -50,7 +50,10 @@ def test_p0_million_inventory(inventory, monkeypatch):
             assert wave is None
             db.expunge_all()
     assert wave is not None
-    print(f'P0 planning: {time.monotonic()-start:.2f}s; max cycle: {max(timings):.2f}s')
+    from resource import getrusage, RUSAGE_SELF
+    print(f'P0 planning: {time.monotonic()-start:.2f}s; max cycle: {max(timings):.2f}s; '
+          f'reserve max: {max(timings[:-1]):.2f}s; final: {timings[-1]:.2f}s; '
+          f'pytest peak RSS (Linux KiB): {getrusage(RUSAGE_SELF).ru_maxrss}')
     assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).count() == 10000
     assert db.query(m.ImportPipelineItem).count() == 10000
     assert not sequence.advance(db, run, m.runtime_settings(db))

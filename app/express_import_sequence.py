@@ -1,7 +1,7 @@
 """One global P0 slot. Never advance on a wave status or byte counter alone."""
 import re
 
-from sqlalchemy import func, select, tuple_, update
+from sqlalchemy import column, func, select, tuple_, update, values
 
 from app import express_import as p, express_import_plan as sizing
 
@@ -176,19 +176,24 @@ def advance(session, run, settings):
     if not point:
         return hold('UNKNOWN_BUDGET')
     item, obj = m.ImportPipelineItem, m.ObjectRecord
-    candidates = (select(item, obj, p.members.c.identity).join(obj, obj.id == item.object_id)
+    # Avoid fetching metadata, tags and multipart payloads for 10,000 rows.
+    candidates = (select(item.id.label('entry_id'), obj.id, obj.source_id, obj.object_key,
+        obj.destination_object_key, obj.version_id, obj.etag, obj.size_bytes, obj.storage_class,
+        obj.is_current_revision, obj.wave_id, obj.state, p.members.c.identity,
+        m.express_priority.no_delivery_evidence(obj).label('clean'))
+        .select_from(item).join(obj, obj.id == item.object_id)
         .outerjoin(p.members, (p.members.c.run_id == run.id) & (p.members.c.object_id == obj.id))
         .where(item.pipeline_run_id == run.id, item.wave_id.is_(None))
         .order_by(item.sequence).limit(min(run.max_objects, p.MAX_FILES)).with_for_update(of=[item, obj])
         .execution_options(populate_existing=True, yield_per=sizing.PLAN_PAGE))
     pending = []
     sizes = []
-    for entry, record, frozen in session.execute(candidates):
+    for record in session.execute(candidates):
         if (record.source_id != source.id or not record.is_current_revision or record.wave_id is not None
-                or record.state != 'DISCOVERED' or p.identity(source, record) != frozen
-                or m.express_priority.has_delivery_evidence(record)):
+                or record.state != 'DISCOVERED' or p.identity(source, record) != record.identity
+                or not record.clean):
             return hold('P0_SELECTION_CHANGED')
-        pending.append((entry.id, record.id))
+        pending.append((record.entry_id, record.id))
         sizes.append(sizing.Candidate(record.id, record.size_bytes, record.storage_class))
     if not pending:
         return hold('P0_SELECTION_CHANGED')
@@ -210,6 +215,14 @@ def advance(session, run, settings):
     for start in range(0, len(plan.seconds), p.RESERVE_PAGE):
         page = pending[start:start + min(p.RESERVE_PAGE, len(plan.seconds) - start)]
         session.execute(update(item).where(item.id.in_([i for i, _ in page])).values(wave_id=wave.id))
+        if session.get_bind().dialect.name == 'postgresql':
+            # One UPDATE per page, preserving each object's individual estimate.
+            batch = values(column('oid', obj.id.type), column('seconds', obj.planned_transfer_seconds.type),
+                           name='p0_batch').data([(oid, plan.seconds[n]) for n, (_, oid) in enumerate(page, start)])
+            session.execute(update(obj).where(obj.id == batch.c.oid).values(
+                wave_id=wave.id, state=m.ObjectState.WAVE_ASSIGNED, planned_transfer_seconds=batch.c.seconds)
+                .execution_options(synchronize_session='fetch'))
+            continue
         session.execute(update(obj), [
             dict(id=oid, wave_id=wave.id, state=m.ObjectState.WAVE_ASSIGNED,
                  planned_transfer_seconds=plan.seconds[n])

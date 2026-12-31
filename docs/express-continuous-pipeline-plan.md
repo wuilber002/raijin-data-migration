@@ -110,6 +110,13 @@ não são a fila de entregas desta evolução.
   entre ciclos. Não é benchmark de produção. Reproduzir com
   RAIJIN_P0_LOAD=1, RAIJIN_TEST_POSTGRES_URL local isolada e
   `python3 -m pytest -qs tests/test_express_import_load.py -k postgres`.
+- [x] Ensaio com projeção de campos e UPDATE por página no PostgreSQL:
+  20,52 s de planejamento; máximo de 0,56 s nos ciclos de reserva e 9,14 s
+  no ciclo final. Pico RSS de todo o pytest: 364.056 KiB (não representa o
+  consumo incremental do controlador nem o PostgreSQL). Duração do teste
+  incluindo criação do inventário e limpeza: 212,78 s. Mesmo ambiente local
+  e volume; um ensaio por versão, sem inferir garantia de desempenho.
+  Estimativas individuais de arquivos fora de ordem validadas em dois bancos.
 - [ ] Aferir memória, contenção e latência por ciclo na VM antes do aceite.
 - [ ] Fases 2 e 3 da liberação: confirmar escopo. Não confundir com os
   marcos históricos P0-02 e P0-03 ou com o aceite operacional P0-04.

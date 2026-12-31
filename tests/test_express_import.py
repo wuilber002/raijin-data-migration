@@ -343,6 +343,31 @@ def test_dynamic_p0_resumes_reservations_and_spans_internal_pages(inventory, mon
     assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).count() == 503
 
 
+def test_p0_page_assignment_keeps_individual_estimates(inventory, monkeypatch):
+    from app import express_import_sequence as sequence
+    from test_express_admission import observation, AT
+    db, source, objects = inventory
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
+    monkeypatch.setattr(m.express_import, 'RESERVE_PAGE', 2)
+    monkeypatch.setattr(m, 'predict_size_transfer_seconds', lambda size, *_: (size + 0.5, 0))
+    chosen = [objects[2], objects[0], objects[1]]
+    for obj, size in zip(chosen, [15, 2, 77]):
+        obj.size_bytes = size
+    db.commit()
+    data = request_for(source, chosen)
+    scope = m.preview_prioritized_wave_import(source.id, data, session=db)['express']['scope']
+    run = m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
+    db.commit()
+    wave = sequence.advance(db, run, m.runtime_settings(db))
+    db.commit()
+    db.expire_all()
+    assert wave.predicted_transfer_seconds == 95.5
+    assert [obj.planned_transfer_seconds for obj in chosen] == [15.5, 2.5, 77.5]
+    assert all(obj.wave_id == wave.id and obj.state == 'WAVE_ASSIGNED' for obj in chosen)
+    assert objects[3].wave_id is None
+
+
 def test_p0_cursor_wraps_for_late_eligible_object(inventory):
     from app import express_import_sequence as sequence
     db, source, objects = inventory
