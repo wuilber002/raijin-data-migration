@@ -4853,11 +4853,14 @@ def global_continuous_lane_forecast(session: Session, *, now: datetime | None = 
     basis = ("ACTIVE_AGGREGATE_SNAPSHOT" if live_rate > 0 else
              "CONFIGURED_LINK_LIMIT" if settings.max_throughput_mbps > 0 else
              "UNCAPPED_COLD_START_ESTIMATE")
+    from app.restore_risk_display import small_profile
+    profile = small_profile(ObjectRecord.size_bytes, ObjectRecord.transfer_progress_bytes) if display_rows is not None else ()
     rows = list(session.execute(
         select(
             Wave, Source.name, func.min(ObjectRecord.restore_expires_at),
             func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
             func.coalesce(func.sum(ObjectRecord.transfer_progress_bytes), 0),
+            *profile,
         )
         .join(Source, Source.id == Wave.source_id)
         .join(ObjectRecord, ObjectRecord.wave_id == Wave.id)
@@ -4873,8 +4876,8 @@ def global_continuous_lane_forecast(session: Session, *, now: datetime | None = 
     ))
     if display_rows is not None:
         combined = {}
-        for wave, source, deadline, size, progress in rows:
-            display_rows.append((wave.id, wave.name, source, deadline, size, progress))
+        for wave, source, deadline, size, progress, small, count in rows:
+            display_rows.append((wave.id, wave.name, source, deadline, size, progress, small, count))
             entry = combined.setdefault(wave.id, [wave, source, deadline, 0, 0])
             entry[2] = min(entry[2], deadline)
             entry[3] += size
@@ -9186,12 +9189,8 @@ def observability_details(indicator: str, limit: int = 100,
                          "message": f"A submissão do restore está atrasada em {format_duration(missed['delay_seconds'])}.",
                          "wave_id": missed["wave_id"], "delay_seconds": missed["delay_seconds"]})
     elif indicator == "restore_expiry":
-        for risk in observability(session)["restore_expiry"]["waves"][:limit]:
-            rows.append({"occurred_at": risk["expires_at"], "source": risk["source_name"],
-                         "wave": risk["wave_name"], "type": "RESTORE_EXPIRY",
-                         "state": risk["severity"],
-                         "message": "A previsão da lane alcança ou ultrapassa a expiração do restore.",
-                         "predicted_remaining_seconds": risk["predicted_remaining_seconds"]})
+        from app.console_observability_details import parent_rows
+        rows.extend(parent_rows(observability(session), indicator)[:limit])
     else:
         volume = shutil.disk_usage("/")
         rows.append({"occurred_at": now, "type": "DISK_SPACE", "state": "CURRENT",

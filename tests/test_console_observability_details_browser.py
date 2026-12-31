@@ -63,6 +63,21 @@ def test_poll_history_preserves_counter_without_claiming_aws_failure(page,locale
     assert labels['pollEvidence.next'] in body
 
 
+def test_capacity_and_margin_switch_language_without_new_reads(page):
+    install(page)
+    page.evaluate("""()=>{
+      rows=[{type:'RESTORE_EXPIRY',state:'RECOVERING',rate_mbps:0.495,capacity_mbps:480,
+             workload:'SMALL',margin_seconds:7200}];
+      return showObservabilityDetails('restore_expiry');
+    }""")
+    body=page.locator('tbody')
+    assert '480 Mbps' in body.inner_text() and '120 min' in body.inner_text()
+    page.evaluate("""()=>{window.raijinLocale=()=>'en-US';
+        document.dispatchEvent(new CustomEvent('raijin:language-changed'))}""")
+    assert 'large files' in body.inner_text() and '0.495 Mbps' in body.inner_text()
+    assert page.evaluate('calls.length')==1
+
+
 def test_open_evidence_switches_languages_without_replaying_reads(page):
     install(page)
     page.evaluate("""()=>{window.switchTo=locale=>{
