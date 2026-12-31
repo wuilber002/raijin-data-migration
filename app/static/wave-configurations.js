@@ -521,7 +521,7 @@
   function importActions(item){
     const info=item.express_import;
     if(!info?.scope||window.raijinConsoleRole!=='ADMIN')return '';
-    const action=(name,label)=>`<button type="button" class="secondary" data-p0-id="${item.id}" data-p0-action="${name}">${escape(p0Text(label))}</button>`;
+    const action=(name,label)=>`<div><button type="button" class="secondary" data-p0-id="${item.id}" data-p0-action="${name}">${escape(p0Text(label))}</button></div>`;
     return (info.risk?action('accept-risk','risk'):'')+action('revoke','revoke');
   }
   async function changeImport(button){

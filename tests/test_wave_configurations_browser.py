@@ -147,12 +147,15 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
           window.lang='en-US';window.raijinLocale=()=>lang;
           window.t=(key,args={})=>(catalogs[lang][key]||args.defaultValue||key).replace(/{{(\w+)}}/g,(_,k)=>args[k]??'');
           Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:text=>window.copied=text}});
-          items[0].express_import={progress:{total:1300,total_bytes:1024,confirmed:0,confirmed_bytes:0,
+          window.raijinConsoleRole='ADMIN';
+          items[0].express_import={scope:'test',progress:{total:1300,total_bytes:1024,confirmed:0,confirmed_bytes:0,
             active_wave:150,remaining_waves:2,capacity_bytes:512,observed_at:'2026-12-05T10:00:00Z',
             issues:[{provider:'AWS',code:'AccessDenied',request_id:'test-42',message:'<img src=x> Denied'}]}};
           await loadWaveConfigurations();
         }''',catalogs)
         panel=page.locator('.p0-progress')
+        revoke=page.locator('[data-p0-action="revoke"]')
+        assert revoke.locator('xpath=ancestor::td').inner_text().splitlines()[-2:]==['P0','Revoke P0']
         assert 'OCI receipts' in panel.inner_text() and '#150' in panel.inner_text()
         assert '1,300' in panel.inner_text() and '0 · 0 B' in panel.inner_text()
         assert not panel.locator('img').count()
@@ -161,6 +164,7 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.evaluate("window.lang='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
         assert 'Recibos OCI' in panel.inner_text() and '1.300' in panel.inner_text()
         page.evaluate('''async()=>{
+          window.raijinConsoleRole='OPERATOR';
           delete items[0].express_import;delete window.t;window.raijinLocale=window.originalLocale;
           await loadWaveConfigurations();
         }''')
