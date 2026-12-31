@@ -1,5 +1,10 @@
 {
   "waveHealth.title": "Alertas operacionais",
+  "waveHealth.legacy": "Transferência P0 legada bloqueada",
+  "waveHealth.scope": "P0 legada · Origem #{{source}} · Job #{{job}}",
+  "waveHealth.review": "Revisar autorização de transferência",
+  "waveHealth.steps": "Um administrador deve revisar a transferência pendente. Revogue a autorização inválida e, quando permitido, autorize explicitamente por uma hora. As partes salvas são preservadas. O Raiju ainda verifica a capacidade.",
+  "waveHealth.unavailable": "Não foi possível abrir a origem. Atualize a lista e verifique o projeto e a origem.",
   "waveHealth.close": "Fechar",
   "waveHealth.missing": "Mensagem original da AWS indisponível ou protegida por segurança.",
   "waveHealth.copy": "Copiar evidência",
