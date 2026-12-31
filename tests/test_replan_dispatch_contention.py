@@ -90,6 +90,9 @@ def test_next_wave_plan_reuses_supplied_history(monkeypatch):
         def yield_per(self, _count):
             return iter(())
     class Session:
+        def scalars(self, _statement):
+            # No competing Express scopes in this history reuse scenario.
+            return []
         def execute(self, _statement):
             return Rows()
     profiles = {'small': {'samples': 5, 'p75_seconds': 1}}
