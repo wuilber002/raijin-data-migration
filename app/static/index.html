@@ -3540,6 +3540,8 @@ function waveValidationBlockers(values){
   }).join(' · ');
 }
 function waveControlError(error,action){
+  if(error.code==='RESTORE_PENDING')return t('waveHealth.pendingEvidence');
+  if(error.code==='RESTORE_CHANGED')return t('waveHealth.changedScope');
   if(error.waveControlKey)return t(error.waveControlKey,
     typeof error.waveControlValues==='function'?error.waveControlValues():error.waveControlValues);
   const codes={EXPRESS_RESTORE_FORBIDDEN:'expressRestoreForbidden',EXPRESS_BATCH_OWNED:'expressBatchOwned',EXPRESS_WAVE_HELD:'expressWaveHeld'};
@@ -4724,6 +4726,7 @@ async function waveAction(id, action){
       }else if(preview.requires_approval){
         if(!await confirmWaveReprocess('expired','approve',affected,true)||!current())return;
         payload.approve_new_restore=true;
+        if(preview.restore_scope)payload.restore_scope=preview.restore_scope;
       }
       if(preview.single_wave_validation_required){
         if(!preview.single_wave_validation_available)
