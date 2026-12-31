@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import threading
 import time
 from collections import Counter, deque
+from app.raiju_slot_policy import Budget
 
 MIB = 1024**2
 DIRECT_SHA_LIMIT = 16 * MIB
@@ -15,6 +16,7 @@ _slots = 0
 _waiting = deque()
 _metrics = Counter()
 _active = 0
+_budget = Budget()
 _changed = threading.Condition(_lock)
 
 
@@ -35,7 +37,8 @@ def snapshot():
     """Process counters since boot, plus instantaneous admission gauges."""
     with _lock:
         return dict(_metrics, occupied=_slots, reserved_bytes=_reserved, waiting=len(_waiting),
-                    participants=_active)
+                    participants=_active, budget=_budget.limit, decision=_budget.reason,
+                    measured_mbps=_budget.rate)
 
 
 def effective_multipart_part_size(total_size: int, configured_size: int) -> int:
@@ -111,6 +114,10 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
     with _lock:
         available = max(0, capacity.memory_available_bytes - 1024 * MIB)
         limit = min(MAX_PARTS_IN_FLIGHT, capacity.effective_cap)
+        if recycle and hasattr(capacity, "load_ratio"):
+            _budget.observe(time.monotonic(), _active, _slots, _metrics, pressure=capacity.factor < 1)
+            if capacity.factor == 1:
+                limit = _budget.limit
         if ticket is not None and _active > 1:
             # Share the lane, but lend idle slots if no other file is waiting.
             share = max(1, limit // _active)
@@ -134,6 +141,8 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
             _changed.notify_all()
         _reserved += count * cost
         _slots += count
+        if recycle:
+            _budget.busy |= _slots >= _budget.limit * .75
         if count:
             _metrics["peak_slots"] = max(_metrics["peak_slots"], _slots)
             _metrics["windows"] += 1
@@ -211,7 +220,7 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                     with _lock:
                         if not _waiting:
                             raise RuntimeError("Multipart admission lost waiting ticket")
-                        first = _waiting[0] is ticket and _slots < MAX_PARTS_IN_FLIGHT
+                        first = _waiting[0] is ticket and _slots < _budget.limit
                     if first:
                         admission = window(min(policy.width, len(numbers) - offset), part_size,
                                            capacity(part_size), ticket, recycle=True)

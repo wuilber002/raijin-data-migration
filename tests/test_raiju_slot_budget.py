@@ -57,3 +57,20 @@ def test_peer_can_start_before_slow_part_finishes():
         slow.result(timeout=5)
     assert digest.digest() == sha256(bytes([1, 2])).digest()
     assert mp._reserved == mp._slots == 0
+
+
+def test_probes_require_stable_competition_and_measurable_gain():
+    b = mp.Budget()
+    def observe(sec, n, amount):
+        b.observe(sec, n, b.limit, dict(bytes=amount * 10**9, errors=0))
+    observe(0, 5, 0)
+    observe(59, 6, 5)
+    observe(60, 6, 6)
+    assert b.limit == 16
+    observe(119, 6, 11)
+    assert b.limit == 20
+    observe(179, 6, 17)
+    assert b.limit == 16 and b.reason == "probe_reverted"
+    observe(239, 6, 23)
+    observe(299, 6, 31)
+    assert b.limit == 24
