@@ -243,14 +243,14 @@ def _completion_fence(session, task, wave, worker):
     session.refresh(wave)
 
 
-def _objects(session, wave_id, cursor, ceiling):
+def _objects(session, wave_id, cursor, ceiling, *, limit=PAGE):
     from app import main as m
     return list(session.execute(select(m.ObjectRecord.id, m.ObjectRecord.object_key,
         m.ObjectRecord.version_id, m.ObjectRecord.storage_class, m.ObjectRecord.archive_status,
         m.ObjectRecord.size_bytes)
         .where(m.ObjectRecord.wave_id == wave_id, m.ObjectRecord.state == 'WAVE_ASSIGNED',
                m.ObjectRecord.id > cursor, m.ObjectRecord.id <= ceiling)
-        .order_by(m.ObjectRecord.id).limit(PAGE)).mappings())
+        .order_by(m.ObjectRecord.id).limit(limit)).mappings())
 
 
 def _manifest(session, attempt, source_bucket, has_versions):
@@ -329,7 +329,9 @@ def _check_express_capacity(session, task, wave, settings, item):
 
 def submit(session, task, settings, worker):
     from app import main as m
+    from app.express_import_plan import S3_PAGE
     wave = session.get(m.Wave, task.wave_id)
+    page_size = S3_PAGE if wave.planner_mode == 'P0_IMPORT' else PAGE
     source = wave.source
     if task.kind != 'PREPARE_STANDARD' and wave.creation_configuration_id:
         config = session.get(m.WaveCreationConfiguration, wave.creation_configuration_id)
@@ -353,7 +355,7 @@ def submit(session, task, settings, worker):
             protocol=store.VERSION, context_json=json.dumps(context), progress_json=json.dumps(progress),
             updated_at=worker.utcnow()))
         worker.event(session, 'RESTORE_PREPARATION_STARTED',
-            f'Restore preparation started with pages of at most {PAGE} objects; checkpoints survive restarts.',
+            f'Restore preparation started with pages of at most {page_size} objects; checkpoints survive restarts.',
             source_id=source.id, wave_id=wave.id)
         session.commit()
     clients = None
@@ -380,7 +382,7 @@ def submit(session, task, settings, worker):
         if progress['phase'] == 'COMPLETE':
             return
         if progress['phase'] in ('PREPARE', 'DIRECT'):
-            packet = _objects(session, wave.id, progress['cursor'], progress['ceiling'])
+            packet = _objects(session, wave.id, progress['cursor'], progress['ceiling'], limit=page_size)
             if standard_only and any(row['storage_class'] != 'STANDARD' or row['archive_status'] is not None
                                      for row in packet):
                 raise worker.RestoreSubmissionError('preparation checkpoint', 'STANDARD wave membership changed')
@@ -545,7 +547,12 @@ def submit(session, task, settings, worker):
                 from app.express_admission import CAPACITY_HOLD_PREFIX
                 if wave.planner_mode == 'P0_IMPORT':
                     from app.express_import_restore import verify_attempt
-                    verify_attempt(session, wave, source, item, client=cloud(context)[0], now=worker.utcnow)
+                    def recheck_owner():
+                        _check(session, task, worker)
+                        _check_region_before_cloud(session, source.id)
+                    verify_attempt(session, wave, source, item, client=cloud(context)[0],
+                                   now=worker.utcnow, after_page=recheck_owner)
+                    recheck_owner()
                 if family == 'GLACIER' or wave.planner_mode == 'P0_IMPORT':
                     _check_express_capacity(session, task, wave, settings, item)
                 item['issue_started'] = True

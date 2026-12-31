@@ -30,9 +30,9 @@ não são a fila de entregas desta evolução.
    em curso, prazos de restore e margem para retentativas. Recalcular a
    cada liberação. Se a folga for insuficiente ou desconhecida, exibir o
    motivo, aguardar e reavaliar sem pedir novos restores.
-3. **Limite por wave.** Para waves que exigem restore, aplicar o teto
-   recomendado de **1 TB decimal (1.000.000.000.000 bytes)** ao volume
-   total da wave, inclusive em lotes mistos. Dividir a seleção por padrão.
+3. **Limite por wave.** Para todos os tiers, até **10.000 arquivos ou
+   1 TB decimal (1.000.000.000.000 bytes)**, o que vier primeiro.
+   Respeitar limites menores do operador. Dividir a seleção por padrão.
    Acima do teto, exigir aceite explícito e auditado do risco de expiração
    para aquela wave antes do restore. Um arquivo individual acima do teto
    fica sozinho. O aceite não dispensa as proteções de capacidade.
@@ -73,11 +73,30 @@ não são a fila de entregas desta evolução.
 - Começar com uma wave P0 ativa **globalmente**, além da regra por
   configuração. Verificar concorrência entre duas configurações antes de
   ampliar esse limite.
-- Para classes compatíveis, sugerir restore STANDARD e retenção de 72 h.
+- Revisão de 30/12: sugerir restore BULK por custo, sem promoção automática
+  para STANDARD. Manter a retenção recomendada de 72 h.
   Dimensionar a cópia para até 25% da retenção (18 h nesse exemplo), sempre
   limitada pela folga real. É uma meta de planejamento, não uma reserva
   de 25% do link nem garantia de conclusão. Usar a expiração observada
   quando disponível; não inventar prazo para classes sem cópia temporária.
+
+### Produção — fase 1 (30/12/2026, validação local)
+
+- P0-07: teto por wave, não pela configuração. Somente um objeto indivisível
+  acima de 1 TB pode exceder o teto com aceite vinculado à seleção.
+- P0-08: planejar em páginas de 500, reservar em blocos de 250, verificar
+  S3 de 100 em 100 e ler evidências OCI de 250 em 250. A reserva dinâmica
+  persiste entre ciclos. O TXT permanece atômico. A revalidação final S3
+  recomeça após interrupção para não reutilizar provas antigas.
+- P0-09: source inteira, prefixos e TXT (até 100 mil entradas). Validar
+  tempo, memória e contenção com inventário de milhões antes da liberação.
+- P0-10: escolher o maior lote inicial na ordem aprovada que caiba na
+  previsão e na folga observada. Para objetos sem expiração temporária,
+  limitar a previsão à autorização de uma hora. Manter uma única wave
+  global até comprovação integral de entrega no OCI.
+
+Pendente: ensaio de carga, interrupção durante a revalidação S3 e aceite
+operacional. Não confundir a prévia de volume com garantia de admissão.
 
 ### Controle de entregas
 

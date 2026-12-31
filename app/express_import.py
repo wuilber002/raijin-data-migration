@@ -9,6 +9,8 @@ from app.managed_import_preview import _JsonArrayDigest
 
 PLANNER = 'v1-p0-import'
 TB = 10**12
+MAX_FILES = 10_000
+RESERVE_PAGE = 250
 metadata = MetaData()
 approvals = Table('express_import_approvals', metadata,
     Column('run_id', BigInteger, primary_key=True, autoincrement=False),
@@ -105,20 +107,29 @@ def reserve(session, source_id, payload, *, actor_id, scope):
             or source.status in ('DISCOVERING', 'DISCOVERY_QUEUED', 'PAUSED')
             or m.continuous_transfer_drain_requested(session, source_id)):
         raise HTTPException(409, 'P0_IMPORT_HELD')
-    plan = m.prioritized_wave_import_preview(session, source, payload, lock=True)
-    objects = plan['objects']
-    if not objects or plan['missing'] or plan['unavailable'] or plan['filtered_out']:
-        raise HTTPException(409, 'P0_SELECTION_CHANGED')
+    m.import_discovery.validate(session, source, payload)
+    keys, _ = m.parse_prioritized_wave_import(payload.content, source.s3_bucket)
     current = Preview(source, payload)
-    for obj in objects:
-        current.add(obj)
-    if current.digest.finish() != scope:
+    # Keep only scalar identities across pages. Validate the entire digest
+    # before writing any reservation; all locks belong to this transaction.
+    frozen = []
+    total = 0
+    for start in range(0, len(keys), RESERVE_PAGE):
+        objects, missing, unavailable, excluded = m.prioritized_wave_import_selection(
+            session, source_id, keys[start:start + RESERVE_PAGE], lock=True, express=True)
+        if missing or unavailable or excluded:
+            raise HTTPException(409, 'P0_SELECTION_CHANGED')
+        for obj in objects:
+            current.add(obj)
+            frozen.append((obj.id, identity(source, obj)))
+            total += obj.size_bytes
+    if not frozen or current.digest.finish() != scope:
         raise HTTPException(409, 'P0_SELECTION_CHANGED')
     settings = m.runtime_settings(session)
     run = m.DynamicPipelineRun(
         source_id=source_id, planner_version=PLANNER, status='SCHEDULED',
         target_max_bytes=payload.max_bytes, target_transfer_seconds=payload.restore_days * 21600,
-        max_objects=m.DYNAMIC_PLATFORM_MAX_OBJECTS, restore_horizon_waves=1,
+        max_objects=MAX_FILES, restore_horizon_waves=1,
         restore_safety_seconds=settings.dynamic_restore_safety_seconds,
         restore_days=payload.restore_days, restore_tier=payload.restore_tier,
         transfer_strategy='AS_OBJECTS_AVAILABLE', scheduled_restores=True,
@@ -126,17 +137,19 @@ def reserve(session, source_id, payload, *, actor_id, scope):
     session.add(run)
     session.flush()
     config = configs.record(session, source, 'import-pipeline', payload, run=run,
-                            imported=len(objects), total_objects=len(objects), total_size_bytes=plan['bytes'])
+                            imported=len(frozen), total_objects=len(frozen), total_size_bytes=total)
     session.execute(approvals.insert().values(run_id=run.id, source_id=source_id,
         configuration_id=config.id, revision=config.revision, scope=scope,
         actor_id=actor_id, created_at=m.utcnow()))
-    session.execute(m.ImportPipelineItem.__table__.insert(), [
-        dict(pipeline_run_id=run.id, object_id=obj.id, sequence=i)
-        for i, obj in enumerate(objects, 1)])
-    session.execute(members.insert(), [dict(run_id=run.id, object_id=obj.id,
-        identity=identity(source, obj)) for obj in objects])
+    for start in range(0, len(frozen), RESERVE_PAGE):
+        page = frozen[start:start + RESERVE_PAGE]
+        session.execute(m.ImportPipelineItem.__table__.insert(), [
+            dict(pipeline_run_id=run.id, object_id=oid, sequence=i)
+            for i, (oid, _) in enumerate(page, start + 1)])
+        session.execute(members.insert(), [dict(run_id=run.id, object_id=oid,
+            identity=digest) for oid, digest in page])
     m.record_event(session, 'P0_IMPORT_APPROVED',
-                   f'Run #{run.id}: {len(objects)} exact revisions approved by #{actor_id}.',
+                   f'Run #{run.id}: {len(frozen)} exact revisions approved by #{actor_id}.',
                    source_id=source_id)
     return run
 
@@ -206,7 +219,7 @@ def authorize(session, source_id, payload, actor):
     query = select(obj.etag, obj.size_bytes, m.express_priority.empty_multipart_checkpoint(obj),
                    obj.multipart_upload_marker, obj.multipart_upload_id, m.express_priority.no_delivery_evidence(obj)
                    ).join(item, item.object_id == obj.id).where(item.pipeline_run_id == run.id)
-    for tag, size, empty, marker, upload, undelivered in session.execute(query):
+    for tag, size, empty, marker, upload, undelivered in session.execute(query.execution_options(yield_per=RESERVE_PAGE)):
         if not source_etag(tag) or not size or not empty or marker or upload or not undelivered:
             raise HTTPException(409, 'P0_UNSAFE_OBJECT')
     return run

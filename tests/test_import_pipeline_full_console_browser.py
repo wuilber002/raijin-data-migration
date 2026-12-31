@@ -714,7 +714,7 @@ def test_p0_import_admin_confirms_and_revokes(console):
         db.get(m.RuntimeSettings, 1).continuous_transfer_drain_requested = False
     page.locator('#import-pipeline-priority').select_option('0')
     page.locator('#pipeline-identity .p0-crown').wait_for()
-    assert page.input_value('#dynamic-restore-tier') == 'STANDARD'
+    assert page.input_value('#dynamic-restore-tier') == 'BULK'
     upload(page)
     page.click('#wave-create-submit')
     page.locator('#confirm-modal-message').get_by_text('Autorizar P0',exact=False).wait_for()
@@ -2698,4 +2698,5 @@ def test_p0_whole_source_confirmation(console):
     assert saved.value.ok, saved.value.text()
     body = saved.value.request.post_data_json
     assert body['pipeline_priority'] == 0 and body['express_scope'] == 'SOURCE'
+    assert body['restore_tier'] == 'BULK'
     assert not errors

@@ -13,6 +13,35 @@ def request_for(source, objects):
         transfer_release_policy='AS_OBJECTS_AVAILABLE')
 
 
+def test_bulk_txt_crosses_ten_thousand_without_losing_tail(inventory, monkeypatch):
+    from sqlalchemy import insert
+    from app import express_import_sequence as sequence
+    from test_express_admission import observation, AT
+    db, source, _ = inventory
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
+    keys = [f'bulk/{i:05d}' for i in range(10001)]
+    db.execute(insert(m.ObjectRecord), [
+        dict(source_id=source.id, object_key=key, size_bytes=6,
+             storage_class='DEEP_ARCHIVE', state=m.ObjectState.DISCOVERED) for key in keys])
+    db.commit()
+    data = m.PrioritizedWaveImport(
+        content='\n'.join(f's3://{source.s3_bucket}/{key}' for key in keys),
+        pipeline_priority=0, max_bytes=10**12, restore_days=3, restore_tier='BULK',
+        transfer_release_policy='AS_OBJECTS_AVAILABLE')
+    preview = m.preview_prioritized_wave_import(source.id, data, session=db)
+    assert preview['estimated_waves'] == 2
+    run = m.express_import.reserve(db, source.id, data, actor_id=1, scope=preview['express']['scope'])
+    db.commit()
+    wave = sequence.advance(db, run, m.runtime_settings(db))
+    db.commit()
+    assert wave and wave.restore_tier == 'BULK'
+    items = db.query(m.ImportPipelineItem).filter_by(pipeline_run_id=run.id)
+    assert items.filter_by(wave_id=wave.id).count() == 10000
+    assert items.filter_by(wave_id=None).one().object_id == db.query(m.ObjectRecord).filter_by(
+        source_id=source.id, object_key=keys[-1]).one().id
+
+
 def test_preview_binds_current_versions_and_route(inventory):
     db, source, objects = inventory
     a, b = objects[:2]
@@ -283,6 +312,35 @@ def test_dynamic_p0_reserves_only_confirmed_scope(inventory, monkeypatch, prefix
     assert objects[0].wave_id == wave.id
     assert db.query(m.ImportPipelineItem).count() == (1 if prefixes else len(objects))
     assert not sequence.advance(db, run, settings)
+
+
+def test_dynamic_p0_resumes_reservations_and_spans_internal_pages(inventory, monkeypatch):
+    from types import SimpleNamespace
+    from app import express_import_sequence as sequence
+    from test_express_admission import observation, AT
+    db, source, objects = inventory
+    for obj in objects:
+        obj.etag = 'tag'
+    db.add_all([m.ObjectRecord(source_id=source.id, object_key=f'archive/{i}', etag='tag',
+        size_bytes=20, storage_class='DEEP_ARCHIVE', state='DISCOVERED') for i in range(491)])
+    db.commit()
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'ui_build', lambda: 'a' * 40)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
+    payload = m.DynamicWaveCreate(restore_days=3, restore_tier='BULK', pipeline_priority=0,
+        express_scope='SOURCE', approved_destination='target')
+    request = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1, role=m.ConsoleRole.ADMIN)))
+    result = m.create_dynamic_waves(source.id, payload, db, request)
+    run = db.get(m.DynamicPipelineRun, result['pipeline_run_id'])
+    for n in (250, 500):
+        assert sequence.advance(db, run, m.runtime_settings(db)) is None
+        db.commit()
+        db.expire_all()
+        assert db.query(m.ImportPipelineItem).count() == n
+    wave = sequence.advance(db, run, m.runtime_settings(db))
+    db.commit()
+    assert wave.restore_tier == 'BULK'
+    assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).count() == 503
 
 
 def test_p0_prefixes_cannot_silently_expand():

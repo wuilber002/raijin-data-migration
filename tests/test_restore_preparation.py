@@ -177,6 +177,15 @@ def test_two_archives_from_confirmed_import_to_single_batch(inventory, monkeypat
     assert objects[2].wave_id != wave.id and normal.status not in ('HISTORICAL', 'COMPLETED')
 
 
+def test_p0_restore_crosses_s3_page_without_splitting_paid_request(inventory, monkeypatch):
+    from app.express_import_plan import S3_PAGE
+    records = _express_wave(inventory, monkeypatch, [{}] * (S3_PAGE + 1))
+    run(inventory)
+    assert len(inventory.requests) == len(inventory.uploads) == 1
+    inventory.session.expire_all()
+    assert all(row.state == 'RESTORE_REQUESTED' for row in records)
+
+
 def test_p0_mixed_existing_copy_and_new_restore(inventory, monkeypatch):
     inv=inventory
     current, archived = _express_wave(inv, monkeypatch, [
@@ -446,8 +455,8 @@ def test_large_mixed_wave_uses_bounded_pages_streamed_manifest_and_two_families(
     monkeypatch.setattr(prep, 'SPOOL_BYTES', 64)
     packets=[]
     original=prep._objects
-    def page(*args):
-        result=original(*args); packets.append(len(result)); return result
+    def page(*args, **kwargs):
+        result=original(*args, **kwargs); packets.append(len(result)); return result
     monkeypatch.setattr(prep, '_objects', page)
     def classify(_s3,_source,objects,**_kw):
         assert len(objects)<=prep.PAGE

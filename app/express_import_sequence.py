@@ -1,7 +1,7 @@
 """One global P0 slot. Never advance on a wave status or byte counter alone."""
 import re
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app import express_import as p, express_import_plan as sizing
 
@@ -13,25 +13,33 @@ def delivered(session, source, run, wave):
             or wave.status not in ('TRANSFERRED', 'COMPLETED', 'VERIFIED')):
         return False
     expected = list(session.scalars(select(item.object_id).where(
-        item.pipeline_run_id == run.id, item.wave_id == wave.id).limit(sizing.PAGE + 1)))
-    if not expected or len(expected) > sizing.PAGE:
+        item.pipeline_run_id == run.id, item.wave_id == wave.id)
+        .order_by(item.object_id).limit(p.MAX_FILES + 1)))
+    if not expected or len(expected) > p.MAX_FILES:
         return False
-    records = session.execute(select(obj, queue, p.members.c.identity)
+    query = (select(obj, queue, p.members.c.identity)
         .outerjoin(queue, (queue.object_id == obj.id) & (queue.wave_id == obj.wave_id))
         .outerjoin(p.members, (p.members.c.object_id == obj.id) & (p.members.c.run_id == run.id))
-        .where(obj.wave_id == wave.id).limit(sizing.PAGE + 1)
-        .execution_options(populate_existing=True)).all()
-    if sorted(expected) != sorted(o.id for o, _, _ in records):
-        return False
-    return all(
+        .where(obj.wave_id == wave.id).order_by(obj.id).limit(p.MAX_FILES + 1)
+        .execution_options(populate_existing=True, yield_per=sizing.RECEIPT_PAGE))
+    seen = []
+    for o, q, frozen in session.execute(query):
+        if not valid_receipt(source, o, q, frozen):
+            return False
+        seen.append(o.id)
+    return seen == expected
+
+
+def valid_receipt(source, o, q, frozen):
+    from app import main as m
+    return (
         o.source_id == source.id and o.is_current_revision and p.identity(source, o) == frozen
         and q and q.source_id == source.id and q.state == 'TRANSFERRED' and q.transferred_at
         and q.size_bytes == o.size_bytes and o.state in ('TRANSFERRED', 'VERIFIED')
         and o.transferred_at and o.transfer_progress_bytes == o.size_bytes
         and o.delivery_integrity_status == 'OCI_ACCEPTED' and o.delivery_integrity_verified_at
         and o.delivery_integrity_algorithm in ('SHA256', 'SHA256_MULTIPART')
-        and re.fullmatch(m.express_priority.SHA256_BASE64, o.delivery_integrity_checksum or '')
-        for o, q, frozen in records)
+        and re.fullmatch(m.express_priority.SHA256_BASE64, o.delivery_integrity_checksum or ''))
 
 
 def scheduled_wave(session, run):
@@ -58,7 +66,7 @@ def scheduled_wave(session, run):
     return wave
 
 
-def reserve_page(session, source, run, selection):
+def reserve_page(session, source, run, selection, remaining):
     """Reserve at most one planning page under the source fence."""
     from app import main as m
     from app.express_preparation import source_etag
@@ -69,7 +77,7 @@ def reserve_page(session, source, run, selection):
                                   m.express_priority.no_delivery_evidence(obj))
         .where(*m.discovered_object_filters(source.id, selection, run.selection_storage_class),
                obj.wave_id.is_(None)).order_by(obj.object_key, obj.id)
-        .limit(sizing.PAGE).with_for_update(of=obj).execution_options(populate_existing=True)).all()
+        .limit(min(remaining, p.RESERVE_PAGE)).with_for_update(of=obj).execution_options(populate_existing=True)).all()
     if not rows:
         return 'EMPTY'
     prefixes = tuple(m.source_prefix_values(source))
@@ -84,6 +92,8 @@ def reserve_page(session, source, run, selection):
         for i, (row, _, _) in enumerate(rows, last + 1)])
     session.execute(p.members.insert(), [dict(run_id=run.id, object_id=row.id,
         identity=p.identity(source, row)) for row, _, _ in rows])
+    if len(rows) == p.RESERVE_PAGE and remaining > len(rows):
+        return 'P0_RESERVING'
     return None
 
 
@@ -139,46 +149,61 @@ def advance(session, run, settings):
             selection = m.pipeline_prefixes.selection(session, run)
         except ValueError:
             return hold('P0_SELECTION_CHANGED')
-        if not config.remaining(session, run):
-            reason = reserve_page(session, source, run, selection)
-            if reason == 'EMPTY':
+        item = m.ImportPipelineItem
+        count, volume = session.execute(select(func.count(), func.sum(m.ObjectRecord.size_bytes))
+            .select_from(item).join(m.ObjectRecord, m.ObjectRecord.id == item.object_id)
+            .where(item.pipeline_run_id == run.id, item.wave_id.is_(None))).one()
+        room = min(p.MAX_FILES, run.max_objects) - count
+        if room > 0 and (volume or 0) < min(p.TB, run.target_max_bytes):
+            reason = reserve_page(session, source, run, selection, room)
+            if reason == 'EMPTY' and not count:
                 run.status, run.completed_at = 'COMPLETED', m.utcnow()
                 config.seal_generation(session, run)
                 return hold(None)
-            if reason:
+            if reason and reason != 'EMPTY':
                 return hold(reason)
     point = m.express_priority.published(session, claim=True)
     if not point:
         return hold('UNKNOWN_BUDGET')
     item, obj = m.ImportPipelineItem, m.ObjectRecord
-    pending = session.execute(select(item, obj).join(obj, obj.id == item.object_id)
+    candidates = (select(item, obj, p.members.c.identity).join(obj, obj.id == item.object_id)
+        .outerjoin(p.members, (p.members.c.run_id == run.id) & (p.members.c.object_id == obj.id))
         .where(item.pipeline_run_id == run.id, item.wave_id.is_(None))
-        .order_by(item.sequence).limit(sizing.PAGE).with_for_update()
-        .execution_options(populate_existing=True)).all()
-    identities = dict(session.execute(select(p.members.c.object_id, p.members.c.identity).where(
-        p.members.c.run_id == run.id, p.members.c.object_id.in_([o.id for _,o in pending]))).all())
-    if not pending or any(o.source_id != source.id or not o.is_current_revision or o.wave_id is not None
-            or o.state != 'DISCOVERED' or p.identity(source,o) != identities.get(o.id)
-            or m.express_priority.has_delivery_evidence(o) for _,o in pending):
+        .order_by(item.sequence).limit(min(run.max_objects, p.MAX_FILES)).with_for_update(of=[item, obj])
+        .execution_options(populate_existing=True, yield_per=sizing.PLAN_PAGE))
+    pending = []
+    sizes = []
+    for entry, record, frozen in session.execute(candidates):
+        if (record.source_id != source.id or not record.is_current_revision or record.wave_id is not None
+                or record.state != 'DISCOVERED' or p.identity(source, record) != frozen
+                or m.express_priority.has_delivery_evidence(record)):
+            return hold('P0_SELECTION_CHANGED')
+        pending.append((entry.id, record.id))
+        sizes.append(sizing.Candidate(record.id, record.size_bytes, record.storage_class))
+    if not pending:
         return hold('P0_SELECTION_CHANGED')
     now = m.utcnow()
-    plan = sizing.plan([o for _,o in pending], settings, run, point['payload'], now,
+    plan = sizing.plan(sizes, settings, run, point['payload'], now,
                        scope=approval.scope, accepted=approval.risk_scope if approval.risk_at and approval.risk_actor else None)
     if not plan.seconds:
         return hold(plan.reason)
     name = m.automatic_wave_name(session, source, 'P0', run.next_sequence,
                                  wave_name=config.custom_wave_name(cfg))
     wave = m.Wave(source_id=source.id, pipeline_run_id=run.id, creation_configuration_id=cfg.id,
-        name=name, max_bytes=run.target_max_bytes, restore_days=run.restore_days,
+        name=name, max_bytes=min(run.target_max_bytes, p.TB), restore_days=run.restore_days,
         restore_tier=run.restore_tier, transfer_release_policy=run.transfer_strategy,
         status='RESTORE_SCHEDULED', planner_mode='P0_IMPORT', planned_restore_at=now,
         planned_transfer_start_at=now, predicted_transfer_seconds=sum(plan.seconds))
     session.add(wave)
     session.flush()
     session.execute(p.active.insert().values(slot=1, run_id=run.id, wave_id=wave.id))
-    for (entry, record), seconds in zip(pending, plan.seconds):
-        entry.wave_id = record.wave_id = wave.id
-        record.state, record.planned_transfer_seconds = m.ObjectState.WAVE_ASSIGNED, seconds
+    for start in range(0, len(plan.seconds), p.RESERVE_PAGE):
+        page = pending[start:start + min(p.RESERVE_PAGE, len(plan.seconds) - start)]
+        session.execute(update(item).where(item.id.in_([i for i, _ in page])).values(wave_id=wave.id))
+        session.execute(update(obj), [
+            dict(id=oid, wave_id=wave.id, state=m.ObjectState.WAVE_ASSIGNED,
+                 planned_transfer_seconds=plan.seconds[n])
+            for n, (_, oid) in enumerate(page, start)])
     run.next_sequence = int(name.rsplit('-',1)[1]) + 1
     run.status = 'IN_PROGRESS'
     cfg.activated_at = cfg.activated_at or now
