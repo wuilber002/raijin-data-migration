@@ -105,6 +105,19 @@
 #suffix-list strong{overflow-wrap:anywhere}
 #suffix-list button{margin:0;padding:0;min-height:24px;height:24px;background:transparent;border:0}
 #suffix-list button:hover:not(:disabled){background:#34435a}
+#p0-revisions .modal-panel{max-height:94vh;overflow:auto}
+#p0-revisions fieldset{border:0;min-width:0;padding:0}
+#p0-revisions .row{flex-wrap:wrap;margin:12px 0}
+#p0-revisions [hidden]{display:none!important}
+#p0-revisions textarea{display:block;width:100%;resize:vertical;margin:6px 0}
+#p0-revisions .p0-edit-grid{display:grid;grid-template-columns:2fr 3fr;gap:14px}
+#p0-edit-fields{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:10px}
+#p0-edit-fields select{width:100%}
+#p0-revision-results table{table-layout:fixed;width:100%;margin:10px 0}
+#p0-revision-results td{white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}
+#p0-revision-confirm{padding:12px;background:#312817;border:1px solid #c69739;border-radius:8px}
+#p0-revision-confirm button{display:block;margin-top:12px}
+@media(max-width:750px){#p0-revisions .p0-edit-grid,#p0-edit-fields{grid-template-columns:1fr}}
 #p0-auto{grid-column:1/-1;display:grid;grid-template-columns:19% minmax(0,1fr);gap:12px}
 #p0-auto-policy{display:grid;grid-template-columns:minmax(0,1fr) 205px;gap:8px}
 #p0-auto-policy>.row,#p0-auto .row{flex-wrap:wrap;justify-content:space-between;align-items:center}

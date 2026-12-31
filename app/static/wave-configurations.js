@@ -584,7 +584,7 @@
     if(plan){
       const policy=plan.cadence;
       const cadence=policy.interval_hours?policy.interval_hours+' h':policy.cron+' · '+policy.zone;
-      const next=plan.enabled?date(plan.next_at):p0Text('revoked');
+      const next=plan.enabled?date(plan.next_at):info.revoked?p0Text('revoked'):window.t('revision.off');
       const reason=plan.reason?window.t('expressImport.hold.'+plan.reason,{defaultValue:plan.reason}):'';
       content+='<div><strong>'+escape(p0Text('nextScan'))+'</strong> · '+escape([next,cadence,reason].filter(Boolean).join(' · '))+'</div>';
       if(plan.history.length){
@@ -626,6 +626,12 @@
       && ['dynamic','import-pipeline'].includes(item.mode) && item.scheduling_policy!=='EXPRESS_IMPORT';
   }
   function editAction(item) {
+    if(item.mode==='dynamic'&&item.express_import&&window.raijinConsoleRole==='ADMIN'){
+      const info=item.express_import;
+      const action=key=>`<button type="button" class="secondary" data-revision="${key}" data-item="${item.id}">${escape(window.t('revision.'+key))}</button>`;
+      return (info.pending_revision?escape(window.t('revision.pending',{number:info.pending_revision})):
+        info.scope&&canWrite()?action('edit'):'')+' '+action('history');
+    }
     if(item.mode==='incremental')return incrementalActions(item);
     if(!canWrite())return 'Somente consulta';
     if(item.can_edit===true||deferredEdit(item)){
@@ -985,6 +991,15 @@
     sync();
   });
   el('wave-configurations-list').addEventListener('click',event=>{
+    const revision=event.target.closest('[data-revision]');
+    if(revision){
+      const item=rows.find(row=>row.id===Number(revision.dataset.item)),source=context;
+      if(item&&listTrusted&&sameSource()&&!saving&&!creationRequests&&window.raijinConsoleRole==='ADMIN')
+        window.openExpressRevision(item,revision.dataset.revision,
+          ()=>visible()&&sameSource()&&context===source&&rows.includes(item),
+          ()=>loadWaveConfigurations(false,{postMutation:true}));
+      return;
+    }
     const copy=event.target.closest('[data-p0-copy]');
     if(copy){
       const feedback=key=>{copy.textContent=window.t('waveHealth.'+key);};

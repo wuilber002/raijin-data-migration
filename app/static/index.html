@@ -10926,7 +10926,40 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/copy-retry.js"></script>
 <script src="/static/aws-auth-blocks.js"></script>
 <script src="/static/diagnostic-context.js"></script>
+  <div class="modal hidden" id="p0-revisions" role="dialog" aria-modal="true" aria-labelledby="p0-revision-title">
+    <div class="modal-panel wide">
+      <div class="modal-header"><h2 id="p0-revision-title"></h2><button class="secondary modal-close" type="button" data-rev="close" onclick="closeModal('#p0-revisions')"></button></div>
+      <p id="p0-revision-context"></p>
+      <form id="p0-edit">
+        <fieldset>
+          <div class="p0-edit-grid">
+            <label><span data-rev="extensions"></span><textarea rows="5" id="p0-edit-extensions" placeholder="*.bam&#10;*.vcf.gz"></textarea></label>
+            <label><span data-rev="prefixes"></span><textarea rows="5" id="p0-edit-prefixes" placeholder="s3://bucket/prefix/"></textarea></label>
+          </div>
+          <small data-rev="empty"></small>
+          <div class="row">
+            <label><input type="checkbox" id="p0-edit-order"> <span data-rev="order"></span></label>
+            <label><input type="checkbox" id="p0-edit-case"> <span data-rev="case"></span></label>
+            <label><input type="checkbox" id="p0-edit-auto"> <span data-rev="auto"></span></label>
+          </div>
+          <div id="p0-edit-calendar">
+            <div id="p0-edit-fields"></div>
+            <label><span data-rev="zone"></span> <select id="p0-edit-zone"><option>America/Sao_Paulo</option><option>UTC</option></select></label>
+            <p id="p0-edit-next" role="status"></p>
+          </div>
+          <button type="submit" data-rev="preview"></button>
+        </fieldset>
+      </form>
+      <div id="p0-revision-results"></div>
+      <div id="p0-revision-confirm" hidden>
+        <label><input type="checkbox" id="p0-revision-consent"> <span data-rev="consent"></span></label>
+        <button type="button" id="p0-revision-save" data-rev="save" disabled></button>
+      </div>
+      <p role="status" id="p0-revision-status"></p>
+    </div>
+  </div>
 <script src="/static/wave-configurations.js"></script>
+<script src="/static/express-revisions.js"></script>
 <script src="/static/schedule-editor.js"></script>
 <script src="/static/pipeline-filter.js"></script>
 <script src="/static/console-flight-board.js"></script>
