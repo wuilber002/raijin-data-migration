@@ -2363,6 +2363,7 @@ class WaveCreate(wave_configurations.DescribedWaveConfiguration):
 class WaveReprocessRequest(BaseModel):
     """Explicit approval is mandatory only when another paid restore is needed."""
     approve_new_restore: bool = False
+    restore_scope: str | None = None
     validate_single_wave: bool = False
     rejected_attempt_id: int | None = None
 
@@ -24550,6 +24551,8 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session), man
             return console_read_admission.pending()
         bound_operational_read(session)
     _require_manual_restore_scope(session, wave.id)
+    from app import restore_recovery
+    restore_recovery.guard(session, wave)
     reapproval_object_ids = select(TransferQueueItem.object_id).where(
         TransferQueueItem.wave_id == wave.id,
         TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
@@ -24579,13 +24582,26 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session), man
     )
     if requires_approval:
         affected_query = affected_query.where(ObjectRecord.id.in_(reapproval_object_ids))
-    affected_objects, affected_bytes = session.execute(affected_query).one()
+    restore_scope = {}
+    if requires_approval and session.scalar(select(restore_recovery.exists(
+            restore_recovery.members(wave.id).where(TransferQueueItem.state == "REAPPROVAL_REQUIRED")))):
+        digest = restore_recovery.scope(wave)
+        affected_objects = affected_bytes = 0
+        rows = restore_recovery.scoped_rows(affected_query).order_by(ObjectRecord.id)
+        for row in session.execute(rows.execution_options(yield_per=500)):
+            digest.update(repr(tuple(row)).encode())
+            affected_objects += 1
+            affected_bytes += row.size_bytes
+        restore_scope["restore_scope"] = digest.hexdigest()
+    else:
+        affected_objects, affected_bytes = session.execute(affected_query).one()
     validation_blockers = single_wave_validation_blockers(session, wave)
     run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     return {
         "wave_id": wave.id,
         "status": wave.status,
         "requires_approval": requires_approval or bool(rejected),
+        **restore_scope,
         **({"rejected_attempt_id": rejected} if rejected else {}),
         "affected_objects": int(affected_objects or 0),
         "affected_bytes": int(affected_bytes or 0),
@@ -24692,6 +24708,8 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
     if not wave:
         raise HTTPException(status_code=404, detail="Wave not found")
     _require_manual_restore_scope(session, wave.id)
+    from app import restore_recovery
+    restore_recovery.guard(session, wave)
     run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     if run and import_pipeline_run(run) and wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
         if not (payload and payload.validate_single_wave):
@@ -24719,6 +24737,8 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
             detail=("A temporary restored copy is no longer available. A new restore may incur AWS charges; "
                     "review the wave report and explicitly approve the new restore before reprocessing."),
         )
+    if payload and payload.restore_scope and not selective_reapproval:
+        restore_recovery.changed()
     if wave.status == "PAUSED":
         raise HTTPException(status_code=409, detail="Resume the wave before reprocessing it")
     # A stale continuous-transfer dispatcher can remain READY after all of
@@ -24763,6 +24783,7 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
         ObjectRecord.wave_id == wave.id,
         ObjectRecord.state.in_(reset_states),
     )
+    digest = None
     if selective_reapproval:
         if not has_reapproval_items:
             raise HTTPException(
@@ -24770,6 +24791,12 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
                 detail="The wave requests restore reapproval but no affected object evidence is available; refresh restore evidence before approving a paid restore.",
             )
         object_query = object_query.where(ObjectRecord.id.in_(reapproval_object_ids))
+        if payload.restore_scope or session.scalar(select(restore_recovery.exists(
+                restore_recovery.members(wave.id).where(TransferQueueItem.state == "REAPPROVAL_REQUIRED")))):
+            if not payload.restore_scope:
+                restore_recovery.changed()
+            digest = restore_recovery.scope(wave)
+            object_query = restore_recovery.scoped_rows(object_query)
     # One transaction keeps the wave unavailable to the scheduler until all
     # bounded pages and their queue rows are updated. Never collect a wave's
     # identities in memory or send an unbounded IN list to PostgreSQL.
@@ -24781,6 +24808,9 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
         if not page:
             break
         ids = [row.id for row in page]
+        if digest:
+            for row in page:
+                digest.update(repr(tuple(row)).encode())
         session.execute(update(ObjectRecord).where(ObjectRecord.id.in_(ids), or_(
             ObjectRecord.state != ObjectState.WAVE_ASSIGNED,
             ObjectRecord.restored_at.is_not(None), ObjectRecord.restore_expires_at.is_not(None),
@@ -24793,13 +24823,16 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
             lease_expires_at=None, retry_at=None, preemption_cooldown_until=None,
             preemption_successor_item_id=None, preemption_requested_at=None,
             dispatch_batch_id=None,
-            decision_reason="Awaiting availability after approved selective restore reprocessing"),
+            decision_reason=restore_recovery.CONFIRMED if selective_reapproval else
+                "Awaiting availability after approved selective restore reprocessing"),
             execution_options={'synchronize_session': False})
         affected_objects += len(page)
         affected_bytes += sum(int(row.size_bytes or 0) for row in page)
         progress['pages'] += 1
         progress['objects'] = affected_objects
         cursor = ids[-1]
+    if digest and digest.hexdigest() != payload.restore_scope:
+        restore_recovery.changed()
     if rejected and rejected_restore_attempt(session, wave) != rejected:
         raise HTTPException(status_code=409, detail="O conjunto do restore mudou. Atualize a prévia.")
     if not affected_objects:

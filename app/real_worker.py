@@ -3110,6 +3110,17 @@ def poll_restore(session, task: Task, settings) -> None:
     else:
         operation = aws_operation_config(source, settings)
         s3, s3control, account_id = aws_clients(settings, source.aws_region, source)
+    from app import restore_recovery
+    if session.scalar(select(restore_recovery.exists(restore_recovery.pending(wave.id)))) and not session.scalar(
+            select(express_priority.requires_window(wave.id))):
+        def evidence_checkpoint():
+            checkpoint()
+            restore_poll_maintenance_checkpoint(session)
+            if not restore_poll_route_unchanged(session, frozen_poll_route):
+                raise restore_submission.RegionRouteHeld("Restore evidence route changed")
+        with task_lease_heartbeat(task.id, settings.task_lease_seconds):
+            restore_recovery.poll(session, wave, task, settings, s3, evidence_checkpoint, sys.modules[__name__])
+        return
     attempt = attempts[-1] if attempts else None
     waiting_message = None
     evidence_error = None
@@ -3515,6 +3526,8 @@ def multipart_parts_on_oci(client, namespace: str, bucket: str, key: str, upload
                 etag, size = part.etag, part.size
             if part_number is None or etag is None or size is None:
                 raise RuntimeError("OCI multipart part response is missing number, etag, or size")
+            if int(part_number) in result or int(part_number) < 1 or not str(etag).strip():
+                raise RuntimeError("Ambiguous OCI multipart receipt")
             result[int(part_number)] = {"etag": etag, "size": int(size)}
         page = getattr(response, "headers", {}).get("opc-next-page")
         if not page:
@@ -3534,7 +3547,8 @@ def multipart_upload_is_definitively_missing(error: Exception) -> bool:
     exception while listing parts and erased the local checkpoint, turning a
     recoverable control-plane hiccup into a complete re-upload.
     """
-    return isinstance(error, oci.exceptions.ServiceError) and error.status == 404
+    return (isinstance(error, oci.exceptions.ServiceError) and error.status == 404
+            and error.code == "MultipartUploadNotFound")
 
 
 def reconcile_multipart_checkpoint(client, namespace: str, bucket: str, key: str,
@@ -3981,8 +3995,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 if (reusable_multipart_part(remote, evidence, expected)
                         and remote["etag"] == evidence.get("etag")
                         and evidence.get("size") == expected
-                        and (express_window is None or express_priority.valid_part_receipt(
-                            evidence.get("etag"), evidence.get("sha256")))):
+                        and express_priority.valid_part_receipt(evidence.get("etag"), evidence.get("sha256"))):
                     completed_bytes += expected
                 else:
                     missing.append(number)
@@ -5781,7 +5794,11 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
     waves = select(Wave, express_priority.requires_window(Wave.id).label('express')).where(
         Wave.source_id == source.id)
     for wave, express in session.execute(waves):
-        if express:
+        if wave.status in ("RESTORE_SCHEDULED", "READY_FOR_RESTORE", "RESTORE_REQUESTED",
+                           "RESTORE_REAPPROVAL_REQUIRED") and wave.id not in superseded_wave_ids:
+            continue
+        if express or wave.status in ("RESTORING", "RESTORE_DRAINING", "TRANSFER_DRAINING",
+                                      "RESTORED", "TRANSFERRING"):
             # A long-lived Raiju may have loaded the wave before the operator
             # paused it. Serialize derived status writes with that decision;
             # skip a busy wave until the next pass rather than wait on it.
@@ -7654,6 +7671,9 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
             recover_maintenance_restore_polls(session)
             session.commit()
             recover_aws_auth_restore_polls(session)
+            session.commit()
+            from app import restore_recovery
+            restore_recovery.recover(session)
             session.commit()
             recover_legacy_namespace_configuration_failures(session)
             if quarantine_legacy_permanent_transfer_failures(session):

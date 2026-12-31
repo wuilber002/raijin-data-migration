@@ -52,5 +52,11 @@ def test_health_alerts_and_copy(page):
     }""")
     modal.get_by_text('Revisar autorização de transferência').click()
     assert page.evaluate('reviewed.job_id')==104
+    page.evaluate("""RaijinWaveHealth.receive({at:new Date().toISOString(),incidents:[],
+        waves:{151:{severity:'danger',missing_restore:true}}})""")
+    page.locator('#transfer-queue .wave-health-icon.danger').click()
+    assert 'sem tarefa de restore ativa' in modal.inner_text()
+    page.evaluate("lang='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'no active restore task' in modal.inner_text()
     page.evaluate("RaijinWaveHealth.receive({at:new Date().toISOString(),waves:{},incidents:[]})")
     assert not page.locator('.wave-health-icon,.wave-health-total').count()
