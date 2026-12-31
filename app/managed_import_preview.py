@@ -79,7 +79,8 @@ def calculate(session,source,payload,*,deadline=None):
     missing_hash=_JsonArrayDigest();accepted_hash=_JsonArrayDigest()
     missing_count=unavailable_count=filtered_count=objects=total_bytes=waves=oversized=0
     missing_examples=[];unavailable_examples=[];filtered_examples=[];classes={}
-    current_bytes=0;current_nonempty=False
+    current_bytes=current_count=0
+    ceiling = min(payload.max_bytes, express_import.TB) if express else payload.max_bytes
     for offset in range(0,len(keys),main.PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK):
         if deadline is not None and time.monotonic()>=deadline:
             raise HTTPException(503,detail='A prévia excedeu o orçamento de leitura; reduza a lista e tente novamente.')
@@ -103,16 +104,17 @@ def calculate(session,source,payload,*,deadline=None):
             storage_class=str(row.storage_class or 'UNKNOWN').upper()
             entry=classes.setdefault(storage_class,dict(objects=0,bytes=0))
             entry['objects']+=1;entry['bytes']+=int(row.size_bytes or 0)
-            if row.size_bytes>payload.max_bytes:
-                if current_nonempty:waves+=1;current_bytes=0;current_nonempty=False
+            if row.size_bytes>ceiling:
+                if current_count:waves+=1;current_bytes=current_count=0
                 waves+=1;oversized+=1
             else:
-                if current_nonempty and current_bytes+row.size_bytes>payload.max_bytes:
-                    waves+=1;current_bytes=0;current_nonempty=False
-                current_bytes+=row.size_bytes;current_nonempty=True
+                if current_count and (current_bytes+row.size_bytes>ceiling
+                                      or express and current_count >= express_import.MAX_FILES):
+                    waves+=1;current_bytes=current_count=0
+                current_bytes+=row.size_bytes;current_count+=1
         if deadline is not None and time.monotonic()>=deadline:
             raise HTTPException(503,detail='A prévia excedeu o orçamento de leitura; reduza a lista e tente novamente.')
-    if current_nonempty:waves+=1
+    if current_count:waves+=1
     result = dict(objects=objects,bytes=total_bytes,estimated_waves=waves,
         storage_classes=[dict(storage_class=name,**value) for name,value in sorted(classes.items())],
         oversized_objects=oversized,duplicates_ignored=duplicates,missing=missing_count,

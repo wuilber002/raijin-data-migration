@@ -4110,11 +4110,11 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
                                        for obj, _ in restored):
         raise ValueError('Object outside the frozen Express scope')
     new_items = []
+    if wave.planner_mode == 'P0_IMPORT':
+        from app import express_import_authority
+        approved = express_import_authority.bind_page(session, wave, (o for o, _ in restored), observed_at)
+        restored = [(o, prior) for o, prior in restored if o.id in approved]
     for obj, prior_item in restored:
-        if wave.planner_mode == 'P0_IMPORT':
-            from app import express_import_authority
-            if not express_import_authority.bind(session, wave, obj, observed_at):
-                continue
         score, band, reason, details = transfer_priority(
             obj.restore_expires_at, float(obj.planned_transfer_seconds or 0), settings, observed_at,
             wave_available_ratio=restored_ratio,
@@ -22585,12 +22585,13 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
         selection_storage_class=selected_class,
         discovery_generation=int(source.discovery_generation or 0), next_sequence=1,
         restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
-        historical_samples=sum(value["samples"] for value in transfer_history_profiles(
+        historical_samples=0 if express else sum(value["samples"] for value in transfer_history_profiles(
             session, source.id, settings.multipart_part_size_mib
         ).values()),
     )
     if express:
         run.planner_version = express_import.PLANNER
+        run.max_objects = express_import.MAX_FILES
         run.restore_horizon_waves = 1
         run.target_transfer_seconds = payload.restore_days * 21600
     session.add(run); session.flush()

@@ -177,6 +177,65 @@ def test_two_archives_from_confirmed_import_to_single_batch(inventory, monkeypat
     assert objects[2].wave_id != wave.id and normal.status not in ('HISTORICAL', 'COMPLETED')
 
 
+def test_p0_restore_crosses_s3_page_without_splitting_paid_request(inventory, monkeypatch):
+    from app.express_import_plan import S3_PAGE
+    records = _express_wave(inventory, monkeypatch, [{}] * (S3_PAGE + 1))
+    run(inventory)
+    assert len(inventory.requests) == len(inventory.uploads) == 1
+    inventory.session.expire_all()
+    assert all(row.state == 'RESTORE_REQUESTED' for row in records)
+
+
+def test_p0_restart_during_final_head_rechecks_manifest(inventory, monkeypatch):
+    from app.express_import_plan import S3_PAGE
+    inv = inventory
+    records = _express_wave(inv, monkeypatch, [{}] * (S3_PAGE + 1))
+    s3 = w.aws_clients()[0]
+    head = s3.head_object
+    checked = []
+    def interrupted(**kwargs):
+        if inv.uploads:
+            checked.append(kwargs['Key'])
+            if len(checked) == S3_PAGE + 1:
+                raise Crash()
+        return head(**kwargs)
+    monkeypatch.setattr(s3, 'head_object', interrupted)
+    with pytest.raises(Crash):
+        run(inv)
+    inv.session.rollback()
+    inv.session.expire_all()
+    assert not inv.requests and len(inv.uploads) == 1
+    assert receipt(inv)['families']['GLACIER']['issue_started'] is False
+    run(inv)
+    assert checked == [obj.object_key for obj in records] * 2
+    assert len(inv.uploads) == len(inv.requests) == len(inv.jobs) == 1
+    assert inv.task.state == 'SUCCEEDED'
+
+
+def test_p0_stops_when_another_worker_advances_between_head_pages(inventory, monkeypatch):
+    from app.express_import_plan import S3_PAGE
+    inv = inventory
+    _express_wave(inv, monkeypatch, [{}] * (S3_PAGE + 1))
+    load = prep._load
+    def concurrent_resume(db, task, worker):
+        if inv.uploads:
+            row = receipt(inv)
+            family = row['families']['GLACIER']
+            if family['phase'] == 'MANIFEST_READY' and not family['issue_started']:
+                if getattr(concurrent_resume, 'seen', False):
+                    family['issue_started'] = True
+                    db.execute(update(store.preparations).where(store.preparations.c.task_id == task.id)
+                               .values(progress_json=json.dumps(row)))
+                    db.commit()
+                concurrent_resume.seen = True
+        return load(db, task, worker)
+    monkeypatch.setattr(prep, '_load', concurrent_resume)
+    with pytest.raises(prep.SubmissionHeld, match='checkpoint changed'):
+        run(inv)
+    assert not inv.requests
+    assert receipt(inv)['families']['GLACIER']['issue_started']
+
+
 def test_p0_mixed_existing_copy_and_new_restore(inventory, monkeypatch):
     inv=inventory
     current, archived = _express_wave(inv, monkeypatch, [
@@ -220,6 +279,44 @@ def test_p0_manifest_rechecked_before_first_paid_request(inventory, monkeypatch,
         monkeypatch.setattr(m.express_priority, 'published', original)
         run(inv)
         assert len(inv.requests) == len(inv.uploads) == 1
+
+
+def test_p0_rechecks_forecast_against_earlier_expiry_before_issue(inventory, monkeypatch):
+    _express_wave(inventory, monkeypatch, [{}])
+    inventory.wave.predicted_transfer_seconds = 601
+    inventory.session.commit()
+    with pytest.raises(prep.ExpressCapacityHeld, match='INSUFFICIENT_SLACK'):
+        run(inventory)
+    assert not inventory.requests and len(inventory.uploads) == 1
+
+
+def test_p0_fresh_session_reconciles_lost_create_response_with_same_token(inventory, monkeypatch):
+    inv = inventory
+    _express_wave(inv, monkeypatch, [{}, {}])
+    session = inv.session
+    task_id = inv.task.id
+    batch = w.aws_clients()[1]
+    create = batch.create_job
+
+    def lose_response(**kwargs):
+        create(**kwargs)
+        raise Crash()
+
+    monkeypatch.setattr(batch, 'create_job', lose_response)
+    with pytest.raises(Crash):
+        run(inv)
+    session.rollback()
+    assert receipt(inv)['families']['GLACIER']['issue_started']
+    session.rollback()
+    monkeypatch.setattr(batch, 'create_job', create)
+    with Session(session.get_bind()) as restarted:
+        task = restarted.get(m.Task, task_id)
+        w.submit_restore(restarted, task, restarted.get(m.RuntimeSettings, 1))
+        assert task.state == 'SUCCEEDED'
+        assert task.wave.batch_job_id == 'job-1'
+        assert list(restarted.scalars(select(m.ObjectRecord.state))) == ['RESTORE_REQUESTED'] * 2
+    assert len(inv.uploads) == len(inv.jobs) == 1
+    assert len(inv.requests) == 2 and inv.requests[0] == inv.requests[1]
 
 
 def test_p0_in_progress_no_duplicate(inventory, monkeypatch):
@@ -446,8 +543,8 @@ def test_large_mixed_wave_uses_bounded_pages_streamed_manifest_and_two_families(
     monkeypatch.setattr(prep, 'SPOOL_BYTES', 64)
     packets=[]
     original=prep._objects
-    def page(*args):
-        result=original(*args); packets.append(len(result)); return result
+    def page(*args, **kwargs):
+        result=original(*args, **kwargs); packets.append(len(result)); return result
     monkeypatch.setattr(prep, '_objects', page)
     def classify(_s3,_source,objects,**_kw):
         assert len(objects)<=prep.PAGE

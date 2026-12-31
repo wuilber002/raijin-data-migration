@@ -94,14 +94,14 @@ def guard(session, wave_id):
         raise ExpressScopeHeld('P0_IMPORT_HELD')
 
 
-def verify_attempt(session, wave, source, item, *, client=None, now=None):
+def verify_attempt(session, wave, source, item, *, client=None, now=None, after_page=None):
     """Recheck the finite manifest after restart, before a new paid request."""
     from sqlalchemy import select
     from app import main as m, express_import as p
-    from app.express_import_plan import PAGE
+    from app.express_import_plan import S3_PAGE
     from app.restore_submission import ExpressScopeHeld, ImportEvidenceHeld
     witness, entry, obj = m.RestoreObjectResult, m.ImportPipelineItem, m.ObjectRecord
-    rows = session.execute(select(obj, p.members.c.identity).select_from(witness)
+    query = (select(obj, p.members.c.identity).select_from(witness)
         .join(obj, obj.id == witness.object_id)
         .join(entry, entry.object_id == obj.id)
         .join(p.members, p.members.c.object_id == obj.id)
@@ -109,18 +109,29 @@ def verify_attempt(session, wave, source, item, *, client=None, now=None):
                entry.wave_id == wave.id, obj.wave_id == wave.id, obj.source_id == source.id,
                obj.state == 'WAVE_ASSIGNED', obj.is_current_revision.is_(True),
                p.members.c.run_id == wave.pipeline_run_id)
-        .limit(PAGE + 1).execution_options(populate_existing=True)).all()
-    if (not 0 < len(rows) <= PAGE or len(rows) != item['objects']
-            or len({record.id for record, _ in rows}) != len(rows)
-            or sum(record.size_bytes for record, _ in rows) != item.get('size_bytes')
-            or any(p.identity(source, record) != expected for record, expected in rows)):
+        .order_by(obj.id).limit(S3_PAGE).execution_options(populate_existing=True))
+    if not 0 < item['objects'] <= p.MAX_FILES:
         raise ExpressScopeHeld('P0_SELECTION_CHANGED')
-    if client is not None:
-        for record, _ in rows:
-            guard(session, wave.id)
-            evidence = observe(client, source, record, now())
-            if evidence.state != 'ARCHIVED':
-                raise ImportEvidenceHeld('P0_' + evidence.state)
+    cursor = count = volume = 0
+    while True:
+        rows = session.execute(query.where(obj.id > cursor)).all()
+        if not rows:
+            break
+        for record, expected in rows:
+            if record.id <= cursor or p.identity(source, record) != expected or count >= item['objects']:
+                raise ExpressScopeHeld('P0_SELECTION_CHANGED')
+            cursor = record.id
+            count += 1
+            volume += record.size_bytes
+            if client is not None:
+                guard(session, wave.id)
+                evidence = observe(client, source, record, now())
+                if evidence.state != 'ARCHIVED':
+                    raise ImportEvidenceHeld('P0_' + evidence.state)
+        if after_page and count < item['objects']:
+            after_page()
+    if count != item['objects'] or volume != item.get('size_bytes'):
+        raise ExpressScopeHeld('P0_SELECTION_CHANGED')
 
 
 def classify_page(session, wave, source, objects, client, worker, checkpoint):

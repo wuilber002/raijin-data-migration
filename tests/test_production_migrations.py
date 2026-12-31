@@ -165,6 +165,19 @@ def test_dispatch_control_upgrade_never_seeds_authority(timeline_database):
             assert connection.execute(select(dispatch_control)).first() is None
 
 
+def test_p0_monitor_upgrade_preserves_authority_and_is_repeatable(timeline_database):
+    from app.express_import import monitor, active
+    with timeline_database.begin() as connection:
+        connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 177"))
+        monitor.drop(connection)
+        connection.execute(active.insert().values(slot=1, wave_id=42, run_id=7))
+    for _ in range(2):
+        assert migrate(timeline_database, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with timeline_database.connect() as connection:
+            assert connection.execute(select(monitor)).first() is None
+            assert connection.execute(select(active)).one() == (1, 7, 42)
+
+
 def test_continuous_p0_upgrade_does_not_approve_or_start_imports(timeline_database):
     from app.express_import import metadata
     with timeline_database.begin() as connection:

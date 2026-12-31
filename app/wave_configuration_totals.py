@@ -38,6 +38,15 @@ def snapshot(objects, size_bytes):
     return {"objects": objects, "size_bytes": size_bytes}
 
 
+def _stored(config, parameters):
+    value = parameters.get(KEY)
+    # Earlier dynamic P0 totals counted only the reserved prefix.
+    if config.mode == 'dynamic' and parameters.get('pipeline_priority') == 0 and (
+            not isinstance(value, dict) or not value.get('includes_unreserved')):
+        return None
+    return value
+
+
 def persisted_for_page(configurations):
     """Read recorded selection totals only, without reconstructing inventory.
 
@@ -48,7 +57,7 @@ def persisted_for_page(configurations):
     results = {}
     for config in configurations:
         parameters = json.loads(config.parameters_json)
-        stored = parameters.get(KEY)
+        stored = _stored(config, parameters)
         if isinstance(stored, dict) and all(type(stored.get(key)) is int and stored[key] >= 0
                                             for key in ("objects", "size_bytes")):
             results[config.id] = {**snapshot(stored["objects"], stored["size_bytes"]), "scope": "selection"}
@@ -86,7 +95,7 @@ def for_page(session, configurations):
     results, imports, waves = {}, {}, {}
     for config in configurations:
         parameters = json.loads(config.parameters_json)
-        stored = parameters.get(KEY)
+        stored = _stored(config, parameters)
         if isinstance(stored, dict) and all(type(stored.get(key)) is int and stored[key] >= 0
                                             for key in ("objects", "size_bytes")):
             results[config.id] = {**snapshot(stored["objects"], stored["size_bytes"]), "scope": "selection"}
@@ -207,6 +216,11 @@ def start(engine, stop):
     def run():
         while not stop.wait(5):
             try:
+                from app import express_monitor
+                express_monitor.advance(engine)
+            except Exception as exc:
+                print("express monitor:", type(exc).__name__, flush=True)
+            try:
                 advance(engine)
             except Exception as exc:
                 print("configuration totals worker:", type(exc).__name__, flush=True)
@@ -228,7 +242,7 @@ def calculate(session, source_id, configuration_id, *, background=False):
         configurations.lock_source(session, source_id, nowait=True)
     config = configurations.get_owned(session, source_id, configuration_id)
     parameters = json.loads(config.parameters_json)
-    stored = parameters.get(KEY)
+    stored = _stored(config, parameters)
     if isinstance(stored, dict) and all(type(stored.get(key)) is int and stored[key] >= 0
                                        for key in ("objects", "size_bytes")):
         return {**stored, "scope": "selection"}
@@ -238,7 +252,22 @@ def calculate(session, source_id, configuration_id, *, background=False):
         if not session.scalar(select(func.pg_try_advisory_xact_lock(0x5241494A494E544F))):
             raise TotalsBusy()
     run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
-    if run and m.import_pipeline_run(run):
+    if run and run.planner_version == m.express_import.PLANNER and config.mode == 'dynamic':
+        # P0 reserves only a page ahead. Its membership includes the active
+        # and delivered waves *and* pending reservations. The discovery
+        # predicate already excludes open reservations, so the two paths
+        # are disjoint under this single statement snapshot.
+        obj, item = m.ObjectRecord, m.ImportPipelineItem
+        aggregate = select(func.count().label('files'),
+                           func.coalesce(func.sum(obj.size_bytes), 0).label('volume'))
+        query = (aggregate.select_from(item).join(obj, obj.id == item.object_id)
+                 .where(item.pipeline_run_id == run.id, obj.source_id == source_id))
+        if not run.generation_completed_at and run.status not in configurations.TERMINAL:
+            remaining = aggregate.where(obj.wave_id.is_(None), *m.discovered_object_filters(
+                source_id, m.pipeline_prefixes.selection(session, run), run.selection_storage_class))
+            parts = union_all(query, remaining).subquery()
+            query = select(func.sum(parts.c.files), func.sum(parts.c.volume))
+    elif run and m.import_pipeline_run(run):
         query = select(func.count(m.ImportPipelineItem.id), func.coalesce(func.sum(m.ObjectRecord.size_bytes), 0))\
             .join(m.ObjectRecord, m.ObjectRecord.id == m.ImportPipelineItem.object_id)\
             .where(m.ImportPipelineItem.pipeline_run_id == run.id)
@@ -282,6 +311,8 @@ def calculate(session, source_id, configuration_id, *, background=False):
             raise TotalsBusy()
     parameters.pop(PRIOR, None)
     parameters[KEY] = {**snapshot(int(count), int(size)), "computed_at": m.utcnow().isoformat()}
+    if config.mode == 'dynamic' and run and run.planner_version == m.express_import.PLANNER:
+        parameters[KEY]['includes_unreserved'] = True
     config.parameters_json = json.dumps(parameters, sort_keys=True)
     session.flush()
     return {**parameters[KEY], "scope": "selection"}

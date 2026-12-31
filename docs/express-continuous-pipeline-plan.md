@@ -30,9 +30,9 @@ não são a fila de entregas desta evolução.
    em curso, prazos de restore e margem para retentativas. Recalcular a
    cada liberação. Se a folga for insuficiente ou desconhecida, exibir o
    motivo, aguardar e reavaliar sem pedir novos restores.
-3. **Limite por wave.** Para waves que exigem restore, aplicar o teto
-   recomendado de **1 TB decimal (1.000.000.000.000 bytes)** ao volume
-   total da wave, inclusive em lotes mistos. Dividir a seleção por padrão.
+3. **Limite por wave.** Para todos os tiers, até **10.000 arquivos ou
+   1 TB decimal (1.000.000.000.000 bytes)**, o que vier primeiro.
+   Respeitar limites menores do operador. Dividir a seleção por padrão.
    Acima do teto, exigir aceite explícito e auditado do risco de expiração
    para aquela wave antes do restore. Um arquivo individual acima do teto
    fica sozinho. O aceite não dispensa as proteções de capacidade.
@@ -73,11 +73,153 @@ não são a fila de entregas desta evolução.
 - Começar com uma wave P0 ativa **globalmente**, além da regra por
   configuração. Verificar concorrência entre duas configurações antes de
   ampliar esse limite.
-- Para classes compatíveis, sugerir restore STANDARD e retenção de 72 h.
+- Revisão de 30/12: sugerir restore BULK por custo, sem promoção automática
+  para STANDARD. Manter a retenção recomendada de 72 h.
   Dimensionar a cópia para até 25% da retenção (18 h nesse exemplo), sempre
   limitada pela folga real. É uma meta de planejamento, não uma reserva
   de 25% do link nem garantia de conclusão. Usar a expiração observada
   quando disponível; não inventar prazo para classes sem cópia temporária.
+
+### Produção — fase 1 (30/12/2026, validação local)
+
+- P0-07: teto por wave, não pela configuração. Somente um objeto indivisível
+  acima de 1 TB pode exceder o teto com aceite vinculado à seleção.
+- P0-08: planejar em páginas de 500, reservar em blocos de 250, verificar
+  S3 de 100 em 100 e ler evidências OCI de 250 em 250. A reserva dinâmica
+  persiste entre ciclos. O TXT permanece atômico. A revalidação final S3
+  recomeça após interrupção para não reutilizar provas antigas.
+- P0-09: source inteira, prefixos e TXT (até 100 mil entradas). Validar
+  tempo, memória e contenção com inventário de milhões antes da liberação.
+- P0-10: escolher o maior lote inicial na ordem aprovada que caiba na
+  previsão e na folga observada. Para objetos sem expiração temporária,
+  limitar a previsão à autorização de uma hora. Manter uma única wave
+  global até comprovação integral de entrega no OCI.
+
+### Acompanhamento da liberação — branch feature/express-wave-production-limits
+
+- [x] Fase 1 · 880a264c: limites, BULK, paginação e planejamento adaptativo.
+  TXT sintético com 10.001 arquivos: 10.000 na wave e um pendente.
+- [x] 81e4b3b5: interrupção no HEAD 101, retomada com nova verificação,
+  um único pedido simulado. Alteração concorrente do checkpoint impede
+  a submissão. Seis casos em SQLite e PostgreSQL.
+- [x] Validação de carga local, PostgreSQL 16: um milhão de objetos gerados
+  mais 12 da fixture, escopo da source inteira. Primeira wave com 10.000,
+  em 40 ciclos consecutivos. Antes/depois do cursor: 71,43/30,16 s de
+  planejamento acumulado; ciclo máximo 8,53/11,07 s. Uma execução por
+  versão, com testes concorrentes, sem incluir carga de dados ou espera
+  entre ciclos. Não é benchmark de produção. Reproduzir com
+  RAIJIN_P0_LOAD=1, RAIJIN_TEST_POSTGRES_URL local isolada e
+  `python3 -m pytest -qs tests/test_express_import_load.py -k postgres`.
+- [x] Ensaio com projeção de campos e UPDATE por página no PostgreSQL:
+  20,52 s de planejamento; máximo de 0,56 s nos ciclos de reserva e 9,14 s
+  no ciclo final. Pico RSS de todo o pytest: 364.056 KiB (não representa o
+  consumo incremental do controlador nem o PostgreSQL). Duração do teste
+  incluindo criação do inventário e limpeza: 212,78 s. Mesmo ambiente local
+  e volume; um ensaio por versão, sem inferir garantia de desempenho.
+  Estimativas individuais de arquivos fora de ordem validadas em dois bancos.
+- [ ] Aferir memória, contenção e latência por ciclo na VM antes do aceite.
+
+### Fase 2 — proteção operacional e desempenho
+
+- [x] P0-11 fix/express-capacity-forecast: vazão conservadora com duas
+  observações saudáveis e P75 por faixa de tamanho (83b28576). O custo
+  acumulado por arquivo também limita o lote pela folga das outras waves.
+- [x] P0-12 fix/express-restore-expiry-protection: antes de cada novo
+  CreateJob P0, após verificar o manifesto, descontar da folga global o
+  maior custo entre a previsão da wave e os bytes à taxa atual. Preservar
+  a reconciliação idempotente de pedidos possivelmente já emitidos.
+  Validação local: 54 testes passaram, 40 variantes sem PostgreSQL foram
+  puladas (express_import, express_import_plan, express_admission e
+  restore_preparation com filtro "p0 or express"). Sem chamadas reais.
+- [x] P0-13: retomada de reservas paginadas, autorização sem renovação
+  automática e exigência de todos os recibos antes da próxima wave. Teste
+  com perda da resposta CreateJob e nova sessão: duas chamadas com o mesmo
+  token e parâmetros, um único job simulado, um manifesto e dois objetos
+  reconciliados. Cinco casos SQLite passaram. A confirmação em provedor
+  real e atualização da VM pertencem à homologação, não a estes testes.
+- [x] P0-14: autorização por página de até mil registros, escrita em lote
+  com comparação da identidade e releitura dos prazos vencedores. Verificação
+  individual preservada na emissão. Simulação local de 2.001 objetos STANDARD
+  de 64 bytes: 2.000 admitidos, um ETag divergente excluído, quarta leitura
+  sem duplicações, primeira vaga P0 e segunda convencional na mesma source.
+  SQLite: 27 SELECTs em 1,19 s; PostgreSQL 16: 30 em 4,41 s. Uma alternativa
+  com UPDATE FROM VALUES levou 6,02 s; mantido executemany. Medições da
+  entrada na fila sob carga concorrente, não da transferência para OCI.
+  Reproduzir com tests/test_express_import_load.py -k small_dispatch.
+
+Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL.
+
+- Revisão integrada: o mesmo teste de 2.001 arquivos confirmou em SQLite
+  e PostgreSQL que uma expiração a dez minutos ganha da P0 e impede seu
+  claim. Alterado o prazo simulado para três dias, a P0 recebe uma vaga
+  e a wave convencional em finalização recebe a próxima.
+- Se o limite de banda mudou desde a medição, tanto o dimensionamento
+  quanto o painel aguardam uma amostra compatível, como o despacho. O
+  coletor prioriza o titular da vaga global quando há leituras vencidas,
+  sem impedir a leitura das demais configurações entre medições.
+  Validação: 51 casos de dimensionamento, monitoramento, importação e
+  despacho passaram (quatro de escala fora do recorte), mais dois casos
+  de precedência do titular. FAST local: 22 passaram. Sem Terraform
+  (não afetado), suíte integral do projeto ou publicação.
+
+- Revalidação P0-11 a 13 com PostgreSQL 16 descartável e SQLite: 96
+  casos passaram. Suíte separada test_express_raiju_restart interrompida
+  após 3 passarem: postgres-before-commit-one-file observou uma espera
+  CONTROLLER_UNAVAILABLE antes de RESTORE_RISK. Na repetição individual
+  passou (146,65 s). Causa da contenção ainda não comprovada; manter
+  acompanhamento da intermitência.
+- [x] Nova rodada integral de tests/test_express_raiju_restart.py em
+  56e7c6dc: 10 passaram no PostgreSQL 16, 10 variantes SQLite ignoradas
+  por exigirem processos com banco compartilhado, 4 avisos, 28min35s.
+  Inclui before-commit, revogação, retomada multipart e pressão de capacidade.
+- Escopo: a suíte de reinício usa o fluxo do piloto para validar a proteção
+  compartilhada dos Raijus. Para a pipeline contínua, os testes de reserva,
+  reenvio idempotente do restore e recibos OCI são independentes. Não
+  substituem a homologação de ponta a ponta da fase 4.
+
+### Fase 3 — controle e observabilidade
+
+- P0-15b: contrato de leitura v177, tabela express_import_monitor com
+  uma observação limitada por execução, sem efeito de autorização.
+- P0-15c: coletor no worker de estatísticas, uma execução por ciclo,
+  leitura da wave ativa e reconciliação de uma wave histórica por vez.
+  Só contabiliza comprovantes OCI com identidade e integridade válidas.
+  A leitura da página usa o snapshot na consulta de autorizações; a
+  estimativa de capacidade é um teto, não uma admissão. Previsão apenas
+  na última wave com pelo menos cinco entregas, progresso recente e
+  orçamento válido. Testes: 6 passaram (SQLite e PostgreSQL 16); totais
+  e importação: 48 passaram, 43 pulados, 2 de escala fora do recorte.
+  Sem Terraform (não afetado), suíte completa, publicação ou nuvem.
+
+- [x] P0-15a: totais da seleção dinâmica incluem reservas e objetos elegíveis
+  ainda não reservados. Descartar totais parciais legados sem o marcador
+  de cobertura. Teste com 250 reservas entre 503 arquivos e teste de
+  não duplicação: quatro casos passaram em SQLite e PostgreSQL 16.
+
+- [x] P0-15 feature/express-production-monitoring: no histórico de configurações,
+  seleção, recibos, wave ativa, mínimo de waves restantes, teto de capacidade,
+  previsão condicionada e espera. Leitura ao abrir ou atualizar a lista.
+- [x] P0-16 feature/express-admission-diagnostics: express-production.json
+  registra até 100 configurações com limites, margens e razões, 250 eventos
+  de planejamento, admissão e entrega e 250 decisões de despacho. Sem texto
+  dos eventos, escopos privados ou inventário. Oito testes passaram, incluindo
+  a geração do ZIP local e manifesto. Sem Terraform, suíte completa ou produção.
+- [x] P0-17 feature/express-operational-health: erros AWS e OCI da wave ativa,
+  dados de correlação copiáveis e mensagem AWS sanitizada quando disponível.
+  Uma amostra por provedor, retirada na reconciliação após recuperação.
+  Validação local: 13 testes de saúde e progresso; três cenários Chromium
+  do modal e dois na página completa com API e banco locais,
+  incluindo PT-BR/EN-US, troca sem recarga, cópia e escape de HTML. Sem
+  Terraform (não afetado), suíte integral, publicação ou acesso à produção.
+
+### Fases posteriores — não autorizadas nesta entrega
+
+4. Homologar com simuladores antes de qualquer restore pago: #150 (dois recibos),
+   10.000/10.001 STANDARD, 1 TB e 5 TB, 100 mil e um milhão de arquivos,
+   GLACIER/DEEP_ARCHIVE, Intelligent-Tiering, reinício em restore/multipart,
+   autenticação, concorrência e falta de capacidade. Exigir autorização específica para custos.
+5. Produção assistida (100 arquivos/10 GB), limitada (1.000/100 GB), ampliada
+   (10.000/1 TB), contínua e geral. Só avançar por evidência de entrega e estabilidade.
 
 ### Controle de entregas
 

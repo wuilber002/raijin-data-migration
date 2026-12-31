@@ -714,7 +714,7 @@ def test_p0_import_admin_confirms_and_revokes(console):
         db.get(m.RuntimeSettings, 1).continuous_transfer_drain_requested = False
     page.locator('#import-pipeline-priority').select_option('0')
     page.locator('#pipeline-identity .p0-crown').wait_for()
-    assert page.input_value('#dynamic-restore-tier') == 'STANDARD'
+    assert page.input_value('#dynamic-restore-tier') == 'BULK'
     upload(page)
     page.click('#wave-create-submit')
     page.locator('#confirm-modal-message').get_by_text('Autorizar P0',exact=False).wait_for()
@@ -732,10 +732,14 @@ def test_p0_import_admin_confirms_and_revokes(console):
     assert 'Express priority' in listing.locator('.p0-crown').first.get_attribute('aria-label')
     with m.SessionLocal.begin() as db:
         db.execute(m.express_import.approvals.update().values(hold_reason='AWAITING_CAPACITY'))
+    from app import express_monitor
+    assert express_monitor.advance(m.SessionLocal.kw['bind'])
     page.evaluate("loadWaveConfigurations()")
     listing.get_by_text('On hold: Waiting for capacity for the next wave').wait_for()
+    assert 'OCI receipts' in listing.locator('.p0-progress').inner_text()
     page.evaluate("setLanguage('pt')")
     listing.get_by_text('Em espera: Aguardando capacidade para a próxima wave').wait_for()
+    assert 'Recibos OCI' in listing.locator('.p0-progress').inner_text()
     assert 'AWAITING_CAPACITY' not in listing.inner_text()
     page.evaluate("setLanguage('en')")
     listing.get_by_text('View parameters', exact=True).first.click()
@@ -2698,4 +2702,5 @@ def test_p0_whole_source_confirmation(console):
     assert saved.value.ok, saved.value.text()
     body = saved.value.request.post_data_json
     assert body['pipeline_priority'] == 0 and body['express_scope'] == 'SOURCE'
+    assert body['restore_tier'] == 'BULK'
     assert not errors

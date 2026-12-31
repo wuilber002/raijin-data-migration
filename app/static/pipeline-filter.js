@@ -21,7 +21,7 @@
         el('dynamic-wave-unit').value='TB';
         el('dynamic-wave-size').dataset.unit='TB';
         el('dynamic-restore-days').value='3';
-        el('dynamic-restore-tier').value='STANDARD';
+        el('dynamic-restore-tier').value='BULK';
         el('dynamic-transfer-release-policy').value='AS_OBJECTS_AVAILABLE';
       }
       sync();
