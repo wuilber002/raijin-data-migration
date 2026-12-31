@@ -92,3 +92,41 @@ def test_no_growth_on_idle_or_continuously_paced_link():
                                              paced_reads=max(0, n - 5)))
         assert policy.limit == 16
     assert policy.reason == "paced"
+
+
+@pytest.mark.parametrize("size_mib", [16, 64, 256])
+def test_recycled_network_slots_keep_digest_memory_until_window_exit(monkeypatch, size_mib):
+    monkeypatch.setattr(mp, "_budget", mp.Budget())
+    size = size_mib * mp.MIB
+    cost = 2 * size + 32 * mp.MIB
+    cap = capacity(size)
+    cap.memory_available_bytes = 1024 * mp.MIB + 3 * cost
+    with mp.window(8, size, cap, recycle=True) as (count, release):
+        assert count == 3
+        release(count)
+        assert mp.snapshot()["occupied"] == 0
+        assert mp.snapshot()["reserved_bytes"] == 3 * cost
+        cap.memory_available_bytes = 0
+        with mp.window(8, size, cap, recycle=True) as (next_count, _):
+            assert next_count == 0
+        cap.memory_available_bytes = 1024 * mp.MIB + 4 * cost
+        with mp.window(8, size, cap, recycle=True) as (next_count, _):
+            assert next_count == 1
+    assert mp.snapshot()["reserved_bytes"] == 0
+
+
+def test_container_half_limit_and_failed_checkpoint_release(monkeypatch):
+    monkeypatch.setattr(mp, "_budget", mp.Budget())
+    size = 64 * mp.MIB
+    cap = capacity(size)
+    cap.memory_total_bytes = cap.memory_available_bytes = 3000 * mp.MIB
+    with mp.window(16, size, cap, recycle=True) as (count, _):
+        assert count == 9
+        assert mp.snapshot()["reserved_bytes"] <= cap.memory_total_bytes // 2
+    def fail(*_):
+        raise RuntimeError("checkpoint interrupted")
+    with pytest.raises(RuntimeError, match="checkpoint interrupted"):
+        mp.run([1, 2, 3], size, lambda _: cap, lambda: None,
+               lambda n: (b"x", n, {}), fail, None, lambda *_: None)
+    assert mp._reserved == mp._slots == 0
+    assert not mp._waiting and not mp.snapshot()["participants"]
