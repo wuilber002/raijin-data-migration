@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 178
+PRODUCTION_SCHEMA_VERSION = 179
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -189,6 +189,7 @@ MIGRATION_DESCRIPTIONS = {
     176: "Queue uncached configuration totals for background calculation",
     177: "Persist bounded P0 monitoring snapshots independently of transfer authority",
     178: "Retire single-file pilot grants without changing continuous P0 or delivery evidence",
+    179: "Opt-in recurring P0 discovery schedules and isolated cycle checkpoints",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2638,6 +2639,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (178, :description, :checksum)"
             ), {"description": description, "checksum": migration_checksum(178, description)})
             revision = 178
+        if revision < 179:
+            from app import express_discovery
+            express_discovery.metadata.create_all(connection)
+            description = MIGRATION_DESCRIPTIONS[179]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (179, :description, :checksum)"
+            ), {"description": description, "checksum": migration_checksum(179, description)})
+            revision = 179
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

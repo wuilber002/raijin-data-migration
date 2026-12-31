@@ -1514,7 +1514,7 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         job.processing_started_at = now
     job.attempts += 1
     job.lease_expires_at = now + timedelta(seconds=max(lease_seconds, 300))
-    if job.mode == 'INCREMENTAL_PREFIX':
+    if job.mode in ('INCREMENTAL_PREFIX', 'P0_RECURRING'):
         # Session.commit expires ORM columns. A reload after a restart with
         # the same worker ID must not silently adopt the replacement claim.
         job._incremental_claim = (job.id, job.attempts, job.worker_id, job.lease_expires_at)
@@ -1563,7 +1563,7 @@ def release_discovery_for_maintenance(session, job, *, resource_reason=None, reg
         session.rollback()
         raise DiscoveryJobCancelled(f"Discovery job #{identity} is no longer running")
     source = session.get(Source, job.source_id)
-    if source and source.discovery_started_at and job.mode not in ('IMPORT_MISSING_KEYS', 'INCREMENTAL_PREFIX'):
+    if source and source.discovery_started_at and job.mode not in ('IMPORT_MISSING_KEYS', 'INCREMENTAL_PREFIX', 'P0_RECURRING'):
         started = source.discovery_started_at
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
@@ -7703,6 +7703,15 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
             database_activity.mark(session,role,'replan')
             replan_controller_sources(session,maintenance_checkpoint=controller_checkpoint)
             controller_checkpoint()
+            from app import express_discovery
+            try:
+                with session.begin_nested():
+                    express_discovery.tick(session, utcnow())
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                print(f'P0 discovery scheduling: {safe_worker_error_summary(exc)}', flush=True)
+            controller_checkpoint()
             database_activity.mark(session,role,'materialize')
             for run in list(session.scalars(select(DynamicPipelineRun).join(Source).outerjoin(
                 MigrationProject, Source.migration_project_id == MigrationProject.id
@@ -7812,6 +7821,10 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
         discovery_job = claim_discovery_job(session, settings.task_lease_seconds) if role in RAIKOU_DISCOVERY_ROLES else None
         if discovery_job:
             source = session.get(Source, discovery_job.source_id)
+            if discovery_job.mode == 'P0_RECURRING':
+                from app import express_discovery
+                express_discovery.process(session, settings, discovery_job)
+                return
             if discovery_job.mode == 'INCREMENTAL_PREFIX':
                 from app import incremental_pipeline
                 incremental_pipeline.run(session, source, settings, discovery_job)

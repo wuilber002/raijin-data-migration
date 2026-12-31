@@ -289,6 +289,8 @@ def change(session, source_id, run_id, action, payload, actor):
     if not row or row.revoked_at or payload.get('scope') != row.scope:
         raise HTTPException(409, 'P0_SELECTION_CHANGED')
     if action == 'revoke':
+        from app.express_discovery import schedules
+        session.execute(schedules.update().where(schedules.c.run_id == run_id).values(enabled=False))
         changes = dict(revoked_at=m.utcnow(), revoked_by=actor, hold_reason='P0_IMPORT_HELD')
         kind = 'P0_IMPORT_REVOKED'
     else:

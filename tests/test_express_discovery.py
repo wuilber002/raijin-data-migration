@@ -1,0 +1,66 @@
+from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
+import pytest
+from test_wave_configurations import inventory, session, m
+from app import express_discovery as d, real_worker as w
+
+NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+
+
+def test_policy():
+    assert d.Schedule(authorize_future_restores=True).following(NOW) == NOW + timedelta(days=1)
+    assert d.Schedule(authorize_future_restores=True, interval_hours=None, at='09:00',
+                      weekdays=[3]).following(NOW) == NOW + timedelta(days=7)
+    for kwargs in [{}, dict(authorize_future_restores=False), dict(authorize_future_restores=True, at='00:00')]:
+        with pytest.raises(ValueError):
+            d.Schedule(**kwargs)
+
+
+@pytest.mark.parametrize('invalidate', [False, True])
+def test_cycle(inventory, monkeypatch, invalidate):
+    db, source, records = inventory
+    records[0].object_key, records[1].object_key = 'a/existing.txt', 'b/existing.txt'
+    db.commit()
+    monkeypatch.setattr(m, 'utcnow', lambda: NOW)
+    monkeypatch.setattr(w, 'ensure_discovery_job_active', lambda *a, **kw: None)
+    payload = m.DynamicWaveCreate(restore_days=3, restore_tier='BULK', extensions=['*.bam'],
+        prefixes=['s3://config-bucket/a/', 's3://config-bucket/b/'], pipeline_priority=0,
+        express_scope='PREFIXES', approved_destination='target',
+        discovery_schedule=dict(authorize_future_restores=True))
+    admin = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1,role='ADMIN')))
+    result = m.create_dynamic_waves(source.id, payload, db, admin)
+    run = db.get(m.DynamicPipelineRun, result['pipeline_run_id'])
+    run.status, run.completed_at = 'COMPLETED', NOW
+    db.commit()
+    d.tick(db, NOW)
+    assert not db.query(m.DiscoveryJob).count()
+    d.tick(db, NOW + timedelta(days=1))
+    db.commit()
+    job = db.query(m.DiscoveryJob).one()
+    assert d.incomplete(db, run.id)
+    seen = []
+    def listing(**req):
+        seen.append((req['Prefix'], req.get('ContinuationToken')))
+        if invalidate:
+            source.discovery_generation += 1
+            db.commit()
+        keys = ['test.BAM','skip.txt']
+        more = len(seen) == 1
+        return dict(KeyCount=2, IsTruncated=more, NextContinuationToken='next' if more else None,
+            Contents=[dict(Key=req['Prefix'] + key, Size=1, StorageClass='STANDARD',
+                           ETag='"abc"', LastModified=NOW) for key in keys])
+    monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (SimpleNamespace(list_objects_v2=listing), None, None))
+    for _ in range(3):
+        job.attempts += 1
+        job.worker_id, job.state, job.lease_expires_at = w.WORKER_ID, 'RUNNING', NOW + timedelta(minutes=5)
+        db.commit()
+        job._incremental_claim = (job.id, job.attempts, job.worker_id, job.lease_expires_at)
+        d.process(db, None, job)
+        if invalidate:
+            assert job.state == 'FAILED' and db.query(m.ObjectRecord).count() == 12
+            return
+        assert job.state in ('READY', 'SUCCEEDED'), job.error
+    assert seen == [('a/',None), ('a/','next'), ('b/',None)]
+    assert job.objects_new == 2 and source.discovery_generation == 7
+    assert job.state == 'SUCCEEDED' and not d.incomplete(db, run.id)
+    assert run.status == 'SCHEDULED' and run.completed_at is None

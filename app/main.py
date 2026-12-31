@@ -400,8 +400,8 @@ from app import aws_auth_blocker
 from app import wave_configurations
 wave_configurations.data_totals.jobs.to_metadata(Base.metadata)
 from app import express_priority, incremental_pipeline, express_decisions, express_identity
-from app import express_authorization, express_import
-for table in express_import.metadata.sorted_tables:
+from app import express_authorization, express_import, express_discovery
+for table in express_import.metadata.sorted_tables + express_discovery.metadata.sorted_tables:
     table.to_metadata(Base.metadata)
 from app import express_dispatch_control, express_restore_index
 express_dispatch_control.dispatch_control.to_metadata(Base.metadata)
@@ -1750,6 +1750,10 @@ def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job
     existing = {obj.object_key: obj for obj in session.scalars(
         select(ObjectRecord).where(ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True), ObjectRecord.object_key.in_(keys))
     )}
+    reserved = set()
+    if job and job.mode == express_discovery.MODE and existing:
+        reserved = set(session.scalars(select(ImportPipelineItem.object_id).where(
+            ImportPipelineItem.object_id.in_([obj.id for obj in existing.values()]))))
     fresh: list[dict] = []
     statistics_deltas = []
     new = updated = changed = 0
@@ -1768,7 +1772,7 @@ def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job
             continue
         # Any wave assignment is audit evidence. Do not silently repoint an
         # already planned/restored/transferred object to a newer S3 revision.
-        if prior.wave_id is not None or prior.state != ObjectState.DISCOVERED:
+        if prior.id in reserved or prior.wave_id is not None or prior.state != ObjectState.DISCOVERED:
             duplicate = session.scalar(select(DiscoveryChange.id).where(
                 DiscoveryChange.source_id == source.id,
                 DiscoveryChange.object_key == row["object_key"],
@@ -2441,6 +2445,7 @@ from app import pipeline_prefixes
 
 class DynamicWaveCreate(wave_configurations.NamedWaveConfiguration):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
+    discovery_schedule: express_discovery.Schedule | None = Field(default=None, exclude=True)
     # Never silently discard incremental scope and schedule the entire source.
     incremental: None = Field(default=None, exclude=True)
     prefix_uri: None = Field(default=None, exclude=True)
@@ -2460,7 +2465,7 @@ class DynamicWaveCreate(wave_configurations.NamedWaveConfiguration):
             if (self.prefix or self.express_scope != ("PREFIXES" if self.prefixes else "SOURCE")
                     or not self.approved_destination or self.transfer_strategy != "AS_OBJECTS_AVAILABLE"):
                 raise ValueError("P0_CONFIRMATION_REQUIRED")
-        elif self.express_scope is not None or self.approved_destination is not None:
+        elif self.express_scope is not None or self.approved_destination is not None or self.discovery_schedule:
             raise ValueError("P0_PRIORITY_REQUIRED")
         return self
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
@@ -22533,7 +22538,7 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     first_match = session.scalar(select(ObjectRecord.id).where(
         *discovered_object_filters(source_id, selection, selected_class)
     ).limit(1))
-    if first_match is None:
+    if first_match is None and not payload.discovery_schedule:
         raise HTTPException(status_code=409, detail="No discovered objects match this dynamic-wave selection")
     run = DynamicPipelineRun(
         source_id=source.id, planner_version="v4-adaptive-horizon",
@@ -22561,6 +22566,8 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
         session.execute(express_import.approvals.insert().values(
             run_id=run.id, source_id=source.id, configuration_id=cfg.id, revision=cfg.revision,
             scope=express_import.dynamic_scope(source, run), actor_id=principal["id"], created_at=utcnow()))
+        if payload.discovery_schedule:
+            express_discovery.register(session, source, run, payload.discovery_schedule)
     if wave_configurations.predecessor(session, run) is not None:
         run.status = "QUEUED"
     record_event(session, "DYNAMIC_PIPELINE_STARTED",

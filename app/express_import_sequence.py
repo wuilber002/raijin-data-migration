@@ -150,6 +150,9 @@ def advance(session, run, settings):
                 m.Wave.status.not_in(('TRANSFERRED','COMPLETED','VERIFIED'))).limit(1))):
         return hold('P0_IMPORT_HELD')
     if cfg.mode == 'dynamic':
+        from app import express_discovery
+        if express_discovery.incomplete(session, run.id):
+            return hold('P0_IMPORT_HELD')
         from app.express_preparation import destination_route_conflict
         if (source.status in ('DISCOVERING', 'DISCOVERY_QUEUED')
                 or p.dynamic_scope(source, run) != approval.scope
