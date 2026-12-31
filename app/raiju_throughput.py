@@ -10,6 +10,7 @@ from sqlalchemy import Column, DateTime, Float, MetaData, Table, Text, delete, t
 
 
 WINDOW = 15
+MULTIPART_WINDOW = 30
 STEP = 5
 BLOCK_SECONDS = 15
 points = Table("raiju_display_samples", MetaData(),
@@ -30,6 +31,7 @@ class Sampler:
         self.active = set()
         self.progress = {}
         self.events = deque()
+        self.multipart_until = 0
         self.dirty = False
 
     def begin(self, key):
@@ -43,13 +45,15 @@ class Sampler:
             self.progress.pop(key, None)
 
     def _expire(self, now):
-        while self.events and self.events[0][0] <= now - WINDOW:
+        while self.events and self.events[0][0] <= now - MULTIPART_WINDOW:
             self.events.popleft()
 
-    def accepted(self, key, size):
+    def accepted(self, key, size, *, multipart=False):
         if size > 0:
             with self.lock:
                 now = self.clock()
+                if multipart:
+                    self.multipart_until = now + MULTIPART_WINDOW
                 if key in self.active:
                     self.progress[key] = now
                 self._expire(now)
@@ -66,17 +70,22 @@ class Sampler:
             # Do not attribute it to the next file occupying the same slot.
             sizes = Counter()
             total = 0
-            for _, key, size in self.events:
+            window = min(MULTIPART_WINDOW, int(now - self.started)) if now < self.multipart_until else WINDOW
+            for at, key, size in self.events:
+                if at <= now - window:
+                    continue
                 total += size
                 if key in self.active:
                     sizes[key] += size
             self.dirty = bool(self.events)
-            rates = {k: round(sizes[k] * 8 / WINDOW / 1e6, 2) for k in self.active}
+            rates = {k: round(sizes[k] * 8 / window / 1e6, 2) for k in self.active}
+            if window != WINDOW:
+                rates["_window"] = window
             stalled = sum(now - at >= 120 for at in self.progress.values())
             if stalled:
                 rates["_health"] = {"stalled": stalled}
             return dict(observed_at=datetime.now(timezone.utc),
-                        mbps=round(total * 8 / WINDOW / 1e6, 2),
+                        mbps=round(total * 8 / window / 1e6, 2),
                         rates=json.dumps(rates))
 
 

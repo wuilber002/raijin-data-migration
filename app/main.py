@@ -12563,7 +12563,7 @@ def current_lane_rate(session, now):
         rates = json.loads(row.rates) if valid else {}
         health = rates.pop("_health", {})
         return dict(transfer_live_mbps=row.mbps if valid else None,
-                    transfer_live_window_seconds=raiju_throughput.WINDOW,
+                    transfer_live_window_seconds=rates.pop("_window", raiju_throughput.WINDOW),
                     transfer_sample_at=at if valid else None, transfer_sample_valid_until=until,
                     transfer_health=health, transfer_worker_rates=rates)
     gap = timedelta(seconds=transfer_planning_rate.MAX_GAP_SECONDS)

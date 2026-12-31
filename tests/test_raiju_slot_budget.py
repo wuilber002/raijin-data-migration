@@ -85,3 +85,21 @@ def test_retry_pressure_latency_and_pacing_prevent_growth():
         b.observe(60, 8, 16, dict(bytes=1000, errors=0, download_ms=500))
         b.observe(120, 8, 20, dict(bytes=2200, errors=0, **signal), pressure=not signal)
         assert b.reason == reason and b.limit <= 16
+
+
+def test_multipart_smoothing_preserves_total_and_expires():
+    import json
+    from app.raiju_throughput import Sampler
+    clock = [0]
+    s = Sampler(lambda: clock[0])
+    s.begin("1:1")
+    clock[0] = 10
+    s.accepted("1:1", 30_000_000, multipart=True)
+    clock[0] = 30
+    frame = s.sample()
+    assert frame["mbps"] == json.loads(frame["rates"])["1:1"] == 8
+    s.finish("1:1")
+    s.begin("1:2")
+    assert json.loads(s.sample()["rates"])["1:2"] == 0
+    clock[0] = 40
+    assert s.sample()["mbps"] == 0

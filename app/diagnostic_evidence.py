@@ -113,6 +113,11 @@ def display_frames(session, now):
         result.append(frame)
         try:
             rates = json.loads(raw) if len(raw) <= CELL_LIMIT else None
+            if isinstance(rates, dict):
+                window = rates.pop("_window", WINDOW)
+                if type(window) is not int or not WINDOW <= window <= 30:
+                    raise ValueError
+                frame["window_seconds"] = window
             if isinstance(rates, dict) and "_health" in rates:
                 health = rates.pop("_health")
                 if not isinstance(health, dict) or any(

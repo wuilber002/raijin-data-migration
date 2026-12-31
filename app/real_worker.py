@@ -3805,7 +3805,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             checkpoint_guard.persist(worker_session, write)
             progress_bytes += size
             elapsed_baseline = now
-            sampler.accepted(sample_key, size)
+            sampler.accepted(sample_key, size, multipart=True)
 
         if not direct or direct_clients is None:
             signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
