@@ -550,8 +550,17 @@ def submit(session, task, settings, worker):
                     def recheck_owner():
                         _check(session, task, worker)
                         _check_region_before_cloud(session, source.id)
+                    def next_head_page():
+                        # No paid call yet. Release the preparation lock between
+                        # pages, then fence against a concurrent resume or edit.
+                        session.commit()
+                        session.expire_all()
+                        current_context, current_progress = _load(session, task, worker)
+                        if current_context != context or current_progress != progress:
+                            raise SubmissionHeld('Restore checkpoint changed during P0 revalidation')
+                        recheck_owner()
                     verify_attempt(session, wave, source, item, client=cloud(context)[0],
-                                   now=worker.utcnow, after_page=recheck_owner)
+                                   now=worker.utcnow, after_page=next_head_page)
                     recheck_owner()
                 if family == 'GLACIER' or wave.planner_mode == 'P0_IMPORT':
                     _check_express_capacity(session, task, wave, settings, item)
