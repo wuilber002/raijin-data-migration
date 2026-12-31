@@ -151,6 +151,36 @@ def test_missing_panel_repair_gets_bounded_turn_while_queue_is_busy(request, bac
         assert ('sources', 0) not in jobs and ('source-summary', source) in jobs
 
 
+def test_capacity_turn_only_expedites_new_live_measurements():
+    from sqlalchemy import create_engine
+    from app import restore_slack
+    engine = create_engine('sqlite://')
+    jobs, lane = facts.panel_jobs, main.RuntimeLaneMeasurement.__table__
+    for table in (jobs, lane, rm.snapshots):
+        table.create(engine)
+    now = rm.now()
+    with engine.begin() as db:
+        for family, age in [('transfer-queue', 60), ('observability', 1)]:
+            db.execute(jobs.insert().values(tenant_id='local', family=family, scope_id=0,
+                queued_at=now-timedelta(seconds=age), due_at=now, attempts=0, requested_version=1))
+        def pick(version=1):
+            return panels._next_due_panel(db, 'local', version, now)['family']
+        db.execute(lane.insert().values(observed_at=now-restore_slack.TTL))
+        assert pick() == 'transfer-queue'
+        db.execute(lane.insert().values(observed_at=now-timedelta(seconds=2)))
+        assert pick() == 'observability'
+        assert pick(4) == pick(7) == 'transfer-queue'
+        job = jobs.update().where(jobs.c.family == 'observability')
+        db.execute(job.values(attempts=1))
+        assert pick() == 'transfer-queue'
+        db.execute(job.values(attempts=0, due_at=now+timedelta(seconds=1)))
+        assert pick() == 'transfer-queue'
+        db.execute(job.values(due_at=now))
+        db.execute(rm.snapshots.insert().values(tenant_id='local', scope_type=restore_slack.SCOPE,
+            scope_id=0, computed_at=now, generation='a', version=1, contract_version=1, payload_json='{}'))
+        assert pick() == 'transfer-queue'
+
+
 def test_global_panel_priority_is_bounded_and_respects_retry_and_scope():
     from sqlalchemy import create_engine
     engine = create_engine('sqlite://')

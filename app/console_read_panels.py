@@ -1229,6 +1229,24 @@ def _next_due_panel(connection, tenant, version, now):
     # Only applies to available turns after reserved work. Never
     # accelerate retries or change the original queue position on invalidation.
     slot = version % 10
+    if slot in (1, 3, 6, 8):
+        # The physical sample clock starts before the panel is queued. Waiting
+        # ten seconds here can consume the overlap with the preceding budget.
+        capacity = connection.execute(due.where(
+            jobs.c.family == 'observability', jobs.c.scope_id == 0,
+            jobs.c.attempts == 0, jobs.c.error_code.is_(None))).mappings().first()
+        if capacity is not None:
+            from app import console_read_models as models, restore_slack
+            from app.main import RuntimeLaneMeasurement as lane
+            snapshot = models.snapshots.c
+            published = select(snapshot.computed_at).where(
+                snapshot.tenant_id == tenant, snapshot.scope_id == 0,
+                snapshot.scope_type.in_((restore_slack.SCOPE, restore_slack.FAILURE_SCOPE)),
+                snapshot.computed_at >= lane.observed_at).exists()
+            fresh = select(lane.id).where(lane.observed_at > now - restore_slack.TTL,
+                lane.observed_at <= now, ~published).order_by(lane.observed_at.desc()).limit(1)
+            if connection.scalar(fresh) is not None:
+                return capacity
     if slot in (1, 3, 6, 8, 0, 2, 7):
         project = slot in (0, 2, 7)
         families = PROJECT_OPERATIONAL_PANELS if project else GLOBAL_OPERATIONAL_PANELS
