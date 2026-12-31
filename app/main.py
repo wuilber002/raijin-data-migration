@@ -4110,11 +4110,11 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
                                        for obj, _ in restored):
         raise ValueError('Object outside the frozen Express scope')
     new_items = []
+    if wave.planner_mode == 'P0_IMPORT':
+        from app import express_import_authority
+        approved = express_import_authority.bind_page(session, wave, (o for o, _ in restored), observed_at)
+        restored = [(o, prior) for o, prior in restored if o.id in approved]
     for obj, prior_item in restored:
-        if wave.planner_mode == 'P0_IMPORT':
-            from app import express_import_authority
-            if not express_import_authority.bind(session, wave, obj, observed_at):
-                continue
         score, band, reason, details = transfer_priority(
             obj.restore_expires_at, float(obj.planned_transfer_seconds or 0), settings, observed_at,
             wave_available_ratio=restored_ratio,

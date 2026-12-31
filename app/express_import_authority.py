@@ -101,46 +101,90 @@ def dispatch(session, item_id, token, run_id, now, *, lock=False):
     return authority(session, *row, now, lock=lock)
 
 
-def bind(session, wave, obj, now):
-    """Freeze on first availability. A refresh or a retry cannot extend a grant."""
+def _deadline(obj, now):
     from app import main as m
     available = m.utc_timestamp(obj.restored_at) if obj.restored_at else None
     if not available or available > now:
-        return False
+        return None
     temporary = obj.storage_class in ('GLACIER', 'DEEP_ARCHIVE')
     if temporary != bool(obj.restore_expires_at):
-        return False
+        return None
     until = m.utc_timestamp(obj.restore_expires_at) if temporary else available + timedelta(hours=1)
-    if until <= now:
-        return False
-    member = p.members.c
-    session.execute(p.members.update().where(member.run_id == wave.pipeline_run_id,
-        member.object_id == obj.id, member.available_at.is_(None), member.expires_at.is_(None),
-        member.identity == p.identity(wave.source, obj)).values(available_at=available, expires_at=until))
-    return authority(session, wave, obj, now) is not None
+    return until if until > now else None
 
 
-def authority(session, wave, obj, now, *, lock=False):
-    """Validate the exact version, route and current global owner on every use."""
+def _members(wave):
+    """Shared grant boundary for admission pages and single-object issuance."""
     from app import main as m
-    from app.express_preparation import destination_route_conflict
     a, b, slot = p.approvals.c, p.members.c, p.active.c
     run, config, item = m.DynamicPipelineRun, m.WaveCreationConfiguration, m.ImportPipelineItem
-    if (wave.planner_mode != 'P0_IMPORT' or wave.restore_reapproval_required
-            or wave.status in ('PAUSED', 'SUPERSEDED', 'FAILED', 'RESTORE_REAPPROVAL_REQUIRED')
-            or obj.wave_id != wave.id or obj.source_id != wave.source_id or not obj.is_current_revision
-            or not obj.restored_at or obj.state not in ('RESTORED','TRANSFERRING')
-            or m.express_priority.has_delivery_evidence(obj)
-            or destination_route_conflict(session, wave.source)):
-        return None
-    statement = select(b.expires_at).select_from(p.members).join(p.approvals, a.run_id == b.run_id).join(
+    return select(p.members).select_from(p.members).join(p.approvals, a.run_id == b.run_id).join(
         p.active, slot.run_id == a.run_id).join(run, run.id == a.run_id).join(
         config, config.id == a.configuration_id).join(item, item.pipeline_run_id == run.id).where(
             slot.slot == 1, slot.wave_id == wave.id, run.id == wave.pipeline_run_id,
             run.planner_version == p.PLANNER, run.source_id == wave.source_id, m.express_priority.active_run(run),
             config.pipeline_run_id == run.id, config.id == wave.creation_configuration_id,
             config.revision == a.revision, a.revoked_at.is_(None), a.source_id == wave.source_id,
-            item.wave_id == wave.id, item.object_id == obj.id, b.object_id == obj.id,
+            item.wave_id == wave.id, item.object_id == b.object_id)
+
+
+def _active(session, wave):
+    from app.express_preparation import destination_route_conflict
+    return (wave.planner_mode == 'P0_IMPORT' and not wave.restore_reapproval_required
+            and wave.status not in ('PAUSED', 'SUPERSEDED', 'FAILED', 'RESTORE_REAPPROVAL_REQUIRED')
+            and not destination_route_conflict(session, wave.source))
+
+
+def _eligible(wave, obj):
+    from app import main as m
+    return (obj.wave_id == wave.id and obj.source_id == wave.source_id and obj.is_current_revision
+            and obj.restored_at and obj.state in ('RESTORED', 'TRANSFERRING')
+            and not m.express_priority.has_delivery_evidence(obj))
+
+
+def bind_page(session, wave, objects, now):
+    """Freeze once per restored member; never renew a grant on replay."""
+    from app import main as m
+    from sqlalchemy import bindparam
+    if not _active(session, wave):
+        return set()
+    targets = {}
+    for obj in objects:
+        if _eligible(wave, obj) and (end := _deadline(obj, now)):
+            targets[obj.id] = (p.identity(wave.source, obj), m.utc_timestamp(obj.restored_at), end)
+    if not targets:
+        return set()
+    b = p.members.c
+    query = _members(wave).where(b.object_id.in_(targets))
+    pending = []
+    for row in session.execute(query):
+        identity, available, end = targets[row.object_id]
+        if row.identity == identity and row.available_at is None and row.expires_at is None:
+            pending.append(dict(oid=row.object_id, fingerprint=identity, start_at=available, until=end))
+    if pending:
+        session.execute(p.members.update().where(b.run_id == wave.pipeline_run_id,
+            b.object_id == bindparam('oid'), b.identity == bindparam('fingerprint'),
+            b.available_at.is_(None), b.expires_at.is_(None)).values(
+                available_at=bindparam('start_at'), expires_at=bindparam('until')), pending)
+    # Read the winning grant after competing updates. Issuance still checks
+    # live route, owner, revocation, lease and identity for each object.
+    return {row.object_id for row in session.execute(query)
+            if row.available_at and row.expires_at and
+            (row.identity, m.utc_timestamp(row.available_at), m.utc_timestamp(row.expires_at))
+            == targets[row.object_id]}
+
+
+def bind(session, wave, obj, now):
+    return obj.id in bind_page(session, wave, [obj], now)
+
+
+def authority(session, wave, obj, now, *, lock=False):
+    """Validate the exact version, route and current global owner on every use."""
+    from app import main as m
+    if not _eligible(wave, obj) or not _active(session, wave):
+        return None
+    b = p.members.c
+    statement = _members(wave).with_only_columns(b.expires_at).where(b.object_id == obj.id,
             b.identity == p.identity(wave.source,obj), b.available_at == obj.restored_at,
             b.available_at <= now, b.expires_at > now)
     if lock:

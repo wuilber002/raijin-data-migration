@@ -137,7 +137,15 @@ não são a fila de entregas desta evolução.
   token e parâmetros, um único job simulado, um manifesto e dois objetos
   reconciliados. Cinco casos SQLite passaram. A confirmação em provedor
   real e atualização da VM pertencem à homologação, não a estes testes.
-- [ ] P0-14 perf/express-dispatch-throughput: milhares de arquivos pequenos e progresso convencional.
+- [x] P0-14: autorização por página de até mil registros, escrita em lote
+  com comparação da identidade e releitura dos prazos vencedores. Verificação
+  individual preservada na emissão. Simulação local de 2.001 objetos STANDARD
+  de 64 bytes: 2.000 admitidos, um ETag divergente excluído, quarta leitura
+  sem duplicações, primeira vaga P0 e segunda convencional na mesma source.
+  SQLite: 27 SELECTs em 1,19 s; PostgreSQL 16: 30 em 4,41 s. Uma alternativa
+  com UPDATE FROM VALUES levou 6,02 s; mantido executemany. Medições da
+  entrada na fila sob carga concorrente, não da transferência para OCI.
+  Reproduzir com tests/test_express_import_load.py -k small_dispatch.
 
 Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL.
 
