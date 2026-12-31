@@ -172,9 +172,6 @@ def advance(session, run, settings):
                 return hold(None)
             if reason and reason != 'EMPTY':
                 return hold(reason)
-    point = m.express_priority.published(session, claim=True)
-    if not point:
-        return hold('UNKNOWN_BUDGET')
     item, obj = m.ImportPipelineItem, m.ObjectRecord
     # Avoid fetching metadata, tags and multipart payloads for 10,000 rows.
     candidates = (select(item.id.label('entry_id'), obj.id, obj.source_id, obj.object_key,
@@ -197,11 +194,17 @@ def advance(session, run, settings):
         sizes.append(sizing.Candidate(record.id, record.size_bytes, record.storage_class))
     if not pending:
         return hold('P0_SELECTION_CHANGED')
+    profiles = sizing.recent_profiles(session, source.id, settings)
+    point = m.express_priority.published(session, claim=True)
+    if not point:
+        return hold('UNKNOWN_BUDGET')
     now = m.utcnow()
     plan = sizing.plan(sizes, settings, run, point['payload'], now,
-                       scope=approval.scope, accepted=approval.risk_scope if approval.risk_at and approval.risk_actor else None)
+                       scope=approval.scope, profiles=profiles,
+                       accepted=approval.risk_scope if approval.risk_at and approval.risk_actor else None)
     if not plan.seconds:
         return hold(plan.reason)
+    run.historical_samples = sum(profile['samples'] for profile in profiles.values())
     name = m.automatic_wave_name(session, source, 'P0', run.next_sequence,
                                  wave_name=config.custom_wave_name(cfg))
     wave = m.Wave(source_id=source.id, pipeline_run_id=run.id, creation_configuration_id=cfg.id,

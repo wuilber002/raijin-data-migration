@@ -343,6 +343,33 @@ def test_dynamic_p0_resumes_reservations_and_spans_internal_pages(inventory, mon
     assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).count() == 503
 
 
+def test_p0_history_is_profiled_and_limits_copy_window(inventory, monkeypatch):
+    from app import express_import_sequence as sequence
+    from test_express_admission import observation, AT
+    db, source, objects = inventory
+    monkeypatch.setattr(m, 'utcnow', lambda: AT)
+    monkeypatch.setattr(m.express_priority, 'published', lambda *a, **kw: dict(payload=observation()))
+    previous = m.Wave(source_id=source.id, name='previous', max_bytes=100, status='COMPLETED',
+                      restore_days=3, restore_tier='BULK')
+    db.add(previous)
+    db.flush()
+    for obj, seconds in zip(objects, (2, 3, 4, 1900, 3000)):
+        obj.wave_id, obj.state, obj.transferred_at = previous.id, 'TRANSFERRED', AT
+        obj.transfer_elapsed_seconds = seconds
+        db.add(m.TransferQueueItem(source_id=source.id, wave_id=previous.id, object_id=obj.id,
+            size_bytes=obj.size_bytes, state='TRANSFERRED', transferred_at=AT))
+    for obj in objects[5:7]:
+        obj.storage_class = 'STANDARD'
+    db.commit()
+    data = request_for(source, objects[5:7])
+    scope = m.preview_prioritized_wave_import(source.id, data, session=db)['express']['scope']
+    run = m.express_import.reserve(db, source.id, data, actor_id=1, scope=scope)
+    db.commit()
+    wave = sequence.advance(db, run, m.runtime_settings(db))
+    assert run.historical_samples == 5 and wave.predicted_transfer_seconds == 1900
+    assert objects[5].wave_id == wave.id and objects[6].wave_id is None
+
+
 def test_p0_page_assignment_keeps_individual_estimates(inventory, monkeypatch):
     from app import express_import_sequence as sequence
     from test_express_admission import observation, AT

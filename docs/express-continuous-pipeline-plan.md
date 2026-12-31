@@ -118,8 +118,33 @@ não são a fila de entregas desta evolução.
   e volume; um ensaio por versão, sem inferir garantia de desempenho.
   Estimativas individuais de arquivos fora de ordem validadas em dois bancos.
 - [ ] Aferir memória, contenção e latência por ciclo na VM antes do aceite.
-- [ ] Fases 2 e 3 da liberação: confirmar escopo. Não confundir com os
-  marcos históricos P0-02 e P0-03 ou com o aceite operacional P0-04.
+
+### Fase 2 — proteção operacional e desempenho
+
+- [ ] P0-11 fix/express-capacity-forecast: vazão estabilizada e histórico por perfil.
+- [ ] P0-12 fix/express-restore-expiry-protection: risco global e nova avaliação antes de cada restore.
+- [ ] P0-13 fix/express-checkpoint-recovery: reinício e atualização sem duplicar pedidos, reservas ou entregas.
+- [ ] P0-14 perf/express-dispatch-throughput: milhares de arquivos pequenos e progresso convencional.
+
+Ordem: expiração em risco, P0 segura, finalização de wave, P1–P20 e NORMAL.
+
+### Fase 3 — controle e observabilidade
+
+- [ ] P0-15 feature/express-production-monitoring: totais e entregas, wave ativa,
+  estimativa de waves restantes, capacidade, previsão confiável e motivo de espera.
+- [ ] P0-16 feature/express-admission-diagnostics: planejamento, admissão, despacho
+  e conclusão nos bundles, sem chaves privadas de objetos.
+- [ ] P0-17 feature/express-operational-health: erros AWS e OCI acionáveis,
+  evidências de destino e identidade dourada da P0.
+
+### Fases posteriores — não autorizadas nesta entrega
+
+4. Homologar com simuladores antes de qualquer restore pago: #150 (dois recibos),
+   10.000/10.001 STANDARD, 1 TB e 5 TB, 100 mil e um milhão de arquivos,
+   GLACIER/DEEP_ARCHIVE, Intelligent-Tiering, reinício em restore/multipart,
+   autenticação, concorrência e falta de capacidade. Exigir autorização específica para custos.
+5. Produção assistida (100 arquivos/10 GB), limitada (1.000/100 GB), ampliada
+   (10.000/1 TB), contínua e geral. Só avançar por evidência de entrega e estabilidade.
 
 ### Controle de entregas
 

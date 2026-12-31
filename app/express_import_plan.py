@@ -2,7 +2,8 @@
 from dataclasses import dataclass
 import hashlib
 import json
-from math import ceil
+from math import ceil, isfinite
+from sqlalchemy import select
 
 from app import express_admission, restore_slack
 from app.express_import import TB, MAX_FILES
@@ -32,7 +33,25 @@ def risk_token(scope, run_id, object_id, size):
     return hashlib.sha256(binding.encode()).hexdigest()
 
 
-def plan(objects, settings, run, budget, now, *, scope, accepted=None):
+def recent_profiles(session, source_id, settings):
+    """Bound both the queue lookback and inventory PK probes, even on a cold source."""
+    from app import main as m
+    q, obj = m.TransferQueueItem, m.ObjectRecord
+    recent = (select(q.object_id, q.wave_id, q.state, q.transferred_at)
+              .where(q.source_id == source_id).order_by(q.id.desc()).limit(2048).subquery())
+    rows = session.execute(select(obj.size_bytes, obj.transfer_elapsed_seconds)
+        .select_from(recent).join(obj, obj.id == recent.c.object_id)
+        .where(recent.c.state == 'TRANSFERRED', recent.c.transferred_at.is_not(None),
+               obj.wave_id == recent.c.wave_id, *m._transfer_history_filters(source_id)))
+    groups = {}
+    for size, seconds in rows:
+        if isfinite(seconds):
+            groups.setdefault(m.prediction_bucket(size, settings.multipart_part_size_mib), []).append(seconds)
+    return {key: dict(samples=len(samples), p75_seconds=m.percentile_75(samples))
+            for key, samples in groups.items()}
+
+
+def plan(objects, settings, run, budget, now, *, scope, accepted=None, profiles=None):
     from app import main as m
     selected = []
     total = 0
@@ -59,7 +78,7 @@ def plan(objects, settings, run, budget, now, *, scope, accepted=None):
         if obj.storage_class not in ('GLACIER', 'DEEP_ARCHIVE'):
             # Non-temporary copies have a separate one-hour authority.
             deadline = min(deadline, 3600)
-        seconds, _ = m.predict_size_transfer_seconds(obj.size_bytes, settings, {})
+        seconds, _ = m.predict_size_transfer_seconds(obj.size_bytes, settings, profiles or {})
         cost = max(seconds, ceil(obj.size_bytes * 8 / 1_000_000 / rate))
         if elapsed + cost > deadline:
             if selected:
