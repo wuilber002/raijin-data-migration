@@ -766,6 +766,23 @@
         </label>
       </div>
     </form>
+    <div id="p0-auto" hidden>
+      <label><input type="checkbox" id="p0-auto-enable"> <span data-auto="auto"></span></label>
+      <div id="p0-auto-policy" hidden>
+        <div class="row">
+          <label class="field"><span data-auto="frequency"></span>
+            <select id="p0-frequency"><option value="24">24 h</option><option value="12">12 h</option><option value="6">6 h</option><option value="clock" data-auto="clock"></option></select>
+          </label>
+          <div id="p0-clock" hidden>
+            <label><span data-auto="clock"></span> <input id="p0-at" type="time" value="09:00"></label>
+            <select id="p0-zone" aria-label="Timezone"><option>America/Sao_Paulo</option><option>UTC</option></select>
+            <div class="row" id="p0-days"></div>
+            <small data-auto="daily"></small>
+          </div>
+        </div>
+        <label><input type="checkbox" id="p0-consent"> <span data-auto="consent"></span></label>
+      </div>
+    </div>
     <div id="incremental-fields" class="hidden">
       <div class="row">
         <label class="field" style="flex:1"><span>Prefixo S3 aprovado</span><input id="incremental-prefix" maxlength="3200" placeholder="s3://bucket/prefixo/" autocomplete="off"></label>
@@ -6189,12 +6206,13 @@ async function submitDynamicWaves(){
     const count=source?.inventory_objects;
     const isExpress=()=>$('#import-pipeline-priority').value==='0';
     const express=isExpress(),destination=source?.destination_bucket;
+    const discovery_schedule=window.pipelineFilter?.schedule?.();
     if(express&&!destination)return say(()=>window.t('expressImport.destinationMissing'),true);
     const prompt=()=>{
       if(express)return {message:window.t('expressImport.dynamicConfirm',{
         scope:(prefixes?copy('prefixCount',{count:fmt(prefixes.length)}):window.t('expressImport.wholeSource'))+suffixInfo,
         source:source.s3_bucket,bucket:destination,tier,days:fmt(restoreDays),size:bytes(maxBytes)
-      }),confirmLabel:copy('start')};
+      })+(discovery_schedule?'\n'+window.t('pipelinePrefix.consent'):''),confirmLabel:copy('start')};
       const selection=prefixes?copy('prefixCount',{count:fmt(prefixes.length)})
         :Number.isSafeInteger(count)&&count>=0&&!['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)
           ?copy('inventoryCount',{count:fmt(count)}):'';
@@ -6206,7 +6224,8 @@ async function submitDynamicWaves(){
     if(JSON.stringify(filters)!==JSON.stringify(window.pipelineFilter?.extensions?.()||{}))return;
     if(express!==isExpress()||selectedClass!==storageClassValue()||tier!==$('#dynamic-restore-tier').value||
       maxBytes!==dynamicWaveMaxBytes()||restoreDays!==Number($('#dynamic-restore-days').value)||$('#incremental-enabled')?.checked)return;
-    const priority=express?{pipeline_priority:0,express_scope:prefixes?'PREFIXES':'SOURCE',approved_destination:destination}:{};
+    if(JSON.stringify(discovery_schedule)!==JSON.stringify(window.pipelineFilter?.schedule?.()))return;
+    const priority=express?{pipeline_priority:0,express_scope:prefixes?'PREFIXES':'SOURCE',approved_destination:destination,discovery_schedule}:{};
     setDynamicWaveCreationBusy(true);submitting=true;
     const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...priority,...filters,prefixes,wave_name:waveName,restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
     if(source)source.pipeline_scheduled_restores=true;

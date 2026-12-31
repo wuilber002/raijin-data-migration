@@ -64,3 +64,11 @@ def test_cycle(inventory, monkeypatch, invalidate):
     assert job.objects_new == 2 and source.discovery_generation == 7
     assert job.state == 'SUCCEEDED' and not d.incomplete(db, run.id)
     assert run.status == 'SCHEDULED' and run.completed_at is None
+    summary = m.express_import.controls(db, {run.id:run}, True)[run.id]['express_import']
+    assert summary['discovery']['history'][0]['objects_new'] == 2
+    assert 'cursor' not in str(d.summaries(db))
+    run.status, run.completed_at = 'COMPLETED', NOW
+    db.commit()
+    summary = m.express_import.controls(db, {run.id:run}, True)[run.id]['express_import']
+    m.express_import.change(db, source.id, run.id, 'revoke', dict(scope=summary['scope']), 1)
+    assert not d.summaries(db)[run.id]['enabled']

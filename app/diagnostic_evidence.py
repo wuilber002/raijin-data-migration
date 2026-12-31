@@ -230,6 +230,9 @@ def operational_snapshots(session, capture):
     lane = main.RuntimeLaneMeasurement.__table__
     entries['express-production.json'] = capture.get('express-production.json',
         lambda: express_production(session))
+    from app import express_discovery
+    entries['express-discovery.json'] = capture.get('express-discovery.json',
+        lambda: express_discovery.summaries(session))
     entries['restore-risk-decisions.json'] = capture.get('restore-risk-decisions.json',
         lambda: restore_risk_history(session))
     entries['raiju-wave-samples.json'] = capture.get('raiju-wave-samples.json',

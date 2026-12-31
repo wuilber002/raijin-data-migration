@@ -252,6 +252,8 @@ def controls(session, runs, admin):
         return {}
     result = {}
     a, s = approvals.c, monitor.c
+    from app.express_discovery import summaries
+    schedules = summaries(session, ids)
     now = m.utcnow()
     cfg = m.WaveCreationConfiguration
     for row in session.execute(select(approvals, s.payload).select_from(approvals)
@@ -261,6 +263,8 @@ def controls(session, runs, admin):
             (s.configuration_id == a.configuration_id) & (s.revision == a.revision))
             .where(a.run_id.in_(ids))).mappings():
         control = dict(revoked=bool(row.revoked_at), reason=row.hold_reason)
+        if row.run_id in schedules:
+            control['discovery'] = schedules[row.run_id]
         if row.payload:
             point = json.loads(row.payload)
             age = (now - timestamp(point['observed_at'])).total_seconds()
@@ -271,7 +275,7 @@ def controls(session, runs, admin):
             if row.hold_reason not in (None, 'AWAITING_OCI_RECEIPTS') or point['catching_up']:
                 point['eta'] = None
             control['progress'] = point
-        if admin and not row.revoked_at and not runs[row.run_id].completed_at:
+        if admin and not row.revoked_at and (not runs[row.run_id].completed_at or row.run_id in schedules):
             control['scope'] = row.scope
             if row.hold_reason == 'RISK_APPROVAL_REQUIRED':
                 control['risk'] = _risk(session, row)

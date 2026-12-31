@@ -208,3 +208,33 @@ def process(db, settings, job):
         job.error = w.safe_worker_error_summary(exc)
         m.record_event(db, 'P0_DISCOVERY_FAILED', job.error, source_id=source_id)
         db.commit()
+
+
+def summaries(db, ids=None):
+    """Last five cycles per configuration, excluding keys, tokens and provider payloads."""
+    from app import main as m
+    from sqlalchemy import func
+    s, c, j = schedules.c, cycles.c, m.DiscoveryJob
+    query = select(s.run_id, s.source_id, s.next_at, s.enabled, s.reason, s.policy)
+    query = query.where(s.run_id.in_(ids)) if ids is not None else query.order_by(s.run_id.desc()).limit(100)
+    result = {}
+    for row in db.execute(query):
+        policy = Schedule.model_validate_json(row.policy)
+        result[row.run_id] = dict(source_id=row.source_id, enabled=row.enabled,
+            next_at=row.next_at if row.enabled else None, reason=row.reason,
+            cadence=policy.model_dump(exclude={'authorize_future_restores'}), history=[])
+    if not result:
+        return result
+    recent = select(c.run_id, c.job_id, c.position, func.row_number().over(
+        partition_by=c.run_id, order_by=c.job_id.desc()).label('rank')).where(
+        c.run_id.in_(list(result))).subquery()
+    r = recent.c
+    for row in db.execute(select(r.run_id, r.job_id, r.position, j.state, j.created_at, j.completed_at,
+            j.checkpoint_pages_completed, j.checkpoint_objects_observed, j.checkpoint_bytes_observed,
+            j.objects_new, j.objects_changed, j.error).select_from(recent).join(j, j.id == r.job_id)
+            .where(r.rank <= 5, j.mode == MODE).order_by(r.job_id.desc())).mappings():
+        item = dict(row)
+        if ids is None:
+            item['failed'] = bool(item.pop('error'))
+        result[row.run_id]['history'].append(item)
+    return result

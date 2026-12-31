@@ -24,7 +24,7 @@
         el('dynamic-restore-tier').value='BULK';
         el('dynamic-transfer-release-policy').value='AS_OBJECTS_AVAILABLE';
       }
-      sync();
+      renderSchedule();sync();
       if(method.value==='import-pipeline'&&importPipelineContent)previewImportPipelineFile();
     });
   }
@@ -57,7 +57,35 @@
   };
   const uri=key=>'s3://'+sources.find(s=>String(s.id)===String(selectedSource)).s3_bucket+'/'+key.split('/').map(encodeURIComponent).join('/');
   const path=()=>'/api/sources/'+selectedSource+'/waves/';
+  const auto=el('p0-auto-enable'), consent=el('p0-consent'), frequency=el('p0-frequency');
+  const recurring=()=>method.value==='dynamic'&&priority?.value==='0'&&!el('incremental-enabled')?.checked;
+  for(let i=0;i<7;i++){
+    const label=node('label',''),check=document.createElement('input'),name=node('span','');
+    check.type='checkbox';check.value=i;label.append(check,name);el('p0-days').append(label);
+    bindLabel(name,()=>new Intl.DateTimeFormat(window.raijinLocale(),{weekday:'short',timeZone:'UTC'}).format(Date.UTC(2024,0,i+1)));
+  }
+  el('p0-auto').querySelectorAll('[data-auto]').forEach(n=>bindLabel(n,()=>message(n.dataset.auto)));
+  function renderSchedule(){
+    el('p0-auto').hidden=!recurring();
+    if(!recurring())auto.checked=false;
+    if(!auto.checked)consent.checked=false;
+    el('p0-auto-policy').hidden=!auto.checked;
+    el('p0-clock').hidden=frequency.value!=='clock';
+  }
+  el('p0-auto').onchange=e=>{
+    if(e.target!==consent)consent.checked=false;
+    renderSchedule();sync();
+  };
+  function schedule(){
+    if(!recurring()||!auto.checked)return;
+    const clock=frequency.value==='clock';
+    return {interval_hours:clock?null:Number(frequency.value),authorize_future_restores:consent.checked,
+      ...(clock?{at:el('p0-at').value,zone:el('p0-zone').value,
+        weekdays:Array.from(el('p0-days').querySelectorAll(':checked'),n=>Number(n.value))}:{})};
+  }
   function blocked(){
+    const plan=schedule();
+    if(plan&&(!plan.authorize_future_restores||plan.at===''))return message('consent');
     if(method.value!=='dynamic'||!enabled.checked)return '';
     if(!active())return type.options[0].text;
     if(ext()){
@@ -90,6 +118,7 @@
     sync();
   }
   function render(){
+    renderSchedule();
     const importing=method.value==='import-pipeline';
     if(importing){enabled.checked=true;type.value='objects'}
     else if(type.value==='objects'){enabled.checked=false;type.value=''}
@@ -108,11 +137,14 @@
     method.dispatchEvent(new Event('change',{bubbles:true}));
     draw();
   }
-  window.pipelineFilter={blocked,render,extensions,prefixes:()=>active()&&entries.length?[...entries]:undefined,
+  window.pipelineFilter={blocked,render,extensions,schedule,prefixes:()=>active()&&entries.length?[...entries]:undefined,
     inlineHint:message=>validating||pending||message===emptyHint||message===type.options[0].text};
   enabled.onchange=type.onchange=switchFilter;
   document.addEventListener('raijin:wave-draft-reset',()=>{
     if(priority)priority.value='source';
+    frequency.value='24';auto.checked=consent.checked=false;
+    el('p0-at').value='09:00';el('p0-zone').selectedIndex=0;
+    el('p0-days').querySelectorAll('input').forEach(n=>n.checked=false);renderSchedule();
     suffixes.value='';ordered.checked=exact.checked=false;
     clear();cache.clear();entries=[];input.value='';list.replaceChildren();
     enabled.checked=false;type.disabled=true;type.value='';

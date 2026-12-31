@@ -95,6 +95,26 @@ def test_prefix_atomic_import_and_mode_changes(console):
     assert not errors
 
 
+def test_schedule_requires_explicit_consent(console):
+    page, requests, errors, _, _ = console
+    page.uncheck('#pipeline-filter-enabled')
+    page.select_option('#import-pipeline-priority','0')
+    page.check('#p0-auto-enable')
+    assert page.is_disabled('#wave-create-submit')
+    page.check('#p0-consent')
+    assert page.evaluate('pipelineFilter.schedule()') == dict(interval_hours=24, authorize_future_restores=True)
+    page.select_option('#p0-frequency','clock')
+    assert not page.is_checked('#p0-consent')
+    page.check('#p0-days input[value="2"]')
+    page.check('#p0-consent')
+    assert page.evaluate('pipelineFilter.schedule()') == dict(interval_hours=None, at='09:00',
+        zone='America/Sao_Paulo', weekdays=[2], authorize_future_restores=True)
+    page.select_option('#import-pipeline-priority','source')
+    assert page.is_hidden('#p0-auto')
+    assert not page.evaluate('pipelineFilter.schedule()')
+    assert not errors
+
+
 def test_extensions_require_valid_patterns_and_allow_optional_prefixes(console):
     page, requests, errors, _, _ = console
     page.select_option('#pipeline-filter-type','extensions')

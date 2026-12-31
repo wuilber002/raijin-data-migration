@@ -1,4 +1,11 @@
 {
+  "pipelinePrefix.auto": "Discovery automático P0",
+  "pipelinePrefix.frequency": "Periodicidade",
+  "pipelinePrefix.clock": "Horário fixo",
+  "pipelinePrefix.daily": "Sem dias selecionados: todos os dias.",
+  "pipelinePrefix.consent": "Autorizo continuamente o discovery, a transferência e os restores com custo de novos arquivos neste escopo até revogar a autorização.",
+  "expressImport.nextScan": "Próximo discovery",
+  "expressImport.scans": "Histórico de discovery · observados / novos / alterados",
   "pipelinePrefix.extensions": "Extensões de arquivo",
   "pipelinePrefix.patterns": "Extensões · uma por linha, em ordem de prioridade",
   "pipelinePrefix.sensitive": "Diferenciar maiúsculas e minúsculas",

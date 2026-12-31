@@ -1,4 +1,11 @@
 {
+  "pipelinePrefix.auto": "Automatic P0 discovery",
+  "pipelinePrefix.frequency": "Frequency",
+  "pipelinePrefix.clock": "Fixed time",
+  "pipelinePrefix.daily": "No days selected: every day.",
+  "pipelinePrefix.consent": "I authorize recurring discovery, transfers and paid restores for new files in this scope until revoked.",
+  "expressImport.nextScan": "Next discovery",
+  "expressImport.scans": "Discovery history · observed / new / changed",
   "pipelinePrefix.extensions": "File extensions",
   "pipelinePrefix.patterns": "Extensions · one per line, in priority order",
   "pipelinePrefix.sensitive": "Case-sensitive",
