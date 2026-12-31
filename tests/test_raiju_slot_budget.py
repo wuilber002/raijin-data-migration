@@ -18,3 +18,13 @@ def test_receipts_and_occupancy():
     assert end["bytes"] - start.get("bytes", 0) == 6
     assert end["download_ms"] - start.get("download_ms", 0) == 200
     assert end["occupied"] == end["waiting"] == end["reserved_bytes"] == 0
+
+
+def test_fifo_divides_budget_among_contenders():
+    with mp.participant(), mp.participant(), mp.participant(), mp.participant():
+        with mp.turn() as first, mp.turn() as second:
+            with mp.window(8, 64 << 20, host(), first) as count:
+                assert count == 2
+                with mp.window(8, 64 << 20, host(), second) as borrowed:
+                    assert borrowed == 4
+    assert mp.snapshot()["participants"] == 0

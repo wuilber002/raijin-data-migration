@@ -14,12 +14,28 @@ _reserved = 0
 _slots = 0
 _waiting = deque()
 _metrics = Counter()
+_active = 0
+_changed = threading.Condition(_lock)
+
+
+@contextmanager
+def participant():
+    global _active
+    with _lock:
+        _active += 1
+    try:
+        yield
+    finally:
+        with _changed:
+            _active -= 1
+            _changed.notify_all()
 
 
 def snapshot():
     """Process counters since boot, plus instantaneous admission gauges."""
     with _lock:
-        return dict(_metrics, occupied=_slots, reserved_bytes=_reserved, waiting=len(_waiting))
+        return dict(_metrics, occupied=_slots, reserved_bytes=_reserved, waiting=len(_waiting),
+                    participants=_active)
 
 
 def effective_multipart_part_size(total_size: int, configured_size: int) -> int:
@@ -95,6 +111,12 @@ def window(requested, size, capacity, ticket=None):
     with _lock:
         available = max(0, capacity.memory_available_bytes - 1024 * MIB)
         limit = min(MAX_PARTS_IN_FLIGHT, capacity.effective_cap)
+        if ticket is not None and _active > 1:
+            # Share the lane, but lend idle slots if no other file is waiting.
+            share = max(1, limit // _active)
+            if len(_waiting) == 1:
+                share = max(share, min(4, limit - _slots))
+            requested = min(requested, share)
         budget = min(available, capacity.memory_total_bytes // 2)
         # In-flight windows may exceed a new sample. A negative count is
         # truthy in Python and must not consume the waiting object's turn.
@@ -109,6 +131,7 @@ def window(requested, size, capacity, ticket=None):
             count = 0
         elif count > 0 and ticket is not None:
             _waiting.popleft()
+            _changed.notify_all()
         _reserved += count * cost
         _slots += count
         if count:
@@ -120,6 +143,8 @@ def window(requested, size, capacity, ticket=None):
         with _lock:
             _slots -= count
             _reserved -= count * cost
+            if count:
+                _changed.notify_all()
 
 
 class ReadBudget:
@@ -156,13 +181,14 @@ def turn():
         with _lock:
             if ticket in _waiting:
                 _waiting.remove(ticket)
+                _changed.notify_all()
 
 
 def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None, report_incomplete=None):
     """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
     policy = Parallelism()
     offset = 0
-    with ThreadPoolExecutor(max_workers=MAX_PARTS_IN_FLIGHT, thread_name_prefix="raiju-part") as pool:
+    with participant(), ThreadPoolExecutor(max_workers=MAX_PARTS_IN_FLIGHT, thread_name_prefix="raiju-part") as pool:
         while offset < len(numbers):
             check()
             with turn() as ticket:
@@ -191,7 +217,8 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                                         count = admitted
                                         speed = process_window(pool, batch[:count], copy, save, digest, report, report_incomplete)
                                 break
-                    time.sleep(.25)
+                    with _changed:
+                        _changed.wait(.25)
             offset += count
             policy.observe(count, speed, time.monotonic())
 
