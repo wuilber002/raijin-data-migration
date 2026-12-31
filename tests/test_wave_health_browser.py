@@ -21,14 +21,28 @@ def test_health_alerts_and_copy(page):
       Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.copied=text}});
     }""",catalogs)
     page.add_script_tag(path='app/static/wave-health.js')
+    page.evaluate("""RaijinWaveHealth.receive({at:new Date(Date.now()-125000).toISOString(),
+        incidents:[],waves:{}})""")
+    page.locator('#aws-health-banner').click()
+    modal=page.locator('#wave-health-modal')
+    assert '90-second' in modal.inner_text() and 'Wave health unavailable' in modal.inner_text()
+    page.evaluate("lang='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert '90 segundos' in modal.inner_text() and 'Última atualização' in modal.inner_text()
+    page.evaluate("RaijinWaveHealth.receive({at:new Date().toISOString(),waves:{},incidents:[]})")
+    assert catalogs['pt-BR']['waveHealth.resolved'] in modal.inner_text()
+    assert '90 segundos' not in modal.inner_text()
+    modal.locator('button.secondary').click()
+    page.evaluate("lang='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
     page.evaluate("""()=>RaijinWaveHealth.receive({at:new Date().toISOString(),
       incidents:[{connection_id:2,aws_region:'us-east-1',source_ids:[34],last_failure_at:new Date().toISOString(),
+        first_failure_at:new Date(Date.now()-125500).toISOString(),
         operation:'AssumeRole',error_code:'InvalidClientTokenId',message:'Invalid <img> token',request_id:'req1'}],
       waves:{151:{severity:'danger',incident:0,task:'POLL_RESTORE'},152:{severity:'danger',incident:0}}})""")
     assert page.locator('.wave-health-icon').count()==3
     assert '2' in page.locator('.wave-health-total').inner_text()
     page.locator('#aws-health-banner').click()
     assert not page.locator('#wave-health-modal img').count()
+    assert '2m 5s' in modal.inner_text()
     page.get_by_text('Copy evidence',exact=True).click()
     assert 'Invalid <img> token' in page.evaluate('window.copied')
     page.evaluate("lang='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
@@ -36,6 +50,7 @@ def test_health_alerts_and_copy(page):
     page.evaluate("RaijinWaveHealth.receive({at:new Date().toISOString(),waves:{},incidents:[]})")
     assert not page.locator('.wave-health-icon,.wave-health-total').count()
     assert not page.locator('#aws-health-banner').is_visible()
+    assert catalogs['pt-BR']['waveHealth.resolved'] in modal.inner_text()
     modal=page.locator('#wave-health-modal')
     assert page.evaluate("typeof window.reviewLegacyDispatch") == 'undefined'
     page.evaluate("""RaijinWaveHealth.receive({at:new Date().toISOString(),incidents:[],

@@ -16,9 +16,39 @@
   close.onclick=()=>closeModal('#wave-health-modal');
   header.append(title,close);panel.append(header,content);modal.append(panel);document.body.append(banner,modal);
   let data=null,selected=null;
+  const staleAfter=90000, status=node('div'),seen=new Map();
+  panel.insertBefore(status,content);
+  function stale(){
+    return !Number.isFinite(Date.parse(data.at))||Date.now()-Date.parse(data.at)>staleAfter;
+  }
+  function date(value){
+    return Number.isFinite(Date.parse(value))?new Date(value).toLocaleString(window.raijinLocale?.()):tr('unknown');
+  }
+  function duration(ms){
+    if(!Number.isFinite(ms)||ms<0)return tr('unknown');
+    const s=Math.floor(ms/1000);
+    return [s>=3600?Math.floor(s/3600)+'h':'',s>=60?Math.floor(s/60)%60+'m':'',s%60+'s'].filter(Boolean).join(' ');
+  }
+  function refreshStatus(){
+    status.replaceChildren(node('p',tr('updated',{at:date(data.at)})));
+    if(stale()){
+      status.append(node('strong',tr('stale')),node('p',tr('staleReason',{
+        duration:duration(Date.now()-Date.parse(data.at)-staleAfter)})),node('p',tr('staleAction')));
+    }else if(!content.childElementCount)status.append(node('p',tr('resolved')));
+    for(const el of content.querySelectorAll('[data-alert-start]')){
+      el.textContent=tr(el.dataset.label,{duration:duration(Date.parse(data.at)-Number(el.dataset.alertStart))});
+    }
+  }
+  function timing(start,label){
+    const el=node('p');
+    el.dataset.alertStart=String(start);
+    el.dataset.label=label;
+    content.append(el);
+  }
   function evidence(incident){
     return ['AWS #'+incident.connection_id+' · '+incident.aws_region,
-      new Date(incident.last_failure_at).toISOString(),incident.operation+' · '+incident.error_code,
+      Number.isFinite(Date.parse(incident.last_failure_at))?new Date(incident.last_failure_at).toISOString():tr('unknown'),
+      incident.operation+' · '+incident.error_code,
       incident.message||tr('missing'),incident.request_id?'Request ID: '+incident.request_id:''].filter(Boolean).join('\n');
   }
   function copyable(text){
@@ -56,11 +86,13 @@
     title.textContent=selected?'#'+selected+' · '+tr('title'):tr('title');
     close.textContent=tr('close');content.replaceChildren();
     const issue=data.waves[selected];
-    if(selected&&!issue){content.append(node('p',tr('resolved')));return;}
+    if(selected&&!issue){refreshStatus();return;}
     if(issue)content.append(node('strong',describe(issue)));
     data.incidents.forEach((incident,i)=>{
       if(selected&&issue.incident!==i)return;
       const ids=Object.keys(data.waves).filter(id=>data.waves[id].incident===i);
+      content.append(node('strong',tr('blocked')+' · AWS #'+incident.connection_id));
+      timing(Date.parse(incident.first_failure_at),'duration');
       content.append(node('p',tr('affected',{sources:incident.source_ids.join(', '),waves:ids.join(', ')||'—'})));
       copyable(evidence(incident));
       if(window.raijinConsoleRole==='ADMIN'){
@@ -75,10 +107,16 @@
       if(!selected&&row.incident!=null&&!row.detail&&!row.missing_restore)continue;
       if(row.missing_restore)content.append(node('p',tr('missingRestoreHelp')));
       if(!selected)content.append(node('p','#'+id+' · '+describe(row)));
+      if(row.incident==null||row.task||row.missing_restore){
+        content.append(node('p',tr('component',{name:row.task==='TRANSFER_CONTINUOUS'?'Raiju':'Raikō::Sei'})));
+        timing(seen.get(id),'observed');
+        if(!row.missing_restore&&!row.evidence_hold)content.append(node('p',tr('waveAction')));
+      }
       if(row.evidence_hold)renderEvidence(content,id);
       if(row.detail)copyable(row.detail);
       if(row.task==='POLL_RESTORE'&&row.severity==='danger')content.append(node('p',tr('poll')));
     }
+    refreshStatus();
   }
   function open(id){
     selected=id;details();openModal('#wave-health-modal');
@@ -102,9 +140,10 @@
   function paint(){
     if(!data)return;
     const count=Object.values(data.waves).filter(row=>row.severity==='danger').length;
-    const stale=Date.now()-Date.parse(data.at)>90000;
-    banner.hidden=!data.incidents.length&&!stale;
-    banner.textContent=(data.incidents.length?tr('banner',{count:data.incidents.length}):'')+(stale?' '+tr('stale'):'');
+    const outdated=stale();
+    if(!modal.classList.contains('hidden'))refreshStatus();
+    banner.hidden=!data.incidents.length&&!outdated;
+    banner.textContent=(data.incidents.length?tr('banner',{count:data.incidents.length}):'')+(outdated?' '+tr('stale'):'');
     const heading=document.querySelector('#transfer-queue .restore-operation .queue-panel-heading .hint');
     if(heading){
       let total=heading.querySelector('.wave-health-total');
@@ -133,8 +172,13 @@
     }
   }
   window.RaijinWaveHealth={paint,receive(value){
-    if(value&&(!data||Date.parse(value.at)>=Date.parse(data.at))){
+    if(value&&(!data||!Number.isFinite(Date.parse(data.at))||Date.parse(value.at)>=Date.parse(data.at))){
+      for(const id of seen.keys())if(!value.waves[id])seen.delete(id);
+      for(const [id,row] of Object.entries(value.waves)){
+        if(!seen.has(id)||JSON.stringify(row)!==JSON.stringify(data?.waves[id]))seen.set(id,Date.parse(value.at));
+      }
       const changed=JSON.stringify(value.waves)!==JSON.stringify(data?.waves)||
+        JSON.stringify(value.recovery)!==JSON.stringify(data?.recovery)||
         JSON.stringify(value.incidents)!==JSON.stringify(data?.incidents);
       data=value;
       if(changed&&!modal.classList.contains('hidden'))details();

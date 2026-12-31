@@ -35,7 +35,7 @@ def collect(session):
         if not affected:
             continue
         incident = {k: block[k] for k in ('connection_id', 'aws_region', 'operation', 'error_code',
-                                          'request_id', 'last_failure_at')}
+                                          'request_id', 'first_failure_at', 'last_failure_at')}
         incident.update(message=messages.get(block['incident_id']), source_ids=[s.id for s in affected])
         for source in affected:
             owners[source.id] = len(incidents)
