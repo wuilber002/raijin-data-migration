@@ -104,7 +104,7 @@ class RecentRate:
 
 
 @contextmanager
-def window(requested, size, capacity, ticket=None):
+def window(requested, size, capacity, ticket=None, *, recycle=False):
     """Budget both read chunks and joined payloads across all objects in this process."""
     global _reserved, _slots
     cost = 2 * size + 32 * MIB
@@ -124,7 +124,7 @@ def window(requested, size, capacity, ticket=None):
         if capacity.factor < 1:
             count = min(count, 1)
         # With no probe, retain the original single-stream behavior.
-        if requested > 0 and not count and not _slots:
+        if requested > 0 and not count and not _reserved:
             count = 1
         head = _waiting[0] if _waiting else None
         if head is not ticket:
@@ -137,11 +137,24 @@ def window(requested, size, capacity, ticket=None):
         if count:
             _metrics["peak_slots"] = max(_metrics["peak_slots"], _slots)
             _metrics["windows"] += 1
+    remaining = count
+
+    def release(n=1):
+        nonlocal remaining
+        global _slots
+        with _changed:
+            if not 0 <= n <= remaining:
+                raise RuntimeError("Invalid multipart slot release")
+            remaining -= n
+            _slots -= n
+            _changed.notify_all()
+
     try:
-        yield count
+        yield (count, release) if recycle else count
     finally:
         with _lock:
-            _slots -= count
+            # Completed futures still hold payloads for the ordered digest.
+            _slots -= remaining
             _reserved -= count * cost
             if count:
                 _changed.notify_all()
@@ -200,8 +213,9 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                             raise RuntimeError("Multipart admission lost waiting ticket")
                         first = _waiting[0] is ticket and _slots < MAX_PARTS_IN_FLIGHT
                     if first:
-                        admission = window(min(policy.width, len(numbers) - offset), part_size, capacity(part_size), ticket)
-                        with admission as count:
+                        admission = window(min(policy.width, len(numbers) - offset), part_size,
+                                           capacity(part_size), ticket, recycle=True)
+                        with admission as (count, release):
                             if count:
                                 with _lock:
                                     delay = round((time.monotonic() - queued) * 1000)
@@ -209,13 +223,14 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                                     _metrics["max_wait_ms"] = max(_metrics["max_wait_ms"], delay)
                                 batch = numbers[offset:offset + count]
                                 if admit_batch is None:
-                                    speed = process_window(pool, batch, copy, save, digest, report, report_incomplete)
+                                    speed = process_window(pool, batch, copy, save, digest, report, report_incomplete, release)
                                 else:
                                     with admit_batch(batch) as admitted:
                                         if type(admitted) is not int or not 1 <= admitted <= count:
                                             raise ValueError("Invalid multipart batch admission")
+                                        release(count - admitted)
                                         count = admitted
-                                        speed = process_window(pool, batch[:count], copy, save, digest, report, report_incomplete)
+                                        speed = process_window(pool, batch[:count], copy, save, digest, report, report_incomplete, release)
                                 break
                     with _changed:
                         _changed.wait(.25)
@@ -223,7 +238,7 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
             policy.observe(count, speed, time.monotonic())
 
 
-def process_window(pool, batch, copy, save, digest, report, report_incomplete=None):
+def process_window(pool, batch, copy, save, digest, report, report_incomplete=None, release=None):
     started = time.monotonic()
     pending = {pool.submit(copy, number): number for number in batch}
     stats = {}
@@ -255,6 +270,9 @@ def process_window(pool, batch, copy, save, digest, report, report_incomplete=No
                 _metrics["errors"] += 1
             if error is None:
                 error = exc
+        finally:
+            if release:
+                release()
     if error is not None:
         if report_incomplete is not None:
             # Every submitted future was drained locally. A transport error
