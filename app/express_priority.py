@@ -423,7 +423,26 @@ def publication_query(generation, version, computed_at):
         s.version == version, s.computed_at == computed_at, restore_slack.not_superseded(s))
 
 
-def published(session, *, claim, inflight_parts=False):
+def publication_miss(session, point, *, locked):
+    """Explain a refused pin with read-only probes. Never authorize from them."""
+    from app import console_read_models as models, restore_slack
+    from app.express_admission_trace import note
+    identity = point['generation'], point['version'], point['computed_at']
+    if locked and session.scalar(publication_query(*identity)) is not None:
+        note(cause='PUBLICATION_LOCK_BUSY')
+        return
+    s, c = models.snapshots.c, models.control.c
+    current = session.execute(select(s.version, s.generation, s.computed_at)
+        .select_from(models.snapshots.join(models.control, s.tenant_id == c.tenant_id))
+        .where(c.id == 1, s.generation == c.generation, s.scope_type == restore_slack.SCOPE,
+               s.scope_id == 0)).first()
+    if current and (current.generation, current.version, current.computed_at) != identity:
+        note(cause='PUBLICATION_CHANGED', current_version=current.version)
+    else:
+        note(cause='PUBLICATION_INVALIDATED')
+
+
+def published(session, *, claim, inflight_parts=False, import_claim=False):
     """Fence the exact generation and publication used to spend capacity."""
     from app import console_read_models as models, restore_slack
     from app.express_admission_trace import note
@@ -459,13 +478,15 @@ def published(session, *, claim, inflight_parts=False):
     check = publication_query(point['generation'], point['version'], point['computed_at'])
     if claim:
         # Kei pins the console control row FOR NO KEY UPDATE even for
-        # unrelated UI work. For already leased parts pin the capacity
-        # row only. Keep every control predicate; the issuance fence checks
-        # the publication again after the source read, before each write.
+        # unrelated UI work. Imported claims recheck the control predicates
+        # after the lane barrier; parts also recheck before every write.
         check = check.with_for_update(read=True, skip_locked=True,
-                                      of=models.snapshots if inflight_parts else None)
+                                      of=models.snapshots if inflight_parts or import_claim else None)
     if session.scalar(check) is None:
-        note(cause='PUBLICATION_BUSY_OR_CHANGED' if claim else 'PUBLICATION_CHANGED')
+        if claim:
+            publication_miss(session, point, locked=True)
+        else:
+            note(cause='PUBLICATION_CHANGED')
         return None
     if payload.get('reason') != 'OBSERVED':
         note(cause='MEASUREMENT_REJECTED')

@@ -225,6 +225,7 @@ def test_incomplete_express_publication_hides_capacity(request, backend, monkeyp
 
 
 def test_inflight_parts_tolerate_kei_control_pin_not_capacity_write(pipeline_postgres, monkeypatch):
+    from app.express_admission_trace import trace
     from sqlalchemy import select
     from app import restore_slack
 
@@ -244,11 +245,16 @@ def test_inflight_parts_tolerate_kei_control_pin_not_capacity_write(pipeline_pos
         with factory() as db:
             assert express_priority.published(db, claim=True) is None
             assert express_priority.published(db, claim=True, inflight_parts=True)
+            assert express_priority.published(db, claim=True, import_claim=True)
         s = rm.snapshots.c
         assert kei.scalar(select(s.version).where(s.scope_type == restore_slack.SCOPE)
                           .with_for_update()) is not None
         with factory() as db:
             assert express_priority.published(db, claim=True, inflight_parts=True) is None
+            details = {}
+            with trace(details):
+                assert express_priority.published(db, claim=True, import_claim=True) is None
+            assert details['cause'] == 'PUBLICATION_LOCK_BUSY'
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])

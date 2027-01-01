@@ -98,7 +98,7 @@ def candidate(session, source_ids, now, *, claim, holds):
         return hold('DRAINING' if settings else 'NO_SETTINGS')
     if not claim and priority.risk_pending(session, settings, now):
         return hold('RESTORE_RISK')
-    point = priority.published(session, claim=claim)
+    point = priority.published(session, claim=claim, import_claim=claim)
     if not point:
         return hold('UNAVAILABLE')
     size = priority._part_charge(obj, settings)
@@ -107,10 +107,19 @@ def candidate(session, source_ids, now, *, claim, holds):
     reason = priority.shared_capacity(session, point, item, now, claim=claim, part_bytes=size,
         checked_buffer=settings.continuous_transfer_min_buffer_seconds, import_deadline=deadline)
     if reason != 'WOULD_FIT':
+        if claim:
+            from app.express_admission_trace import note
+            note(cause=reason)
         return hold(reason)
     if authority(session, wave, obj, m.utcnow()) != deadline:
         return hold('SCOPE_CHANGED')
     if claim:
+        # The lane and exact capacity row are pinned, not Kei's UI control.
+        # Reject cutovers, invalidations and failed refreshes during admission.
+        if session.scalar(priority.publication_query(
+                point['generation'], point['version'], point['computed_at'])) is None:
+            priority.publication_miss(session, point, locked=False)
+            return hold('UNAVAILABLE')
         item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
     return item
 

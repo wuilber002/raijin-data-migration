@@ -36,6 +36,25 @@ def test_inflight_parts_pin_only_capacity_but_require_same_publication(monkeypat
     assert priority.published(db, claim=True, inflight_parts=True) is None
 
 
+@pytest.mark.parametrize('locked,version,expected', [
+    (True, 10, 'PUBLICATION_LOCK_BUSY'), (False, 11, 'PUBLICATION_CHANGED'),
+    (False, 10, 'PUBLICATION_INVALIDATED')])
+def test_refused_claim_diagnostics_never_authorize(locked, version, expected):
+    from app.express_admission_trace import trace
+    from unittest.mock import Mock
+    db = Mock()
+    point = snapshot(main.utcnow())
+    db.scalar.return_value = 10 if locked else None
+    db.execute.return_value.first.return_value = Mock(
+        version=version, generation=point['generation'], computed_at=point['computed_at'])
+    details = {}
+    with trace(details):
+        assert priority.publication_miss(db, point, locked=True) is None
+    assert details['cause'] == expected
+    if version == 11:
+        assert details['current_version'] == 11
+
+
 def test_capacity_trace_distinguishes_rejected_publications(monkeypatch):
     from app import console_read_models as rm, restore_slack
     from app.express_admission_trace import trace
