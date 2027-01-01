@@ -379,6 +379,24 @@ def active_leases(session):
         predicate=queue.c.state == 'LEASED', order=[queue.c.id], limit=1000)
 
 
+def discovery_timings(session):
+    from app.main import Event
+    fields = ('job_id', 'attempt', 'page', 'objects', 'selected', 'client_builds',
+              'client_ms', 'list_ms', 'precommit_ms')
+    result = []
+    records = session.execute(select(Event.source_id, Event.created_at, Event.message)
+        .where(Event.kind == 'P0_DISCOVERY_TIMING').order_by(Event.id.desc()).limit(5001)).all()
+    for source_id, at, message in records[:5000]:
+        try:
+            data = json.loads(message)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            result.append(dict(source_id=source_id, at=at.isoformat(), **{
+                k: data[k] for k in fields if type(data.get(k)) is int}))
+    return dict(available=True, truncated=len(records)>5000, rows=result)
+
+
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
     from app import backup_config
@@ -411,6 +429,8 @@ def operational_snapshots(session, capture):
     entries['express-planning.json'] = capture.get('express-planning.json', lambda: express_plans(session))
     entries['express-active-items.json'] = capture.get('express-active-items.json', lambda: express_active_items(session))
     from app import express_discovery
+    entries['express-discovery-timing.json'] = capture.get('express-discovery-timing.json',
+        lambda: discovery_timings(session))
     entries['express-discovery.json'] = capture.get('express-discovery.json',
         lambda: dict(available=True, runs=express_discovery.summaries(session)))
     entries['restore-risk-decisions.json'] = capture.get('restore-risk-decisions.json',

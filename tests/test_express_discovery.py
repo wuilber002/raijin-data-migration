@@ -92,7 +92,9 @@ def test_policy():
 
 
 @pytest.mark.parametrize('invalidate', [False, True])
-def test_cycle(inventory, monkeypatch, invalidate):
+@pytest.mark.parametrize('limit', [1, 100])
+def test_cycle(inventory, monkeypatch, invalidate, limit):
+    monkeypatch.setattr(d, 'PAGE_LIMIT', limit)
     db, source, records = inventory
     records[0].object_key, records[1].object_key = 'a/existing.txt', 'b/existing.txt'
     db.commit()
@@ -126,7 +128,11 @@ def test_cycle(inventory, monkeypatch, invalidate):
         return dict(KeyCount=2, IsTruncated=more, NextContinuationToken='next' if more else None,
             Contents=[dict(Key=req['Prefix'] + key, Size=1, StorageClass='STANDARD',
                            ETag='"abc"', LastModified=NOW) for key in keys])
-    monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (SimpleNamespace(list_objects_v2=listing), None, None))
+    builds = []
+    def clients(*args, **kwargs):
+        builds.append(True)
+        return SimpleNamespace(list_objects_v2=listing), None, None
+    monkeypatch.setattr(w, 'aws_clients', clients)
     for _ in range(3):
         job.attempts += 1
         job.worker_id, job.state, job.lease_expires_at = w.WORKER_ID, 'RUNNING', NOW + timedelta(minutes=5)
@@ -137,6 +143,14 @@ def test_cycle(inventory, monkeypatch, invalidate):
             assert job.state == 'FAILED' and db.query(m.ObjectRecord).count() == 12
             return
         assert job.state in ('READY', 'SUCCEEDED'), job.error
+        if job.state == 'SUCCEEDED':
+            break
+    assert len(builds) == (3 if limit == 1 else 1)
+    assert job.checkpoint_pages_completed == 3
+    from app.diagnostic_evidence import discovery_timings
+    timings = discovery_timings(db)['rows']
+    assert [row['page'] for row in timings] == [3, 2, 1]
+    assert sum(row['client_builds'] for row in timings) == len(builds)
     assert seen == [('a/',None), ('a/','next'), ('b/',None)]
     assert job.objects_new == 2 and source.discovery_generation == 7
     assert job.state == 'SUCCEEDED' and not d.incomplete(db, run.id)

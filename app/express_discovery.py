@@ -1,7 +1,9 @@
 """Opt-in, configuration-bound discovery. Never advance a source-wide generation."""
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+import json
 import re
+import time
 from app.schedule_engine import DiscoverySchedule
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -228,47 +230,82 @@ def _snapshot(db, identity, source_id):
     return source, job, cycle, run, prefixes, ext
 
 
+PAGE_LIMIT = 100
+TURN_SECONDS = 60
+
+
+def _profile(source):
+    from app import aws_auth_blocker
+    return (source.aws_region, source.s3_bucket,
+            aws_auth_blocker.configuration_fingerprint(source) if source.aws_connection else None)
+
+
 def process(db, settings, job):
     from app import main as m, real_worker as w, incremental_pipeline
     identity = job._incremental_claim
     source_id = job.source_id
+    started = time.monotonic()
+    s3 = profile = None
     try:
-        source, job, cycle, run, prefixes, ext = _snapshot(db, identity, source_id)
-        request = dict(Bucket=source.s3_bucket, Prefix=job.checkpoint_prefix, MaxKeys=w.DISCOVERY_MAX_KEYS)
-        if cycle.cursor:
-            request['ContinuationToken'] = cycle.cursor
-        s3, _, _ = w.aws_clients(settings, source.aws_region, source, _request_config=w.DISCOVERY_REQUEST_CONFIG)
-        db.rollback()
-        page = s3.list_objects_v2(**request)
-        rows, token = incremental_pipeline._page(page, identity[0], request['Prefix'], cycle.cursor)
-        source, job, current, run, prefixes, ext = _snapshot(db, identity, source_id)
-        if current != cycle:
-            raise w.DiscoveryJobCancelled()
-        selected = []
-        for row in rows:
-            key = row['object_key']
-            if row['state'] == 'FOLDER_MARKER' or (ext and not (
-                    key if ext.sensitive else key.lower()).endswith(ext.patterns)):
-                continue
-            row.pop('job_id')
-            row.update(source_id=source_id, state=m.ObjectState.DISCOVERED)
-            selected.append(row)
-        if selected:
-            m.merge_discovery_rows(db, source, selected, job)
-        now = m.utcnow()
-        job.checkpoint_pages_completed += 1
-        job.checkpoint_objects_observed += len(rows)
-        job.checkpoint_bytes_observed += sum(r['size_bytes'] for r in rows)
-        job.checkpoint_recorded_at = now
-        pos = cycle.position + int(not token)
-        db.execute(cycles.update().where(cycles.c.job_id == job.id).values(position=pos, cursor=token))
-        job.worker_id = job.lease_expires_at = job.error = None
-        if pos < len(prefixes):
-            job.state, job.available_at, job.checkpoint_prefix = 'READY', now, prefixes[pos]
-        else:
-            job.state, job.completed_at = 'SUCCEEDED', now
-            m.record_event(db, 'P0_DISCOVERY_COMPLETED', f'P0 #{run.id}: discovery #{job.id}', source_id=source_id)
-        db.commit()
+        for index in range(PAGE_LIMIT):
+            begin = time.monotonic()
+            db.expire_all()
+            source, job, cycle, run, prefixes, ext = _snapshot(db, identity, source_id)
+            request = dict(Bucket=source.s3_bucket, Prefix=job.checkpoint_prefix, MaxKeys=w.DISCOVERY_MAX_KEYS)
+            if cycle.cursor:
+                request['ContinuationToken'] = cycle.cursor
+            auth_ms = None
+            if profile != _profile(source):
+                profile = _profile(source)
+                auth_start = time.monotonic()
+                s3, _, _ = w.aws_clients(settings, source.aws_region, source, _request_config=w.DISCOVERY_REQUEST_CONFIG)
+                auth_ms = round((time.monotonic() - auth_start) * 1000)
+            db.rollback()
+            listing = time.monotonic()
+            page = s3.list_objects_v2(**request)
+            list_ms = round((time.monotonic() - listing) * 1000)
+            rows, token = incremental_pipeline._page(page, identity[0], request['Prefix'], cycle.cursor)
+            source, job, current, run, prefixes, ext = _snapshot(db, identity, source_id)
+            if profile != _profile(source):
+                raise ValueError('P0_SELECTION_CHANGED')
+            if current != cycle:
+                raise w.DiscoveryJobCancelled()
+            selected = []
+            for row in rows:
+                key = row['object_key']
+                if row['state'] == 'FOLDER_MARKER' or (ext and not (
+                        key if ext.sensitive else key.lower()).endswith(ext.patterns)):
+                    continue
+                row.pop('job_id')
+                row.update(source_id=source_id, state=m.ObjectState.DISCOVERED)
+                selected.append(row)
+            if selected:
+                m.merge_discovery_rows(db, source, selected, job)
+            now = m.utcnow()
+            job.checkpoint_pages_completed += 1
+            job.checkpoint_objects_observed += len(rows)
+            job.checkpoint_bytes_observed += sum(r['size_bytes'] for r in rows)
+            job.checkpoint_recorded_at = now
+            pos = cycle.position + int(not token)
+            db.execute(cycles.update().where(cycles.c.job_id == job.id).values(position=pos, cursor=token))
+            done = pos == len(prefixes)
+            release = done or index + 1 >= PAGE_LIMIT or time.monotonic() - started >= TURN_SECONDS
+            if release:
+                job.worker_id = job.lease_expires_at = job.error = None
+            if done:
+                job.state, job.completed_at = 'SUCCEEDED', now
+                m.record_event(db, 'P0_DISCOVERY_COMPLETED', f'P0 #{run.id}: discovery #{job.id}', source_id=source_id)
+            else:
+                job.checkpoint_prefix = prefixes[pos]
+                if release:
+                    job.state, job.available_at = 'READY', now
+            timing = dict(job_id=job.id, attempt=identity[1], page=job.checkpoint_pages_completed,
+                          objects=len(rows), selected=len(selected), client_builds=int(auth_ms is not None),
+                          client_ms=auth_ms, list_ms=list_ms, precommit_ms=round((time.monotonic()-begin)*1000))
+            m.record_event(db, 'P0_DISCOVERY_TIMING', json.dumps(timing), source_id=source_id)
+            db.commit()
+            if release:
+                return
     except (w.DiscoveryMaintenancePause, w.DiscoveryJobCancelled):
         db.rollback()
     except Exception as exc:
