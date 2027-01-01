@@ -6,7 +6,12 @@ Branch: fix/raiju-kei-deadlock-prevention. Incidente: 04:12–04:27 BRT.
 - [x] Renovação PostgreSQL independente, agrupada e limitada por validade.
 - [x] Conferir propriedade nas chamadas de dados e token na liquidação.
 - [x] Recuperar ciclos de despacho sem repetir efeitos externos e tarefas P0 órfãs.
-- [ ] Reconciliar atividade física e alertar sobre divergências.
+- [x] Reconciliar atividade física e alertar sobre divergências.
+
+O publicador compara tentativas ativas com reservas por lote. O navegador
+apenas compara identificadores exibidos com a amostra vigente: divergência
+visual é amarela; ausência de reserva confirmada pelo publicador é vermelha.
+Não há sondagem de inventário durante a leitura da Queue.
 
 Homologação após instalação: acompanhar a #154 durante consolidação,
 comparar tokens válidos com execuções observadas e confirmar no bundle

@@ -124,6 +124,34 @@ class Sampler:
 sampler = Sampler()
 
 
+def check_ownership(session, row):
+    """One indexed probe per physical frame, never per browser or card."""
+    from sqlalchemy import select
+    from app.main import ObjectRecord as Object, TransferQueueItem as Item
+    rates = json.loads(row['rates'])
+    context = rates.get('_context')
+    if not context:
+        return row
+    ids = [int(key.split(':')[0]) for key in context]
+    with session.begin_nested():
+        if session.get_bind().dialect.name == 'postgresql':
+            session.execute(text("SET LOCAL statement_timeout='300ms'"))
+        rows = session.execute(select(Object.id, Object.transfer_started_at, Item.wave_id)
+            .join(Item, Item.object_id == Object.id)
+            .where(Object.id.in_(ids), Object.wave_id == Item.wave_id,
+                   Object.state == 'TRANSFERRING', Item.state == 'LEASED',
+                   Item.lease_token.is_not(None), Item.lease_owner.is_not(None),
+                   Item.lease_expires_at > row['observed_at'])).all()
+        if session.get_bind().dialect.name == 'postgresql':
+            session.execute(text("SET LOCAL statement_timeout=DEFAULT"))
+    valid = {identity(oid, at if at.tzinfo else at.replace(tzinfo=timezone.utc)): wave
+             for oid, at, wave in rows if at}
+    missing = sum(valid.get(k) != info['wave_id'] for k, info in context.items())
+    if missing:
+        rates.setdefault('_health', {})['ownership'] = missing
+    return dict(row, rates=json.dumps(rates))
+
+
 def persist(session, row):
     if session.get_bind().dialect.name == 'postgresql':
         # Independent sampler, not a query on the dashboard path. A failed
@@ -172,6 +200,11 @@ def publishing(sessions):
                         rates["_multipart"] = lane
                         row["rates"] = json.dumps(rates)
                     with sessions() as session:
+                        try:
+                            row = check_ownership(session, row)
+                        except Exception as exc:
+                            session.rollback()
+                            print('RAIJU_OWNERSHIP_PROBE_FAILED', type(exc).__name__, flush=True)
                         persist(session, row)
             except Exception as exc:
                 print(f"Raiju sample skipped: {type(exc).__name__}", flush=True)

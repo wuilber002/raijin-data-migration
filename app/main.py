@@ -12669,7 +12669,9 @@ def current_lane_rate(session, now):
         health = rates.pop("_health", {})
         lane = rates.pop("_multipart", None)
         parts = rates.pop("_parts", {})
-        rates.pop("_context", None)  # Bundle-only evidence, not a worker rate.
+        context = rates.pop("_context", {})
+        observed = {key: info['wave_id'] for key, info in context.items()
+                    if key in rates and isinstance(info, dict) and type(info.get('wave_id')) is int}
         multipart = None
         if parts and isinstance(lane, dict):
             from app.raiju_multipart import MAX_PARTS_IN_FLIGHT
@@ -12678,7 +12680,8 @@ def current_lane_rate(session, now):
         return dict(transfer_live_mbps=row.mbps if valid else None,
                     transfer_live_window_seconds=rates.pop("_window", raiju_throughput.WINDOW),
                     transfer_sample_at=at if valid else None, transfer_sample_valid_until=until,
-                    transfer_health=health, transfer_worker_rates=rates, transfer_multipart=multipart)
+                    transfer_health=health, transfer_worker_rates=rates, transfer_multipart=multipart,
+                    transfer_observed_waves=observed)
     gap = timedelta(seconds=transfer_planning_rate.MAX_GAP_SECONDS)
     for at, rate in session.execute(_lane_samples(now - gap, now, 8)):
         at = utc_timestamp(at)

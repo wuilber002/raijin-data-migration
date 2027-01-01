@@ -8224,6 +8224,9 @@ async function saveAwsConnectionRegion(event){
   .lane-flow-step.leased strong{display:grid;grid-template-columns:minmax(0,1fr) 17px;align-items:start}
   .lane-flow-title{min-width:0;overflow-wrap:anywhere}
   .raiju-progress{margin-top:.35rem}
+  .raiju-progress .raiju-observed{padding:.5rem;color:#fbbf24;border-left:3px solid currentColor}
+  .raiju-progress .raiju-observed.conflict{color:#f87171}
+  .raiju-progress [data-reconciling]{display:none!important}
   .raiju-progress .lane-raijus{margin:0;color:#dbeafe;font-size:1rem;overflow-wrap:anywhere}
   .raiju-grid{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.6rem}
   .raiju-sources{flex:999 1 min(100%,15rem);min-width:0;padding:.55rem .7rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;font-size:.84rem;overflow-wrap:anywhere}

@@ -29,6 +29,28 @@ def test_shared_lane_rate_expires_without_refresh(health,locale,help_text):
     assert not card.get_by_role('status').count()
 
 
+def test_observed_copy_replaces_false_idle_summary(health):
+    health.evaluate("""async()=>{
+      document.querySelector('#view-queue').insertAdjacentHTML('beforeend',
+        '<div class="raiju-progress"><h4 class="lane-raijus">0 copying</h4><div><div class="raiju-sources">Idle</div></div></div>');
+      window.raijinLocale=()=> 'en-US';
+      Object.assign(ops.activity,{transfer_health:{ownership:1},transfer_worker_rates:{'1:2':81},
+        transfer_observed_waves:{'1:2':154},transfer_sample_at:new Date().toISOString(),
+        transfer_sample_valid_until:new Date(Date.now()+15000).toISOString()});
+      await RaijinHealthPanels.refreshCore();
+    }""")
+    assert 'valid lease' in health.inner_text('#alerts')
+    assert '#154 · 81 Mbps' in health.inner_text('.raiju-observed')
+    assert not health.locator('.lane-raijus').is_visible()
+    health.evaluate("""async()=>{
+      Object.assign(ops.activity,{transfer_health:{},transfer_observed_waves:{},transfer_worker_rates:{}});
+      ops.time='recovered';
+      await RaijinHealthPanels.refreshCore();
+    }""")
+    assert health.locator('.lane-raijus').is_visible()
+    assert not health.locator('.raiju-observed').count()
+
+
 def test_transfer_health_alerts(health):
     health.evaluate("""async()=>{
       Object.assign(ops.activity,{transfer_health:{blocked:3,stalled:5},

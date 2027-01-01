@@ -146,7 +146,7 @@ def display_frames(session, now):
             if isinstance(rates, dict) and "_health" in rates:
                 health = rates.pop("_health")
                 if not isinstance(health, dict) or any(
-                        k not in ("blocked", "stalled") or type(v) is not int or v < 0
+                        k not in ("blocked", "stalled", "ownership") or type(v) is not int or v < 0
                         for k, v in health.items()):
                     raise ValueError
                 frame["health"] = health

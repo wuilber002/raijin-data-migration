@@ -102,7 +102,9 @@
   const syncRates = () => {
     const data = globalOperations?.activity;
     const fresh = Date.parse(data?.transfer_sample_valid_until) > Date.now();
+    const visible = new Set();
     for (const card of document.querySelectorAll('.raiju-card.copying[data-sample-key]')) {
+      visible.add(card.dataset.sampleKey);
       syncMultipart(card, fresh ? data.transfer_multipart : null);
       if (!data?.transfer_worker_rates) continue;
       const line = card.querySelector('.raiju-speed')?.parentElement;
@@ -113,6 +115,37 @@
       line.classList.toggle('long-rate', value.length >= 13);
       line.setAttribute('aria-label', line.getAttribute('aria-label').split(':')[0]+': '+value);
     }
+    const heading = document.querySelector('.raiju-progress .lane-raijus');
+    if (!heading) return;
+    const observed = Object.entries(fresh ? data.transfer_observed_waves || {} : {});
+    const missing = observed.filter(([key]) => !visible.has(key));
+    const conflict = fresh && data.transfer_health?.ownership > 0;
+    const grid = heading.nextElementSibling;
+    const sources = grid?.querySelector('.raiju-sources');
+    const mismatch = missing.length > 0 || conflict;
+    for (const node of [heading, sources]) {
+      if (!node) continue;
+      if (mismatch && !node.hidden) {
+        node.dataset.reconciling = '1';
+        node.hidden = true;
+      } else if (!mismatch && node.dataset.reconciling) {
+        delete node.dataset.reconciling;
+        node.hidden = false;
+      }
+    }
+    const panel = heading.parentElement;
+    let notice = panel.querySelector('.raiju-observed');
+    if (!mismatch) { notice?.remove(); return; }
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.setAttribute('role','status');
+      heading.before(notice);
+    }
+    notice.className = 'raiju-observed' + (conflict ? ' conflict' : '');
+    const files = observed.map(([key,wave]) => '#' + wave + ' · ' +
+      fmt(data.transfer_worker_rates[key]) + ' Mbps').join(' | ');
+    notice.textContent = t(conflict ? 'topAlerts.ownership' : 'topAlerts.syncingRoster',
+      {n:fmt(conflict ? data.transfer_health.ownership : missing.length)}) + ' ' + files;
   };
   const activity = () => {
     syncRates();
@@ -203,7 +236,7 @@
     const frame = data?.activity;
     if (Date.parse(frame?.transfer_sample_valid_until) > Date.now()) {
       const health = frame.transfer_health;
-      for (const key of ['blocked', 'stalled']) {
+      for (const key of ['ownership', 'blocked', 'stalled']) {
         const n = health?.[key];
         if (Number.isSafeInteger(n) && n > 0)
           rows.push(['transfer-'+key, 'bad', t('topAlerts.'+key, {n:fmt(n)})]);
@@ -348,7 +381,7 @@
   const queueVisible = () => Boolean(document.querySelector('#view-queue.active'));
   const frameFields = data => Object.fromEntries(['transfer_live_mbps','transfer_live_window_seconds',
     'transfer_sample_at','transfer_sample_valid_until','transfer_worker_rates','transfer_health',
-    'transfer_multipart'].map(key=>[key,data[key]]));
+    'transfer_multipart','transfer_observed_waves'].map(key=>[key,data[key]]));
   // Refresh only the indexed frame, not the inventory or the complete Queue.
   let readingFrame = false;
   const liveQueue = () => queueVisible() && !document.hidden &&

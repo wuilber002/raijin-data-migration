@@ -1,4 +1,6 @@
 {
+  "topAlerts.ownership": "Transferências ativas sem reserva válida correspondente: {{n}}. Verifique a Queue antes de reiniciar.",
+  "topAlerts.syncingRoster": "Transferências detectadas fora da lista atual: {{n}}. Sincronizando a Queue.",
   "topAlerts.blocked": "PostgreSQL: {{n}} sessão(ões) do Raijin aguardando lock em consultas com mais de 15 s. Verifique os bloqueios no banco.",
   "topAlerts.stalled": "Raijus sem progresso confirmado há pelo menos 2 minutos: {{n}}. Verifique as transferências na Queue.",
   "revision.edit": "Editar",
