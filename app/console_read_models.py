@@ -2509,8 +2509,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         # A physical lane sample has no source owner. Refresh the private
         # capacity budget even if no transfer object changed during this tick.
         refresh_requested = panels.capacity_requested(batch['ledger'], now())
+        private_turn = False
         if refresh_requested or any(kind == flight_capacity_inputs.RUNTIME for kind, _ in batch['ledger']):
             panels.publish(connection, current, {('global', 0)}, version, families={'observability'})
+            if next_state == 'SHADOW' and remaining > 0 and time.monotonic()-started < budget_seconds:
+                from app import express_operational
+                private_turn = express_operational.publish(connection, current, version, now())
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
                 panels.publish(connection, current, dirty, version, families=panels.PROGRESS_FAMILIES[mode])
@@ -2536,7 +2540,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             remaining -= seeded
             if seeded:
                 version = int(current["version"]) + 1
-        if (not release_checkpoint and shared_turn and remaining > 0 and next_state == "SHADOW"
+        if (not private_turn and not release_checkpoint and shared_turn and remaining > 0 and next_state == "SHADOW"
                 and time.monotonic() - started < budget_seconds):
             panel_processed = (panels.tick(connection, current, int(current['version'])+1, preferred_family='wave-cost', max_units=remaining)
                 if int(current['version']) % 4 == 3 and cost_publications.panel_due(connection, current, now())
@@ -2796,6 +2800,10 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
             health['reason_codes'].append('PROJECT_CHANGES_PENDING')
     else:
         health = projection_health(connection, current)
+    if health['reason_codes'] == ['TRANSFER_HISTORY_UPGRADE_PENDING'] and health['availability'] == 'STALE':
+        from app import restore_slack
+        if scope == restore_slack.SCOPE:
+            health = dict(health, availability='AVAILABLE', reason_codes=[])
     if scope == "ui/observability" and event_recovery.pending(connection, current["tenant_id"]):
         health["availability"] = "STALE"
         health["reason_codes"].append("EVENT_RECOVERY_PENDING")

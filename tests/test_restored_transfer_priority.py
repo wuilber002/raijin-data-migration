@@ -112,6 +112,8 @@ def test_slot_evidence_is_structured(session):
     later = dict(row, id=row['id']+1, reason='RECOVERING')
     timeline = admission_timeline(dict(slot_decisions=dict(rows=[later, row], more=True)))
     assert timeline['rows'] == [row, later] and timeline['truncated']
+    assert timeline['metrics']['by_reason'] == {'RESERVED': 1, 'RECOVERING': 1}
+    assert timeline['metrics']['publications'] == 1
     assert not admission_timeline({})['available']
 
 

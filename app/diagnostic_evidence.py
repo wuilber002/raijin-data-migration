@@ -248,7 +248,12 @@ def admission_timeline(production):
     if not slots:
         return dict(available=False, rows=[])
     rows = sorted(slots['rows'], key=lambda row: (row['created_at'], row['id']))
-    return dict(available=True, truncated=slots['more'], order='created_at,id', rows=rows)
+    from collections import Counter
+    metrics = dict(decisions=len(rows), by_reason=dict(Counter(row['reason'] for row in rows)),
+                   refresh_requests=sum(bool(row.get('refresh')) for row in rows),
+                   rechecks=sum(bool(row.get('recheck')) for row in rows),
+                   publications=len({row['version'] for row in rows if row.get('version')}))
+    return dict(available=True, truncated=slots['more'], order='created_at,id', rows=rows, metrics=metrics)
 
 
 def express_production(session):

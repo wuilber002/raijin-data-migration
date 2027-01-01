@@ -55,6 +55,20 @@ def compare(engine, factory, at):
     return actual
 
 
+def test_operational_publication_without_ui(fixture, monkeypatch):
+    from app import express_operational, express_priority, restore_slack
+    engine, *_ = fixture
+    stamp = freeze(monkeypatch)
+    monkeypatch.setattr(express_priority, 'protect_restores', lambda _: True)
+    monkeypatch.setattr(observability, 'build', lambda view: pytest.fail('UI coupled'))
+    with engine.begin() as c:
+        current = rm.state(c)
+        version = current['version'] + 1
+        assert express_operational.publish(c, current, version, stamp)
+        assert c.scalar(select(rm.snapshots.c.version).where(
+            rm.snapshots.c.scope_type == restore_slack.SCOPE)) == version
+
+
 @pytest.mark.parametrize('phase', ['prepare', 'publish'])
 def test_express_failure_does_not_block_public_snapshot(fixture, monkeypatch, phase, caplog):
     from app import restore_slack
