@@ -6090,7 +6090,7 @@ def dispatch_boundary(session):
             session.rollback()
 
 
-def lane_client(session, settings, source):
+def lane_client(session, settings, source, *, express_cache=None, wave_id=None):
     """Resolve credentials and assume the role outside the lane transaction."""
     from sqlalchemy.orm import Session, joinedload
     sid = source.id
@@ -6102,7 +6102,26 @@ def lane_client(session, settings, source):
             raise RuntimeError('Source missing during Raiju setup')
         aws_auth_blocker.require_available(reader, snapshot)
         reader.expunge_all()
-    return aws_clients(settings, snapshot.aws_region, snapshot)
+    if express_cache is None or not wave_id:
+        return aws_clients(settings, snapshot.aws_region, snapshot)
+    from app.region_route_guard import snapshot_matches_profile
+    region = snapshot.aws_connection_region
+    connection = snapshot.aws_connection
+    if (not region or not connection or connection.archived_at or not region.active
+            or region.aws_connection_id != connection.id or region.aws_region != snapshot.aws_region
+            or snapshot.aws_bucket_region != snapshot.aws_region
+            or not snapshot_matches_profile(snapshot.aws_endpoint_snapshot_json, region)):
+        express_cache.clear()
+        return aws_clients(settings, snapshot.aws_region, snapshot)
+    key = (wave_id, sid, snapshot.s3_bucket, snapshot.destination_bucket,
+           aws_auth_blocker.configuration_fingerprint(snapshot))
+    now = time.monotonic()
+    if express_cache.get('key') == key and now < express_cache['until']:
+        return express_cache['client'], None, None
+    express_cache.clear()
+    result = aws_clients(settings, snapshot.aws_region, snapshot)
+    express_cache.update(key=key, until=now + 60, client=result[0])
+    return result
 
 
 class ExpressOpportunity:
@@ -6997,7 +7016,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
 
     setup_held = object()
 
-    def open_borrower(candidate, now):
+    # One short-lived S3 client per dispatcher, never a cached lease or grant.
+    small_express_cache = {}
+
+    def open_borrower(candidate, now, *, small_express=False):
         owner = candidate.wave.source
         if maintenance.locked_control(session.connection(), shared=True)['active']:
             return setup_held
@@ -7009,7 +7031,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         renew_lane_leases()
         session.commit()
         try:
-            client, _, _ = timing.call('guest_setup', lane_client, session, settings, owner)
+            if small_express:
+                client, _, _ = timing.call('guest_setup', lambda: lane_client(
+                    session, settings, owner, express_cache=small_express_cache, wave_id=candidate.wave_id))
+            else:
+                client, _, _ = timing.call('guest_setup', lane_client, session, settings, owner)
             return client
         except Exception as error:
             aws_auth_blocker.record_failure(session, owner, error)
@@ -7162,7 +7188,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             if not lane:
                 audit('TASK_BUSY', item_id)
                 return
-            client = open_borrower(lane, now)
+            client = open_borrower(lane, now, small_express=(
+                lane.wave_id == active.id and 0 <= item.size_bytes <= 64 * 1024**2))
             if client is setup_held:
                 audit('SETUP_HELD', item_id)
                 return

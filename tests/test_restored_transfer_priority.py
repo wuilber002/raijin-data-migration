@@ -1229,6 +1229,23 @@ def test_express_retries_final_claim_before_ordinary_refill(session, monkeypatch
         session, monkeypatch, 3, 2, 'express-claim')
 
 
+def test_small_express_client_is_bounded_and_scoped(session, monkeypatch):
+    source, wave, _, _ = queued(session, 'small-p0')
+    cache = {}
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_: (object(), None, None))
+    def open_client(identity):
+        return worker.lane_client(session, None, source, express_cache=cache, wave_id=identity)[0]
+    first = open_client(wave.id)
+    assert open_client(wave.id) is first
+    assert open_client(wave.id + 1) is not first
+    second = open_client(wave.id)
+    cache['until'] = 0
+    assert open_client(wave.id) is not second
+    third = open_client(wave.id)
+    source.aws_connection.secret_ocid = 'rotated-test-reference'
+    assert open_client(wave.id) is not third
+
+
 def test_express_wins_next_released_slot(session, monkeypatch):
     test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         session, monkeypatch, 3, 2, 'express')
