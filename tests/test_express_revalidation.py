@@ -139,6 +139,28 @@ def test_capture_can_bridge_two_publications_without_extending_grants(monkeypatc
     assert calls.call_count == 34
 
 
+def test_contention_retains_session_but_never_replays_unresolved_writes(monkeypatch):
+    from app.express_window_reservation import reservation_hold
+    db = Mock()
+    db.scalar.side_effect = [1, 22, 1, 11]
+    assert reservation_hold(db, 11, 76) == 'PEER_WINDOW_BUSY'
+    assert reservation_hold(db, 11, 76) == 'WINDOW_ALREADY_RESERVED'
+    wait = Mock()
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)
+    op = Mock(side_effect=[WindowUnavailable('CONTROLLER_UNAVAILABLE')] * 35 +
+              [WindowUnavailable('PEER_WINDOW_BUSY'), 'fresh'])
+    assert worker.revalidate_express(op, Mock(), progress=lambda: 52) == 'fresh'
+    assert wait.call_count == 36
+    op = Mock(side_effect=WindowUnavailable('WINDOW_ALREADY_RESERVED'))
+    with pytest.raises(WindowUnavailable):
+        worker.revalidate_express(op, Mock(), progress=lambda: 52)
+    assert op.call_count == 1
+    op = Mock(side_effect=WindowUnavailable('PEER_WINDOW_BUSY'))
+    with pytest.raises(WindowUnavailable):
+        worker.revalidate_express(op, Mock(), progress=lambda: 52)
+    assert op.call_count == 61
+
+
 def test_refresh_exhaustion_schedules_durable_retry(monkeypatch):
     wait = Mock()
     monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)

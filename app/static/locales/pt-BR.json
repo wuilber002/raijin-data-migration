@@ -3045,6 +3045,7 @@
   "transferRetry.reason.LEASE_BUSY": "P0 · Reserva bloqueada; nova verificação pendente",
   "transferRetry.reason.LEASE_LOST": "P0 · Reserva sem validade",
   "transferRetry.reason.CONTROLLER_UNAVAILABLE": "P0 · Controlador temporariamente indisponível",
+  "transferRetry.reason.PEER_WINDOW_BUSY": "P0 · Aguardando a janela multipart de outro arquivo",
   "transferRetry.reason.NO_COMMIT_WINDOW": "P0 · Aguardando janela segura para finalizar o upload",
   "transferRetry.reason.EXPRESS_WINDOW_CLOSED": "Janela de transferência Express encerrada",
   "transferRetry.reason.EXPRESS_CREATE_UNCONFIRMED": "Criação do upload multipart não confirmada; revisão manual necessária",

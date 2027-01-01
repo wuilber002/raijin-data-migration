@@ -38,7 +38,7 @@ class Turns:
         try:
             with self.condition:
                 if not self.condition.wait_for(lambda: self.queue[0] is ticket, timeout):
-                    raise WindowUnavailable('WINDOW_ALREADY_RESERVED')
+                    raise WindowUnavailable('PEER_WINDOW_BUSY')
             yield
         finally:
             with self.condition:

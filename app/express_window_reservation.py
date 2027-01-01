@@ -152,6 +152,17 @@ class PartIssuance:
             return bool(self._pending)
 
 
+def reservation_hold(session, item_id, import_run_id):
+    if session.scalar(select(reservation.c.id)) is None:
+        return None
+    if import_run_id:
+        owner = session.scalar(select(reservation.c.item_id))
+        if type(owner) is int and owner != item_id:
+            return 'PEER_WINDOW_BUSY'
+    # Our own outstanding requests may already have reached the provider.
+    return 'WINDOW_ALREADY_RESERVED'
+
+
 def _lock_lane(session):
     from app.main import RuntimeLaneControlState
     lane = RuntimeLaneControlState.__table__
@@ -221,8 +232,9 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
         return Grant('INVALID_REQUEST')
     if not _lock_lane(session):
         return Grant('CONTROLLER_UNAVAILABLE')
-    if session.scalar(select(reservation.c.id)) is not None:
-        return Grant('WINDOW_ALREADY_RESERVED')
+    busy_reason = reservation_hold(session, item_id, import_run_id)
+    if busy_reason:
+        return Grant(busy_reason)
     queue = TransferQueueItem.__table__
     obj = ObjectRecord.__table__
     row = session.execute(select(queue.c.lease_token, queue.c.lease_expires_at, queue.c.state,
@@ -416,8 +428,9 @@ class DurableWindow:
                 self.barrier(session)
                 if not _lock_lane(session):
                     raise WindowUnavailable('CONTROLLER_UNAVAILABLE')
-            if session.scalar(select(reservation.c.id)) is not None:
-                raise WindowUnavailable('WINDOW_ALREADY_RESERVED')
+            busy_reason = reservation_hold(session, self.item_id, self.import_run_id)
+            if busy_reason:
+                raise WindowUnavailable(busy_reason)
             if self.barrier:
                 budget, extra, hold = self.observe(session)
                 reason = hold or restore_slack.simulate(budget, extra, self.clock())
