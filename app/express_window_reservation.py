@@ -402,6 +402,15 @@ class DurableWindow:
 
     def check_unresolved(self):
         """Block retries before any destination lookup or upload creation."""
+        with self._turn():
+            self._check_unresolved()
+
+    def _turn(self):
+        from contextlib import nullcontext
+        from app.express_shared import turns
+        return turns.take() if self.import_run_id else nullcontext()
+
+    def _check_unresolved(self):
         with self.sessions.begin() as session:
             if self.barrier:
                 self.barrier(session)
@@ -417,6 +426,12 @@ class DurableWindow:
 
     @contextmanager
     def admit(self, sizes, *, part_numbers=(), request_ids=None, upload_id=None, issuance=None):
+        with self._turn(), self._admit(sizes, part_numbers=part_numbers, request_ids=request_ids,
+                                      upload_id=upload_id, issuance=issuance) as count:
+            yield count
+
+    @contextmanager
+    def _admit(self, sizes, *, part_numbers, request_ids, upload_id, issuance):
         sizes = tuple(sizes)[:MAX_BATCH_PARTS]
         part_numbers = tuple(part_numbers)[:MAX_BATCH_PARTS]
         if request_ids is not None and (not isinstance(upload_id, str) or not 1 <= len(upload_id) <= 255

@@ -6561,7 +6561,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         nonlocal cycle_dispatched_items, small_run, region_held
         borrowed = item.source_id != anchor.source_id
         source = session.get(Source, item.source_id)
-        dedicated = borrowed and item.id == express_key
+        dedicated = borrowed and express_task is not None and item.wave_id == express_task.wave_id
         sponsor = express_task if dedicated else guest_task
         meter = guest_timing if borrowed and not dedicated else timing
         if borrowed and (not sponsor or sponsor.wave.source_id != source.id
@@ -6908,7 +6908,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
 
     def finish_express(*, empty=False):
         nonlocal express_task, express_client, express_key
-        if express_task is None or express_key in reservations:
+        if (express_task is None or express_key in reservations
+                or any(entry[1] == express_task.wave_id for entry in futures.values())):
             return
         finalizer.drain()
         lane = express_task
@@ -6960,7 +6961,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             slots = [slot for slot in slots if slot not in reserved]
             if not slots:
                 return
-        if express_task is not None or any(entry[1] == active.id for entry in futures.values()):
+        running = sum(entry[1] == active.id for entry in futures.values())
+        if (running >= (2 if target >= 4 else 1)
+                or express_task is not None and express_task.wave_id != active.id):
             if released:
                 audit('P0_ALREADY_RUNNING')
             return
@@ -6977,8 +6980,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         if finalizer.keys:
             finalizer.drain()
         now = utcnow()
-        lane = task if source.id == sid else (
-            guest_task if guest_task is not None and guest_task.wave.source_id == sid else None)
+        lane = express_task or (task if source.id == sid else (
+            guest_task if guest_task is not None and guest_task.wave.source_id == sid else None))
         due = express_watch.due(sid, time.monotonic(), busy=False)
         if due:
             risk_bounds_cache.entries.clear()

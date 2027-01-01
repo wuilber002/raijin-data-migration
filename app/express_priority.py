@@ -865,11 +865,15 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
         # Protect the gap between leasing an item and reserving the first
         # window, as well as the time between successive grants.
         is_express = ~ordinary(queue.wave_id)
-        active = active.add_columns(is_express.label('is_express'))
+        active = active.add_columns(is_express.label('is_express'), queue.wave_id, queue.restore_expires_at)
     leases = session.execute(active.where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
-    if part_bytes is not None and any(row.is_express for row in leases):
-        return 'WINDOW_ALREADY_RESERVED'
     slots = min(limits.approved_workers, limits.effective_worker_cap, restore_slack.MAX_ACTIVE)
+    if part_bytes is not None and any(row.is_express for row in leases):
+        from app.express_shared import permits_peer
+        if (import_deadline is None or obj.storage_class != 'STANDARD' or candidate.restore_expires_at
+                or not permits_peer(leases, candidate.wave_id, min(slots, limits.target_workers or 0),
+                                    budget, accounted)):
+            return 'WINDOW_ALREADY_RESERVED'
     # A drained controller sets both limits to zero because there was no
     # backlog. Waiting for another ordinary copy to restart it would strand
     # the only authorized file. Screen one item, never raise the stored
