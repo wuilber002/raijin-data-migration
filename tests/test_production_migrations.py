@@ -529,6 +529,19 @@ def test_v161_preserves_existing_reservation_and_adds_empty_commit_evidence(time
             assert 'multipart_upload_marker' in {entry['name'] for entry in inspect(connection).get_columns('objects')}
 
 
+def test_v181_upgrade_preserves_previous_inventory(timeline_database):
+    engine = timeline_database
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE objects DROP COLUMN publication_job_id'))
+        connection.execute(text('ALTER TABLE express_discovery_cycles DROP COLUMN isolated'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 181'))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as connection:
+            assert 'publication_job_id' in {c['name'] for c in inspect(connection).get_columns('objects')}
+            assert 'isolated' in {c['name'] for c in inspect(connection).get_columns('express_discovery_cycles')}
+
+
 def test_release_manifest_declares_current_production_schema_revision():
     manifest = json.loads((Path(__file__).resolve().parents[1] / "release-manifest.json").read_text(encoding="utf-8"))
     assert type(manifest["contracts"]["database_schema"]) is int

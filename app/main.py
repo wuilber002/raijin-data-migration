@@ -885,6 +885,7 @@ class ObjectRecord(Base):
     # revision the only one eligible for subsequent planning.
     is_current_revision: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     previous_object_id: Mapped[int | None] = mapped_column(ForeignKey("objects.id"), nullable=True, index=True)
+    publication_job_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     object_key: Mapped[str] = mapped_column(String(2048))
     # Frozen at discovery. The worker must never derive a destination again
@@ -1752,7 +1753,14 @@ def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job
         select(ObjectRecord).where(ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True), ObjectRecord.object_key.in_(keys))
     )}
     reserved = set()
-    if job and job.mode == express_discovery.MODE and existing:
+    recurring = job is not None and job.mode == express_discovery.MODE
+    unpublished = set()
+    if recurring and existing:
+        prior_jobs = {obj.publication_job_id for obj in existing.values() if obj.publication_job_id}
+        if prior_jobs:
+            unpublished = prior_jobs - set(session.scalars(select(DiscoveryJob.id).where(
+                DiscoveryJob.id.in_(prior_jobs), DiscoveryJob.source_id == source.id,
+                DiscoveryJob.mode == express_discovery.MODE, DiscoveryJob.state == 'SUCCEEDED')))
         reserved = set(session.scalars(select(ImportPipelineItem.object_id).where(
             ImportPipelineItem.object_id.in_([obj.id for obj in existing.values()]))))
     fresh: list[dict] = []
@@ -1767,9 +1775,16 @@ def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job
             # once for this revision and is never recomputed on rediscovery,
             # retry, multipart resume or deep audit.
             fresh.append({**row, "destination_object_key": resolve_destination_object_key(source, row["object_key"])})
+            if recurring:
+                fresh[-1]['publication_job_id'] = job.id
             new += 1
             continue
-        if not discovery_row_changed(prior, row):
+        if not discovery_row_changed(prior, row) and not (
+                recurring and row.get('storage_class') and row['storage_class'] != prior.storage_class):
+            # Only keys observed again can recover from an interrupted scan.
+            if (recurring and prior.publication_job_id in unpublished and prior.id not in reserved
+                    and prior.wave_id is None and prior.state == ObjectState.DISCOVERED):
+                prior.publication_job_id = job.id
             continue
         # Any wave assignment is audit evidence. Do not silently repoint an
         # already planned/restored/transferred object to a newer S3 revision.
@@ -1800,6 +1815,8 @@ def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job
                                     previous_version_id=prior.version_id, current_version_id=row.get("version_id"),
                                     previous_last_modified=prior.last_modified, current_last_modified=row.get("last_modified")))
         statistics_deltas.append((prior.storage_class, -1, -int(prior.size_bytes)))
+        if recurring:
+            prior.publication_job_id = job.id
         for field in ("size_bytes", "version_id", "etag", "storage_class", "archive_status", "last_modified", "source_checksum", "checksum_algorithm"):
             if field in row and row[field] is not None:
                 setattr(prior, field, row[field])
@@ -3260,6 +3277,7 @@ def prepare_application_schema() -> None:
         "delivery_integrity_verified_at": "TIMESTAMP WITH TIME ZONE",
         "multipart_upload_id": "VARCHAR(255)",
         "multipart_upload_marker": "VARCHAR(32)",
+        "publication_job_id": "BIGINT",
         "multipart_part_size": "INTEGER",
         "multipart_parts_json": "TEXT NOT NULL DEFAULT '{}'",
         "multipart_updated_at": "TIMESTAMP WITH TIME ZONE",
@@ -18727,6 +18745,7 @@ def require_discovered_storage_class(session: Session, source_id: int, value: st
 def discovered_object_filters(source_id: int, prefix: str = "", storage_class: str = "") -> list:
     filters = [ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True), ObjectRecord.state == ObjectState.DISCOVERED]
     filters.append(~import_discovery.blocked(ObjectRecord,utcnow()))
+    filters.append(express_discovery.published(ObjectRecord))
     # A future import owns its membership even before its first wave exists.
     # Normal pipelines (and ad-hoc selectors) must leave those rows alone.
     filters.append(~select(ImportPipelineItem.id).join(DynamicPipelineRun).where(
@@ -18796,7 +18815,8 @@ def _preview_import_rows(session, source_id, keys, discovery_draft_id, *, expres
         ImportPipelineItem.wave_id.is_(None),
         DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL),
     ).exists()
-    reserved = or_(import_discovery.blocked(ObjectRecord, utcnow(), discovery_draft_id), pending)
+    reserved = or_(import_discovery.blocked(ObjectRecord, utcnow(), discovery_draft_id), pending,
+                   ~express_discovery.published(ObjectRecord))
     return session.execute(select(
         ObjectRecord.id, ObjectRecord.object_key, ObjectRecord.size_bytes,
         ObjectRecord.state, ObjectRecord.wave_id, ObjectRecord.storage_class,
@@ -18833,6 +18853,7 @@ def prioritized_wave_import_selection(session: Session, source_id: int, keys: li
             ObjectRecord.source_id == source_id,
             ObjectRecord.is_current_revision.is_(True),
             ObjectRecord.object_key.in_(keys[start:start + PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK]),
+            express_discovery.published(ObjectRecord),
         ).execution_options(populate_existing=lock)
         if lock:
             query = query.with_for_update(skip_locked=True)

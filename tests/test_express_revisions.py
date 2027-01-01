@@ -78,6 +78,75 @@ def test_reservations_finish_before_new_scope(setup, monkeypatch):
     assert rev.pending(db, run.id)
 
 
+def recurring(setup):
+    db, source, run, _, _ = setup
+    d.register(db, source, run, d.Schedule(authorize_future_restores=True))
+    d.tick(db, AT + timedelta(days=1))
+    db.commit()
+    return db.query(m.DiscoveryJob).one()
+
+
+def test_running_scan_packs_only_published_inventory(setup):
+    db, source, run, _, _ = setup
+    job = recurring(setup)
+    row = dict(source_id=source.id, object_key='a/first.bam', size_bytes=6, etag='new',
+               state='DISCOVERED', storage_class='STANDARD')
+    m.merge_discovery_rows(db, source, [row], job)
+    db.commit()
+    wave = sequence.advance(db, run, m.runtime_settings(db))
+    db.commit()
+    assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).one().object_key == 'a/one.bam'
+    assert db.query(m.ObjectRecord).filter_by(object_key='a/first.bam').one().wave_id is None
+    assert d.incomplete(db, run.id)
+    from app.diagnostic_evidence import express_plans
+    assert express_plans(db)['decisions'][0]['discovery_job_id'] == job.id
+
+
+def test_delta_waits_for_success_and_does_not_seal_run(setup):
+    db, source, run, _, _ = setup
+    job = recurring(setup)
+    rows = [dict(source_id=source.id, object_key=key, size_bytes=7, etag='new',
+                 state='DISCOVERED', storage_class='STANDARD')
+            for key in ('a/one.bam', 'a/new.bam')]
+    m.merge_discovery_rows(db, source, rows, job)
+    db.commit()
+    for state, reason in [('RUNNING','P0_DISCOVERY_PENDING'), ('FAILED','P0_DISCOVERY_INTERRUPTED')]:
+        job.processing_started_at = AT + timedelta(days=1)
+        job.state = state
+        db.commit()
+        assert not sequence.advance(db, run, m.runtime_settings(db))
+        db.commit()
+        assert not run.completed_at and not db.query(m.ImportPipelineItem).count()
+        assert db.scalar(m.select(m.express_import.approvals.c.hold_reason)) == reason
+    d.tick(db, AT + timedelta(days=3))
+    db.commit()
+    retry = db.query(m.DiscoveryJob).order_by(m.DiscoveryJob.id.desc()).first()
+    assert retry.id != job.id
+    m.merge_discovery_rows(db, source, rows[1:], retry)
+    retry.state = 'SUCCEEDED'
+    db.commit()
+    wave = sequence.advance(db, run, m.runtime_settings(db))
+    db.commit()
+    assert db.query(m.ObjectRecord).filter_by(wave_id=wave.id).one().object_key == 'a/new.bam'
+
+
+def test_pre_upgrade_partial_scan_without_provenance_stays_held(setup):
+    db, source, run, _, _ = setup
+    job = recurring(setup)
+    db.execute(d.cycles.update().values(isolated=None))
+    job.objects_new = 1
+    db.commit()
+    assert not sequence.advance(db, run, m.runtime_settings(db))
+    assert db.scalar(m.select(m.express_import.approvals.c.hold_reason)) == 'P0_DISCOVERY_LEGACY'
+    job.state, job.processing_started_at = 'FAILED', AT
+    db.commit()
+    d.tick(db, AT + timedelta(days=3))
+    db.commit()
+    assert db.query(m.DiscoveryJob).count() == 2
+    assert not sequence.advance(db, run, m.runtime_settings(db))
+    assert db.scalar(m.select(m.express_import.approvals.c.hold_reason)) == 'P0_DISCOVERY_LEGACY'
+
+
 def test_discovery_finishes_before_revision(setup):
     db, source, run, call, draft = setup
     d.register(db, source, run, d.Schedule(authorize_future_restores=True))

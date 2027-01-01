@@ -302,7 +302,7 @@ def express_plans(session):
         deadline_seconds last_prediction_seconds last_profile_samples last_cost_seconds last_bytes
         attempted_seconds before_admission_files before_admission_bytes before_admission_seconds
         accepted_margin_seconds rejected_files rejected_bytes rejected_margin_seconds
-        selected_files selected_bytes selected_seconds""".split())
+        discovery_job_id discovery_pages selected_files selected_bytes selected_seconds""".split())
     decisions = []
     invalid = 0
     for identity, source, wave, at, raw in history[:limit]:
@@ -317,7 +317,7 @@ def express_plans(session):
         for key, value in data.items():
             if key in numeric and type(value) in (int, float) and -1e30 < value < 1e30:
                 record[key] = value
-            if key in ('result', 'stop', 'last_tier', 'rejection') and isinstance(value, str) and re.fullmatch(
+            if key in ('result', 'stop', 'last_tier', 'rejection', 'discovery_state') and isinstance(value, str) and re.fullmatch(
                     '[A-Z][A-Z0-9_]{0,63}', value):
                 record[key] = value
         decisions.append(record)

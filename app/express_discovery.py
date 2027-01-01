@@ -25,6 +25,7 @@ cycles = Table('express_discovery_cycles', metadata,
     Column('job_id', BigInteger, primary_key=True),
     Column('run_id', BigInteger, nullable=False, index=True),
     Column('position', Integer, nullable=False),
+    Column('isolated', Boolean),
     Column('cursor', Text))
 
 
@@ -162,6 +163,7 @@ def tick(db, now):
     if not rule:
         return
     update = schedules.update().where(s.run_id == rule.run_id)
+    isolated = True
     from app import express_revisions
     if express_revisions.pending(db, rule.run_id) and not incomplete(db, rule.run_id):
         db.execute(update.values(next_at=now + timedelta(minutes=5), reason='P0_IMPORT_HELD'))
@@ -173,6 +175,12 @@ def tick(db, now):
         if rule.job_id:
             previous = db.get(m.DiscoveryJob, rule.job_id)
             if previous:
+                # A replacement scan must inherit any unmarked, pre-upgrade
+                # delta until the replacement itself completes.
+                if previous.state != 'SUCCEEDED':
+                    previous_cycle = db.execute(select(cycles).where(
+                        cycles.c.job_id == previous.id, cycles.c.run_id == rule.run_id)).first()
+                    isolated = bool(previous_cycle and is_isolated(previous_cycle, previous))
                 started = previous.processing_started_at or previous.created_at
                 if started.tzinfo is None:
                     started = started.replace(tzinfo=timezone.utc)
@@ -185,17 +193,55 @@ def tick(db, now):
             reason='P0_SELECTION_CHANGED' if isinstance(exc, ValueError) else 'P0_IMPORT_HELD'))
         return
     # Reserve the selection against ordinary packing before publishing page one.
-    # advance() waits for SUCCEEDED, including after a partial/cancelled cycle.
+    # Only rows touched by this cycle wait for the final checkpoint.
     if run.status == 'COMPLETED':
         run.status, run.completed_at, run.generation_completed_at = 'SCHEDULED', None, None
     job = m.DiscoveryJob(source_id=source.id, mode=MODE, checkpoint_prefix=prefixes[0],
                          is_rediscovery=True, justification=f'P0 #{run.id}')
     db.add(job)
     db.flush()
-    db.execute(cycles.insert().values(job_id=job.id, run_id=run.id, position=0))
+    db.execute(cycles.insert().values(job_id=job.id, run_id=run.id, position=0, isolated=isolated))
     db.execute(update.values(job_id=job.id, policy=policy.model_dump_json(),
         next_at=policy.following(now, dispatched=True), reason=None))
     m.record_event(db, 'P0_DISCOVERY_SCHEDULED', f'P0 #{run.id}: discovery #{job.id}', source_id=source.id)
+
+
+def published(obj):
+    """The successful final checkpoint publishes a delta without a mass UPDATE."""
+    from app.main import DiscoveryJob as job
+    return obj.publication_job_id.is_(None) | select(job.id).where(
+        job.id == obj.publication_job_id, job.source_id == obj.source_id,
+        job.mode == MODE, job.state == 'SUCCEEDED').correlate_except(job).exists()
+
+
+def is_isolated(cycle, job):
+    if cycle.isolated is not None:
+        return cycle.isolated
+    return not (job.objects_new or job.objects_updated or job.objects_changed)
+
+
+def planning_cycle(db, run, source, trace):
+    from app import main as m
+    from app.express_import_authority import persistent_standard
+    rule = db.execute(select(schedules).where(schedules.c.run_id == run.id)).first()
+    if not rule or not rule.job_id:
+        return None
+    job = db.get(m.DiscoveryJob, rule.job_id, populate_existing=True)
+    cycle = db.execute(select(cycles).where(cycles.c.job_id == rule.job_id,
+                                           cycles.c.run_id == run.id)).first()
+    if not job or not cycle or job.source_id != source.id or job.mode != MODE:
+        return 'P0_DISCOVERY_MISMATCH'
+    trace.update(discovery_job_id=job.id, discovery_state=job.state,
+                 discovery_pages=job.checkpoint_pages_completed)
+    if job.state == 'SUCCEEDED':
+        return None
+    if not persistent_standard(db, source, run.id):
+        return 'P0_DISCOVERY_MISMATCH'
+    if not is_isolated(cycle, job):
+        return 'P0_DISCOVERY_LEGACY'
+    if job.state not in ('READY', 'RUNNING'):
+        return 'P0_DISCOVERY_INTERRUPTED'
+    return 'P0_DISCOVERY_PENDING'
 
 
 def incomplete(db, run_id):
@@ -223,6 +269,7 @@ def _snapshot(db, identity, source_id):
     job = _owned(db, identity)
     w.ensure_discovery_job_active(db, job, lock=True)
     rule = db.execute(select(schedules).where(schedules.c.job_id == job.id)).one()
+    Schedule.model_validate_json(rule.policy)
     cycle = db.execute(select(cycles).where(cycles.c.job_id == job.id, cycles.c.run_id == rule.run_id)).one()
     run, prefixes, ext = authorized(db, source, rule)
     if job.source_id != source.id or prefixes[cycle.position] != job.checkpoint_prefix:
@@ -279,6 +326,7 @@ def process(db, settings, job):
                 row.pop('job_id')
                 row.update(source_id=source_id, state=m.ObjectState.DISCOVERED)
                 selected.append(row)
+            isolated = is_isolated(cycle, job)
             if selected:
                 m.merge_discovery_rows(db, source, selected, job)
             now = m.utcnow()
@@ -287,13 +335,16 @@ def process(db, settings, job):
             job.checkpoint_bytes_observed += sum(r['size_bytes'] for r in rows)
             job.checkpoint_recorded_at = now
             pos = cycle.position + int(not token)
-            db.execute(cycles.update().where(cycles.c.job_id == job.id).values(position=pos, cursor=token))
+            db.execute(cycles.update().where(cycles.c.job_id == job.id).values(
+                position=pos, cursor=token, isolated=isolated))
             done = pos == len(prefixes)
             release = done or index + 1 >= PAGE_LIMIT or time.monotonic() - started >= TURN_SECONDS
             if release:
                 job.worker_id = job.lease_expires_at = job.error = None
             if done:
                 job.state, job.completed_at = 'SUCCEEDED', now
+                from app import wave_configuration_totals
+                wave_configuration_totals.invalidate_open_normal_selections(db, source_id)
                 m.record_event(db, 'P0_DISCOVERY_COMPLETED', f'P0 #{run.id}: discovery #{job.id}', source_id=source_id)
             else:
                 job.checkpoint_prefix = prefixes[pos]

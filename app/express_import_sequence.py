@@ -158,14 +158,18 @@ def advance(session, run, settings):
             config.seal_generation(session, run)
             return hold(None)
         return hold('AWAITING_CAPACITY')
-    if (approval.revoked_at or m.continuous_transfer_drain_requested(session, source.id)
-            or session.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id == run.id,
-                m.Wave.status.not_in(('TRANSFERRED','COMPLETED','VERIFIED'))).limit(1))):
-        return hold('P0_IMPORT_HELD')
+    if approval.revoked_at:
+        return hold('P0_REVOKED')
+    if m.continuous_transfer_drain_requested(session, source.id):
+        return hold('P0_DRAINING')
+    if session.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id == run.id,
+            m.Wave.status.not_in(('TRANSFERRED','COMPLETED','VERIFIED'))).limit(1)):
+        return hold('P0_WAVE_PENDING')
     if cfg.mode == 'dynamic':
         from app import express_discovery
-        if express_discovery.incomplete(session, run.id):
-            return hold('P0_IMPORT_HELD')
+        discovery = express_discovery.planning_cycle(session, run, source, trace)
+        if discovery in ('P0_DISCOVERY_LEGACY', 'P0_DISCOVERY_MISMATCH'):
+            return hold(discovery)
         from app.express_preparation import destination_route_conflict
         if (source.status in ('DISCOVERING', 'DISCOVERY_QUEUED')
                 or p.dynamic_scope(source, run) != approval.scope
@@ -184,6 +188,8 @@ def advance(session, run, settings):
         revision = express_revisions.pending(session, run.id)
         if revision:
             if not count:
+                if discovery:
+                    return hold(discovery if discovery != 'P0_DISCOVERY_PENDING' else 'P0_REVISION_PENDING')
                 express_revisions.apply(session, source, run, cfg, approval, revision)
                 return None
             room = 0  # Drain already frozen reservations, never refill from the old selection.
@@ -192,6 +198,8 @@ def advance(session, run, settings):
                 selection = selection.first_group(session, run, pending=bool(count))
             reason = reserve_page(session, source, run, selection, room)
             if reason == 'EMPTY' and not count:
+                if discovery:
+                    return hold(discovery)
                 run.status, run.completed_at = 'COMPLETED', m.utcnow()
                 config.seal_generation(session, run)
                 return hold(None)
