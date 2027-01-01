@@ -342,6 +342,8 @@ def test_dynamic_p0_reserves_only_confirmed_scope(inventory, monkeypatch, prefix
     for obj in objects:
         obj.etag = 'version-tag'
     objects[0].object_key = 'group/one'
+    if prefixes:
+        objects[0].size_bytes = 0
     db.commit()
     monkeypatch.setattr(m, 'utcnow', lambda: AT)
     monkeypatch.setattr(m.express_priority, 'ui_build', lambda: 'a' * 40)

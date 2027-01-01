@@ -68,7 +68,7 @@ def candidate(session, source_ids, now, *, claim, holds):
                q.state.in_(('READY', 'RETRY_WAIT', 'MULTIPART_RESUME')),
                priority.release_time(q) <= now, scheduled(q, now), o.state == 'RESTORED',
                q.restore_expires_at.is_not_distinct_from(o.restore_expires_at),
-               q.size_bytes == o.size_bytes, q.size_bytes > 0, priority.no_delivery_evidence(o, q),
+               q.size_bytes == o.size_bytes, q.size_bytes >= 0, priority.no_delivery_evidence(o, q),
                priority.multipart_ready(o), priority.active_owner(s, project),
                s.continuous_transfer_drain_requested.is_(False),
                project.continuous_transfer_drain_requested.is_(False),
@@ -102,7 +102,7 @@ def candidate(session, source_ids, now, *, claim, holds):
     if not point:
         return hold('UNAVAILABLE')
     size = priority._part_charge(obj, settings)
-    if not size:
+    if size is None or (not size and (obj.multipart_upload_id or obj.multipart_upload_marker)):
         return hold('UNKNOWN_SIZE')
     reason = priority.shared_capacity(session, point, item, now, claim=claim, part_bytes=size,
         checked_buffer=settings.continuous_transfer_min_buffer_seconds, import_deadline=deadline)

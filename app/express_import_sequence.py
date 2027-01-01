@@ -93,7 +93,7 @@ def reserve_page(session, source, run, selection, remaining):
         return 'EMPTY'
     prefixes = tuple(m.source_prefix_values(source))
     for record, empty, clean in rows:
-        if (not source_etag(record.etag) or not record.size_bytes or not empty or not clean
+        if (not source_etag(record.etag) or type(record.size_bytes) is not int or record.size_bytes < 0 or not empty or not clean
                 or record.multipart_upload_marker or record.multipart_upload_id
                 or not record.object_key.startswith(prefixes) or record.object_key.startswith('/')
                 or m.object_destination_key(record) != m.resolve_destination_object_key(source, record.object_key)):

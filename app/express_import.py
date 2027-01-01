@@ -227,7 +227,7 @@ def authorize(session, source_id, payload, actor):
                    obj.multipart_upload_marker, obj.multipart_upload_id, m.express_priority.no_delivery_evidence(obj)
                    ).join(item, item.object_id == obj.id).where(item.pipeline_run_id == run.id)
     for tag, size, empty, marker, upload, undelivered in session.execute(query.execution_options(yield_per=RESERVE_PAGE)):
-        if not source_etag(tag) or not size or not empty or marker or upload or not undelivered:
+        if not source_etag(tag) or type(size) is not int or size < 0 or not empty or marker or upload or not undelivered:
             raise HTTPException(409, 'P0_UNSAFE_OBJECT')
     return run
 

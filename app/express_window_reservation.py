@@ -280,7 +280,8 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
             if reason != 'WOULD_FIT':
                 return Grant(reason)
             issue_before = restore_slack.checkpoint_deadline(
-                budget, charged, until, checkpoint_guard_seconds, covered_bytes=overlap)
+                budget, charged, until, checkpoint_guard_seconds, covered_bytes=overlap,
+                competing_bytes=extra if import_run_id is not None else 0)
             if issue_before is None or now >= issue_before:
                 if import_run_id is not None and count <= 1:
                     return Grant(checkpoint_hold(budget, charged, overlap, now, until, checkpoint_guard_seconds))
@@ -761,7 +762,32 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             if row and row.maintenance_active is not False:
                 return 'MAINTENANCE_ACTIVE'
             if row and not row.budget_current:
-                return 'NEW_INPUT'
+                # Only a verified successor may confirm a still-live part
+                # grant. Never extend the original issuance deadline.
+                if not imported or grant is None or intent is not None or not grant.part_count:
+                    return 'NEW_INPUT'
+                replacement = priority.published(session, claim=False)
+                if (not replacement or replacement['generation'] != admitted_publication[0]
+                        or replacement['version'] <= admitted_publication[1]):
+                    return 'NEW_INPUT'
+                fresh = replacement['payload']
+                if (not fresh.get('sample_basis') or fresh.get('reason') != 'OBSERVED'
+                        or restore_slack.timestamp(replacement['computed_at']) != restore_slack.timestamp(fresh.get('observed_at'))
+                        or restore_slack.bandwidth_limit_changed(fresh, admitted_limit)
+                        or capture_pending(session, fresh)):
+                    return 'NEW_INPUT'
+                batches = (fresh.get('occupancy') or {}).get('batches')
+                if not isinstance(batches, dict) or fresh['occupancy'].get('leased_objects') != len(batches):
+                    return 'OCCUPANCY_UNCERTAIN'
+                peer = competing_bytes(session, batches, clock())
+                if peer is None:
+                    return 'OCCUPANCY_UNCERTAIN'
+                stamp = clock()
+                if (restore_slack.simulate(fresh, grant.reserved_bytes + peer, stamp) != 'WOULD_FIT'
+                        or not restore_slack.checkpoint_fits(fresh, grant.reserved_bytes + peer, stamp,
+                            min(grant.valid_until, restore_slack.timestamp(fresh['valid_until'])),
+                            DISPATCH_CHECKPOINT_GUARD_SECONDS, competing_bytes=peer)):
+                    return 'NEW_INPUT'
             # The lease token alone does not prove that the item still
             # represents the same in-flight, restore-free copy.
             if row and ((row.scope_item.project_id, row.scope_item.source_id, row.scope_item.wave_id) != pinned_scope
@@ -776,7 +802,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                     row.scope_item, row.identity, row.route):
                 return 'COMMIT_IDENTITY_CHANGED'
             samples_changed = False
-            if row and admitted_sample_basis is not None:
+            if row and row.budget_current and admitted_sample_basis is not None:
                 samples = restore_slack.recent_samples(session.connection())
                 samples_changed = (len(samples) != restore_slack.SAMPLES
                                    or restore_slack.sample_basis(samples) != admitted_sample_basis)
@@ -829,6 +855,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             if not restore_slack.checkpoint_fits(
                     admitted_budget, first_size + max(extra, admitted_extra), now, until,
                     DISPATCH_CHECKPOINT_GUARD_SECONDS,
+                    competing_bytes=max(extra, admitted_extra) if imported else 0,
                     covered_bytes=min(first_size, admitted_budget['creation_coverage'])):
                 if imported:
                     return checkpoint_hold(admitted_budget, first_size + max(extra, admitted_extra),
@@ -841,7 +868,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         now = restore_slack.timestamp(clock())
         if extra > admitted_extra and not restore_slack.checkpoint_fits(
                 admitted_budget, grant.reserved_bytes + extra, now, grant.valid_until,
-                DISPATCH_CHECKPOINT_GUARD_SECONDS, covered_bytes=grant.covered_bytes):
+                DISPATCH_CHECKPOINT_GUARD_SECONDS, covered_bytes=grant.covered_bytes,
+                competing_bytes=extra if imported else 0):
             if imported:
                 return checkpoint_hold(admitted_budget, grant.reserved_bytes + extra, grant.covered_bytes,
                                        now, grant.valid_until, DISPATCH_CHECKPOINT_GUARD_SECONDS)

@@ -884,7 +884,9 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
         return 'NO_WORKER'
     if type(candidate.size_bytes) is not int or candidate.size_bytes < 0:
         return 'UNKNOWN_SIZE'
-    if part_bytes is not None and (type(part_bytes) is not int or not 0 < part_bytes <= candidate.size_bytes):
+    empty_import = import_deadline is not None and candidate.size_bytes == 0
+    if part_bytes is not None and (type(part_bytes) is not int or
+            not (0 < part_bytes <= candidate.size_bytes or (empty_import and part_bytes == 0))):
         return 'UNKNOWN_SIZE'
     if part_bytes is not None:
         # A commit-only screen still pays for competing leases and the
@@ -901,7 +903,8 @@ def _capacity(session, snapshot, candidate, now, claim, part_bytes, checked_buff
         charged = part_bytes + extra
         result = restore_slack.simulate(budget, charged, at)
         if result == 'WOULD_FIT' and not restore_slack.checkpoint_fits(
-                budget, charged, at, until, DISPATCH_CHECKPOINT_GUARD_SECONDS):
+                budget, charged, at, until, DISPATCH_CHECKPOINT_GUARD_SECONDS,
+                competing_bytes=extra if import_deadline is not None else 0):
             return 'INSUFFICIENT_SLACK'
         return result
 

@@ -3769,10 +3769,11 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             elif wave and wave.planner_mode == 'P0_IMPORT':
                 raise ExpressMultipartWindowClosed("P0_IMPORT_HELD")
         # Use the same durable intent and commit evidence even for a single short part.
-        direct = obj.size_bytes <= DIRECT_SHA_LIMIT and not imported
+        empty_import = imported and obj.size_bytes == 0
+        direct = empty_import or (obj.size_bytes <= DIRECT_SHA_LIMIT and not imported)
         if not direct and protected and express_window is None:
             raise ExpressMultipartWindowClosed("PILOT_SCOPE_UNVERIFIED")
-        if express_window is not None and (direct or (not imported and obj.storage_class != 'STANDARD') or not obj.etag):
+        if express_window is not None and ((direct and not empty_import) or (not imported and obj.storage_class != 'STANDARD') or not obj.etag):
             raise ValueError("Express multipart windows require a pinned multipart object")
         destination_key = object_destination_key(obj)
         # Keep an accumulated active-copy duration.  A stopped worker may
@@ -3803,7 +3804,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 raise RuntimeError("Incremental object lacks current discovery evidence")
             read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
-        response = s3.get_object(**read_args) if direct else s3.head_object(**read_args)
+        response = s3.get_object(**read_args) if direct and not empty_import else s3.head_object(**read_args)
         wrong_class = (incremental or express_window is not None) and not _standard_source_read(response)
         if imported:
             from app.express_import_restore import inspect as inspect_restore
@@ -3824,7 +3825,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                            (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
             raise RuntimeError("S3 object changed since discovery; refusing multipart copy")
         tags = s3.get_object_tagging(**args).get("TagSet", []) if preserve_s3_tags else []
-        body = response["Body"] if direct else None
+        body = response["Body"] if direct and not empty_import else None
         # OCI metadata is preserved where supported. S3 object tags have no
         # equivalent OCI tag API, so their complete evidence remains in the
         # control database and a bounded JSON copy is stored as metadata.
@@ -3916,7 +3917,22 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     )
             return b"".join(chunks)
 
-        if direct:
+        if empty_import:
+            from app.express_empty import deliver
+            checksum_b64 = base64.b64encode(full_digest.digest()).decode("ascii")
+            if direct_clients is not None:
+                oci_client = direct_clients.acquire()
+            worker_session.commit()
+            try:
+                deliver(express_window, oci_client, namespace, destination_bucket, destination_key,
+                        metadata, response.get("ContentType"), checksum_b64,
+                        (obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size))
+            except WindowUnavailable as exc:
+                raise ExpressMultipartWindowClosed(str(exc)) from exc
+            checkpoint_guard.limit(worker_session)
+            transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
+            delivery_algorithm, delivery_checksum = "SHA256", checksum_b64
+        elif direct:
             payload = read_part(body, obj.size_bytes)
             if len(payload) != obj.size_bytes:
                 raise RuntimeError(f"S3 object ended early: expected {obj.size_bytes} bytes, received {len(payload)}")
@@ -6063,7 +6079,7 @@ def express_dispatch_options(session, item, source):
     if wave and wave.planner_mode == 'P0_IMPORT':
         from app.express_import_authority import dispatch
         deadline = dispatch(session, item.id, item.lease_token, wave.pipeline_run_id, utcnow())
-        if not deadline or not item.size_bytes or not express_priority.dispatch_capable():
+        if not deadline or item.size_bytes is None or item.size_bytes < 0 or not express_priority.dispatch_capable():
             raise WindowUnavailable("P0_IMPORT_HELD")
         return {"express_window": for_dispatch(SessionLocal, item.id, item.lease_token,
             import_run_id=wave.pipeline_run_id, dispatch_revision=deadline,
@@ -6317,6 +6333,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     express_task = express_client = express_key = None
     express_watch = DispatchWatchdog()
     next_capacity_request = 0.0
+    opportunity_until = 0.0
+    next_opportunity = 0.0
     next_express_probe = time.monotonic() + ORDINARY_SOURCE_QUANTUM_SECONDS
     yielding_to_other_source = False
     region_held = False
@@ -6917,6 +6935,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         """One protected offer, even with a long-running owner and guest."""
         from app.express_admission_trace import trace
         nonlocal next_capacity_request
+        nonlocal opportunity_until, next_opportunity
         details = {}
         nonlocal express_task, express_client, express_key
         from app import express_import as p, express_import_authority as auth
@@ -6982,6 +7001,16 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 'UNAVAILABLE', 'RECOVERING', 'RESTORE_CAPTURE_PENDING', 'STALE_BUDGET', 'STALE_SAMPLES'))
             if refresh:
                 next_capacity_request = stamp + 10
+            # Leave one opportunity unclaimed across a short refresh. Never
+            # sleep in a transaction or withhold a critical handoff.
+            if (released and refresh and len(slots) == 1 and futures and not reserved
+                    and stamp >= next_opportunity and len(futures) + 1 == target
+                    and reason in ('UNAVAILABLE', 'STALE_BUDGET', 'STALE_SAMPLES')
+                    and details.get('measurement') not in ('AT_RISK', 'PENDING_RESTORE_UNCERTAIN')
+                    and select_global_transfer_lane_candidate(session, {source.id, sid}, now,
+                        record_decision=False, restored_only=True, urgent_only=True) is None):
+                opportunity_until, next_opportunity = stamp + 5, stamp + 60
+                details['opportunity_ms'] = 5000
             audit(reason, holds[0][1] if holds else None, refresh=refresh)
             return
         item_id = item.id
@@ -7374,7 +7403,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # critical work must be able to reserve a safe future slot and
             # spare Raiju capacity must be filled without waiting for an
             # unrelated transfer to finish.
-            done, _ = wait(tuple(futures), timeout=5, return_when=FIRST_COMPLETED)
+            remaining_wait = opportunity_until - time.monotonic()
+            done, _ = wait(tuple(futures), timeout=min(5, remaining_wait) if remaining_wait > 0 else 5,
+                           return_when=FIRST_COMPLETED)
+            opportunity_until = 0.0
             if not done:
                 if worker_pause_requested():
                     renew_lane_leases()
@@ -7564,6 +7596,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             shared = False
             offer_express(executor, allocation, desired_workers, released_slots, released=True,
                           reserved={slot for _, slot in handoff_starts})
+            if opportunity_until and not handoff_starts:
+                session.commit()
+                continue
             occupied = {entry[2] for entry in futures.values()}
             released_slots = [slot for slot in released_slots if slot not in occupied]
             if timing.call('yield_check', should_yield_cohort, desired_workers):

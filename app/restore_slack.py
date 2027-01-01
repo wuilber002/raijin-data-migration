@@ -466,14 +466,16 @@ def remaining_file_slack(budget, size_bytes, now):
     return slack - (cost + age)
 
 
-def checkpoint_deadline(budget, charged_bytes, until, guard_seconds, *, covered_bytes=0):
+def checkpoint_deadline(budget, charged_bytes, until, guard_seconds, *, covered_bytes=0, competing_bytes=0):
     """Occupancy reduces incremental restore cost, never physical transfer time."""
-    if type(covered_bytes) is not int or not 0 <= covered_bytes <= charged_bytes:
+    if (type(covered_bytes) is not int or type(competing_bytes) is not int
+            or min(covered_bytes, competing_bytes) < 0 or covered_bytes + competing_bytes > charged_bytes):
         return None
     observed = timestamp(budget['observed_at'])
     slack = budget['minimum_slack_seconds']
     rate = budget['conservative_mbps']
-    available = (until - observed).total_seconds() - ceil(charged_bytes * 8 / 1_000_000 / rate)
+    # Peer files consume restore slack, not the time to issue this batch.
+    available = (until - observed).total_seconds() - ceil((charged_bytes - competing_bytes) * 8 / 1_000_000 / rate)
     if slack is not None:
         if not isfinite(slack):
             return None
@@ -484,9 +486,10 @@ def checkpoint_deadline(budget, charged_bytes, until, guard_seconds, *, covered_
     return observed + timedelta(seconds=available - guard_seconds)
 
 
-def checkpoint_fits(budget, charged_bytes, now, until, guard_seconds, *, covered_bytes=0):
+def checkpoint_fits(budget, charged_bytes, now, until, guard_seconds, *, covered_bytes=0, competing_bytes=0):
     """Use the same strict cutoff for shadow and dispatch."""
-    deadline = checkpoint_deadline(budget, charged_bytes, until, guard_seconds, covered_bytes=covered_bytes)
+    deadline = checkpoint_deadline(budget, charged_bytes, until, guard_seconds, covered_bytes=covered_bytes,
+                                   competing_bytes=competing_bytes)
     return deadline is not None and timestamp(now) < deadline
 
 
@@ -655,7 +658,7 @@ def observed_submissions(view):
         or_(changes.source_id.in_(sources), changes.previous_source_id.in_(sources),
             changes.source_id.is_(None))).limit(MAX_GROUPS + 1).subquery()
     ledger = models.ledger.c
-    fields = ('source_id', 'wave_id', 'size_bytes', 'state', 'is_current_revision',
+    fields = ('source_id', 'wave_id', 'size_bytes', 'is_current_revision',
               'storage_class', 'archive_status')
     updates = view.connection.execute(select(pending.c.entity_id, func.substr(ledger.payload_json, 1, 8193))
         .select_from(pending)
@@ -678,8 +681,13 @@ def observed_submissions(view):
         # remaining work. The published, older byte count is conservative.
         expiry = timestamp(row['restore_expires_at'])
         progress = previous.get('p')
-        if (row['state'] == 'TRANSFERRING' and row['is_current_revision'] and expiry
-                and row['transferred_at'] is None and previous.get('x') is None
+        progressing = row['state'] == 'TRANSFERRING' and row['transferred_at'] is None
+        delivered = (row['state'] in ('TRANSFERRED', 'VERIFIED') and row['transferred_at'] is not None
+                     and row['transfer_progress_bytes'] == row['size_bytes']
+                     and row['delivery_integrity_status'] == 'OCI_ACCEPTED'
+                     and row['delivery_integrity_verified_at'] is not None)
+        if ((progressing or delivered) and previous.get('t') in ('RESTORED', 'TRANSFERRING')
+                and row['is_current_revision'] and expiry and previous.get('x') is None
                 and previous.get('forecast_expires_at') == expiry.isoformat()
                 and type(progress) is int and row['transfer_progress_bytes'] is not None
                 and 0 <= progress <= row['transfer_progress_bytes'] <= row['size_bytes']

@@ -208,7 +208,8 @@ class View:
         c = ObjectRecord.__table__.c
         query = select(c.id, c.source_id, c.wave_id, c.size_bytes, c.state, c.is_current_revision,
                        c.storage_class, c.archive_status, c.restore_requested_at, c.restored_at,
-                       c.restore_expires_at, c.transfer_progress_bytes, c.transferred_at).where(c.id.in_(ids))
+                       c.restore_expires_at, c.transfer_progress_bytes, c.transferred_at,
+                       c.delivery_integrity_status, c.delivery_integrity_verified_at).where(c.id.in_(ids))
         token = _point_read.set((self.connection, 'objects'))
         try:
             return {row.id: row for row in self.connection.execute(query).mappings()}

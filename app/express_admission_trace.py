@@ -28,7 +28,7 @@ def clean(values):
         if key in ('cause', 'measurement', 'capture_reason', 'uncertainty'):
             if isinstance(value, str) and re.fullmatch('[A-Z][A-Z0-9_]{0,47}', value):
                 result[key] = value
-        elif key in ('version', 'task_id', 'blocking_wave', 'healthy_samples'):
+        elif key in ('version', 'task_id', 'blocking_wave', 'healthy_samples', 'opportunity_ms'):
             if type(value) is int and 0 <= value < 2**63:
                 result[key] = value
         elif key in ('free_mbps', 'minimum_slack_seconds', 'conservative_mbps'):
