@@ -151,7 +151,8 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
         body = archive.read('raiju-display-samples.json')
         assert 'express-production.json' in json.loads(archive.read('manifest.json'))['contains']
         assert json.loads(archive.read('express-production.json'))['available']
-        for name in ('express-planning.json', 'express-active-items.json', 'transfer-active-leases.json'):
+        for name in ('express-planning.json', 'express-active-items.json', 'transfer-active-leases.json',
+                     'raiju-limits.json', 'raiju-controller.json', 'raiju-batches.json', 'express-capacity.json'):
             assert name in json.loads(archive.read('manifest.json'))['contains']
             assert json.loads(archive.read(name))['available']
         decisions = json.loads(archive.read('raiju-scheduling.json'))
@@ -167,7 +168,7 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
         assert not invalid['valid']
     assert data['coverage']['more'] and len(data['rows']) == 1000
     assert [row['aggregate_mbps'] for row in data['rows']] == list(range(1000))
-    assert set(data['rows'][0]) == {'observed_at', 'aggregate_mbps', 'active_workers'}
+    assert set(data['rows'][0]) == {'id', 'observed_at', 'aggregate_mbps', 'active_workers'}
 
 
 @pytest.mark.parametrize('preparation', [False, True])

@@ -3718,6 +3718,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     if _transfer_timing_settings.enabled:
                         from app.transfer_timing import ExpressTiming
                         renewal_trace = ExpressTiming(object_id, express_window.item_id, express_window.import_run_id)
+                        express_window.timing = renewal_trace
                         final_window.callback(renewal_trace.finish)
                     revalidate_express(express_window.check_unresolved, check_start, renewal_trace=renewal_trace)
                 else:
@@ -3781,7 +3782,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
 
         from app.raiju_throughput import identity, sampler
         sample_key = identity(object_id, _utc_timestamp(obj.transfer_started_at))
-        sampler.begin(sample_key)
+        sampler.begin(sample_key, wave_id=obj.wave_id, source_id=obj.source_id, size_bytes=obj.size_bytes)
         final_window.callback(sampler.finish, sample_key)
         args = {"Bucket": source_bucket, "Key": obj.object_key}
         if obj.version_id:

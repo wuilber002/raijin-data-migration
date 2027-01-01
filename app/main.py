@@ -12570,6 +12570,7 @@ def current_lane_rate(session, now):
         health = rates.pop("_health", {})
         lane = rates.pop("_multipart", None)
         parts = rates.pop("_parts", {})
+        rates.pop("_context", None)  # Bundle-only evidence, not a worker rate.
         multipart = None
         if parts and isinstance(lane, dict):
             from app.raiju_multipart import MAX_PARTS_IN_FLIGHT

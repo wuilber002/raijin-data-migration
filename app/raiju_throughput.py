@@ -29,20 +29,25 @@ class Sampler:
         self.started = clock()
         self.lock = Lock()
         self.active = set()
+        self.context = {}
         self.parts = {}
         self.progress = {}
         self.events = deque()
         self.multipart_until = 0
         self.dirty = False
 
-    def begin(self, key):
+    def begin(self, key, *, wave_id=None, source_id=None, size_bytes=None):
         with self.lock:
             self.active.add(key)
             self.progress[key] = self.clock()
+            if wave_id and source_id:
+                self.context[key] = dict(wave_id=wave_id, source_id=source_id,
+                                         size_bytes=size_bytes, accepted_bytes=0)
 
     def finish(self, key):
         with self.lock:
             self.active.discard(key)
+            self.context.pop(key, None)
             self.progress.pop(key, None)
             self.parts.pop(key, None)
 
@@ -76,6 +81,8 @@ class Sampler:
                     self.multipart_until = now + MULTIPART_WINDOW
                 if key in self.active:
                     self.progress[key] = now
+                    if key in self.context:
+                        self.context[key]['accepted_bytes'] += size
                 self._expire(now)
                 self.events.append((now, key, size))
                 self.dirty = True
@@ -99,6 +106,9 @@ class Sampler:
                     sizes[key] += size
             self.dirty = bool(self.events)
             rates = {k: round(sizes[k] * 8 / window / 1e6, 2) for k in self.active}
+            if self.context:
+                rates['_context'] = {k: dict(v, window_bytes=sizes[k],
+                    idle_ms=round((now-self.progress[k])*1000)) for k,v in self.context.items()}
             if self.parts:
                 rates['_parts'] = {k: dict(v) for k, v in self.parts.items() if k in self.active}
             if window != WINDOW:

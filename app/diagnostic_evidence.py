@@ -102,7 +102,7 @@ def display_frames(session, now):
     from app.main import utc_timestamp
     limit = 1000
     samples = session.execute(select(points.c.observed_at, points.c.mbps,
-        func.substr(points.c.rates, 1, CELL_LIMIT + 1)).order_by(
+        func.substr(points.c.rates, 1, 65537)).order_by(
             points.c.observed_at.desc()).limit(limit + 1)).all()
     result, aliases = [], {}
     invalid = 0
@@ -113,9 +113,17 @@ def display_frames(session, now):
                      interval_seconds=gap, valid=False)
         result.append(frame)
         try:
-            rates = json.loads(raw) if len(raw) <= CELL_LIMIT else None
+            rates = json.loads(raw) if len(raw) <= 65536 else None
             parts = {}
+            context = {}
             if isinstance(rates, dict):
+                context = rates.pop('_context', {})
+                if not isinstance(context, dict) or any(
+                        key not in rates or not isinstance(info, dict)
+                        or set(info) != {'wave_id','source_id','size_bytes','accepted_bytes','window_bytes','idle_ms'}
+                        or any(type(value) is not int or value < 0 for value in info.values())
+                        for key, info in context.items()):
+                    raise ValueError
                 parts = rates.pop('_parts', {})
                 if not isinstance(parts, dict) or any(
                         key not in rates or not isinstance(gauge, dict)
@@ -151,6 +159,7 @@ def display_frames(session, now):
             invalid += 1
             continue
         workers = [{'attempt': aliases.setdefault(key, len(aliases)+1), 'mbps': value,
+                    **context.get(key, {}),
                     **({'multipart': parts[key]} if key in parts else {})}
                    for key,value in rates.items()]
         active = round(sum(rates.values()), 2)
@@ -332,6 +341,8 @@ def express_active_items(session):
     query = select(obj.id.label('object_id'), obj.storage_class, obj.size_bytes,
         b.available_at.label('authorization_start'), b.expires_at.label('authorization_end'),
         obj.state.label('object_state'), obj.planned_transfer_seconds, obj.transfer_progress_bytes,
+        obj.transfer_started_at, obj.transfer_progress_at, obj.transfer_elapsed_seconds,
+        obj.multipart_part_size, obj.multipart_updated_at, q.dispatch_batch_id,
         obj.delivery_integrity_status, obj.delivery_integrity_verified_at,
         q.id.label('queue_item_id'), q.state.label('queue_state'), q.priority_band, q.priority_score,
         q.available_at, q.restore_expires_at, q.retry_at, q.attempts, q.lease_expires_at,
@@ -364,7 +375,7 @@ def active_leases(session):
     return rows(session, queue,
         ('id', 'source_id', 'wave_id', 'object_id', 'size_bytes', 'state', 'attempts',
          'lease_expires_at', 'last_dispatched_at', 'restore_expires_at', 'priority_band',
-         'priority_score', 'predicted_transfer_seconds', 'preemption_count', 'updated_at'),
+         'priority_score', 'predicted_transfer_seconds', 'preemption_count', 'updated_at', 'dispatch_batch_id'),
         predicate=queue.c.state == 'LEASED', order=[queue.c.id], limit=1000)
 
 
@@ -379,6 +390,22 @@ def operational_snapshots(session, capture):
     # Active leases can be older than the latest 1,000 queue inserts.
     entries['transfer-active-leases.json'] = capture.get('transfer-active-leases.json', lambda: active_leases(session))
     lane = main.RuntimeLaneMeasurement.__table__
+    from app import diagnostic_capacity
+    entries['express-capacity.json'] = capture.get('express-capacity.json',
+        lambda: diagnostic_capacity.capacity(session))
+    entries['raiju-limits.json'] = capture.get('raiju-limits.json', diagnostic_capacity.limits, database=False)
+    add('raiju-controller.json', main.RuntimeLaneControlState.__table__,
+        ('id', 'host_worker_cap', 'approved_workers', 'target_workers', 'active_workers',
+         'effective_worker_cap', 'observed_lane_mbps', 'observed_at', 'sample_at',
+         'baseline_mbps', 'baseline_noise_mbps', 'decision_ceiling_mbps', 'experiment_target',
+         'experiment_started_at', 'cooldown_until', 'growth_blocked', 'marginal_gain_mbps',
+         'capacity_reason', 'decision_reason', 'updated_at'), limit=1)
+    add('raiju-batches.json', main.TransferDispatchBatch.__table__,
+        ('id','source_id','wave_id','task_id','priority_band','priority_score','object_limit',
+         'byte_limit','object_count','bytes_planned','worker_target','active_workers',
+         'effective_worker_cap','observed_lane_mbps','observed_per_raiju_mbps','observed_at',
+         'host_capacity_factor','host_capacity_reason','marginal_gain_mbps','autoscale_reason',
+         'state','reason','preempted_batch_id','started_at','completed_at'), limit=1000)
     entries['express-production.json'] = capture.get('express-production.json',
         lambda: express_production(session))
     entries['express-planning.json'] = capture.get('express-planning.json', lambda: express_plans(session))
@@ -392,11 +419,11 @@ def operational_snapshots(session, capture):
         lambda: scheduling_samples(session, main.utcnow()))
     add('raiju-dispatches.json', main.TransferLaneSegment.__table__,
         ('id', 'source_id', 'wave_id', 'queue_item_id', 'worker_slot', 'started_at',
-         'completed_at', 'bytes_transferred', 'nearest_expiry_at', 'entry_reason'), limit=1000)
+         'completed_at', 'bytes_transferred', 'nearest_expiry_at', 'entry_reason', 'exit_reason'), limit=1000)
     add('raiju-scheduling.json', main.TransferLaneDecision.__table__,
-        ('id', 'created_at', 'source_id', 'queue_item_id', 'priority_score', 'candidates_json'),
+        ('id', 'created_at', 'source_id', 'queue_item_id', 'priority_score', 'reason', 'candidates_json'),
         limit=250)
-    add('runtime-lane-measurements.json', lane, ('observed_at', 'aggregate_mbps', 'active_workers'),
+    add('runtime-lane-measurements.json', lane, ('id', 'observed_at', 'aggregate_mbps', 'active_workers'),
         order=[lane.c.observed_at.desc(), lane.c.id.desc()], limit=1000)
     entries['raiju-display-samples.json'] = capture.get('raiju-display-samples.json',
         lambda: display_frames(session, main.utcnow()))

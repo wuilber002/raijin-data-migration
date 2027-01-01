@@ -106,6 +106,9 @@ def test_dispatch_renews_on_recovery_but_stops_on_risk(monkeypatch):
     monkeypatch.setattr(transfer_timing, '_emit_console', lambda data, **kw: emitted.append(data))
     monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', Mock())
     trace = transfer_timing.ExpressTiming(7, 8, 9)
+    from app.express_window_reservation import Grant
+    trace.admission((64, 64), Grant('RESERVED', token='private-token', part_count=1,
+                                  reserved_bytes=64), extra=42)
     trace.checkpoint(64)
     calls = Mock(side_effect=[WindowUnavailable(code) for code in
                              ('RECOVERING', 'MEASUREMENT_WINDOW_SHORT', 'INSUFFICIENT_SLACK')])
@@ -118,6 +121,9 @@ def test_dispatch_renews_on_recovery_but_stops_on_risk(monkeypatch):
     assert point['interruptions'] == dict(RECOVERING=1, MEASUREMENT_WINDOW_SHORT=1,
                                           INSUFFICIENT_SLACK=1, OTHER=1)
     assert 'private message' not in str(emitted)
+    assert 'private-token' not in str(emitted)
+    assert point['reduced_batches'] == 1 and point['admissions'] == 1
+    assert point['recent_holds'][0]['last_admission']['competing_bytes'] == 42
 
 
 def test_refresh_exhaustion_schedules_durable_retry(monkeypatch):

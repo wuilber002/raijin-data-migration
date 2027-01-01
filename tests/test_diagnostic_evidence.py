@@ -201,6 +201,26 @@ def test_postgres_graph_captures_idle_blocker_and_waiter_without_sql(postgres):
             waiter.rollback(); waiter.close(); blocker.close()
 
 
+def test_capacity_compares_current_samples_and_exports_only_known_inputs(http_runtime, monkeypatch):
+    from app import diagnostic_capacity, console_read_models, main
+    from datetime import timedelta
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    data = dict(reason='OBSERVED', valid_until=now-timedelta(seconds=2), sample_at=now-timedelta(seconds=32),
+                sample_basis=[[i, now.isoformat(), 500] for i in range(3)],
+                occupancy=dict(leased_objects=1, batches={'1': 4}, secret='private-value'),
+                rate_inputs=dict(active_forecast_mbps=700, hidden='private-value'),
+                windows=[dict(expires_at=now, remaining_bytes=100, private='private-value')])
+    monkeypatch.setattr(console_read_models, 'read_snapshot',
+                        lambda *args, **kw: dict(availability='AVAILABLE', payload=data))
+    with Session(http_runtime[0]) as session:
+        result = diagnostic_capacity.capacity(session)
+    assert result['remaining_s'] == -2 and result['sample_age_s'] == 32
+    assert not result['basis_matches'] and 'private-value' not in str(result)
+    assert result['accounted_batches'] == [dict(queue_item_id=1, batch_id=4)]
+    assert diagnostic_capacity.limits()['express']['max_batch_parts'] == 4
+
+
 def test_operational_metadata_does_not_read_inventory_or_artifact_bodies(http_runtime):
     engine,_=http_runtime
     statements=[]

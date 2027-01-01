@@ -20,7 +20,8 @@ _budget = Budget()
 COUNTERS = frozenset("""
     occupied reserved_bytes waiting participants budget measured_mbps effective_limit pressure
     peak_slots windows wait_ms max_wait_ms parts bytes download_ms upload_ms checkpoint_ms
-    errors retries paced_reads load_pct available_mib
+    errors retries paced_reads load_pct available_mib cooldown_ms probe_baseline_mbps
+    busy observation_ms host_cap host_factor pressure_cpu pressure_memory pressure_factor
 """.split())
 DECISIONS = frozenset("bootstrap pressure retry latency paced probe_reverted low_demand probe hold".split())
 _changed = threading.Condition(_lock)
@@ -47,7 +48,11 @@ def participant():
 def snapshot():
     """Process counters since boot, plus instantaneous admission gauges."""
     with _lock:
+        now = time.monotonic()
         return dict(_metrics, occupied=_slots, reserved_bytes=_reserved, waiting=len(_waiting),
+                    cooldown_ms=max(0, round((_budget.cooldown-now)*1000)), busy=int(_budget.busy),
+                    observation_ms=max(0, round((now-_budget.start[0])*1000)) if _budget.start else 0,
+                    probe_baseline_mbps=_budget.baseline or 0,
                     participants=_active, budget=_budget.limit, decision=_budget.reason,
                     measured_mbps=_budget.rate)
 
@@ -133,6 +138,11 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
                 limit = _budget.limit
             _metrics["effective_limit"] = limit
             _metrics["pressure"] = int(pressure)
+            _metrics['host_cap'] = capacity.effective_cap
+            _metrics['host_factor'] = capacity.factor
+            _metrics['pressure_cpu'] = int(capacity.load_ratio >= .75)
+            _metrics['pressure_memory'] = int(available < 2 * cost or capacity.memory_total_bytes <= 0)
+            _metrics['pressure_factor'] = int(capacity.factor < 1)
             _metrics["load_pct"] = round(capacity.load_ratio * 100)
             _metrics["available_mib"] = capacity.memory_available_bytes // MIB
         if ticket is not None and _active > 1:
@@ -164,7 +174,7 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
         _reserved += count * cost
         _slots += count
         if recycle:
-            _budget.busy |= _slots >= _budget.limit * .75
+            _budget.busy |= _slots >= _budget.limit * Budget.BUSY_RATIO
         if count:
             _metrics["peak_slots"] = max(_metrics["peak_slots"], _slots)
             _metrics["windows"] += 1

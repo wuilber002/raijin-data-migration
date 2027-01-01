@@ -165,6 +165,26 @@ class ExpressTiming:
         self.point = dict(object_id=object_id, queue_item_id=item_id, run_id=run_id,
                           checkpoint_bytes=0, parts=0, wait_ms=0, interruptions={})
 
+    @_best_effort
+    def admission(self, sizes, grant, *, budget=None, extra=None):
+        from app.restore_slack import timestamp
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        row = dict(at=now.isoformat(), requested_parts=len(sizes), requested_bytes=sum(sizes),
+                   granted_parts=grant.part_count, granted_bytes=grant.reserved_bytes,
+                   covered_bytes=grant.covered_bytes, competing_bytes=extra)
+        if grant.issue_before:
+            row['issue_remaining_ms'] = round((timestamp(grant.issue_before)-now).total_seconds()*1000)
+        if budget:
+            for key in ('minimum_slack_seconds', 'conservative_mbps', 'healthy_samples', 'free_mbps'):
+                if type(budget.get(key)) in (int, float):
+                    row[key] = budget[key]
+            row['measurement_remaining_ms'] = round((timestamp(budget['valid_until'])-now).total_seconds()*1000)
+        self.point['last_admission'] = row
+        self.point['admissions'] = self.point.get('admissions', 0) + 1
+        if 0 < grant.part_count < len(sizes):
+            self.point['reduced_batches'] = self.point.get('reduced_batches', 0) + 1
+
     def interrupted(self, reason):
         from app.transfer_retry_report import EXPRESS_HOLDS
         code = reason if reason in EXPRESS_HOLDS or reason in {
@@ -173,6 +193,10 @@ class ExpressTiming:
         } else 'OTHER'
         counts = self.point['interruptions']
         counts[code] = counts.get(code, 0) + 1
+        history = self.point.setdefault('recent_holds', [])
+        history.append(dict(reason=code, elapsed_ms=round((time.monotonic()-self.start)*1000),
+                            last_admission=self.point.get('last_admission')))
+        del history[:-6]
 
     def waited(self, seconds):
         self.point['wait_ms'] += round(seconds * 1000)
@@ -193,7 +217,8 @@ class ExpressTiming:
             return
         self.last = now
         point = dict(self.point, final=final, elapsed_ms=round((now-self.start)*1000),
-                     interruptions=dict(self.point['interruptions']))
+                     interruptions=dict(self.point['interruptions']),
+                     recent_holds=list(self.point.get('recent_holds', [])))
         _emit_console(dict(protocol=1, express_transfer=point), key=('express', self.start, final))
 
 

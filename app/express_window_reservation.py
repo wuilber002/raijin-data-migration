@@ -369,6 +369,7 @@ class DurableWindow:
     def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
                  barrier=None, issue_hold=None, delivery_guard=None, import_run_id=None):
         self.import_run_id = import_run_id
+        self.timing = None
         self.sessions = sessions
         self.item_id = item_id
         self.lease_token = lease_token
@@ -425,11 +426,19 @@ class DurableWindow:
         if issuance is not None and (not isinstance(issuance, PartIssuance) or request_ids is None):
             raise WindowUnavailable('INVALID_PART_REQUEST')
         authorized = {}
+        observation = {}
+
+        def measured_observe(session):
+            budget, extra, hold = self.observe(session)
+            observation.update(budget=budget, extra=extra)
+            return budget, extra, hold
+
         with self.sessions.begin() as session:
             if self.barrier:
                 self.barrier(session)
             grant = reserve(session, self.item_id, self.lease_token, sizes,
-                observe=self.observe, clock=self.clock, checkpoint_guard_seconds=self.guard,
+                observe=measured_observe if self.timing is not None else self.observe,
+                clock=self.clock, checkpoint_guard_seconds=self.guard,
                 import_run_id=self.import_run_id)
             if grant.token and request_ids is not None:
                 from app.main import ObjectRecord, TransferQueueItem
@@ -443,6 +452,8 @@ class DurableWindow:
                     PartRequest(n, authorized[n], upload_id, size) for n, size in zip(authorized, sizes)))
                 session.execute(insert(part_requests), [
                     dict(token=grant.token, **part._asdict()) for part in grant.requests])
+        if self.timing is not None:
+            self.timing.admission(sizes, grant, **observation)
         if grant.token is None:
             raise WindowUnavailable(grant.reason)
         if grant.issue_before is None or restore_slack.timestamp(self.clock()) >= grant.issue_before:

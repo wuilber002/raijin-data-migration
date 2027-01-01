@@ -52,6 +52,24 @@ def test_multipart_meter_tracks_partial_tail_and_failure(session):
     assert diagnostic_evidence.display_frames(session, now)["rows"][0]["valid"]
 
 
+def test_bundle_attempt_evidence_stays_out_of_live_rates(session):
+    clock = [0]
+    sampler = m.raiju_throughput.Sampler(lambda: clock[0])
+    sampler.begin('123456:987654', wave_id=153, source_id=71, size_bytes=100)
+    clock[0] = 20
+    sampler.accepted('123456:987654', 64, multipart=True)
+    clock[0] = 32
+    row = sampler.sample()
+    m.raiju_throughput.persist(session, row)
+    frame = m.current_lane_rate(session, row['observed_at'])
+    assert list(frame['transfer_worker_rates']) == ['123456:987654']
+    worker = diagnostic_evidence.display_frames(session, row['observed_at'])['rows'][0]['workers'][0]
+    assert worker == dict(attempt=1, wave_id=153, source_id=71, size_bytes=100,
+                          accepted_bytes=64, window_bytes=64, idle_ms=12000, mbps=0.0)
+    sampler.finish('123456:987654')
+    assert '_context' not in json.loads(sampler.sample()['rates'])
+
+
 def test_stall_is_per_attempt_and_expires(session):
     clock = [0]
     sampler = m.raiju_throughput.Sampler(lambda: clock[0])
