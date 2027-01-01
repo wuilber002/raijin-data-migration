@@ -6821,6 +6821,14 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             express_task.lease_expires_at = expiry
         maintenance.worker_pulse(session)
 
+    def defer_empty_offer(lane):
+        # No file started. Keep the source dispatcher and failure budget;
+        # do not manufacture a success and another immediate claim.
+        lane.state = TaskState.READY
+        lane.worker_id = lane.lease_expires_at = None
+        lane.available_at = utcnow() + timedelta(seconds=5)
+        session.commit()
+
     def finish_guest():
         nonlocal guest_task, guest_client, guest_cache, guest_timing, guest_yield
         if guest_task is None or guest_items:
@@ -6835,6 +6843,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 guest_task.state = TaskState.READY if worker_pause_requested() else TaskState.PAUSED
                 guest_task.worker_id = guest_task.lease_expires_at = None
                 session.commit()
+            elif not guest_admissions and guest_task.wave.planner_mode == 'P0_IMPORT':
+                defer_empty_offer(guest_task)
             else:
                 succeed(session, guest_task)
                 ensure_transfer_task(session, guest_task.wave, settings)
@@ -6869,7 +6879,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             session.commit()
             return setup_held
 
-    def finish_express():
+    def finish_express(*, empty=False):
         nonlocal express_task, express_client, express_key
         if express_task is None or express_key in reservations:
             return
@@ -6887,6 +6897,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         if worker_pause_requested() or continuous_transfer_drain_requested(session, owner.id):
             lane.state = TaskState.READY if worker_pause_requested() else TaskState.PAUSED
             lane.worker_id = lane.lease_expires_at = None
+        elif empty:
+            return defer_empty_offer(lane)
         else:
             succeed(session, lane)
             ensure_transfer_task(session, lane.wave, settings)
@@ -6989,18 +7001,18 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 session, lane.wave.source, settings, lane, max_items=1, express_item_id=item_id))
         except guest_claim.GuestClaimTimeout:
             audit('CLAIM_TIMEOUT', item_id)
-            finish_express()
+            finish_express(empty=True)
             return
         if not claimed:
             audit('CLAIM_REJECTED', item_id)
-            finish_express()
+            finish_express(empty=True)
             return
         protected = claimed[0]
         record_allocation(session.get(TransferDispatchBatch, protected.dispatch_batch_id), allocation)
         rate = _continuous_new_stream_rate(total_rate, target, [v[3] for v in futures.values()])
         if not _submit(executor, protected, slots[0], rate, target):
             audit('SUBMIT_REJECTED', item_id)
-            finish_express()
+            finish_express(empty=True)
             return
         express_watch.since.pop(sid, None)
         audit('RESERVED', item_id, slots[0], slots[:1])
@@ -7030,6 +7042,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             Task.available_at <= now, Wave.source_id != source.id,
             Wave.status != 'PAUSED')
         ids = set(session.scalars(eligible.with_only_columns(Wave.source_id).distinct()))
+        if express_task is not None:
+            ids.discard(express_task.wave.source_id)
         if guest_task is not None:
             ids.add(guest_task.wave.source_id)
         if not ids:

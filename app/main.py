@@ -9848,6 +9848,37 @@ def active_operations(session: Session = Depends(get_session),
         "VERIFY_WAVE": ("Validação da wave", "Raikō::Kai", "Aguardar conclusão da auditoria"),
         "TRANSFER_CONTINUOUS": ("Transferência", "Raiju", "Acompanhar fila contínua"),
     }
+    from app.express_import_authority import COPY_STATES
+    if len(tasks) < 20:
+        tasks.extend(session.execute(select(Task, Wave, Source)
+            .join(Wave, Wave.id == Task.wave_id).join(Source, Source.id == Wave.source_id)
+            .where(Task.state == TaskState.READY, Task.kind == 'TRANSFER_CONTINUOUS',
+                   Wave.planner_mode == 'P0_IMPORT', Wave.status.in_(COPY_STATES),
+                   Source.archived_at.is_(None), source_scope)
+            .order_by(Task.id.desc()).limit(20-len(tasks))))
+    dispatchers = {task.id for task, _, _ in tasks if task.kind == 'TRANSFER_CONTINUOUS'
+                   and task.state == TaskState.RUNNING}
+    copying, claims = set(), {}
+    if dispatchers:
+        q, b, seg = TransferQueueItem, TransferDispatchBatch, TransferLaneSegment
+        sources = {wave.source_id for task, wave, _ in tasks if task.id in dispatchers}
+        keys = list(session.scalars(select(seg.queue_item_id).where(seg.completed_at.is_(None),
+            seg.source_id.in_(sources)).order_by(seg.id.desc()).limit(128)))
+        if keys:
+            fields = ('state', 'dispatch_batch_id', 'lease_expires_at')
+            leases = (projection.point_details('transfer_queue_items', keys, fields) if projection
+                      else session.execute(select(q.state, q.dispatch_batch_id, q.lease_expires_at)
+                          .where(q.id.in_(keys))).mappings())
+            batches = [r['dispatch_batch_id'] for r in leases if r['state'] == 'LEASED'
+                       and r['lease_expires_at'] and utc_timestamp(r['lease_expires_at']) > now]
+            if batches:
+                copying.update(session.scalars(select(b.task_id).where(
+                    b.id.in_(batches), b.task_id.in_(dispatchers))))
+        for message, at in session.execute(select(Event.message, Event.created_at)
+                .where(Event.kind == 'TASK_CLAIMED').order_by(Event.id.desc()).limit(256)):
+            match = re.match(r'Task (\d+) (?:claimed|sharing) ', message)
+            if match:
+                claims.setdefault(int(match[1]), at)
     for task, wave, source in tasks:
         stage, owner, next_action = task_stages.get(
             task.kind, (task.kind.replace("_", " ").title(), "Raikō::Shin", "Acompanhar tarefa")
@@ -9861,6 +9892,15 @@ def active_operations(session: Session = Depends(get_session),
             "checkpoint_at": wave.last_poll_at if task.kind == "POLL_RESTORE" else None,
             "next_action": next_action, "worker_id": task.worker_id,
         })
+        if task.kind == 'TRANSFER_CONTINUOUS':
+            ready = task.state == TaskState.READY
+            start = None if ready else claims.get(task.id)
+            items[-1].update(transfer_state='COPYING' if task.id in copying else
+                'REVALIDATING' if ready and utc_timestamp(task.available_at) > now else 'WAITING_SLOT',
+                execution_started_at=start, execution_seconds=elapsed(start) if start else None,
+                queued_at=task.created_at if ready and not task.attempts else None,
+                queue_seconds=elapsed(task.created_at) if not task.attempts else
+                    max(0, elapsed(task.created_at)-elapsed(start)) if task.attempts == 1 and start else None)
     wave_ids = {int(item["wave_id"]) for item in items if item["wave_id"] is not None}
     source_ids = {int(item["source_id"]) for item in items if item["kind"] == "DISCOVERY"}
     latest_wave_event_ids = (
@@ -9893,6 +9933,16 @@ def active_operations(session: Session = Depends(get_session),
         if event and utc_timestamp(event.created_at) >= utc_timestamp(item["started_at"]):
             item["last_event_kind"] = event.kind
             item["last_event_at"] = event.created_at
+            if (item.get('transfer_state') == 'WAITING_SLOT' and event.kind == 'P0_SLOT_DECISION'
+                    and elapsed(event.created_at) <= 60):
+                try:
+                    decision = json.loads(event.message)
+                except (ValueError, TypeError):
+                    decision = {}
+                if isinstance(decision, dict) and decision.get('reason') in (
+                        'UNAVAILABLE', 'RECOVERING', 'NEW_INPUT', 'EXPIRED',
+                        'CLAIM_REJECTED', 'CLAIM_TIMEOUT', 'SUBMIT_REJECTED'):
+                    item['transfer_state'] = 'REVALIDATING'
         else:
             item["last_event_kind"] = None
             item["last_event_at"] = None

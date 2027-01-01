@@ -2605,6 +2605,29 @@ def test_active_operations_shows_durable_work_and_respects_project_scope():
         assert detail["source_id"] == first.id
         assert detail["state"] == TaskState.RUNNING
         assert main.active_operations(session=session, project_id=second_project.id)["shown"] == 1
+        from datetime import timedelta
+        wave.planner_mode, wave.status = 'P0_IMPORT', 'TRANSFER_DRAINING'
+        now = main.utcnow()
+        transfer = Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS',
+                        created_at=now-timedelta(minutes=10), available_at=now)
+        session.add(transfer)
+        session.commit()
+        def current():
+            return next(row for row in main.active_operations(session=session, project_id=first_project.id)['items']
+                        if row.get('task_kind') == 'TRANSFER_CONTINUOUS')
+        assert current()['transfer_state'] == 'WAITING_SLOT'
+        assert current()['execution_seconds'] is None
+        transfer.available_at = now + timedelta(minutes=1)
+        session.commit()
+        assert current()['transfer_state'] == 'REVALIDATING'
+        transfer.state, transfer.attempts = TaskState.RUNNING, 1
+        session.add(main.Event(wave_id=wave.id, kind='TASK_CLAIMED',
+                    message=f'Task {transfer.id} sharing free Raiju slots with task 1',
+                    created_at=now-timedelta(seconds=15)))
+        session.commit()
+        row = current()
+        assert row['queue_seconds'] == 585 and 15 <= row['execution_seconds'] < 30
+        assert row['transfer_state'] == 'WAITING_SLOT'
 
 
 def test_active_sources_cannot_silently_share_an_s3_prefix_scope():

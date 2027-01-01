@@ -171,7 +171,8 @@ class View:
         """
         from app import main
         allowed = {"objects": {"id", "object_key"}, "transfer_queue_items": {
-            "id", "decision_reason", "priority_details_json", "predicted_transfer_seconds"}}
+            "id", "decision_reason", "priority_details_json", "predicted_transfer_seconds",
+            "state", "dispatch_batch_id", "lease_expires_at"}}
         identities = list(set(identities))
         if name not in allowed or not set(columns) <= allowed[name] or not columns:
             raise ValueError("Unsupported projection detail fields")

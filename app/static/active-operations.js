@@ -42,7 +42,15 @@
       target.innerHTML = `<p class="hint">${copy('empty',"Nenhuma tarefa ou pesquisa em execução agora. As filas abaixo mostram trabalhos aguardando e históricos.")}</p>`;
       return;
     }
+    const clock = (start, seconds) => seconds == null ? '—' :
+      `<span data-active-clock-start="${escape(start || '')}">${duration(seconds)}</span>`;
+    const times = item => !item.transfer_state ? clock(item.started_at, item.elapsed_seconds) :
+      `${copy('queueTime','Fila')}: ${clock(item.queued_at,item.queue_seconds)}<br>` +
+      `${copy('executionTime','Execução atual')}: ${clock(item.execution_started_at,item.execution_seconds)}`;
     const progress = item => {
+      if (item.transfer_state === 'COPYING') return copy('copying','Transferindo');
+      if (item.transfer_state === 'WAITING_SLOT') return copy('waitingSlot','Aguardando vaga no Raiju');
+      if (item.transfer_state === 'REVALIDATING') return copy('revalidating','Aguardando revalidação');
       const current = Number(item.progress_current || 0);
       const total = Number(item.progress_total || 0);
       if (!total) return item.kind === 'DISCOVERY' ? copy('examined',"{{count}} objeto(s) examinados",{count:fmt(current)}) : copy('detailed',"Veja a fila detalhada");
@@ -57,7 +65,7 @@
     const polling = item => item.task_kind === 'POLL_RESTORE' || item.stage === 'Restore e disponibilidade';
     const stage = item => polling(item) ? copy('monitor', 'Consulta periódica de restore') : serverCopy(item.stage);
     const next = item => polling(item) ? copy('monitorNote', 'Consulta ao S3, sem iniciar cópia') : serverCopy(item.next_action);
-    target.innerHTML = `<div class="active-operations-wrap"><table><thead><tr><th>${copy('stageOwner',"Etapa / responsável")}</th><th>${copy('sourceWave',"Source / wave")}</th><th>${copy('progressHeading',"Progresso")}</th><th>${copy('time',"Tempo")}</th><th>${copy('event',"Último evento")}</th><th>${copy('next',"Próxima ação")}</th><th>${copy('details',"Detalhes")}</th></tr></thead><tbody>${items.map(item => `<tr><td><b>${escape(stage(item))}</b><br><small>${escape(item.owner)}</small></td><td>${escape(item.source_name)}${item.wave_name ? `<br>${window.RaijinPriorityBadge?.wave(item)||""}<b>${escape(item.wave_name)}</b> <small>#${Number(item.wave_id)}</small>` : ''}</td><td>${progress(item)}</td><td data-active-clock-start="${escape(item.started_at || '')}">${duration(item.elapsed_seconds)}</td><td>${lastSignal(item)}</td><td>${escape(next(item))}</td><td>${link(item)}</td></tr>`).join('')}</tbody></table></div><div id="active-operation-detail" class="hint" aria-live="polite"></div><p class="hint">${copy('count',"{{count}} operação(ões) exibida(s), até {{limit}} por tipo.",{count:fmt(items.length),limit:fmt(Number(data.limit_per_kind || 20))})}</p>`;
+    target.innerHTML = `<div class="active-operations-wrap"><table><thead><tr><th>${copy('stageOwner',"Etapa / responsável")}</th><th>${copy('sourceWave',"Source / wave")}</th><th>${copy('progressHeading',"Progresso")}</th><th>${copy('time',"Tempo")}</th><th>${copy('event',"Último evento")}</th><th>${copy('next',"Próxima ação")}</th><th>${copy('details',"Detalhes")}</th></tr></thead><tbody>${items.map(item => `<tr><td><b>${escape(stage(item))}</b><br><small>${escape(item.owner)}</small></td><td>${escape(item.source_name)}${item.wave_name ? `<br>${window.RaijinPriorityBadge?.wave(item)||""}<b>${escape(item.wave_name)}</b> <small>#${Number(item.wave_id)}</small>` : ''}</td><td>${progress(item)}</td><td>${times(item)}</td><td>${lastSignal(item)}</td><td>${escape(next(item))}</td><td>${link(item)}</td></tr>`).join('')}</tbody></table></div><div id="active-operation-detail" class="hint" aria-live="polite"></div><p class="hint">${copy('count',"{{count}} operação(ões) exibida(s), até {{limit}} por tipo.",{count:fmt(items.length),limit:fmt(Number(data.limit_per_kind || 20))})}</p>`;
     if (preserveDetail) {
       target.querySelector('#active-operation-detail').replaceWith(previousDetail);
       if (languageOnly) renderTaskView(previousDetail);
