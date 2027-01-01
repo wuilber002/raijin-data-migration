@@ -639,6 +639,16 @@ def observed_submissions(view):
     # removals. For progress-only changes the applied owner is authoritative.
     changes = models.changes.c
     sources = {row.source_id for row in rows}
+    # Unknown owners or incomplete membership still fence every submission.
+    # A known move fences both source ids. Never treat an excluded receipt
+    # as observed: the live admission check still requires ALL active tasks.
+    affected = set()
+    if models.membership.blocked(view.connection, view.tenant, sources, affected=affected):
+        return []
+    sources -= affected
+    if not sources:
+        return []
+    rows = [row for row in rows if row.source_id in sources]
     pending = select(changes.entity_id).where(
         changes.tenant_id.in_(capture.for_tenant(view.connection, view.tenant)),
         changes.entity_type == 'objects',
@@ -651,7 +661,7 @@ def observed_submissions(view):
         .select_from(pending)
         .outerjoin(models.ledger, (ledger.entity_id == pending.c.entity_id)
                    & (ledger.tenant_id == view.tenant) & (ledger.entity_type == 'objects'))).all()
-    if len(updates) > MAX_GROUPS or models.membership.blocked(view.connection, view.tenant, sources):
+    if len(updates) > MAX_GROUPS:
         return []
     blocked = set()
     live = view.restore_checkpoint_details(identity for identity, _ in updates) if updates else {}

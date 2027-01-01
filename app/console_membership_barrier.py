@@ -117,7 +117,7 @@ def acknowledge(connection, tenant, identities):
         connection.execute(delete(pending).where(pending.c.tenant_id == tenant, pending.c.entity_id.in_(identities)))
 
 
-def blocked(connection, tenant, source_ids):
+def blocked(connection, tenant, source_ids, *, affected=None):
     if not ready(connection, tenant):
         return True
     from app import console_capture_namespace
@@ -130,7 +130,10 @@ def blocked(connection, tenant, source_ids):
             for column in (pending.c.source_id, pending.c.previous_source_id):
                 if connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == owner,
                     column == identity).order_by(pending.c.entity_id).limit(1)).first() is not None:
-                    return True
+                    if affected is None:
+                        return True
+                    affected.add(identity)
+                    break
         if connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == owner,
             pending.c.source_id.is_(None)).order_by(pending.c.entity_id).limit(1)).first() is not None:
             return True

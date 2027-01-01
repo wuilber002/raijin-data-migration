@@ -227,6 +227,19 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
             return rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
     initial = budget()
     assert initial['observed_submissions'] == [submission.id]
+    with engine.connect() as c, c.begin() as transaction:
+        tenant = rm.state(c)['tenant_id']
+        c.execute(rm.membership.pending.insert().values(tenant_id=tenant, entity_id=99999,
+            source_id=12345, previous_source_id=23456, queued_at=at))
+        affected = set()
+        assert not rm.membership.blocked(c, tenant, {source, 12345, 23456}, affected=affected)
+        assert affected == {12345, 23456}
+        assert rm.membership.blocked(c, tenant, {12345})
+        with rm.panels.building(c, tenant) as view:
+            assert restore_slack.observed_submissions(view) == [submission.id]
+        c.execute(rm.membership.pending.update().values(source_id=None))
+        assert rm.membership.blocked(c, tenant, {source}, affected=set())
+        transaction.rollback()
     # A change elsewhere in the same source cannot starve this wave. A
     # reassignment out of it still requires capture of the old contribution.
     with engine.connect() as c, c.begin() as transaction:
