@@ -423,7 +423,7 @@ def publication_query(generation, version, computed_at):
         s.version == version, s.computed_at == computed_at, restore_slack.not_superseded(s))
 
 
-def published(session, *, claim):
+def published(session, *, claim, inflight_parts=False):
     """Fence the exact generation and publication used to spend capacity."""
     from app import console_read_models as models, restore_slack
     from app.express_admission_trace import note
@@ -458,7 +458,12 @@ def published(session, *, claim):
         return None
     check = publication_query(point['generation'], point['version'], point['computed_at'])
     if claim:
-        check = check.with_for_update(read=True, skip_locked=True)
+        # Kei pins the console control row FOR NO KEY UPDATE even for
+        # unrelated UI work. For already leased parts pin the capacity
+        # row only. Keep every control predicate; the issuance fence checks
+        # the publication again after the source read, before each write.
+        check = check.with_for_update(read=True, skip_locked=True,
+                                      of=models.snapshots if inflight_parts else None)
     if session.scalar(check) is None:
         note(cause='PUBLICATION_BUSY_OR_CHANGED' if claim else 'PUBLICATION_CHANGED')
         return None

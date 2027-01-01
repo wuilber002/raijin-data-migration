@@ -380,13 +380,15 @@ class DurableWindow:
     """
 
     def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
-                 barrier=None, issue_hold=None, delivery_guard=None, import_run_id=None):
+                 barrier=None, issue_hold=None, delivery_guard=None, import_run_id=None,
+                 observe_parts=None):
         self.import_run_id = import_run_id
         self.timing = None
         self.sessions = sessions
         self.item_id = item_id
         self.lease_token = lease_token
         self.observe = observe
+        self.observe_parts = observe_parts
         self.clock = clock
         self.guard = checkpoint_guard_seconds
         self.barrier = barrier
@@ -432,7 +434,8 @@ class DurableWindow:
             if busy_reason:
                 raise WindowUnavailable(busy_reason)
             if self.barrier:
-                budget, extra, hold = self.observe(session)
+                # Read-only preflight; never issues a grant.
+                budget, extra, hold = (self.observe_parts or self.observe)(session)
                 reason = hold or restore_slack.simulate(budget, extra, self.clock())
                 if reason != 'WOULD_FIT':
                     raise WindowUnavailable(reason)
@@ -456,9 +459,10 @@ class DurableWindow:
             raise WindowUnavailable('INVALID_PART_REQUEST')
         authorized = {}
         observation = {}
+        observer = self.observe_parts if issuance is not None and self.observe_parts else self.observe
 
         def measured_observe(session):
-            budget, extra, hold = self.observe(session)
+            budget, extra, hold = observer(session)
             observation.update(budget=budget, extra=extra)
             return budget, extra, hold
 
@@ -466,7 +470,7 @@ class DurableWindow:
             if self.barrier:
                 self.barrier(session)
             grant = reserve(session, self.item_id, self.lease_token, sizes,
-                observe=measured_observe if self.timing is not None else self.observe,
+                observe=measured_observe if self.timing is not None else observer,
                 clock=self.clock, checkpoint_guard_seconds=self.guard,
                 import_run_id=self.import_run_id)
             if grant.token and request_ids is not None:
@@ -904,7 +908,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'INSUFFICIENT_SLACK'
         return None
 
-    def observe(session):
+    def observe(session, *, parts=False):
         nonlocal pinned_object, pinned_route, pinned_batch, pinned_scope, admitted_state, admitted_limit, admitted_auth_key
         nonlocal admitted_sample_basis, admitted_lease_until, admitted_submissions
         nonlocal admitted_batches, admitted_budget, admitted_extra, admitted_publication
@@ -961,7 +965,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         from app.express_admission_trace import trace
         details = {}
         with trace(details):
-            point = priority.published(session, claim=True)
+            if parts and obj.multipart_upload_id:
+                point = priority.published(session, claim=True, inflight_parts=True)
+            else:
+                point = priority.published(session, claim=True)
         if window.timing is not None:
             window.timing.point['publication'] = details
         budget = point.get('payload') if point else None
@@ -1017,6 +1024,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         return budget, extra, None
 
     window = DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
+                         observe_parts=(lambda db: observe(db, parts=True)) if imported else None,
                          checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier,
                          issue_hold=issue_hold, delivery_guard=delivery_guard, import_run_id=import_run_id)
     return window

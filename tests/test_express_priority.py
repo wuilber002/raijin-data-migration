@@ -16,6 +16,26 @@ def snapshot(at):
             healthy_samples=2, occupancy=dict(batches={}, leased_objects=0)), 600))
 
 
+def test_inflight_parts_pin_only_capacity_but_require_same_publication(monkeypatch):
+    from sqlalchemy.dialects import postgresql
+    from unittest.mock import Mock
+    from app import console_read_models as rm, restore_slack
+
+    db = Mock()
+    point = snapshot(main.utcnow())
+    monkeypatch.setattr(rm, 'read_snapshot', lambda *a, **kw: point)
+    monkeypatch.setattr(restore_slack, 'matches_recent_samples', lambda *a: True)
+    statements = []
+    for parts in (False, True):
+        assert priority.published(db, claim=True, inflight_parts=parts) is point
+        statements.append(str(db.scalar.call_args.args[0].compile(dialect=postgresql.dialect())))
+    assert statements[0].endswith(' FOR SHARE SKIP LOCKED')
+    assert statements[1] == statements[0].replace('FOR SHARE SKIP LOCKED',
+        f'FOR SHARE OF {rm.snapshots.name} SKIP LOCKED')
+    db.scalar.return_value = None
+    assert priority.published(db, claim=True, inflight_parts=True) is None
+
+
 def test_capacity_trace_distinguishes_rejected_publications(monkeypatch):
     from app import console_read_models as rm, restore_slack
     from app.express_admission_trace import trace

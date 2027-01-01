@@ -224,6 +224,33 @@ def test_incomplete_express_publication_hides_capacity(request, backend, monkeyp
     assert read()['budget_reason'] == 'STALE_BUDGET'
 
 
+def test_inflight_parts_tolerate_kei_control_pin_not_capacity_write(pipeline_postgres, monkeypatch):
+    from sqlalchemy import select
+    from app import restore_slack
+
+    engine, factory, _, _ = pipeline_postgres
+    stamp = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: stamp)
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    for ages in ((40, 20, 0), (0,)):
+        with factory.begin() as db:
+            db.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
+                       aggregate_mbps=900, active_workers=2) for age in ages)
+        settle(engine)
+        stamp += timedelta(seconds=2)
+    with engine.begin() as kei:
+        assert kei.scalar(select(rm.control.c.id).where(rm.control.c.id == 1)
+                          .with_for_update(key_share=True)) == 1
+        with factory() as db:
+            assert express_priority.published(db, claim=True) is None
+            assert express_priority.published(db, claim=True, inflight_parts=True)
+        s = rm.snapshots.c
+        assert kei.scalar(select(s.version).where(s.scope_type == restore_slack.SCOPE)
+                          .with_for_update()) is not None
+        with factory() as db:
+            assert express_priority.published(db, claim=True, inflight_parts=True) is None
+
+
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 @pytest.mark.parametrize('phase', ['prepare', 'publish', 'cutover'])
 def test_failed_budget_within_ttl_requires_new_observations(request, backend, monkeypatch, phase):

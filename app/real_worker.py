@@ -536,6 +536,10 @@ def revalidate_express(operation, check, *, progress=None, renewal_trace=None):
             retries += 1
             check()
             delay = .25 if progress and retries == 1 and str(exc) == 'NEW_INPUT' else 2
+            # A concurrent publication can finish in a fraction of a second.
+            # Retry the full admission, never reuse the previous grant.
+            if progress and str(exc) == 'UNAVAILABLE' and retries <= 3:
+                delay = (.25, .5, 1)[retries - 1]
             if deadline is not None:
                 delay = min(delay, max(0, deadline - time.monotonic()))
             started = time.monotonic()

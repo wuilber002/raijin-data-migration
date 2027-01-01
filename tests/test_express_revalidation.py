@@ -161,6 +161,18 @@ def test_contention_retains_session_but_never_replays_unresolved_writes(monkeypa
     assert op.call_count == 61
 
 
+def test_inflight_publication_retry_backs_off_and_stops_on_risk(monkeypatch):
+    wait = Mock()
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)
+    check = Mock()
+    op = Mock(side_effect=[WindowUnavailable('UNAVAILABLE')] * 4 +
+              [WindowUnavailable('RESTORE_RISK'), 'unsafe'])
+    with pytest.raises(WindowUnavailable, match='RESTORE_RISK'):
+        worker.revalidate_express(op, check, progress=lambda: 2)
+    assert [c.args[0] for c in wait.call_args_list] == [.25, .5, 1, 2]
+    assert check.call_count == 8 and op.call_count == 5
+
+
 def test_refresh_exhaustion_schedules_durable_retry(monkeypatch):
     wait = Mock()
     monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)
