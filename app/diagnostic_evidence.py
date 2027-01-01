@@ -214,9 +214,10 @@ def restore_risk_history(session):
 
 def express_slots(session):
     """Export bounded, structured evidence only, never raw event text."""
+    from app.express_admission_trace import clean as admission_fields
     from app.main import Event
     records = session.execute(select(Event.id, Event.created_at, Event.source_id, Event.wave_id,
-        func.substr(Event.message, 1, 1024).label('payload')).where(
+        func.substr(Event.message, 1, 2048).label('payload')).where(
             Event.kind == 'P0_SLOT_DECISION').order_by(Event.id.desc()).limit(2001)).mappings().all()
     rows = []
     for record in records[:2000]:
@@ -236,8 +237,18 @@ def express_slots(session):
         free = data.get('free')
         if isinstance(free, list):
             row['free'] = [n for n in free[:64] if type(n) is int and n > 0]
-        rows.append(dict(row, reason=reason, recheck=data.get('recheck') is True))
+        rows.append(dict(row, reason=reason, recheck=data.get('recheck') is True,
+                         refresh=data.get('refresh') is True, **admission_fields(data)))
     return dict(rows=rows, more=len(records) > 2000)
+
+
+def admission_timeline(production):
+    """Reuse the same sanitized rows; never query a second, different instant."""
+    slots = production.get('slot_decisions')
+    if not slots:
+        return dict(available=False, rows=[])
+    rows = sorted(slots['rows'], key=lambda row: (row['created_at'], row['id']))
+    return dict(available=True, truncated=slots['more'], order='created_at,id', rows=rows)
 
 
 def express_production(session):
@@ -426,6 +437,8 @@ def operational_snapshots(session, capture):
          'state','reason','preempted_batch_id','started_at','completed_at'), limit=1000)
     entries['express-production.json'] = capture.get('express-production.json',
         lambda: express_production(session))
+    entries['express-admission-timeline.json'] = capture.get('express-admission-timeline.json',
+        lambda: admission_timeline(entries['express-production.json']), database=False)
     entries['express-planning.json'] = capture.get('express-planning.json', lambda: express_plans(session))
     entries['express-active-items.json'] = capture.get('express-active-items.json', lambda: express_active_items(session))
     from app import express_discovery

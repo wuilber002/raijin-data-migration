@@ -98,15 +98,21 @@ def test_express_offer_cannot_substitute_an_ordinary_item(session, monkeypatch):
 
 
 def test_slot_evidence_is_structured(session):
-    from app.diagnostic_evidence import express_slots
+    from app.diagnostic_evidence import express_slots, admission_timeline
     for message in ('invalid', '{"reason":"secret path"}',
-                    '{"reason":"RESERVED","free":[3,"secret"],"slot":3,"key":"secret"}'):
+                    '{"reason":"RESERVED","free":[3,"secret"],"slot":3,"key":"secret",'
+                    '"version":12,"free_mbps":720.2,"measurement":"OBSERVED","cause":"secret path"}'):
         session.add(main.Event(kind='P0_SLOT_DECISION', message=message))
     session.commit()
     result = express_slots(session)
     row, = result['rows']
     assert row['free'] == [3] and row['reason'] == 'RESERVED' and row['slot'] == 3
+    assert row['version'] == 12 and row['measurement'] == 'OBSERVED' and row['free_mbps'] == 720.2
     assert 'secret' not in str(result)
+    later = dict(row, id=row['id']+1, reason='RECOVERING')
+    timeline = admission_timeline(dict(slot_decisions=dict(rows=[later, row], more=True)))
+    assert timeline['rows'] == [row, later] and timeline['truncated']
+    assert not admission_timeline({})['available']
 
 
 def test_housekeeping_waits_for_completions_but_cannot_defer_forever():
