@@ -7073,8 +7073,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             Task.state == TaskState.READY, Task.available_at <= now,
             Wave.source_id == sid, Wave.status != 'PAUSED')
         if lane is None and not session.scalar(eligible.with_only_columns(Task.id).limit(1)):
-            audit('NO_READY_TASK')
-            return
+            from app.raiju_ownership import recover_orphan
+            if running or not recover_orphan(session, active.id, now):
+                audit('NO_READY_TASK')
+                return
+            audit('ORPHAN_TASK_RECOVERED')
+            recover_expired_continuous_item_leases(session, session.get(Source, sid), check_history=False)
+            session.commit()
 
         def urgent_restore():
             competing = set(session.scalars(select(Wave.source_id).join(Task, Task.wave_id == Wave.id)
@@ -7442,6 +7447,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         try:
             yield
         except Exception:
+            heartbeat.interrupted.set()
             protected = [future for future, (key, _, _, _) in futures.items()
                          if key in reservations and reservations[key][3]]
             for future in as_completed(protected):
@@ -7455,7 +7461,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     print('RAIJU_EXPRESS_SETTLEMENT_DEFERRED', key, flush=True)
             raise
 
-    from app.raiju_ownership import Heartbeat, LostLease
+    from app.raiju_ownership import Heartbeat, LostLease, retry_cycle
     from contextlib import nullcontext
     heartbeat = Heartbeat(SessionLocal, WORKER_ID, int(settings.task_lease_seconds))
     heartbeat.anchor = (task.id, task.attempts)
@@ -7485,83 +7491,243 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 rate = _continuous_new_stream_rate(total_rate, worker_ceiling)
                 submit(executor, item, slot, rate, worker_ceiling)
         session.commit()
+        failures = 0
         while futures:
-            timing.set_enabled(_transfer_timing_settings.enabled)
-            timing.flush()
-            tick = time.monotonic()
-            if not worker_pause_requested() and not region_held:
-                if tick >= next_express_probe and express_priority.ui_build():
-                    from app import express_import as p
-                    next_express_probe = tick + ORDINARY_SOURCE_QUANTUM_SECONDS
-                    waiting = session.execute(select(Wave.id, Wave.source_id).join(
-                        p.active, p.active.c.wave_id == Wave.id).where(p.active.c.slot == 1)).first()
-                    if (waiting and not any(entry[1] == waiting.id for entry in futures.values())
-                            and session.scalar(select(TransferQueueItem.id).where(
-                                TransferQueueItem.wave_id == waiting.id,
-                                TransferQueueItem.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT')),
-                                express_priority.release_time(TransferQueueItem) <= utcnow()
-                                    - timedelta(seconds=ORDINARY_SOURCE_QUANTUM_SECONDS)).limit(1))):
-                        express_watch.since[waiting.source_id] = tick - ORDINARY_SOURCE_QUANTUM_SECONDS
+            # Only replay a scheduling pass with its in-memory claims intact.
+            # Never replay a provider call, a handoff or partial settlement.
+            before = (tuple(futures), tuple(reservations), tuple(pending_handoffs), guest_task, express_task)
+            previous_failures, failures = failures, 0
+            try:
+                timing.set_enabled(_transfer_timing_settings.enabled)
+                timing.flush()
+                tick = time.monotonic()
+                if not worker_pause_requested() and not region_held:
+                    if tick >= next_express_probe and express_priority.ui_build():
+                        from app import express_import as p
+                        next_express_probe = tick + ORDINARY_SOURCE_QUANTUM_SECONDS
+                        waiting = session.execute(select(Wave.id, Wave.source_id).join(
+                            p.active, p.active.c.wave_id == Wave.id).where(p.active.c.slot == 1)).first()
+                        if (waiting and not any(entry[1] == waiting.id for entry in futures.values())
+                                and session.scalar(select(TransferQueueItem.id).where(
+                                    TransferQueueItem.wave_id == waiting.id,
+                                    TransferQueueItem.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT')),
+                                    express_priority.release_time(TransferQueueItem) <= utcnow()
+                                        - timedelta(seconds=ORDINARY_SOURCE_QUANTUM_SECONDS)).limit(1))):
+                            express_watch.since[waiting.source_id] = tick - ORDINARY_SOURCE_QUANTUM_SECONDS
+                            risk_bounds_cache.entries.clear()
+                            risk_bounds_cache.exact_entries.clear()
+                            yielding_to_other_source = True
+                            timing.decision('express_dispatch_recheck')
+                    for lane, busy in ((task, len(futures) > len(guest_items)),
+                                       (guest_task, bool(guest_items))):
+                        if lane is None or (lane is guest_task and tick < guest_retry_after):
+                            continue
+                        sid = lane.wave.source_id
+                        if not watchdog.due(sid, tick, busy=busy):
+                            continue
+                        if not _continuous_ready_item_count(session, sid, utcnow()):
+                            continue
+                        # Re-run the normal global election, never force a claim,
+                        # change a task lease or interrupt a running object.
                         risk_bounds_cache.entries.clear()
                         risk_bounds_cache.exact_entries.clear()
+                        availability_cache = DispatchPriorityWindow()
+                        if guest_task is not None:
+                            guest_cache = DispatchPriorityWindow()
+                            guest_started_at = tick - SAFE_RESTORE_TURN[1]
                         yielding_to_other_source = True
-                        timing.decision('express_dispatch_recheck')
-                for lane, busy in ((task, len(futures) > len(guest_items)),
-                                   (guest_task, bool(guest_items))):
-                    if lane is None or (lane is guest_task and tick < guest_retry_after):
-                        continue
-                    sid = lane.wave.source_id
-                    if not watchdog.due(sid, tick, busy=busy):
-                        continue
-                    if not _continuous_ready_item_count(session, sid, utcnow()):
-                        continue
-                    # Re-run the normal global election, never force a claim,
-                    # change a task lease or interrupt a running object.
-                    risk_bounds_cache.entries.clear()
-                    risk_bounds_cache.exact_entries.clear()
-                    availability_cache = DispatchPriorityWindow()
-                    if guest_task is not None:
-                        guest_cache = DispatchPriorityWindow()
-                        guest_started_at = tick - SAFE_RESTORE_TURN[1]
-                    yielding_to_other_source = True
-                    timing.decision('idle_dispatch_recheck')
-            # Do not wait indefinitely for a large object: newly restored
-            # critical work must be able to reserve a safe future slot and
-            # spare Raiju capacity must be filled without waiting for an
-            # unrelated transfer to finish.
-            if session.in_transaction():
-                session.commit()
-            remaining_wait = max(0, opportunity_until - time.monotonic()) if opportunity_until else 5
-            done, _ = wait(tuple(futures), timeout=min(5, remaining_wait),
-                           return_when=FIRST_COMPLETED)
-            opportunity_until = 0.0
-            if not done:
-                if worker_pause_requested():
-                    renew_lane_leases()
+                        timing.decision('idle_dispatch_recheck')
+                # Do not wait indefinitely for a large object: newly restored
+                # critical work must be able to reserve a safe future slot and
+                # spare Raiju capacity must be filled without waiting for an
+                # unrelated transfer to finish.
+                if session.in_transaction():
                     session.commit()
+                remaining_wait = max(0, opportunity_until - time.monotonic()) if opportunity_until else 5
+                done, _ = wait(tuple(futures), timeout=min(5, remaining_wait),
+                               return_when=FIRST_COMPLETED)
+                opportunity_until = 0.0
+                if not done:
+                    if worker_pause_requested():
+                        renew_lane_leases()
+                        session.commit()
+                        continue
+                    stalled_item_ids = stalled_transfer_future_item_ids(
+                        session, [entry[0] for entry in futures.values()]
+                    )
+                    if stalled_item_ids:
+                        event(
+                            session,
+                            "CONTINUOUS_TRANSFER_PROCESS_RECYCLE_REQUIRED",
+                            (
+                                "Raiju detected executor-owned transfer(s) without a durable "
+                                f"checkpoint for {format_duration(TRANSFER_FUTURE_STALL_SECONDS)}: "
+                                + ", ".join(str(item_id) for item_id in stalled_item_ids)
+                                + ". The process will restart and recover their multipart checkpoints."
+                            ),
+                            source_id=source.id,
+                            wave_id=anchor.id,
+                        )
+                        session.commit()
+                        # ThreadPoolExecutor cannot interrupt a blocked SDK
+                        # call and its context manager would wait forever.
+                        # Exit the worker process; the container restart policy
+                        # provides the safe cancellation boundary.
+                        os._exit(70)
+                    ready_count = timing.call('ready_count', _continuous_ready_item_count, session, source.id, utcnow())
+                    timing.decision(None, ready_count)
+                    allocation = timing.call('capacity', _continuous_raiju_worker_count,
+                        session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
+                        , details=True
+                    )
+                    allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation, ready_count)
+                    desired_workers = allocation.get("local_target", allocation["target"])
+                    timing.sample_occupancy(len(futures), desired_workers)
+                    occupied_slots = {entry[2] for entry in futures.values()}
+                    free_slots = [slot for slot in range(1, desired_workers + 1)
+                                  if slot not in occupied_slots][:max(0, desired_workers - len(futures))]
+                    offer_express(executor, allocation, desired_workers, free_slots)
+                    if opportunity_until:
+                        renew_lane_leases()
+                        session.commit()
+                        continue
+                    occupied_slots = {entry[2] for entry in futures.values()}
+                    free_slots = [slot for slot in free_slots if slot not in occupied_slots]
+                    # Finish already admitted work at safe boundaries. A
+                    # competing source never blocks the initial cohort, and
+                    # ordinary work uses the bounded source quantum above.
+                    held = timing.call('yield_check', should_yield_cohort, desired_workers)
+                    shared = held and share_spare_slots(executor, allocation, desired_workers, ready_count > 0)
+                    if shared:
+                        held = False
+                        occupied = {entry[2] for entry in futures.values()}
+                        free_slots = [slot for slot in free_slots if slot not in occupied][
+                            :max(0, desired_workers - len(futures))]
+                    if held:
+                        timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
+                        free_slots = []
+                    # Prefer ordinary immediate admission when capacity exists.
+                    # Complete the current durable cohort in one bounded claim;
+                    # a copy finishing while its siblings start is settled on the
+                    # next loop, not used to abort this finite refill.
+                    remaining_slots = list(free_slots)
+                    original_futures = {future: entry[2] for future, entry in futures.items()}
+                    if not free_slots and not held:
+                        timing.decision('no_capacity')
+                    while remaining_slots:
+                        if not settle_ready_before_refill(remaining_slots, original_futures, desired_workers):
+                            break
+                        replacements = timing.call('claim', claim_continuous_transfer_batch,
+                            session, source, settings, task, max_items=len(remaining_slots),
+                            availability_cache=availability_cache, risk_bounds_cache=risk_bounds_cache)
+                        if not replacements:
+                            timing.decision('claim_empty')
+                            break
+                        rejected = False
+                        for index, (slot, item) in enumerate(zip(remaining_slots, replacements)):
+                            record_allocation(session.get(TransferDispatchBatch, item.dispatch_batch_id), allocation)
+                            occupied_rates = [entry[3] for entry in futures.values()]
+                            rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
+                            if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1), shared=shared):
+                                timing.decision('submit_rejected')
+                                for unstarted in replacements[index + 1:]:
+                                    release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
+                                    unstarted.decision_reason = 'returned because admission changed while filling the bounded cohort'
+                                rejected = True
+                                break
+                        if rejected:
+                            break
+                        remaining_slots = remaining_slots[len(replacements):]
+                    if not held and not shared and not ready_count:
+                        refill_other_source(executor, allocation, desired_workers)
+                    if not held and not free_slots and active_critical_count() == 0:
+                        timing.call('critical_handoff', reserve_critical_handoff)
+                    timing.call('lease_renewal', renew_lane_leases)
+                    timing.call('refill_commit', session.commit)
+                    deferred_housekeeping()
                     continue
-                stalled_item_ids = stalled_transfer_future_item_ids(
-                    session, [entry[0] for entry in futures.values()]
-                )
-                if stalled_item_ids:
+                released_slots: list[int] = []
+                handoff_starts: list[tuple[int, int]] = []
+                for future in done:
+                    item_id, wave_id, slot, _rate = futures.pop(future)
+                    (guest_timing if item_id in guest_items else timing).completed(future, slot)
+                    guest_items.discard(item_id)
+                    settle(item_id, future)
+                    mark_wave_worker(wave_id, -1)
+                    released_slots.append(slot)
+                    successor = pending_handoffs.pop(item_id, None)
+                    if successor is not None:
+                        handoff_starts.append(successor)
+                timing.call('lease_renewal', renew_lane_leases)
+                commit_settlements()
+                finish_express()
+
+                if guest_task is not None and not guest_items and (
+                        not futures or worker_pause_requested() or continuous_transfer_drain_requested(session, source.id)
+                        or not _continuous_ready_item_count(session, guest_task.wave.source_id, utcnow())):
+                    finish_guest()
+
+                # A handoff has already been reserved, but drain mode promises
+                # that no new object starts. Return it before its slot is reused.
+                if continuous_transfer_drain_requested(session, source.id):
+                    finalizer.drain()
+                    timing.decision('drain')
+                    _return_unstarted_queue_items(
+                        session,
+                        [session.get(TransferQueueItem, successor_id)
+                         for successor_id, _slot in handoff_starts
+                         if session.get(TransferQueueItem, successor_id)],
+                        "returned because the operator requested a transfer drain",
+                    )
+                    if futures:
+                        session.commit()
+                        continue
+                    task.state, task.worker_id, task.lease_expires_at = TaskState.PAUSED, None, None
+                    task.error = "Paused: continuous transfer drain completed"
+                    event(session, "CONTINUOUS_TRANSFER_DRAIN_COMPLETED",
+                          "Raiju drained active transfers at safe object boundaries; no new object was admitted.",
+                          source_id=source.id, wave_id=anchor.id)
+                    complete_project_transfer_drain_if_idle(session, source.migration_project_id)
+                    session.commit()
+                    return
+
+                # All active transfer functions observe SIGTERM only at a
+                # safe object/part checkpoint.  Until they settle, retain
+                # their leases; afterwards return this dispatch task to the
+                # durable queue without admitting replacement work.
+                if worker_pause_requested():
+                    finalizer.drain()
+                    timing.decision('shutdown')
+                    _return_unstarted_queue_items(
+                        session,
+                        [session.get(TransferQueueItem, successor_id)
+                         for successor_id, _slot in handoff_starts + list(pending_handoffs.values())
+                         if session.get(TransferQueueItem, successor_id)],
+                        "Raiju graceful shutdown before reserved handoff",
+                    )
+                    pending_handoffs.clear()
+                    session.commit()
+                    if futures:
+                        continue
+                    task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+                    task.attempts = max(0, int(task.attempts or 0) - 1)
+                    task.available_at = utcnow()
+                    task.error = "Raiju graceful shutdown; durable checkpoints preserved"
                     event(
                         session,
-                        "CONTINUOUS_TRANSFER_PROCESS_RECYCLE_REQUIRED",
-                        (
-                            "Raiju detected executor-owned transfer(s) without a durable "
-                            f"checkpoint for {format_duration(TRANSFER_FUTURE_STALL_SECONDS)}: "
-                            + ", ".join(str(item_id) for item_id in stalled_item_ids)
-                            + ". The process will restart and recover their multipart checkpoints."
-                        ),
+                        "CONTINUOUS_TRANSFER_GRACEFUL_SHUTDOWN",
+                        "Raiju stopped after durable object/part boundaries; no new transfer was admitted.",
                         source_id=source.id,
                         wave_id=anchor.id,
                     )
                     session.commit()
-                    # ThreadPoolExecutor cannot interrupt a blocked SDK
-                    # call and its context manager would wait forever.
-                    # Exit the worker process; the container restart policy
-                    # provides the safe cancellation boundary.
-                    os._exit(70)
+                    return
+
+                # Re-evaluate Raiju capacity after every completed object.
+                # Existing streams retain their budget; only the remainder of
+                # the configured link is allocated to newly admitted slots.
+                # That makes expansion safe without interrupting an object or
+                # a multipart part already in progress.
                 ready_count = timing.call('ready_count', _continuous_ready_item_count, session, source.id, utcnow())
                 timing.decision(None, ready_count)
                 allocation = timing.call('capacity', _continuous_raiju_worker_count,
@@ -7571,37 +7737,67 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation, ready_count)
                 desired_workers = allocation.get("local_target", allocation["target"])
                 timing.sample_occupancy(len(futures), desired_workers)
-                occupied_slots = {entry[2] for entry in futures.values()}
-                free_slots = [slot for slot in range(1, desired_workers + 1)
-                              if slot not in occupied_slots][:max(0, desired_workers - len(futures))]
-                offer_express(executor, allocation, desired_workers, free_slots)
-                if opportunity_until:
-                    renew_lane_leases()
+                shared = False
+                offer_express(executor, allocation, desired_workers, released_slots, released=True,
+                              reserved={slot for _, slot in handoff_starts})
+                if opportunity_until and not handoff_starts:
                     session.commit()
                     continue
-                occupied_slots = {entry[2] for entry in futures.values()}
-                free_slots = [slot for slot in free_slots if slot not in occupied_slots]
-                # Finish already admitted work at safe boundaries. A
-                # competing source never blocks the initial cohort, and
-                # ordinary work uses the bounded source quantum above.
-                held = timing.call('yield_check', should_yield_cohort, desired_workers)
-                shared = held and share_spare_slots(executor, allocation, desired_workers, ready_count > 0)
-                if shared:
-                    held = False
+                occupied = {entry[2] for entry in futures.values()}
+                released_slots = [slot for slot in released_slots if slot not in occupied]
+                if timing.call('yield_check', should_yield_cohort, desired_workers):
+                    unstarted = [item for successor_id, _slot in handoff_starts
+                                 if (item := session.get(TransferQueueItem, successor_id)) is not None]
+                    if region_held:
+                        for item in unstarted:
+                            release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+                            item.decision_reason = 'Regional alignment lost before reserved handoff'
+                    else:
+                        _return_unstarted_queue_items(session, unstarted,
+                            "Unstarted reservation returned for global source handoff")
+                    handoff_starts.clear()
+                    shared = share_spare_slots(executor, allocation, desired_workers, ready_count > 0)
+                    if not shared:
+                        timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
+                        session.commit()
+                        continue
                     occupied = {entry[2] for entry in futures.values()}
-                    free_slots = [slot for slot in free_slots if slot not in occupied][
-                        :max(0, desired_workers - len(futures))]
-                if held:
-                    timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
-                    free_slots = []
-                # Prefer ordinary immediate admission when capacity exists.
-                # Complete the current durable cohort in one bounded claim;
-                # a copy finishing while its siblings start is settled on the
-                # next loop, not used to abort this finite refill.
-                remaining_slots = list(free_slots)
+                    released_slots = [slot for slot in released_slots if slot not in occupied]
+                # A reserved critical successor owns the selected normal
+                # Raiju's newly released slot. Start it first; this is the
+                # actual handoff rather than an advisory preemption event.
+                occupied_handoff_slots: set[int] = set()
+                for successor_id, slot in handoff_starts:
+                    successor = session.get(TransferQueueItem, successor_id)
+                    if successor is None or successor.state != TransferQueueState.LEASED:
+                        continue
+                    batch = session.get(TransferDispatchBatch, successor.dispatch_batch_id)
+                    record_allocation(batch, {**allocation, "target": max(desired_workers, len(futures) + 1)})
+                    occupied_rates = [entry[3] for entry in futures.values()]
+                    rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
+                    if not submit(executor, successor, slot, rate, max(desired_workers, len(futures) + 1)):
+                        continue
+                    occupied_handoff_slots.add(slot)
+                    event(
+                        session,
+                        "CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_EXECUTED",
+                        f"Raiju slot {slot} accepted reserved critical item {successor.id} after safe object boundary.",
+                        source_id=source.id,
+                        wave_id=successor.wave_id,
+                    )
+                free_slots = [slot for slot in released_slots if slot not in occupied_handoff_slots] + [
+                    slot for slot in range(1, RAIJU_MAX_WORKERS + 1)
+                    if slot not in {entry[2] for entry in futures.values()} and slot not in released_slots
+                ]
+                starts = min(len(free_slots), max(0, desired_workers - len(futures)), ready_count)
+                if not starts:
+                    timing.decision('no_ready' if not ready_count else 'no_capacity')
+                # Settle existing completions before claiming a bounded cohort,
+                # then fill that cohort even if one fast copy finishes while its
+                # siblings are starting. Otherwise a small object can finish before
+                # every subsequent claim and keep the lane at one occupied slot.
+                remaining_slots = free_slots[:starts]
                 original_futures = {future: entry[2] for future, entry in futures.items()}
-                if not free_slots and not held:
-                    timing.decision('no_capacity')
                 while remaining_slots:
                     if not settle_ready_before_refill(remaining_slots, original_futures, desired_workers):
                         break
@@ -7613,10 +7809,14 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                         break
                     rejected = False
                     for index, (slot, item) in enumerate(zip(remaining_slots, replacements)):
-                        record_allocation(session.get(TransferDispatchBatch, item.dispatch_batch_id), allocation)
+                        batch = session.get(TransferDispatchBatch, item.dispatch_batch_id)
+                        record_allocation(batch, allocation)
+                        remaining_starts = max(1, len(remaining_slots) - index)
                         occupied_rates = [entry[3] for entry in futures.values()]
-                        rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
-                        if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1), shared=shared):
+                        rate = _continuous_new_stream_rate(
+                            total_rate, desired_workers, occupied_rates, remaining_starts
+                        )
+                        if not submit(executor, item, slot, rate, desired_workers, shared=shared):
                             timing.decision('submit_rejected')
                             for unstarted in replacements[index + 1:]:
                                 release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
@@ -7626,198 +7826,22 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     if rejected:
                         break
                     remaining_slots = remaining_slots[len(replacements):]
-                if not held and not shared and not ready_count:
+                if not ready_count and not yielding_to_other_source:
                     refill_other_source(executor, allocation, desired_workers)
-                if not held and not free_slots and active_critical_count() == 0:
-                    timing.call('critical_handoff', reserve_critical_handoff)
-                timing.call('lease_renewal', renew_lane_leases)
                 timing.call('refill_commit', session.commit)
                 deferred_housekeeping()
-                continue
-            released_slots: list[int] = []
-            handoff_starts: list[tuple[int, int]] = []
-            for future in done:
-                item_id, wave_id, slot, _rate = futures.pop(future)
-                (guest_timing if item_id in guest_items else timing).completed(future, slot)
-                guest_items.discard(item_id)
-                settle(item_id, future)
-                mark_wave_worker(wave_id, -1)
-                released_slots.append(slot)
-                successor = pending_handoffs.pop(item_id, None)
-                if successor is not None:
-                    handoff_starts.append(successor)
-            timing.call('lease_renewal', renew_lane_leases)
-            commit_settlements()
-            finish_express()
-
-            if guest_task is not None and not guest_items and (
-                    not futures or worker_pause_requested() or continuous_transfer_drain_requested(session, source.id)
-                    or not _continuous_ready_item_count(session, guest_task.wave.source_id, utcnow())):
-                finish_guest()
-
-            # A handoff has already been reserved, but drain mode promises
-            # that no new object starts. Return it before its slot is reused.
-            if continuous_transfer_drain_requested(session, source.id):
-                finalizer.drain()
-                timing.decision('drain')
-                _return_unstarted_queue_items(
-                    session,
-                    [session.get(TransferQueueItem, successor_id)
-                     for successor_id, _slot in handoff_starts
-                     if session.get(TransferQueueItem, successor_id)],
-                    "returned because the operator requested a transfer drain",
-                )
-                if futures:
-                    session.commit()
-                    continue
-                task.state, task.worker_id, task.lease_expires_at = TaskState.PAUSED, None, None
-                task.error = "Paused: continuous transfer drain completed"
-                event(session, "CONTINUOUS_TRANSFER_DRAIN_COMPLETED",
-                      "Raiju drained active transfers at safe object boundaries; no new object was admitted.",
-                      source_id=source.id, wave_id=anchor.id)
-                complete_project_transfer_drain_if_idle(session, source.migration_project_id)
-                session.commit()
-                return
-
-            # All active transfer functions observe SIGTERM only at a
-            # safe object/part checkpoint.  Until they settle, retain
-            # their leases; afterwards return this dispatch task to the
-            # durable queue without admitting replacement work.
-            if worker_pause_requested():
-                finalizer.drain()
-                timing.decision('shutdown')
-                _return_unstarted_queue_items(
-                    session,
-                    [session.get(TransferQueueItem, successor_id)
-                     for successor_id, _slot in handoff_starts + list(pending_handoffs.values())
-                     if session.get(TransferQueueItem, successor_id)],
-                    "Raiju graceful shutdown before reserved handoff",
-                )
-                pending_handoffs.clear()
-                session.commit()
-                if futures:
-                    continue
-                task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
-                task.attempts = max(0, int(task.attempts or 0) - 1)
-                task.available_at = utcnow()
-                task.error = "Raiju graceful shutdown; durable checkpoints preserved"
-                event(
-                    session,
-                    "CONTINUOUS_TRANSFER_GRACEFUL_SHUTDOWN",
-                    "Raiju stopped after durable object/part boundaries; no new transfer was admitted.",
-                    source_id=source.id,
-                    wave_id=anchor.id,
-                )
-                session.commit()
-                return
-
-            # Re-evaluate Raiju capacity after every completed object.
-            # Existing streams retain their budget; only the remainder of
-            # the configured link is allocated to newly admitted slots.
-            # That makes expansion safe without interrupting an object or
-            # a multipart part already in progress.
-            ready_count = timing.call('ready_count', _continuous_ready_item_count, session, source.id, utcnow())
-            timing.decision(None, ready_count)
-            allocation = timing.call('capacity', _continuous_raiju_worker_count,
-                session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
-                , details=True
-            )
-            allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation, ready_count)
-            desired_workers = allocation.get("local_target", allocation["target"])
-            timing.sample_occupancy(len(futures), desired_workers)
-            shared = False
-            offer_express(executor, allocation, desired_workers, released_slots, released=True,
-                          reserved={slot for _, slot in handoff_starts})
-            if opportunity_until and not handoff_starts:
-                session.commit()
-                continue
-            occupied = {entry[2] for entry in futures.values()}
-            released_slots = [slot for slot in released_slots if slot not in occupied]
-            if timing.call('yield_check', should_yield_cohort, desired_workers):
-                unstarted = [item for successor_id, _slot in handoff_starts
-                             if (item := session.get(TransferQueueItem, successor_id)) is not None]
-                if region_held:
-                    for item in unstarted:
-                        release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
-                        item.decision_reason = 'Regional alignment lost before reserved handoff'
-                else:
-                    _return_unstarted_queue_items(session, unstarted,
-                        "Unstarted reservation returned for global source handoff")
-                handoff_starts.clear()
-                shared = share_spare_slots(executor, allocation, desired_workers, ready_count > 0)
-                if not shared:
-                    timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
-                    session.commit()
-                    continue
-                occupied = {entry[2] for entry in futures.values()}
-                released_slots = [slot for slot in released_slots if slot not in occupied]
-            # A reserved critical successor owns the selected normal
-            # Raiju's newly released slot. Start it first; this is the
-            # actual handoff rather than an advisory preemption event.
-            occupied_handoff_slots: set[int] = set()
-            for successor_id, slot in handoff_starts:
-                successor = session.get(TransferQueueItem, successor_id)
-                if successor is None or successor.state != TransferQueueState.LEASED:
-                    continue
-                batch = session.get(TransferDispatchBatch, successor.dispatch_batch_id)
-                record_allocation(batch, {**allocation, "target": max(desired_workers, len(futures) + 1)})
-                occupied_rates = [entry[3] for entry in futures.values()]
-                rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
-                if not submit(executor, successor, slot, rate, max(desired_workers, len(futures) + 1)):
-                    continue
-                occupied_handoff_slots.add(slot)
-                event(
-                    session,
-                    "CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_EXECUTED",
-                    f"Raiju slot {slot} accepted reserved critical item {successor.id} after safe object boundary.",
-                    source_id=source.id,
-                    wave_id=successor.wave_id,
-                )
-            free_slots = [slot for slot in released_slots if slot not in occupied_handoff_slots] + [
-                slot for slot in range(1, RAIJU_MAX_WORKERS + 1)
-                if slot not in {entry[2] for entry in futures.values()} and slot not in released_slots
-            ]
-            starts = min(len(free_slots), max(0, desired_workers - len(futures)), ready_count)
-            if not starts:
-                timing.decision('no_ready' if not ready_count else 'no_capacity')
-            # Settle existing completions before claiming a bounded cohort,
-            # then fill that cohort even if one fast copy finishes while its
-            # siblings are starting. Otherwise a small object can finish before
-            # every subsequent claim and keep the lane at one occupied slot.
-            remaining_slots = free_slots[:starts]
-            original_futures = {future: entry[2] for future, entry in futures.items()}
-            while remaining_slots:
-                if not settle_ready_before_refill(remaining_slots, original_futures, desired_workers):
-                    break
-                replacements = timing.call('claim', claim_continuous_transfer_batch,
-                    session, source, settings, task, max_items=len(remaining_slots),
-                    availability_cache=availability_cache, risk_bounds_cache=risk_bounds_cache)
-                if not replacements:
-                    timing.decision('claim_empty')
-                    break
-                rejected = False
-                for index, (slot, item) in enumerate(zip(remaining_slots, replacements)):
-                    batch = session.get(TransferDispatchBatch, item.dispatch_batch_id)
-                    record_allocation(batch, allocation)
-                    remaining_starts = max(1, len(remaining_slots) - index)
-                    occupied_rates = [entry[3] for entry in futures.values()]
-                    rate = _continuous_new_stream_rate(
-                        total_rate, desired_workers, occupied_rates, remaining_starts
-                    )
-                    if not submit(executor, item, slot, rate, desired_workers, shared=shared):
-                        timing.decision('submit_rejected')
-                        for unstarted in replacements[index + 1:]:
-                            release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
-                            unstarted.decision_reason = 'returned because admission changed while filling the bounded cohort'
-                        rejected = True
-                        break
-                if rejected:
-                    break
-                remaining_slots = remaining_slots[len(replacements):]
-            if not ready_count and not yielding_to_other_source:
-                refill_other_source(executor, allocation, desired_workers)
-            timing.call('refill_commit', session.commit)
-            deferred_housekeeping()
+            except Exception as exc:
+                if not retry_cycle(exc, previous_failures) or before != (
+                        tuple(futures), tuple(reservations), tuple(pending_handoffs), guest_task, express_task):
+                    raise
+                session.rollback()
+                failures = previous_failures + 1
+                risk_bounds_cache.entries.clear()
+                risk_bounds_cache.exact_entries.clear()
+                availability_cache = DispatchPriorityWindow()
+                guest_cache = DispatchPriorityWindow() if guest_task is not None else None
+                print('RAIJU_DISPATCH_RETRY', failures, flush=True)
+                _worker_shutdown_requested.wait(.1 * 2 ** (failures - 1))
         finish_guest()
     for wave_id in list(active_wave_counts):
         wave = session.get(Wave, wave_id)

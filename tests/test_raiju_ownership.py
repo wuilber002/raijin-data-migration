@@ -19,6 +19,28 @@ def owned(db):
     return beat, beat.track(item, task), item, task
 
 
+def test_orphan_requires_expired_task_and_no_live_item(session):
+    from app.raiju_ownership import recover_orphan
+    _, _, item, task = owned(session)
+    now = main.utcnow()
+    task.wave.planner_mode = 'P0_IMPORT'
+    assert not recover_orphan(session, item.wave_id, now)
+    task.lease_expires_at = now - timedelta(seconds=1)
+    assert not recover_orphan(session, item.wave_id, now)
+    item.lease_expires_at = task.lease_expires_at
+    assert recover_orphan(session, item.wave_id, now)
+    assert task.state == 'READY' and not task.worker_id and task.attempts == 2
+    assert not recover_orphan(session, item.wave_id, now)
+
+
+def test_dispatch_retry_is_bounded():
+    from types import SimpleNamespace
+    from app.raiju_ownership import retry_cycle
+    error = SimpleNamespace(orig=SimpleNamespace(sqlstate='40P01'))
+    assert retry_cycle(error, 2) and not retry_cycle(error, 3)
+    assert not retry_cycle(ValueError(), 0)
+
+
 def test_independent_renewal_is_coalesced(session):
     beat, claim, item, task = owned(session)
     beat.renew()
@@ -46,6 +68,9 @@ def test_no_new_part_after_reclaim(session, change):
     else:
         task.attempts += 1
     session.commit()
+    expiry = item.lease_expires_at
     beat.renew()
+    session.refresh(item)
+    assert item.lease_expires_at.replace(tzinfo=None) == expiry.replace(tzinfo=None)
     with pytest.raises(LostLease):
         check()
