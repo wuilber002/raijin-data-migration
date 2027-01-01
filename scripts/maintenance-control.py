@@ -74,6 +74,12 @@ def main():
         if options.revision and snapshot["target_revision"] != options.revision:
             raise maintenance.MaintenanceActive("A revisão não corresponde à autorização da manutenção.")
         if options.action in {"check", "updating"}:
+            if (options.action == "check" and not snapshot["quiescent"]
+                    and maintenance.reconcile_update_transfers(engine, options.execution_id, options.revision)):
+                snapshot = maintenance.status(engine)
+                if (not snapshot["active"] or snapshot["execution_id"] != options.execution_id
+                        or snapshot["target_revision"] != options.revision):
+                    raise maintenance.MaintenanceActive("A manutenção mudou após a recuperação.")
             if not snapshot["quiescent"]:
                 print("; ".join(snapshot["blockers"][:6]))
                 return 3

@@ -7,7 +7,7 @@ unacknowledged/crashed operation is deliberately NOT expired by a heartbeat.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextvars import ContextVar
 from contextlib import nullcontext
 from functools import wraps
@@ -260,6 +260,60 @@ def enter(engine, *, actor: str, reason: str, revision: str | None = None,
             actor=actor[:128], reason=reason[:512], target_revision=revision, state="DRAINING",
             previous_policy_json=json.dumps(dict(policy or {})), created_at=now()))
         return {"id": 1, **values}
+
+
+def reconcile_update_transfers(engine, execution_id, revision):
+    """Host drain only. A timeout alone is never proof of worker shutdown."""
+    if not execution_id or not revision:
+        return 0
+    with engine.begin() as db:
+        if db.dialect.name == 'postgresql':
+            db.execute(text("SET LOCAL lock_timeout='500ms'"))
+            db.execute(text("SET LOCAL statement_timeout='1500ms'"))
+        current = locked_control(db)
+        if (not current['active'] or current['state'] != 'DRAINING'
+                or current['execution_id'] != execution_id or current['target_revision'] != revision):
+            return 0
+        stamp = now()
+        held = set(db.scalars(select(participants.c.component).where(
+            participants.c.generation == current['generation'], participants.c.state == 'HELD',
+            participants.c.protocol == PROTOCOL_VERSION,
+            participants.c.last_seen_at.between(stamp - timedelta(seconds=90), stamp))))
+        if not held.issuperset(COMPONENTS) or db.scalar(select(operations.c.id).limit(1)):
+            return 0
+        if db.scalar(text("SELECT 1 FROM transfer_queue_items WHERE state='LEASED' LIMIT 1")) or (
+                db.scalar(text("SELECT 1 FROM discovery_jobs WHERE state='RUNNING' LIMIT 1"))):
+            return 0
+        # Bound the entire set and refuse mixed/unknown ownership. Keep all
+        # checkpoints, queue entries, failure counts and attempt history.
+        query = "SELECT id, wave_id, kind, worker_id, lease_expires_at FROM tasks WHERE state='RUNNING' LIMIT 33"
+        if db.dialect.name == 'postgresql':
+            query += ' FOR UPDATE NOWAIT'
+        rows = db.execute(text(query).columns(lease_expires_at=DateTime(timezone=True))).mappings().all()
+        if len(rows) > 32 or any(
+                row['kind'] != 'TRANSFER_CONTINUOUS' or row['worker_id'] != 'raiju-vm'
+                or not row['lease_expires_at']
+                or (row['lease_expires_at'] if row['lease_expires_at'].tzinfo else
+                    row['lease_expires_at'].replace(tzinfo=timezone.utc)) >= stamp
+                for row in rows):
+            return 0
+        for row in rows:
+            changed = db.execute(text("""
+                UPDATE tasks SET state='READY', worker_id=NULL, lease_expires_at=NULL,
+                    available_at=:stamp, error='Expired Raiju lease recovered during update drain'
+                WHERE id=:id AND state='RUNNING' AND kind='TRANSFER_CONTINUOUS'
+                  AND worker_id='raiju-vm' AND lease_expires_at < :stamp
+            """), dict(id=row['id'], stamp=stamp))
+            if changed.rowcount != 1:
+                raise MaintenanceActive("A reserva mudou durante a manutenção.")
+            db.execute(text("""
+                INSERT INTO events (kind, message, wave_id, source_id, migration_project_id, created_at)
+                SELECT 'TASK_RECOVERED', :message, w.id, s.id, s.migration_project_id, :stamp
+                FROM waves w JOIN sources s ON s.id=w.source_id WHERE w.id=:wave
+                RETURNING id
+            """), dict(wave=row['wave_id'], stamp=stamp,
+                message=f"Maintenance {execution_id}: expired Raiju task {row['id']} returned to READY")).one()
+        return len(rows)
 
 
 def _samples(connection, sql):

@@ -49,6 +49,7 @@ def test_checkpoint_snapshot_is_admin_only_correlated_and_read_only(http_runtime
     assert states['raikou-shin']=='HELD'
     assert states['raikou-sei']=='WORKING'
     assert states['raikou-ko']=='UNKNOWN'
+    assert result.json()['blockers']==[{'category':'operation'}]
     with engine.connect() as connection:
         assert connection.execute(maintenance.operations.select()).first() is not None
         assert connection.execute(maintenance.control.select()).mappings().one()['state']=='DRAINING'
@@ -56,6 +57,7 @@ def test_checkpoint_snapshot_is_admin_only_correlated_and_read_only(http_runtime
     monkeypatch.setattr(main, 'console_update_control_state', lambda: {'request_id':'a'*32,
         'maintenance_id':run['execution_id'], 'state':'BACKING_UP'})
     assert client_for('ADMIN').get(path).json()['workers']==result.json()['workers']
+    assert not client_for('ADMIN').get(path).json()['blockers']
     monkeypatch.setattr(main, 'console_update_control_state', lambda: {'request_id':'a'*32,
         'maintenance_id':'f'*32, 'state':'BACKING_UP'})
     assert client_for('ADMIN').get(path).status_code==409

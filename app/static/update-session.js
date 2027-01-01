@@ -141,6 +141,10 @@
       const panel=document.createElement('aside');panel.className='checkpoint-panel';
       panel.tabIndex=0;panel.setAttribute('aria-label','Detalhes da etapa atual');
       panel.innerHTML='<h3 data-step-title>Repouso dos executores</h3><small data-checkpoint-note>Esperando confirmação dos executores.</small><div class="checkpoint-columns"><span>Item</span><span>Dados</span><span>Tempo</span></div><ul data-checkpoint-list></ul><small data-checkpoint-help>Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.</small><div data-step-details></div>';
+      const blockers=document.createElement('div');
+      blockers.dataset.updateBlockers='';blockers.setAttribute('role','status');
+      blockers.className='checkpoint-waiting';
+      panel.querySelector('[data-checkpoint-help]').before(blockers);
       const container=overlay.firstElementChild;
       while(container.childNodes.length>1)main.append(container.childNodes[1]);
       layout.append(main,panel);container.append(layout);
@@ -368,6 +372,7 @@
     if(panel.dataset.phase!==phase){panel.dataset.phase=phase;panel.scrollTop=0}
     const note=panel.querySelector('[data-checkpoint-note]'),list=panel.querySelector('[data-checkpoint-list]'),help=panel.querySelector('[data-checkpoint-help]'),detail=panel.querySelector('[data-step-details]');
     note.hidden=!isDrain;list.hidden=!isDrain;help.hidden=!isDrain;detail.hidden=isDrain;panel.querySelector('.checkpoint-columns').hidden=!isDrain;
+    panel.querySelector('[data-update-blockers]').hidden=!isDrain;
     if(isDrain){
       panel.querySelector('[data-step-title]').textContent=ui(interrupted?'Atualização interrompida':'Repouso dos executores');
       help.textContent=ui('Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.');
@@ -487,6 +492,24 @@
       li.append(title,value,elapsed);list.append(li);
     }
     if(focused)list.querySelector(`.checkpoint-info[data-worker="${focused}"]`)?.focus({preventScroll:true});
+    const block=overlay.querySelector('[data-update-blockers]');
+    const entries=checkpointSnapshot?.blockers;
+    block.replaceChildren();
+    if(!reconnecting&&Array.isArray(entries)&&entries.length){
+      const title=document.createElement('strong');
+      title.textContent=flow('blockers','Impedimentos (até 5 por tipo)');
+      block.append(title);
+      const labels={task:flow('task','Tarefa'),lease:flow('lease','Reserva'),
+        discovery:'Discovery',operation:flow('operation','Operação local em andamento')};
+      for(const entry of entries){
+        if(!entry||!Object.hasOwn(labels,entry.category))continue;
+        const line=document.createElement('div');
+        line.textContent=labels[entry.category]+(entry.id?' #'+entry.id:'')+
+          (entry.wave?' · Wave #'+entry.wave:'')+
+          (entry.expired?' · '+flow('expired','Reserva vencida'):'');
+        block.append(line);
+      }
+    }
     note.textContent=checkpointSnapshot&&!reconnecting
       ?copy('checkpointTime','Consulta de {{time}}.',{time:new Date(checkpointSnapshot.observed_at).toLocaleTimeString(locale())})
       :ui('Estado indisponível ou ainda não consultado.');

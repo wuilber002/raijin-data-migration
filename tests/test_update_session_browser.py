@@ -148,12 +148,14 @@ def test_update_progress_switches_locale_without_restarting_or_repolling(page):
 
 def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_requests(page):
     page.evaluate("""() => { proof.state='DRAINING'; proof.progress=15;
-      window.checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),workers:[
+      window.checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),
+        blockers:[{category:'task',id:14103,wave:154,expired:true}],workers:[
         {component:'raikou-shin',state:'HELD'},{component:'raikou-sei',state:'WORKING'}]}; }""")
     begin(page)
     panel=page.locator('.checkpoint-panel')
     panel.get_by_text('Retido',exact=True).wait_for()
     assert 'Ocupado' in panel.inner_text()
+    assert 'Tarefa #14103 · Wave #154 · Reserva vencida' in panel.inner_text()
     assert panel.get_by_text('Retido',exact=True).evaluate('el=>getComputedStyle(el).color')=='rgb(134, 239, 172)'
     assert panel.get_by_text('Ocupado',exact=True).evaluate('el=>getComputedStyle(el).color')=='rgb(253, 224, 71)'
     assert 'Sem dados' in panel.inner_text()

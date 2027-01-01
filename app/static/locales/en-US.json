@@ -1,4 +1,9 @@
 {
+  "updateFlow.blockers": "Blockers (up to 5 per type)",
+  "updateFlow.task": "Task",
+  "updateFlow.lease": "Transfer lease",
+  "updateFlow.operation": "Local operation in progress",
+  "updateFlow.expired": "Lease expired",
   "topAlerts.ownership": "Active transfers without a matching valid lease: {{n}}. Check Queue before restarting.",
   "topAlerts.syncingRoster": "Transfers detected outside the current list: {{n}}. Synchronizing Queue.",
   "topAlerts.blocked": "PostgreSQL: Raijin sessions waiting for locks on queries over 15 s: {{n}}. Check database blockers.",

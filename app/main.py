@@ -8191,15 +8191,30 @@ def console_update_checkpoints(request_id: str, session: Session = Depends(get_s
         fresh = bool(seen and (utcnow() - seen).total_seconds() <= 90)
         if name in active:
             state = 'WORKING'
-        elif not worker or not fresh:
+        elif not worker or not fresh or worker['protocol'] != maintenance.PROTOCOL_VERSION:
             state = 'UNKNOWN'
         elif worker['generation'] == current['generation'] and worker['state'] == 'HELD':
             state = 'HELD'
         else:
             state = 'WAITING'
         result.append({'component': name, 'state': state, 'last_seen_at': seen})
+    blockers = []
+    if host['state'] == 'DRAINING':
+        # Indexed, capped previews only. Never expose keys, HTTP paths or lease tokens.
+        for category, statement in (
+            ('task', select(Task.id, Task.wave_id, Task.lease_expires_at).where(Task.state == 'RUNNING')),
+            ('lease', select(TransferQueueItem.id, TransferQueueItem.wave_id,
+                             TransferQueueItem.lease_expires_at).where(TransferQueueItem.state == 'LEASED')),
+            ('discovery', select(DiscoveryJob.id).where(DiscoveryJob.state == 'RUNNING')),
+        ):
+            for row in connection.execute(statement.limit(5)).mappings():
+                deadline = row.get('lease_expires_at')
+                blockers.append(dict(category=category, id=row['id'], wave=row.get('wave_id'),
+                                     expired=bool(deadline and utc_timestamp(deadline) < utcnow())))
+        if connection.scalar(select(maintenance.operations.c.id).limit(1)):
+            blockers.append(dict(category='operation'))
     return {'request_id': request_id, 'maintenance_id': current['execution_id'],
-            'observed_at': utcnow(), 'workers': result}
+            'observed_at': utcnow(), 'workers': result, 'blockers': blockers}
 
 
 @app.get('/api/admin/updates/backup-progress')

@@ -1,4 +1,9 @@
 {
+  "updateFlow.blockers": "Impedimentos (até 5 por tipo)",
+  "updateFlow.task": "Tarefa",
+  "updateFlow.lease": "Reserva",
+  "updateFlow.operation": "Operação local em andamento",
+  "updateFlow.expired": "Reserva vencida",
   "topAlerts.ownership": "Transferências ativas sem reserva válida correspondente: {{n}}. Verifique a Queue antes de reiniciar.",
   "topAlerts.syncingRoster": "Transferências detectadas fora da lista atual: {{n}}. Sincronizando a Queue.",
   "topAlerts.blocked": "PostgreSQL: {{n}} sessão(ões) do Raijin aguardando lock em consultas com mais de 15 s. Verifique os bloqueios no banco.",

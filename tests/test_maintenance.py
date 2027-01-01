@@ -126,6 +126,48 @@ def test_worker_checkpoint_acknowledges_only_after_active_operation_finishes(dat
         assert participant['state']=='HELD'
 
 
+@pytest.mark.parametrize('block', [None, 'active', 'wrong_revision', 'worker', 'operation',
+                                    'discovery', 'lease', 'other_kind', 'stale'])
+def test_update_reconciles_only_proven_orphan(database, block):
+    from app.main import Event, TransferQueueItem, ObjectRecord
+    if block == 'operation':
+        m.admit(database, 'HTTP POST /test')
+    with sessionmaker(bind=database)() as db:
+        source = Source(name='source', s3_bucket='bucket', aws_region='us-east-1', destination_bucket='oci')
+        wave = Wave(source=source, name='wave', status='TRANSFER_DRAINING',
+                    restore_tier='BULK', restore_days=3, max_bytes=1024)
+        db.add(wave)
+        db.flush()
+        db.add(Task(id=14103, wave_id=wave.id, kind='POLL_RESTORE' if block=='other_kind' else 'TRANSFER_CONTINUOUS',
+                    state='RUNNING', attempts=3, worker_id='raiju-vm',
+                    lease_expires_at=m.now()+timedelta(minutes=10 if block=='active' else -10)))
+        if block == 'discovery':
+            db.add(DiscoveryJob(source_id=source.id, state='RUNNING'))
+        if block == 'lease':
+            obj = ObjectRecord(source_id=source.id, wave_id=wave.id, object_key='test',
+                               storage_class='STANDARD', size_bytes=1, state='TRANSFERRING')
+            db.add(obj)
+            db.flush()
+            db.add(TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=obj.id,
+                                     size_bytes=1, state='LEASED'))
+        db.commit()
+    run = m.enter(database, actor='admin', reason='update', revision='a'*40)
+    if block != 'worker':
+        acknowledge_workers(database)
+    if block == 'stale':
+        with database.begin() as conn:
+            conn.execute(update(m.participants).values(last_seen_at=m.now()-timedelta(minutes=5)))
+    assert not m.status(database)['quiescent']
+    args = database, run['execution_id'], ('b' if block=='wrong_revision' else 'a')*40
+    assert m.reconcile_update_transfers(*args) == int(block is None)
+    assert m.reconcile_update_transfers(*args) == 0
+    assert m.status(database)['quiescent'] == (block is None)
+    with sessionmaker(bind=database)() as db:
+        task = db.get(Task, 14103)
+        assert task.attempts == 3 and task.state == ('RUNNING' if block else 'READY')
+        assert len(list(db.scalars(select(Event).where(Event.kind=='TASK_RECOVERED')))) == int(not block)
+
+
 def test_acknowledgement_does_not_expire_a_crashed_operation(database):
     token = m.admit(database, "raikou-sei", worker=True)
     m.enter(database, actor="admin", reason="update")
