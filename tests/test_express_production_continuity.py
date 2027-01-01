@@ -1,10 +1,26 @@
 from datetime import timedelta
 from unittest.mock import Mock
+from types import SimpleNamespace
 
 import pytest
 
 from app import express_empty, restore_slack
 from test_express_admission import AT, observation
+
+
+def test_settled_standard_requires_same_completed_receipt():
+    lease = SimpleNamespace(source_id=1, wave_id=154, object_id=23, size_bytes=100)
+    evidence = dict(t='TRANSFERRED', d='OCI_ACCEPTED', k='STANDARD', p=100, x=AT)
+    row = SimpleNamespace(id=23, source_id=1, wave_id=154, size_bytes=100,
+        is_current_revision=True, storage_class='STANDARD', state='TRANSFERRED',
+        restore_expires_at=None, transfer_progress_bytes=100, transferred_at=AT,
+        delivery_integrity_status='OCI_ACCEPTED', delivery_integrity_verified_at=AT)
+    assert restore_slack.settled_standard(evidence, lease, set(), row)
+    assert not restore_slack.settled_standard(evidence, lease, {23}, row)
+    assert not restore_slack.settled_standard(dict(evidence, k='GLACIER'), lease, set(), row)
+    assert not restore_slack.settled_standard(dict(evidence, p=99), lease, set(), row)
+    row.wave_id = 153
+    assert not restore_slack.settled_standard(evidence, lease, set(), row)
 
 
 def test_peer_is_charged_to_restore_but_not_issue_clock():

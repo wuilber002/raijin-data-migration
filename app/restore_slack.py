@@ -50,6 +50,21 @@ def not_superseded(point):
         failure.version >= point.version).exists()
 
 
+def settled_standard(obj, lease, active, durable):
+    """A delivered STANDARD object can precede release of its queue lease."""
+    return (durable is not None and lease.object_id not in active
+            and obj.get('t') in ('TRANSFERRED', 'VERIFIED') and obj.get('d') == 'OCI_ACCEPTED'
+            and obj.get('k') == 'STANDARD' and not obj.get('forecast_expires_at')
+            and obj.get('p') == lease.size_bytes and obj.get('x') is not None
+            and (durable.id, durable.source_id, durable.wave_id, durable.size_bytes)
+                == (lease.object_id, lease.source_id, lease.wave_id, lease.size_bytes)
+            and durable.is_current_revision is True and durable.storage_class == 'STANDARD'
+            and durable.state in ('TRANSFERRED', 'VERIFIED') and durable.restore_expires_at is None
+            and durable.transfer_progress_bytes == lease.size_bytes and durable.transferred_at is not None
+            and durable.delivery_integrity_status == 'OCI_ACCEPTED'
+            and durable.delivery_integrity_verified_at is not None)
+
+
 def occupancy(view, forecast):
     """Read bounded derived rows, never the durable queue or inventory."""
     from app import console_read_models as models, console_read_facts as facts
@@ -92,8 +107,15 @@ def occupancy(view, forecast):
             progress = obj.get('p') or 0
             if ((obj.get('s'), obj.get('w'), obj.get('b')) !=
                     (lease.source_id, lease.wave_id, lease.size_bytes)
-                    or not 0 <= progress <= lease.size_bytes
-                    or obj.get('t') not in ('RESTORED', 'TRANSFERRING')
+                    or not 0 <= progress <= lease.size_bytes):
+                return None, 'OBJECT_LEASE_MISMATCH'
+            if obj.get('t') in ('TRANSFERRED', 'VERIFIED'):
+                # Retain the batch and worker charge until queue settlement.
+                # Never subtract archive volume or trust partial receipts.
+                durable = view.restore_checkpoint_details([identity]).get(identity)
+                if settled_standard(obj, lease, active, durable):
+                    continue
+            if (obj.get('t') not in ('RESTORED', 'TRANSFERRING')
                     or (obj['t'] == 'TRANSFERRING') != (identity in active)):
                 return None, 'OBJECT_LEASE_MISMATCH'
             remaining = lease.size_bytes - progress

@@ -213,7 +213,9 @@ def test_real_dispatch_setup_failure_releases_only_unstarted_batch_and_keeps_sou
     error = (ClientError({'Error': {'Code': 'InvalidClientTokenId'},
         'ResponseMetadata': {'HTTPStatusCode': 403}}, 'AssumeRole') if phase == 'aws'
         else oci.exceptions.ServiceError(401, 'NotAuthenticated', {}, 'secret'))
-    def fail(*_a, **_k): raise error
+    def fail(*_a, **_k):
+        assert not session.in_transaction()
+        raise error
     monkeypatch.setattr(worker, 'aws_clients', fail if phase == 'aws' else lambda *_a: (None, None, None))
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)

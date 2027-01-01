@@ -5,8 +5,8 @@ Baseline b954da46. Evidence: 07:14 UTC, wave 154, not proof of row ownership.
 - [x] Close controller transactions before external setup, waits and executor shutdown.
 - [x] Bound controller contention retries without extending authorization.
 - [x] Separate busy peer windows from unresolved writes.
-- [ ] Settle Express results synchronously with lease fencing.
-- [ ] Reconcile projected occupancy with durable state, failing closed on uncertainty.
+- [x] Settle Express results synchronously with lease fencing.
+- [x] Reconcile projected occupancy with durable state, failing closed on uncertainty.
 - [ ] Add sanitized lock-holder evidence and tests.
 
 Acceptance: preserve multipart receipts, recheck risk on every admission, never

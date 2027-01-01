@@ -6855,18 +6855,22 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         token, object_id, started, express = reservations.pop(item_id)
         size = active_sizes.pop(item_id)
         object_rate.completed(size if isinstance(delivery, Delivery) and delivery.size == size else None)
-        if (async_enabled and isinstance(delivery, Delivery) and token
+        if isinstance(delivery, Delivery) and delivery.object_id != object_id:
+            raise RuntimeError("Mismatched Raiju delivery")
+        if (async_enabled and not express and isinstance(delivery, Delivery) and token
                 and item_id not in pending_handoffs):
-            if delivery.object_id != object_id:
-                raise RuntimeError("Mismatched Raiju delivery")
             bandwidth_plan.unregister(object_id)
             account_delivery(delivery, started)
             deliveries[item_id] = (token, delivery, utcnow())
         else:
-            # Serialize mixed outcomes for the same dispatch batch.
-            finalizer.drain()
+            # An Express batch always has one item. Do not wait for an
+            # unrelated ordinary finalizer while holding its completed lease.
+            if not express:
+                finalizer.drain()
             session.flush()
             timing.call('settle', _settle, item_id, error, token, object_id, express, delivery)
+            if express:
+                timing.call('settle_commit', session.commit)
         settled_ids.append(item_id)
 
     def commit_settlements():
@@ -7409,9 +7413,30 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         session.commit()
         housekeeping.completed()
 
+    @contextmanager
+    def settle_on_error():
+        # On a dispatcher exception the inner boundary rolls back first,
+        # then settle Express as each copy stops, before joining unrelated
+        # ordinary work. The durable token is checked again by _settle.
+        try:
+            yield
+        except Exception:
+            protected = [future for future, (key, _, _, _) in futures.items()
+                         if key in reservations and reservations[key][3]]
+            for future in as_completed(protected):
+                key, wave_id, _, _ = futures[future]
+                try:
+                    settle(key, future)
+                    mark_wave_worker(wave_id, -1)
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                    print('RAIJU_EXPRESS_SETTLEMENT_DEFERRED', key, flush=True)
+            raise
+
     with (timing, LaneFinalizer(engine, timing) as finalizer, DirectCopyClients() as direct_clients,
           ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor,
-          dispatch_boundary(session)):
+          settle_on_error(), dispatch_boundary(session)):
         if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
             task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
