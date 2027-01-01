@@ -8,12 +8,13 @@ import hashlib
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Lock
 from typing import NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, text, tuple_, update
+from sqlalchemy import true
 from sqlalchemy.orm import Bundle
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -216,7 +217,7 @@ def checkpoint_hold(budget, charged, covered, now, until, guard):
 
 
 def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_guard_seconds,
-            import_run_id=None, read_guard_seconds=3):
+            import_run_id=None, read_guard_seconds=3, finalize=False):
     """Reserve a batch (or an empty commit) inside the caller's transaction.
 
     Observe runs inside the lock and returns (budget, additional bytes, hold).
@@ -229,6 +230,8 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
             or any(type(size) is not int or not 0 < size < 2**63 for size in sizes)
             or sum(sizes) >= 2**63
             or type(checkpoint_guard_seconds) is not int or checkpoint_guard_seconds <= 0):
+        return Grant('INVALID_REQUEST')
+    if finalize and (sizes or not import_run_id):
         return Grant('INVALID_REQUEST')
     if not _lock_lane(session):
         return Grant('CONTROLLER_UNAVAILABLE')
@@ -270,6 +273,15 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
     lease_until = restore_slack.timestamp(row.lease_expires_at)
     if now >= lease_until:
         return Grant('LEASE_LOST')
+    if finalize:
+        # Metadata only. Bound issuance independently of throughput samples.
+        until = min(now + timedelta(seconds=10), lease_until, deadline)
+        if now >= until:
+            return Grant('DISPATCH_PAUSED')
+        token = uuid4().hex
+        session.execute(insert(reservation).values(id=1, token=token, item_id=item_id,
+            lease_token=lease_token, part_count=0, reserved_bytes=0, valid_until=until))
+        return Grant('RESERVED', token, 0, 0, until, until)
     try:
         until = restore_slack.timestamp(budget.get('valid_until'))
         observed = restore_slack.timestamp(budget.get('observed_at'))
@@ -383,7 +395,8 @@ class DurableWindow:
 
     def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
                  barrier=None, issue_hold=None, delivery_guard=None, import_run_id=None,
-                 observe_parts=None):
+                 observe_parts=None, observe_commit=None):
+        self.observe_commit = observe_commit
         self.import_run_id = import_run_id
         self.timing = None
         self.sessions = sessions
@@ -470,6 +483,9 @@ class DurableWindow:
         authorized = {}
         observation = {}
         observer = self.observe_parts if issuance is not None and self.observe_parts else self.observe
+        finalize = not sizes and self.observe_commit is not None
+        if finalize:
+            observer = self.observe_commit
 
         def measured_observe(session):
             budget, extra, hold = observer(session)
@@ -482,7 +498,7 @@ class DurableWindow:
             grant = reserve(session, self.item_id, self.lease_token, sizes,
                 observe=measured_observe if self.timing is not None else observer,
                 clock=self.clock, checkpoint_guard_seconds=self.guard,
-                read_guard_seconds=self.read_guard_seconds,
+                read_guard_seconds=self.read_guard_seconds, finalize=finalize,
                 import_run_id=self.import_run_id)
             if grant.token and request_ids is not None:
                 from app.main import ObjectRecord, TransferQueueItem
@@ -773,6 +789,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                         _exact_parts(grant.token, grant.requests),
                         ~select(commit_intent.c.token).where(commit_intent.c.token == grant.token).exists())
                 fence = reserved.exists()
+            finalizing = imported and intent is not None and grant is not None and not grant.part_count
+            budget_current = (true() if finalizing else
+                              priority.publication_query(*admitted_publication).exists())
             row = session.execute(select(
                 q.lease_expires_at, active.label('active_wave'),
                 priority.active_owner(s, p).label('active_owner'),
@@ -787,7 +806,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 select(auth.context_key).where(
                     auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists().label('auth_blocked'),
                 settings.continuous_transfer_min_buffer_seconds,
-                priority.publication_query(*admitted_publication).exists().label('budget_current'),
+                budget_current.label('budget_current'),
                 Bundle('scope_item', q.id, q.wave_id, q.project_id, q.source_id, q.dispatch_batch_id),
                 Bundle('dispatch', q.size_bytes, q.restore_expires_at, obj.state,
                        priority.no_delivery_evidence(obj, q).label('undelivered')),
@@ -845,11 +864,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                     row.scope_item, row.identity, row.route):
                 return 'COMMIT_IDENTITY_CHANGED'
             samples_changed = False
-            if row and row.budget_current and admitted_sample_basis is not None:
+            if row and not finalizing and row.budget_current and admitted_sample_basis is not None:
                 samples = restore_slack.recent_samples(session.connection())
                 samples_changed = (len(samples) != restore_slack.SAMPLES
                                    or restore_slack.sample_basis(samples) != admitted_sample_basis)
-            if row and not samples_changed:
+            if row and not finalizing and not samples_changed:
                 if capture_pending(session, {'observed_submissions': admitted_submissions}):
                     return 'RESTORE_CAPTURE_PENDING'
                 if priority.risk_pending(session, row, clock()):
@@ -880,6 +899,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'ROUTE_UNAVAILABLE'
         if upload != (current.multipart_upload_id, current.multipart_upload_marker, current.multipart_part_size):
             return 'EXPRESS_UPLOAD_CHANGED'
+        if finalizing:
+            return None
         if row.max_throughput_mbps != admitted_limit:
             return 'BANDWIDTH_LIMIT_CHANGED'
         if samples_changed:
@@ -919,7 +940,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'INSUFFICIENT_SLACK'
         return None
 
-    def observe(session, *, parts=False):
+    def observe(session, *, parts=False, finalize=False):
         nonlocal pinned_object, pinned_route, pinned_batch, pinned_scope, admitted_state, admitted_limit, admitted_auth_key
         nonlocal admitted_sample_basis, admitted_lease_until, admitted_submissions
         nonlocal admitted_batches, admitted_budget, admitted_extra, admitted_publication
@@ -973,6 +994,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         auth_context = main.aws_auth_blocker.context(source)
         if not auth_context or main.aws_auth_blocker.is_blocked(session, source):
             return hold('ROUTE_UNAVAILABLE')
+        if finalize:
+            if not imported or not obj.multipart_upload_id or not obj.multipart_upload_marker:
+                return hold('COMMIT_IDENTITY_UNAVAILABLE')
+            admitted_auth_key = auth_context['context_key']
+            admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)
+            return None, 0, None
         from app.express_admission_trace import trace
         details = {}
         with trace(details):
@@ -1036,6 +1063,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     window = DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
                          observe_parts=(lambda db: observe(db, parts=True)) if imported else None,
+                         observe_commit=(lambda db: observe(db, finalize=True)) if imported else None,
                          checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier,
                          issue_hold=issue_hold, delivery_guard=delivery_guard, import_run_id=import_run_id)
     return window

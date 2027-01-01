@@ -317,6 +317,51 @@ def test_import_skipped_approval_never_grants_until_relocked(archive_dispatch, m
         assert count == 1
 
 
+@pytest.mark.parametrize('change', ['busy', 'revoked', 'lost'])
+def test_import_finalization_without_capacity_pin(archive_dispatch, monkeypatch, change):
+    from app import express_import as p
+    sessions, source, item, gate, s3, dest, at = archive_dispatch
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker = 'parked-upload', 'a' * 32
+        obj.multipart_part_size, obj.transfer_progress_bytes = 4, 5
+        for number, payload in enumerate((b'1234', b'5'), 1):
+            db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=number,
+                size_bytes=len(payload), etag='accepted', checksum_sha256=worker.sha256_b64(payload)))
+    dest.list_multipart_upload_parts.return_value = SimpleNamespace(headers={}, data=[
+        dict(part_number=1, size=4, etag='accepted'), dict(part_number=2, size=1, etag='accepted')])
+    original = gate.prepare_commit
+
+    def prepare(*args, **kwargs):
+        deadline = original(*args, **kwargs)
+        with sessions.begin() as db:
+            if change == 'revoked':
+                db.execute(p.approvals.update().values(revoked_at=at))
+            elif change == 'lost':
+                db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
+        return deadline
+
+    monkeypatch.setattr(gate, 'prepare_commit', prepare)
+    monkeypatch.setattr(gate, 'observe', Mock(side_effect=AssertionError('capacity pin')))
+
+    def transfer():
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+            item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
+
+    if change == 'busy':
+        transfer()
+        dest.commit_multipart_upload.assert_called_once()
+        with sessions() as db:
+            assert db.get(main.ObjectRecord, item.object_id).delivery_integrity_status == 'OCI_ACCEPTED'
+    else:
+        with pytest.raises((windows.CommitNotStarted, worker.ExpressMultipartWindowClosed),
+                           match='DISPATCH_PAUSED|LEASE_LOST'):
+            transfer()
+        dest.commit_multipart_upload.assert_not_called()
+    dest.upload_part.assert_not_called()
+    s3.get_object.assert_not_called()
+
+
 def test_import_rechecks_archive_member_before_each_part(archive_dispatch):
     from app import express_import as p
     sessions, _, _, gate, _, _, at = archive_dispatch
