@@ -210,6 +210,13 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
             queue.c.wave_id, queue.c.size_bytes,
             obj.c.storage_class, obj.c.etag).join(obj, obj.c.id == queue.c.object_id)
         .where(queue.c.id == item_id).with_for_update(of=queue, skip_locked=True)).first()
+    if not row and import_run_id is not None:
+        # SKIP LOCKED also skips a concurrent heartbeat. A matching MVCC
+        # snapshot only permits a fresh attempt, never issuance without a lock.
+        if session.scalar(select(queue.c.id).where(queue.c.id == item_id,
+                queue.c.lease_token == lease_token, queue.c.state == 'LEASED',
+                queue.c.lease_expires_at > clock())):
+            return Grant('LEASE_BUSY')
     if not row or row.lease_token != lease_token or row.state != 'LEASED' or not row.lease_expires_at:
         return Grant('LEASE_LOST')
     if not row.etag or (import_run_id is None and row.storage_class != 'STANDARD'):

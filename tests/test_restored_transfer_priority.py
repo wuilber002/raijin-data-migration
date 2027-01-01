@@ -86,6 +86,29 @@ def queued(session, name, *, source=None, restored=False, expires=False, score=2
     return source, wave, obj, item
 
 
+def test_express_offer_cannot_substitute_an_ordinary_item(session, monkeypatch):
+    source, wave, _, item = queued(session, 'offer')
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    session.commit()
+    monkeypatch.setattr(worker.express_priority, 'candidate', lambda *a, **kw: None)
+    assert not worker.claim_continuous_transfer_batch(session, source, main.runtime_settings(session),
+                                                      task, max_items=1, express_item_id=item.id)
+    assert item.state == main.TransferQueueState.READY
+
+
+def test_slot_evidence_is_structured(session):
+    from app.diagnostic_evidence import express_slots
+    for message in ('invalid', '{"reason":"secret path"}',
+                    '{"reason":"RESERVED","free":[3,"secret"],"slot":3,"key":"secret"}'):
+        session.add(main.Event(kind='P0_SLOT_DECISION', message=message))
+    session.commit()
+    result = express_slots(session)
+    row, = result['rows']
+    assert row['free'] == [3] and row['reason'] == 'RESERVED' and row['slot'] == 3
+    assert 'secret' not in str(result)
+
+
 def test_housekeeping_waits_for_completions_but_cannot_defer_forever():
     clock = [0.0]
     policy = worker.DeferredLaneHousekeeping(clock=lambda:clock[0])
@@ -1149,6 +1172,11 @@ def test_region_change_returns_reserved_multipart_handoff(session, monkeypatch):
         main.Event.kind == 'CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_EXECUTED'))
 
 
+def test_express_wins_next_released_slot(session, monkeypatch):
+    test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
+        session, monkeypatch, 3, 2, 'express')
+
+
 @pytest.mark.parametrize("initial_objects", [1, 3])
 @pytest.mark.parametrize("competitor_after", [None, 0, 2])
 @pytest.mark.parametrize("lane_case", ["ordinary-to-restored", "ordinary-to-safe-restore",
@@ -1183,6 +1211,15 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     def add_competitor():
         temporary = lane_case in ("ordinary-to-restored", "restored-to-earlier-restore", "ordinary-to-safe-restore")
         restored_source, restored_wave, _, item = queued(session, "competitor", restored=temporary, expires=temporary)
+        if lane_case == 'express':
+            from app import express_import as p, express_import_authority as auth
+            p.active.create(session.connection(), checkfirst=True)
+            session.execute(insert(p.active).values(slot=1, run_id=76, wave_id=restored_wave.id))
+            monkeypatch.setattr(worker.express_priority, 'ui_build', lambda: True)
+            def eligible(db, ids, now, **kw):
+                return item if item.source_id in ids and item.state == 'READY' else None
+            monkeypatch.setattr(auth, 'candidate', eligible)
+            monkeypatch.setattr(worker.express_priority, 'candidate', eligible)
         if lane_case == "ordinary-to-safe-restore":
             item.predicted_transfer_seconds = 30
         if lane_case == "restored-to-earlier-restore":
@@ -1274,8 +1311,13 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         assert not handoff
         assert len(started) == len(set(started)) == 13
         assert max(waits) == 3  # initial slots were filled before yielding
-        assert session.scalar(select(func.count(main.Event.id)).where(
-            main.Event.kind == "CONTINUOUS_TRANSFER_SOURCE_YIELD")) == 1
+        if lane_case == 'express':
+            from app.diagnostic_evidence import express_slots
+            assert any(row['reason'] == 'RESERVED' and row['item_id'] == winner.id
+                       for row in express_slots(session)['rows'])
+        else:
+            assert session.scalar(select(func.count(main.Event.id)).where(
+                main.Event.kind == "CONTINUOUS_TRANSFER_SOURCE_YIELD")) == 1
         assert session.scalar(select(func.count(main.TransferQueueItem.id)).where(
             main.TransferQueueItem.source_id == source.id,
             main.TransferQueueItem.state == main.TransferQueueState.READY)) == 0

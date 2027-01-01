@@ -8,6 +8,29 @@ from app import real_worker as worker, transfer_retry_report as report
 from app.express_window_reservation import WindowUnavailable
 
 
+@pytest.mark.parametrize('reason', ['NO_PART_FITS', 'NO_COMMIT_WINDOW', 'LEASE_BUSY', 'CONTROLLER_UNAVAILABLE'])
+def test_revalidate_short_window(monkeypatch, reason):
+    wait = Mock()
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)
+    operation = Mock(side_effect=[WindowUnavailable(reason), 'admitted'])
+    assert worker.revalidate_express(operation, Mock()) == 'admitted'
+    assert wait.call_count == 1
+
+
+@pytest.mark.parametrize('match, expected', [(123, 'LEASE_BUSY'), (None, 'LEASE_LOST')])
+def test_skipped_lease_never_grants_window(monkeypatch, match, expected):
+    from app import express_window_reservation as windows
+    monkeypatch.setattr(windows, '_lock_lane', lambda db: True)
+    db = Mock()
+    db.scalar.side_effect = [None, match]
+    db.execute.return_value.first.return_value = None
+    observe = Mock()
+    grant = windows.reserve(db, 123, 'owner', (1,), observe=observe,
+                            clock=worker.utcnow, checkpoint_guard_seconds=4, import_run_id=76)
+    assert grant.reason == expected and not grant.token
+    observe.assert_not_called()
+
+
 def test_refresh_rechecks_without_replaying_a_hard_veto(monkeypatch):
     wait = Mock()
     monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)

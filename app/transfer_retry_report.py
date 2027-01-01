@@ -7,9 +7,10 @@ from sqlalchemy import select, text
 REPORT_LIMIT = 500
 STATES = ('RETRY_WAIT', 'MULTIPART_RESUME')
 EXPRESS_REFRESH = frozenset(('NEW_INPUT', 'UNAVAILABLE', 'RESTORE_CAPTURE_PENDING',
-                             'STALE_BUDGET', 'UNKNOWN_VERSION'))
+                             'STALE_BUDGET', 'UNKNOWN_VERSION', 'NO_PART_FITS', 'NO_COMMIT_WINDOW',
+                             'LEASE_BUSY', 'CONTROLLER_UNAVAILABLE'))
 EXPRESS_HOLDS = EXPRESS_REFRESH | {'RESTORE_RISK', 'INSUFFICIENT_SLACK', 'DISPATCH_PAUSED',
-                                   'NO_PART_FITS', 'NO_COMMIT_WINDOW'}
+                                   'LEASE_LOST'}
 RESUME_REASONS = EXPRESS_HOLDS | frozenset(('LEASE_EXPIRED', 'COOPERATIVE_CHECKPOINT', 'OPERATOR_RETRY',
                             'EXPRESS_WINDOW_CLOSED', 'EXPRESS_CREATE_UNCONFIRMED'))
 

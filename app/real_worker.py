@@ -4250,7 +4250,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 commit_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
             if express_window is not None:
                 check_pause()
-                commit_allowed = final_window.enter_context(admit_window(()))
+                # Only retry entry, never a prepared intent or an OCI call.
+                def enter_commit():
+                    return final_window.enter_context(admit_window(()))
+                commit_allowed = revalidate_express(enter_commit, check_pause) if imported else enter_commit()
                 if type(commit_allowed) is not int or commit_allowed != 1:
                     raise ExpressMultipartWindowClosed("Express window no longer admits the final commit")
             if hasattr(express_window, "prepare_commit"):
@@ -5207,6 +5210,7 @@ class DispatchPriorityWindow(WaveAvailabilityCache):
 def claim_continuous_transfer_batch(session, source: Source, settings, task: Task,
                                     max_items: int | None = None,
                                     minimum_priority: int | None = None, *,
+                                    express_item_id: int | None = None,
                                     availability_cache: WaveAvailabilityCache | None = None,
                                     risk_bounds_cache: TransferRiskBoundsCache | None = None) -> list[TransferQueueItem]:
     """Claim a small source-local batch without ever splitting an object.
@@ -5270,6 +5274,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     claim_stage('express')
     express = None if minimum_priority is not None else express_priority.candidate(
         session, {source.id}, claim_now, claim=True)
+    if express_item_id is not None and (express is None or express.id != express_item_id):
+        return []  # Never substitute an ordinary object on a protected offer.
     candidates = [express] if express is not None else []
     preferred_id = None
     completion_turn = False
@@ -6256,6 +6262,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     # successor is leased durably but is not submitted to the executor
     # until the selected normal Raiju reaches its safe object boundary.
     pending_handoffs: dict[int, tuple[int, int]] = {}
+    handoff_tokens = {}
+    express_task = express_client = express_key = None
+    express_watch = DispatchWatchdog()
+    next_express_probe = time.monotonic() + ORDINARY_SOURCE_QUANTUM_SECONDS
     yielding_to_other_source = False
     region_held = False
     cycle_started_at = time.monotonic()
@@ -6481,8 +6491,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         nonlocal cycle_dispatched_items, small_run, region_held
         borrowed = item.source_id != anchor.source_id
         source = session.get(Source, item.source_id)
-        meter = guest_timing if borrowed else timing
-        if borrowed and (not guest_task or guest_task.wave.source_id != source.id
+        dedicated = borrowed and item.id == express_key
+        sponsor = express_task if dedicated else guest_task
+        meter = guest_timing if borrowed and not dedicated else timing
+        if borrowed and (not sponsor or sponsor.wave.source_id != source.id
                          or worker_pause_requested() or continuous_transfer_drain_requested(session, source.id)):
             release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
             return False
@@ -6534,7 +6546,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 def measured_transfer(*args, **kwargs):
                     return meter.execute(submitted_at, transfer_object, *args, **kwargs)
                 transfer_fn = measured_transfer
-        transfer_args = (guest_client if borrowed else s3, namespace, source.s3_bucket, source.destination_bucket,
+        client = express_client if dedicated else guest_client if borrowed else s3
+        transfer_args = (client, namespace, source.s3_bucket, source.destination_bucket,
             item.object_id, rate, settings.preserve_s3_tags, multipart_part_size,
             bandwidth_plan.rate_for,
             direct_clients)
@@ -6544,7 +6557,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             session.commit()
         future = executor.submit(transfer_fn, *transfer_args, **dispatch_options)
         watchdog.since.pop(item.source_id, None)
-        if borrowed:
+        if borrowed and not dedicated:
             guest_items.add(item.id)
         if meter.enabled:
             future._raijin_size_bytes = item.size_bytes
@@ -6575,7 +6588,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         unconfirmed = isinstance(error, ExpressReceiptUnconfirmed)
         source_mismatch = isinstance(error, IncrementalSourceMismatch) or (
             express and restored_object_is_unavailable(error))
-        fenced = unconfirmed or source_mismatch
+        fenced = express or unconfirmed or source_mismatch
         item = session.get(TransferQueueItem, item_id, with_for_update=fenced)
         if fenced:
             # Neither a lost receipt nor a late S3 error belongs to a replacement lease.
@@ -6745,20 +6758,24 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     def renew_lane_leases() -> None:
         """Keep active and reserved handoff items recoverable, not stale."""
         expiry = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
-        protected = [item_id for item_id, _, _, _ in futures.values()]
-        protected.extend(successor_id for successor_id, _slot in pending_handoffs.values())
+        protected = [(key, reservations[key][0]) for key, _, _, _ in futures.values()]
+        protected.extend((key, handoff_tokens[key]) for key, _slot in pending_handoffs.values())
         if protected:
             session.execute(
                 update(TransferQueueItem)
                 .where(
-                    TransferQueueItem.id.in_(protected),
+                    tuple_(TransferQueueItem.id, TransferQueueItem.lease_token).in_(protected),
+                    TransferQueueItem.lease_owner == WORKER_ID,
+                    TransferQueueItem.lease_expires_at > utcnow(),
                     TransferQueueItem.state == TransferQueueState.LEASED,
                 )
-                .values(lease_expires_at=expiry)
+                .values(lease_expires_at=expiry).execution_options(synchronize_session=False)
             )
         task.lease_expires_at = expiry
         if guest_task is not None and guest_task.state == TaskState.RUNNING and guest_task.worker_id == WORKER_ID:
             guest_task.lease_expires_at = expiry
+        if express_task is not None and express_task.state == TaskState.RUNNING and express_task.worker_id == WORKER_ID:
+            express_task.lease_expires_at = expiry
         maintenance.worker_pulse(session)
 
     def finish_guest():
@@ -6782,6 +6799,171 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         guest_timing.flush(final=True)
         guest_task = guest_client = guest_cache = guest_timing = None
         guest_yield = False
+
+    setup_held = object()
+
+    def open_borrower(candidate, now):
+        owner = candidate.wave.source
+        if maintenance.locked_control(session.connection(), shared=True)['active']:
+            return setup_held
+        candidate.state, candidate.worker_id = TaskState.RUNNING, WORKER_ID
+        candidate.attempts += 1
+        candidate.lease_expires_at = now + timedelta(seconds=settings.task_lease_seconds)
+        event(session, 'TASK_CLAIMED', f'Task {candidate.id} sharing free Raiju slots with task {task.id}',
+              wave_id=candidate.wave_id, source_id=owner.id)
+        renew_lane_leases()
+        session.commit()
+        try:
+            client, _, _ = timing.call('guest_setup', aws_clients, settings, owner.aws_region, owner)
+            return client
+        except Exception as error:
+            aws_auth_blocker.record_failure(session, owner, error)
+            candidate.state, candidate.worker_id, candidate.lease_expires_at = TaskState.READY, None, None
+            candidate.available_at = utcnow() + timedelta(seconds=TRANSFER_SETUP_BACKOFF_SECONDS)
+            candidate.error = safe_worker_error_summary(error)
+            event(session, 'CONTINUOUS_TRANSFER_SETUP_FAILED', candidate.error,
+                  source_id=owner.id, wave_id=candidate.wave_id)
+            session.commit()
+            return setup_held
+
+    def finish_express():
+        nonlocal express_task, express_client, express_key
+        if express_task is None or express_key in reservations:
+            return
+        finalizer.drain()
+        lane = express_task
+        express_task = express_client = express_key = None
+        session.refresh(lane)
+        if lane.state != TaskState.RUNNING or lane.worker_id != WORKER_ID:
+            return
+        owner = lane.wave.source
+        reconcile_continuous_source_waves(session, owner)
+        session.refresh(lane)
+        if lane.state != TaskState.RUNNING or lane.worker_id != WORKER_ID:
+            return
+        if worker_pause_requested() or continuous_transfer_drain_requested(session, owner.id):
+            lane.state = TaskState.READY if worker_pause_requested() else TaskState.PAUSED
+            lane.worker_id = lane.lease_expires_at = None
+        else:
+            succeed(session, lane)
+            ensure_transfer_task(session, lane.wave, settings)
+        session.commit()
+
+    def offer_express(executor, allocation, target, slots, *, released=False, reserved=()):
+        """One protected offer, even with a long-running owner and guest."""
+        nonlocal express_task, express_client, express_key
+        from app import express_import as p, express_import_authority as auth
+        if not slots or not express_priority.ui_build():
+            return
+        active = session.execute(select(Wave.id, Wave.source_id).join(
+            p.active, p.active.c.wave_id == Wave.id).where(p.active.c.slot == 1,
+                Wave.status.in_(auth.COPY_STATES))).first()
+        if not active:
+            return
+        sid = active.source_id
+        due = False
+
+        def audit(reason, item_id=None, slot=None, offered=None):
+            session.add(Event(kind='P0_SLOT_DECISION', wave_id=active.id, source_id=sid,
+                message=json.dumps(dict(reason=reason, item_id=item_id, slot=slot,
+                    free=slots if offered is None else offered, target=target, owner=source.id, recheck=due))))
+
+        if reserved:
+            audit('CRITICAL_HANDOFF', offered=sorted(reserved))
+            slots = [slot for slot in slots if slot not in reserved]
+            if not slots:
+                return
+        if express_task is not None or any(entry[1] == active.id for entry in futures.values()):
+            if released:
+                audit('P0_ALREADY_RUNNING')
+            return
+        if pending_handoffs or region_held or worker_pause_requested():
+            if released:
+                audit('CRITICAL_HANDOFF' if pending_handoffs else 'DISPATCH_PAUSED')
+            return
+        if len(futures) + len(reserved) >= min(target, allocation['effective_worker_cap']):
+            if released:
+                audit('NO_CAPACITY')
+            return
+        # Capacity counts committed leases. A finished async copy may still
+        # own the very slot we are about to offer. Never ignore a live token.
+        if finalizer.keys:
+            finalizer.drain()
+        now = utcnow()
+        lane = task if source.id == sid else (
+            guest_task if guest_task is not None and guest_task.wave.source_id == sid else None)
+        due = express_watch.due(sid, time.monotonic(), busy=False)
+        if due:
+            risk_bounds_cache.entries.clear()
+            risk_bounds_cache.exact_entries.clear()
+            timing.decision('express_dispatch_recheck')
+        eligible = select(Task).join(Wave).where(Task.kind == 'TRANSFER_CONTINUOUS',
+            Task.state == TaskState.READY, Task.available_at <= now,
+            Wave.source_id == sid, Wave.status != 'PAUSED')
+        if lane is None and not session.scalar(eligible.with_only_columns(Task.id).limit(1)):
+            audit('NO_READY_TASK')
+            return
+        holds = []
+        # candidate includes the global restore risk veto (including leases).
+        item = auth.candidate(session, {sid}, now, claim=False, holds=holds)
+        if item is None:
+            audit(holds[0][2] if holds else 'NOT_ELIGIBLE', holds[0][1] if holds else None)
+            return
+        item_id = item.id
+        # The window veto and the lane scheduler use different bounds.
+        # Respect either veto, including sources already sharing this lane.
+        competing = set(session.scalars(select(Wave.source_id).join(Task, Task.wave_id == Wave.id)
+            .where(Task.kind == 'TRANSFER_CONTINUOUS', Wave.status != 'PAUSED',
+                   or_(Task.state == TaskState.RUNNING,
+                       and_(Task.state == TaskState.READY, Task.available_at <= now))).distinct()))
+        if select_global_transfer_lane_candidate(session, competing | {sid, source.id}, now,
+                record_decision=False, restored_only=True, urgent_only=True) is not None:
+            audit('RESTORE_RISK', item_id)
+            return
+        if continuous_transfer_drain_requested(session, source.id):
+            audit('DRAINING', item_id)
+            return
+        if lane is None:
+            lane = session.scalar(eligible.order_by(Task.available_at, Task.id).limit(1)
+                .with_for_update(of=Task, skip_locked=True).execution_options(populate_existing=True))
+            if not lane:
+                audit('TASK_BUSY', item_id)
+                return
+            client = open_borrower(lane, now)
+            if client is setup_held:
+                audit('SETUP_HELD', item_id)
+                return
+            express_task, express_client, express_key = lane, client, item_id
+        session.refresh(lane)
+        if (worker_pause_requested() or lane.state != TaskState.RUNNING or lane.worker_id != WORKER_ID
+                or not lane.lease_expires_at or _utc_timestamp(lane.lease_expires_at) <= utcnow()
+                or lane.wave.status == 'PAUSED' or lane.wave.source_id != sid):
+            audit('DISPATCH_PAUSED', item_id)
+            finish_express()
+            return
+        try:
+            claimed = guest_claim.bounded(session, lambda: claim_continuous_transfer_batch(
+                session, lane.wave.source, settings, lane, max_items=1, express_item_id=item_id))
+        except guest_claim.GuestClaimTimeout:
+            audit('CLAIM_TIMEOUT', item_id)
+            finish_express()
+            return
+        if not claimed:
+            audit('CLAIM_REJECTED', item_id)
+            finish_express()
+            return
+        protected = claimed[0]
+        record_allocation(session.get(TransferDispatchBatch, protected.dispatch_batch_id), allocation)
+        rate = _continuous_new_stream_rate(total_rate, target, [v[3] for v in futures.values()])
+        if not _submit(executor, protected, slots[0], rate, target):
+            audit('SUBMIT_REJECTED', item_id)
+            finish_express()
+            return
+        express_watch.since.pop(sid, None)
+        audit('RESERVED', item_id, slots[0], slots[:1])
+        if len(slots) > 1:
+            audit('P0_ALREADY_RUNNING', item_id, offered=slots[1:])
+        session.commit()
 
     def refill_other_source(executor, allocation, target, *, owner_ready=False):
         """Fill spare slots while either source has an active copy."""
@@ -6862,32 +7044,12 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 .execution_options(populate_existing=True))
             if not candidate:
                 return
-            owner = candidate.wave.source
-            if maintenance.locked_control(session.connection(), shared=True)['active']:
-                return
-            # No database locks across credential acquisition. Re-check eligibility
-            # and ownership before reserving any items.
-            candidate.state, candidate.worker_id = TaskState.RUNNING, WORKER_ID
-            candidate.attempts += 1
-            candidate.lease_expires_at = now + timedelta(seconds=settings.task_lease_seconds)
-            event(session, 'TASK_CLAIMED', f'Task {candidate.id} sharing free Raiju slots with task {task.id}',
-                  wave_id=candidate.wave_id, source_id=owner.id)
-            renew_lane_leases()
-            session.commit()
-            try:
-                client, _, _ = timing.call('guest_setup', aws_clients, settings, owner.aws_region, owner)
-            except Exception as error:
-                aws_auth_blocker.record_failure(session, owner, error)
-                candidate.state, candidate.worker_id, candidate.lease_expires_at = TaskState.READY, None, None
-                candidate.available_at = utcnow() + timedelta(seconds=TRANSFER_SETUP_BACKOFF_SECONDS)
-                candidate.error = safe_worker_error_summary(error)
-                event(session, 'CONTINUOUS_TRANSFER_SETUP_FAILED', candidate.error,
-                      source_id=owner.id, wave_id=candidate.wave_id)
-                session.commit()
+            client = open_borrower(candidate, now)
+            if client is setup_held:
                 return
             guest_task, guest_client = candidate, client
             guest_cache = DispatchPriorityWindow()
-            guest_timing = TransferTiming(owner.id, enabled=timing.enabled)
+            guest_timing = TransferTiming(candidate.wave.source_id, enabled=timing.enabled)
         owner = guest_task.wave.source
         valid = session.scalar(select(Task.id).join(Wave).join(Source).outerjoin(
             MigrationProject, Source.migration_project_id == MigrationProject.id).where(
@@ -7003,6 +7165,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             f"after normal item {target.id} reaches an object boundary"
         )
         pending_handoffs[target.id] = (critical_item.id, slot)
+        handoff_tokens.clear()
+        handoff_tokens[critical_item.id] = critical_item.lease_token
         batch = session.get(TransferDispatchBatch, critical_item.dispatch_batch_id)
         if batch:
             batch.preempted_batch_id = target.dispatch_batch_id
@@ -7037,6 +7201,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             mark_wave_worker(wave_id, -1)
         if done:
             commit_settlements()
+            finish_express()
             for future in done:
                 slot = original_futures.pop(future, None)
                 if slot is not None and len(futures) + len(remaining_slots) < target:
@@ -7092,6 +7257,22 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             timing.flush()
             tick = time.monotonic()
             if not worker_pause_requested() and not region_held:
+                if tick >= next_express_probe and express_priority.ui_build():
+                    from app import express_import as p
+                    next_express_probe = tick + ORDINARY_SOURCE_QUANTUM_SECONDS
+                    waiting = session.execute(select(Wave.id, Wave.source_id).join(
+                        p.active, p.active.c.wave_id == Wave.id).where(p.active.c.slot == 1)).first()
+                    if (waiting and not any(entry[1] == waiting.id for entry in futures.values())
+                            and session.scalar(select(TransferQueueItem.id).where(
+                                TransferQueueItem.wave_id == waiting.id,
+                                TransferQueueItem.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT')),
+                                express_priority.release_time(TransferQueueItem) <= utcnow()
+                                    - timedelta(seconds=ORDINARY_SOURCE_QUANTUM_SECONDS)).limit(1))):
+                        express_watch.since[waiting.source_id] = tick - ORDINARY_SOURCE_QUANTUM_SECONDS
+                        risk_bounds_cache.entries.clear()
+                        risk_bounds_cache.exact_entries.clear()
+                        yielding_to_other_source = True
+                        timing.decision('express_dispatch_recheck')
                 for lane, busy in ((task, len(futures) > len(guest_items)),
                                    (guest_task, bool(guest_items))):
                     if lane is None or (lane is guest_task and tick < guest_retry_after):
@@ -7155,6 +7336,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 occupied_slots = {entry[2] for entry in futures.values()}
                 free_slots = [slot for slot in range(1, desired_workers + 1)
                               if slot not in occupied_slots][:max(0, desired_workers - len(futures))]
+                offer_express(executor, allocation, desired_workers, free_slots)
+                occupied_slots = {entry[2] for entry in futures.values()}
+                free_slots = [slot for slot in free_slots if slot not in occupied_slots]
                 # Finish already admitted work at safe boundaries. A
                 # competing source never blocks the initial cohort, and
                 # ordinary work uses the bounded source quantum above.
@@ -7222,6 +7406,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     handoff_starts.append(successor)
             timing.call('lease_renewal', renew_lane_leases)
             commit_settlements()
+            finish_express()
 
             if guest_task is not None and not guest_items and (
                     not futures or worker_pause_requested() or continuous_transfer_drain_requested(session, source.id)
@@ -7299,6 +7484,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             desired_workers = allocation.get("local_target", allocation["target"])
             timing.sample_occupancy(len(futures), desired_workers)
             shared = False
+            offer_express(executor, allocation, desired_workers, released_slots, released=True,
+                          reserved={slot for _, slot in handoff_starts})
+            occupied = {entry[2] for entry in futures.values()}
+            released_slots = [slot for slot in released_slots if slot not in occupied]
             if timing.call('yield_check', should_yield_cohort, desired_workers):
                 unstarted = [item for successor_id, _slot in handoff_starts
                              if (item := session.get(TransferQueueItem, successor_id)) is not None]

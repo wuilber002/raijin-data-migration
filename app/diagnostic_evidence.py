@@ -194,6 +194,34 @@ def restore_risk_history(session):
                 latest=state.get('latest'), history=state.get('history', [])[-64:])
 
 
+def express_slots(session):
+    """Export bounded, structured evidence only, never raw event text."""
+    from app.main import Event
+    records = session.execute(select(Event.id, Event.created_at, Event.source_id, Event.wave_id,
+        func.substr(Event.message, 1, 1024).label('payload')).where(
+            Event.kind == 'P0_SLOT_DECISION').order_by(Event.id.desc()).limit(2001)).mappings().all()
+    rows = []
+    for record in records[:2000]:
+        row = dict(record)
+        try:
+            data = json.loads(row.pop('payload'))
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        reason = data.get('reason')
+        if not isinstance(reason, str) or not re.fullmatch('[A-Z][A-Z0-9_]{0,47}', reason):
+            continue
+        for key in ('item_id', 'slot', 'target', 'owner'):
+            if type(data.get(key)) is int and data[key] > 0:
+                row[key] = data[key]
+        free = data.get('free')
+        if isinstance(free, list):
+            row['free'] = [n for n in free[:64] if type(n) is int and n > 0]
+        rows.append(dict(row, reason=reason, recheck=data.get('recheck') is True))
+    return dict(rows=rows, more=len(records) > 2000)
+
+
 def express_production(session):
     """Bounded P0 decisions only. Never export scope hashes, keys or provider text."""
     from app import express_decisions, express_import as p, main as m
@@ -238,6 +266,7 @@ def express_production(session):
         .select_from(express_decisions.history).join(wave, wave.id == d.wave_id)
         .where(wave.planner_mode == 'P0_IMPORT').order_by(d.id.desc()).limit(251)).mappings().all()
     return dict(available=True, runs=runs[:100], events=[dict(row) for row in events[:250]],
+                slot_decisions=express_slots(session),
                 dispatch=[dict(row, reason=code(row.reason)) for row in dispatch[:250]],
                 more=dict(runs=len(runs)>100, events=len(events)>250, dispatch=len(dispatch)>250))
 
