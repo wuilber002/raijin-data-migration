@@ -1188,6 +1188,14 @@ def test_region_change_returns_reserved_multipart_handoff(session, monkeypatch):
         main.Event.kind == 'CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_EXECUTED'))
 
 
+def test_executor_error_releases_transaction_before_join(session):
+    with pytest.raises(RuntimeError, match='dispatcher'):
+        with worker.dispatch_boundary(session):
+            session.execute(text('SELECT 1'))
+            raise RuntimeError('dispatcher')
+    assert not session.in_transaction()
+
+
 def test_steady_express_retry_is_bounded_and_never_overrides_risk():
     gate = worker.ExpressOpportunity()
     def delay(now, released=False, measurement='OBSERVED', key=(154, 42), steady=True):
@@ -1290,6 +1298,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
             return future
 
     def complete_one(futures, **_kwargs):
+        assert not session.in_transaction()
         waits.append(len(pending))
         # The timeout path must fill a byte-bounded initial batch first.
         if len(waits) == 1 and initial_objects == 1:

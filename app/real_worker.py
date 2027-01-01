@@ -6040,6 +6040,31 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
 
     reconcile_completed_continuous_task_anchors(session, source)
 
+@contextmanager
+def dispatch_boundary(session):
+    """Release DB locks before executor.__exit__ joins unrelated long copies."""
+    try:
+        yield
+    finally:
+        if session.in_transaction():
+            session.rollback()
+
+
+def lane_client(session, settings, source):
+    """Resolve credentials and assume the role outside the lane transaction."""
+    from sqlalchemy.orm import Session, joinedload
+    sid = source.id
+    session.commit()
+    with Session(session.get_bind()) as reader:
+        snapshot = reader.scalar(select(Source).options(joinedload(Source.aws_connection),
+            joinedload(Source.aws_connection_region)).where(Source.id == sid))
+        if snapshot is None:
+            raise RuntimeError('Source missing during Raiju setup')
+        aws_auth_blocker.require_available(reader, snapshot)
+        reader.expunge_all()
+    return aws_clients(settings, snapshot.aws_region, snapshot)
+
+
 class ExpressOpportunity:
     """One short retry budget for a released slot; never a lease or permission."""
     def __init__(self):
@@ -6291,7 +6316,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     multipart_part_size = int(settings.multipart_part_size_mib) * 1024 * 1024
     setup_reservations = {item.id: item.lease_token for item in active}
     try:
-        s3, _, _ = aws_clients(settings, source.aws_region, source)
+        s3, _, _ = lane_client(session, settings, source)
         runtime = read_oci_runtime_config()
         namespace, _ = resolve_object_storage_namespace(
             oci.auth.signers.InstancePrincipalsSecurityTokenSigner(), runtime
@@ -6303,8 +6328,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         # from a different dispatcher or change object/multipart evidence.
         auth_blocked = aws_auth_blocker.record_failure(session, source, error)
         owned = list(session.scalars(select(TransferQueueItem).where(
-            TransferQueueItem.id.in_(setup_reservations),
-            TransferQueueItem.lease_token.in_(set(setup_reservations.values())),
+            tuple_(TransferQueueItem.id, TransferQueueItem.lease_token).in_(list(setup_reservations.items())),
             TransferQueueItem.lease_owner == WORKER_ID,
             TransferQueueItem.state == TransferQueueState.LEASED,
         ).with_for_update().execution_options(populate_existing=True)))
@@ -6323,6 +6347,14 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         session.commit()
         raise
 
+    # Authentication can outlive a lease. Never launch under a replacement token.
+    if setup_reservations:
+        owned = set(session.scalars(select(TransferQueueItem.id).where(
+            tuple_(TransferQueueItem.id, TransferQueueItem.lease_token).in_(list(setup_reservations.items())),
+            TransferQueueItem.lease_owner == WORKER_ID,
+            TransferQueueItem.lease_expires_at > utcnow(),
+            TransferQueueItem.state == TransferQueueState.LEASED).with_for_update()))
+        active = [item for item in active if item.id in owned]
     # Future metadata carries the rate allocated when it was dispatched.
     # This permits adaptive Raiju expansion at the next free slot while
     # keeping the aggregate stream rate at or below the configured link.
@@ -6914,7 +6946,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         renew_lane_leases()
         session.commit()
         try:
-            client, _, _ = timing.call('guest_setup', aws_clients, settings, owner.aws_region, owner)
+            client, _, _ = timing.call('guest_setup', lane_client, session, settings, owner)
             return client
         except Exception as error:
             aws_auth_blocker.record_failure(session, owner, error)
@@ -7372,7 +7404,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         housekeeping.completed()
 
     with (timing, LaneFinalizer(engine, timing) as finalizer, DirectCopyClients() as direct_clients,
-          ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor):
+          ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor,
+          dispatch_boundary(session)):
         if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
             task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
@@ -7438,7 +7471,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # critical work must be able to reserve a safe future slot and
             # spare Raiju capacity must be filled without waiting for an
             # unrelated transfer to finish.
-            if opportunity_until:
+            if session.in_transaction():
                 session.commit()
             remaining_wait = max(0, opportunity_until - time.monotonic()) if opportunity_until else 5
             done, _ = wait(tuple(futures), timeout=min(5, remaining_wait),
