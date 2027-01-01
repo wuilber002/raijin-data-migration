@@ -16,6 +16,26 @@ def snapshot(at):
             healthy_samples=2, occupancy=dict(batches={}, leased_objects=0)), 600))
 
 
+def test_capacity_trace_distinguishes_rejected_publications(monkeypatch):
+    from app import console_read_models as rm, restore_slack
+    from app.express_admission_trace import trace
+    from unittest.mock import Mock
+    session = Mock()
+    point = snapshot(main.utcnow())
+    monkeypatch.setattr(rm, 'read_snapshot', lambda *a, **kw: point)
+    monkeypatch.setattr(restore_slack, 'matches_recent_samples', lambda *a: False)
+    evidence = {}
+    with trace(evidence):
+        assert priority.published(session, claim=False) is None
+    assert evidence['cause'] == 'SAMPLE_BASIS_CHANGED' and evidence['version'] == 10
+    point['availability'] = 'PREPARING'
+    point['reason_codes'] = ['SNAPSHOT_MISSING']
+    second = {}
+    with trace(second):
+        assert priority.published(session, claim=False) is None
+    assert second == dict(cause='SNAPSHOT_UNAVAILABLE', uncertainty='SNAPSHOT_MISSING')
+
+
 def test_global_capacity_excludes_known_leases_and_charges_new_work(session):
     source, _, _, first = queued(session, 'first')
     _, _, _, second = queued(session, 'second', source=source)

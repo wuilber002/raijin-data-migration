@@ -195,12 +195,17 @@ def awaiting_capture(session, budget, *, issuing_task_id=None, evidence=None):
         anchor.outerjoin(live, anchor.c.one == 1).outerjoin(interrupted, live.c.task_id.is_(None)))).all()
     row = rows[0]
     if row.task_id is not None:
+        from app.express_admission_trace import note
+        note(task_id=row.task_id, blocking_wave=row.pending_wave, capture_reason=row.task_state)
         if evidence is not None:
             evidence.update(task_id=row.task_id, wave_id=row.pending_wave, source_id=row.source_id,
                 task_state=row.task_state, reason='AWAITING_PUBLICATION' if row.task_state == 'SUCCEEDED'
                 else 'SUBMISSION_IN_PROGRESS' if row.task_state == 'RUNNING' else 'SUBMISSION_QUEUED')
         return True
     if row.wave_id is not None and restore_slack.interrupted_restore_uncertain(rows):
+        from app.express_admission_trace import note
+        note(capture_reason='INTERRUPTED_SUBMISSION', blocking_wave=next((r.wave_id for r in rows
+            if restore_slack.interrupted_restore_uncertain([r])), None))
         if evidence is not None:
             evidence.update(reason='INTERRUPTED_SUBMISSION', wave_ids=sorted({r.wave_id for r in rows
                 if restore_slack.interrupted_restore_uncertain([r])})[:restore_slack.MAX_INTERRUPTED])

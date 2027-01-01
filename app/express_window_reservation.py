@@ -902,7 +902,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         auth_context = main.aws_auth_blocker.context(source)
         if not auth_context or main.aws_auth_blocker.is_blocked(session, source):
             return hold('ROUTE_UNAVAILABLE')
-        point = priority.published(session, claim=True)
+        from app.express_admission_trace import trace
+        details = {}
+        with trace(details):
+            point = priority.published(session, claim=True)
+        if window.timing is not None:
+            window.timing.point['publication'] = details
         budget = point.get('payload') if point else None
         if (not point or point.get('availability') != 'AVAILABLE' or not point.get('generation')
                 or type(point.get('version')) is not int or point['version'] < 0 or not budget):

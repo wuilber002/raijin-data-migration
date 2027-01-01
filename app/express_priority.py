@@ -426,26 +426,44 @@ def publication_query(generation, version, computed_at):
 def published(session, *, claim):
     """Fence the exact generation and publication used to spend capacity."""
     from app import console_read_models as models, restore_slack
+    from app.express_admission_trace import note
     connection = session.connection()
     try:
         point = models.read_snapshot(connection, restore_slack.SCOPE, 0, max_bytes=262144)
-    except (NoResultFound, models.ProjectionUnavailable):
+    except NoResultFound:
+        note(cause='SNAPSHOT_MISSING')
+        return None
+    except models.ProjectionUnavailable:
+        note(cause='PROJECTION_UNAVAILABLE')
         return None
     if point['availability'] != 'AVAILABLE':
+        codes = point.get('reason_codes')
+        note(cause='SNAPSHOT_UNAVAILABLE', uncertainty=codes[0] if isinstance(codes, list) and codes else None)
         return None
     # The snapshot may still be within its TTL while the latest physical
     # observation is waiting for the consolidator. Never spend the old rate.
     payload = point.get('payload') or {}
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not payload:
+        note(cause='INVALID_PAYLOAD')
         return None
+    note(version=point.get('version'), computed_at=str(point.get('computed_at')),
+         measurement=payload.get('reason'), sample_at=str(payload.get('sample_at')),
+         valid_until=str(payload.get('valid_until')), free_mbps=payload.get('free_mbps'),
+         healthy_samples=payload.get('healthy_samples'), minimum_slack_seconds=payload.get('minimum_slack_seconds'),
+         conservative_mbps=payload.get('conservative_mbps'),
+         uncertainty=payload.get('pending_uncertainty') or payload.get('occupancy_uncertainty'))
     if payload.get('reason') == 'OBSERVED' and not restore_slack.matches_recent_samples(
             connection, payload.get('sample_basis')):
+        note(cause='SAMPLE_BASIS_CHANGED')
         return None
     check = publication_query(point['generation'], point['version'], point['computed_at'])
     if claim:
         check = check.with_for_update(read=True, skip_locked=True)
     if session.scalar(check) is None:
+        note(cause='PUBLICATION_BUSY_OR_CHANGED' if claim else 'PUBLICATION_CHANGED')
         return None
+    if payload.get('reason') != 'OBSERVED':
+        note(cause='MEASUREMENT_REJECTED')
     return point
 
 

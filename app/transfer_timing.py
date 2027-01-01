@@ -195,6 +195,7 @@ class ExpressTiming:
         counts[code] = counts.get(code, 0) + 1
         history = self.point.setdefault('recent_holds', [])
         history.append(dict(reason=code, elapsed_ms=round((time.monotonic()-self.start)*1000),
+                            publication=self.point.get('publication'),
                             last_admission=self.point.get('last_admission')))
         del history[:-6]
 
