@@ -99,9 +99,18 @@
       `<rect class="${i<gauge.active?'active':''}" x="${4*i}" width="2.8" height="10" rx=".8"/>`).join('');
     meter.innerHTML = `<svg viewBox="0 0 ${lane.maximum*4} 10" preserveAspectRatio="none" aria-hidden="true">${bars}</svg>${gauge.active}`;
   };
+  // Measure only the mismatch with this browser's rendered roster. Each
+  // attempt needs continuous fresh evidence, even across card repaints.
+  const rosterGraceMs = 30000;
+  let missingSince = new Map(), rosterTimer, rosterValidUntil = 0;
   const syncRates = () => {
     const data = globalOperations?.activity;
-    const fresh = Date.parse(data?.transfer_sample_valid_until) > Date.now();
+    const now = Date.now();
+    const validUntil = Date.parse(data?.transfer_sample_valid_until);
+    const fresh = validUntil > now;
+    clearTimeout(rosterTimer);
+    if (!fresh || now > rosterValidUntil) missingSince.clear();
+    rosterValidUntil = validUntil;
     const visible = new Set();
     for (const card of document.querySelectorAll('.raiju-card.copying[data-sample-key]')) {
       visible.add(card.dataset.sampleKey);
@@ -116,10 +125,15 @@
       line.setAttribute('aria-label', line.getAttribute('aria-label').split(':')[0]+': '+value);
     }
     const heading = document.querySelector('.raiju-progress .lane-raijus');
-    if (!heading) return;
+    if (!heading) { missingSince.clear(); return; }
     const observed = Object.entries(fresh ? data.transfer_observed_waves || {} : {});
-    const missing = observed.filter(([key]) => !visible.has(key));
     const conflict = fresh && data.transfer_health?.ownership > 0;
+    const absent = observed.filter(([key]) => !visible.has(key));
+    missingSince = new Map(absent.map(([key]) => [key, missingSince.get(key) ?? now]));
+    const missing = absent.filter(([key]) => now - missingSince.get(key) >= rosterGraceMs);
+    const pending = [...missingSince.values()].filter(start => now - start < rosterGraceMs);
+    if (pending.length && !conflict)
+      rosterTimer = setTimeout(syncRates, Math.min(...pending) + rosterGraceMs - now);
     const grid = heading.nextElementSibling;
     const sources = grid?.querySelector('.raiju-sources');
     const mismatch = missing.length > 0 || conflict;
@@ -142,10 +156,13 @@
       heading.before(notice);
     }
     notice.className = 'raiju-observed' + (conflict ? ' conflict' : '');
-    const files = observed.map(([key,wave]) => '#' + wave + ' · ' +
+    // Older frames only have a count; never label unrelated copies as unsafe.
+    const ownershipKeys = new Set(data.transfer_health?.ownership_keys || []);
+    const affected = conflict ? observed.filter(([key]) => ownershipKeys.has(key)) : missing;
+    const files = affected.map(([key,wave]) => '#' + wave + ' · ' +
       fmt(data.transfer_worker_rates[key]) + ' Mbps').join(' | ');
     notice.textContent = t(conflict ? 'topAlerts.ownership' : 'topAlerts.syncingRoster',
-      {n:fmt(conflict ? data.transfer_health.ownership : missing.length)}) + ' ' + files;
+      {n:fmt(conflict ? data.transfer_health.ownership : missing.length)}) + (files ? ' ' + files : '');
   };
   const activity = () => {
     syncRates();

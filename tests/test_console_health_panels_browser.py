@@ -34,13 +34,14 @@ def test_observed_copy_replaces_false_idle_summary(health):
       document.querySelector('#view-queue').insertAdjacentHTML('beforeend',
         '<div class="raiju-progress"><h4 class="lane-raijus">0 copying</h4><div><div class="raiju-sources">Idle</div></div></div>');
       window.raijinLocale=()=> 'en-US';
-      Object.assign(ops.activity,{transfer_health:{ownership:1},transfer_worker_rates:{'1:2':81},
-        transfer_observed_waves:{'1:2':154},transfer_sample_at:new Date().toISOString(),
+      Object.assign(ops.activity,{transfer_health:{ownership:1,ownership_keys:['1:2']},transfer_worker_rates:{'1:2':81,'3:4':90},
+        transfer_observed_waves:{'1:2':154,'3:4':152},transfer_sample_at:new Date().toISOString(),
         transfer_sample_valid_until:new Date(Date.now()+15000).toISOString()});
       await RaijinHealthPanels.refreshCore();
     }""")
     assert 'valid lease' in health.inner_text('#alerts')
     assert '#154 · 81 Mbps' in health.inner_text('.raiju-observed')
+    assert '#152' not in health.inner_text('.raiju-observed')
     assert not health.locator('.lane-raijus').is_visible()
     health.evaluate("""async()=>{
       Object.assign(ops.activity,{transfer_health:{},transfer_observed_waves:{},transfer_worker_rates:{}});
@@ -49,6 +50,35 @@ def test_observed_copy_replaces_false_idle_summary(health):
     }""")
     assert health.locator('.lane-raijus').is_visible()
     assert not health.locator('.raiju-observed').count()
+
+
+def test_roster_grace_tracks_each_attempt_and_resets_on_expiry(health):
+    health.evaluate("""()=>{
+      document.querySelector('#view-queue').insertAdjacentHTML('beforeend',
+        '<div class="raiju-progress"><h4 class="lane-raijus">Copying</h4><div><div class="raiju-card copying" data-sample-key="1:1"></div></div></div>');
+      const start=Date.now();
+      window.frame=(seconds, extra={})=>{
+        Date.now=()=>start+seconds*1000;
+        Object.assign(ops.activity,{transfer_health:{},transfer_worker_rates:{'1:1':92,'2:1':81,'3:1':52},
+          transfer_observed_waves:{'1:1':152,...extra},transfer_sample_at:new Date(Date.now()).toISOString(),
+          transfer_sample_valid_until:new Date(Date.now()+15000).toISOString()});
+        RaijinHealthPanels.acceptOperations(ops);
+      };
+      frame(0,{'3:1':153}); frame(10,{'2:1':154}); frame(20,{'2:1':154});
+      frame(30,{'2:1':154,'3:1':153}); frame(39,{'2:1':154,'3:1':153});
+    }""")
+    notice = health.locator('.raiju-observed')
+    assert not notice.count() and health.locator('.lane-raijus').is_visible()
+    health.evaluate("frame(40,{'2:1':154,'3:1':153})")
+    assert 'lista atual: 1' in notice.inner_text()
+    assert notice.inner_text().split('Queue. ')[1] == '#154 · 81 Mbps'
+    health.evaluate("""()=>{window.raijinLocale=()=>'en-US';
+        document.dispatchEvent(new Event('raijin:language-changed'));}""")
+    assert 'current list: 1' in notice.inner_text()
+    health.evaluate("frame(41,{'3:1':153})")
+    assert not notice.count()
+    health.evaluate("frame(65,{'3:1':153})")
+    assert not notice.count()
 
 
 def test_transfer_health_alerts(health):

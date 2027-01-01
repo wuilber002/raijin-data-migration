@@ -146,9 +146,9 @@ def check_ownership(session, row):
             session.execute(text("SET LOCAL statement_timeout=DEFAULT"))
     valid = {identity(oid, at if at.tzinfo else at.replace(tzinfo=timezone.utc)): wave
              for oid, at, wave in rows if at}
-    missing = sum(valid.get(k) != info['wave_id'] for k, info in context.items())
+    missing = [k for k, info in context.items() if valid.get(k) != info['wave_id']]
     if missing:
-        rates.setdefault('_health', {})['ownership'] = missing
+        rates.setdefault('_health', {}).update(ownership=len(missing), ownership_keys=missing)
     return dict(row, rates=json.dumps(rates))
 
 

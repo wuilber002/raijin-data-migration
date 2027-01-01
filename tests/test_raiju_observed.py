@@ -18,6 +18,7 @@ def test_expired_ownership_is_visible_only_for_fresh_active_attempt(session):
     samples.persist(session, samples.check_ownership(session, row))
     frame = main.current_lane_rate(session, now)
     assert frame['transfer_health']['ownership'] == 1
+    assert frame['transfer_health']['ownership_keys'] == [key]
     assert frame['transfer_observed_waves'] == {key:item.wave_id}
     assert frame['transfer_worker_rates'] == {key:81.}
     from datetime import timedelta
