@@ -1241,7 +1241,17 @@ GLOBAL_OPERATIONAL_PANELS = ('operations', 'transfer-queue', 'active-operations'
 PROJECT_OPERATIONAL_PANELS = tuple(f for f in GLOBAL_OPERATIONAL_PANELS if f != 'observability')
 
 
-def _next_due_panel(connection, tenant, version, now):
+def capacity_requested(ledger, now):
+    """Consume only recent offers, never historical event replay."""
+    for (kind, _), data in ledger.items():
+        if kind == 'events' and data and data.get('capacity_refresh'):
+            stamp = facts.timestamp(data.get('fact_observed_at'))
+            if stamp and now - timedelta(seconds=30) < stamp <= now:
+                return True
+    return False
+
+
+def _next_due_panel(connection, tenant, version, now, *, requested=False):
     """Keep global turns, interleave overdue project work and preserve FIFO turns."""
     jobs = facts.panel_jobs
     due = select(jobs).where(jobs.c.tenant_id == tenant, jobs.c.due_at <= now).order_by(
@@ -1249,7 +1259,7 @@ def _next_due_panel(connection, tenant, version, now):
     # Only applies to available turns after reserved work. Never
     # accelerate retries or change the original queue position on invalidation.
     slot = version % 10
-    if slot in (1, 3, 5, 6, 8, 9):
+    if requested or slot in (1, 3, 5, 6, 8, 9):
         # The physical sample clock starts before the panel is queued. Waiting
         # ten seconds here can consume the overlap with the preceding budget.
         capacity = connection.execute(due.where(
@@ -1265,7 +1275,9 @@ def _next_due_panel(connection, tenant, version, now):
                 snapshot.computed_at >= lane.observed_at).exists()
             fresh = select(lane.id).where(lane.observed_at > now - restore_slack.TTL,
                 lane.observed_at <= now, ~published).order_by(lane.observed_at.desc()).limit(1)
-            if connection.scalar(fresh) is not None:
+            # A new capture can reconcile the same physical sample. Never
+            # manufacture a measurement or advance a retry's due date.
+            if requested or connection.scalar(fresh) is not None:
                 return capacity
     if slot in (1, 3, 6, 8, 0, 2, 7):
         project = slot in (0, 2, 7)
@@ -1287,7 +1299,7 @@ def _next_due_panel(connection, tenant, version, now):
     return connection.execute(due).mappings().first()
 
 
-def tick(connection, control, version, *, preferred_family=None, max_units=1):
+def tick(connection, control, version, *, preferred_family=None, max_units=1, capacity_requested=False):
     from app import console_read_models as models
     if not facts.ready(connection, control["tenant_id"]) or not models.membership.ready(connection, control["tenant_id"]):
         return 0
@@ -1313,7 +1325,8 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
             facts.panel_jobs.c.due_at<=models.now()).order_by(facts.panel_jobs.c.due_at,
                 facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
     if row is None:
-        row = _next_due_panel(connection, control["tenant_id"], version, models.now())
+        row = _next_due_panel(connection, control["tenant_id"], version, models.now(),
+                              requested=capacity_requested)
         if row is not None and row['family'] == 'wave-cost':
             row = models.cost_publications.select_job(connection, control, models.now())
     # The evidence index uses this same Root lane/budget, not another worker.

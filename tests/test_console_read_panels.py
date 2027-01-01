@@ -172,14 +172,29 @@ def test_capacity_turn_only_expedites_new_live_measurements():
         assert pick(5) == pick(9) == 'observability'
         assert pick(4) == pick(7) == 'transfer-queue'
         job = jobs.update().where(jobs.c.family == 'observability')
+        def requested():
+            return panels._next_due_panel(db, 'local', 4, now, requested=True)['family']
+        assert requested() == 'observability'
         db.execute(job.values(attempts=1))
+        assert requested() == 'transfer-queue'
         assert pick() == 'transfer-queue'
         db.execute(job.values(attempts=0, due_at=now+timedelta(seconds=1)))
+        assert requested() == 'transfer-queue'
         assert pick() == 'transfer-queue'
         db.execute(job.values(due_at=now))
         db.execute(rm.snapshots.insert().values(tenant_id='local', scope_type=restore_slack.SCOPE,
             scope_id=0, computed_at=now, generation='a', version=1, contract_version=1, payload_json='{}'))
         assert pick() == 'transfer-queue'
+
+
+def test_offer_refresh_does_not_replay_or_store_message():
+    now = rm.now()
+    data = rm._encode_payload('events', dict(kind='P0_SLOT_DECISION', created_at=now,
+        message='{"refresh":true,"reason":"UNAVAILABLE"}'))
+    ledger = {('events', 1): data}
+    assert 'message' not in data
+    assert panels.capacity_requested(ledger, now)
+    assert not panels.capacity_requested(ledger, now + timedelta(seconds=31))
 
 
 def test_global_panel_priority_is_bounded_and_respects_retry_and_scope():

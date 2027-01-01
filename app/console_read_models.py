@@ -823,6 +823,9 @@ def _encode_payload(entity_type, row):
     if entity_type == "tasks":
         result.update(task_statistics.encode(row, now()))
     if entity_type == "events":
+        if (row.get('kind') == 'P0_SLOT_DECISION'
+                and (row.get('message') or '').startswith('{"refresh":true,')):
+            result['capacity_refresh'] = True
         result.update(completion_events.encode(entity_type, row))
         result.update(event_statistics.encode(row, now()))
     if entity_type == "waves":
@@ -2505,7 +2508,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         panels.publish(connection, current, general_touched, version)
         # A physical lane sample has no source owner. Refresh the private
         # capacity budget even if no transfer object changed during this tick.
-        if any(kind == flight_capacity_inputs.RUNTIME for kind, _ in batch['ledger']):
+        refresh_requested = panels.capacity_requested(batch['ledger'], now())
+        if refresh_requested or any(kind == flight_capacity_inputs.RUNTIME for kind, _ in batch['ledger']):
             panels.publish(connection, current, {('global', 0)}, version, families={'observability'})
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -2536,7 +2540,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 and time.monotonic() - started < budget_seconds):
             panel_processed = (panels.tick(connection, current, int(current['version'])+1, preferred_family='wave-cost', max_units=remaining)
                 if int(current['version']) % 4 == 3 and cost_publications.panel_due(connection, current, now())
-                else panels.tick(connection, current, int(current["version"]) + 1, max_units=remaining))
+                else panels.tick(connection, current, int(current["version"]) + 1, max_units=remaining,
+                                 capacity_requested=refresh_requested))
             inventory_processed += panel_processed
             remaining -= panel_processed
             if panel_processed:

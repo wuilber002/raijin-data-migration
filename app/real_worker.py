@@ -6316,6 +6316,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     handoff_tokens = {}
     express_task = express_client = express_key = None
     express_watch = DispatchWatchdog()
+    next_capacity_request = 0.0
     next_express_probe = time.monotonic() + ORDINARY_SOURCE_QUANTUM_SECONDS
     yielding_to_other_source = False
     region_held = False
@@ -6914,6 +6915,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
 
     def offer_express(executor, allocation, target, slots, *, released=False, reserved=()):
         """One protected offer, even with a long-running owner and guest."""
+        from app.express_admission_trace import trace
+        nonlocal next_capacity_request
+        details = {}
         nonlocal express_task, express_client, express_key
         from app import express_import as p, express_import_authority as auth
         if not slots or not express_priority.ui_build():
@@ -6926,10 +6930,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         sid = active.source_id
         due = False
 
-        def audit(reason, item_id=None, slot=None, offered=None):
+        def audit(reason, item_id=None, slot=None, offered=None, refresh=False):
             session.add(Event(kind='P0_SLOT_DECISION', wave_id=active.id, source_id=sid,
-                message=json.dumps(dict(reason=reason, item_id=item_id, slot=slot,
-                    free=slots if offered is None else offered, target=target, owner=source.id, recheck=due))))
+                message=json.dumps(dict(refresh=refresh, reason=reason, item_id=item_id, slot=slot,
+                    free=slots if offered is None else offered, target=target, owner=source.id, recheck=due,
+                    **details), separators=(',', ':'))))
 
         if reserved:
             audit('CRITICAL_HANDOFF', offered=sorted(reserved))
@@ -6968,9 +6973,16 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return
         holds = []
         # candidate includes the global restore risk veto (including leases).
-        item = auth.candidate(session, {sid}, now, claim=False, holds=holds)
+        with trace(details):
+            item = auth.candidate(session, {sid}, now, claim=False, holds=holds)
         if item is None:
-            audit(holds[0][2] if holds else 'NOT_ELIGIBLE', holds[0][1] if holds else None)
+            reason = holds[0][2] if holds else 'NOT_ELIGIBLE'
+            stamp = time.monotonic()
+            refresh = bool(slots and stamp >= next_capacity_request and reason in (
+                'UNAVAILABLE', 'RECOVERING', 'RESTORE_CAPTURE_PENDING', 'STALE_BUDGET', 'STALE_SAMPLES'))
+            if refresh:
+                next_capacity_request = stamp + 10
+            audit(reason, holds[0][1] if holds else None, refresh=refresh)
             return
         item_id = item.id
         # The window veto and the lane scheduler use different bounds.
@@ -7005,8 +7017,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             finish_express()
             return
         try:
-            claimed = guest_claim.bounded(session, lambda: claim_continuous_transfer_batch(
-                session, lane.wave.source, settings, lane, max_items=1, express_item_id=item_id))
+            with trace(details):
+                claimed = guest_claim.bounded(session, lambda: claim_continuous_transfer_batch(
+                    session, lane.wave.source, settings, lane, max_items=1, express_item_id=item_id))
         except guest_claim.GuestClaimTimeout:
             audit('CLAIM_TIMEOUT', item_id)
             finish_express(empty=True)
