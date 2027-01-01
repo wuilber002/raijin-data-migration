@@ -492,7 +492,7 @@ def release_express_window_at_checkpoint(item, obj, reason=None):
         remember_resume(item, reason if reason in EXPRESS_HOLDS else "EXPRESS_WINDOW_CLOSED")
 
 
-def revalidate_express(operation, check, *, progress=None):
+def revalidate_express(operation, check, *, progress=None, renewal_trace=None):
     """Retry only at a settled boundary, never inside a grant or an SDK call."""
     from app.transfer_retry_report import EXPRESS_REFRESH
     from app.express_window_reservation import WindowUnavailable
@@ -505,6 +505,8 @@ def revalidate_express(operation, check, *, progress=None):
         try:
             return operation()
         except (ExpressMultipartWindowClosed, WindowUnavailable) as exc:
+            if renewal_trace is not None:
+                renewal_trace.interrupted(str(exc))
             if str(exc) not in EXPRESS_REFRESH:
                 raise
             if progress:
@@ -513,13 +515,19 @@ def revalidate_express(operation, check, *, progress=None):
                     retries, deadline, previous = 0, None, current
                 if deadline is None:
                     deadline = time.monotonic() + 30
-                if retries >= 15 or time.monotonic() + 2 > deadline:
+                if retries >= 15 or time.monotonic() >= deadline:
                     raise
             elif retries >= 4:
                 raise
             retries += 1
             check()
-            _worker_shutdown_requested.wait(2)
+            delay = .25 if progress and retries == 1 and str(exc) == 'NEW_INPUT' else 2
+            if deadline is not None:
+                delay = min(delay, max(0, deadline - time.monotonic()))
+            started = time.monotonic()
+            _worker_shutdown_requested.wait(delay)
+            if renewal_trace is not None:
+                renewal_trace.waited(time.monotonic() - started)
             check()
             if deadline is not None and time.monotonic() > deadline:
                 raise
@@ -3697,6 +3705,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     """
     with SessionLocal() as worker_session, ExitStack() as final_window:
         from app import checkpoint_guard
+        renewal_trace = None
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
         if express_window is not None and hasattr(express_window, "check_unresolved"):
@@ -3706,7 +3715,11 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     def check_start():
                         if worker_pause_requested():
                             raise GracefulWorkerShutdown("Stopped during Express revalidation")
-                    revalidate_express(express_window.check_unresolved, check_start)
+                    if _transfer_timing_settings.enabled:
+                        from app.transfer_timing import ExpressTiming
+                        renewal_trace = ExpressTiming(object_id, express_window.item_id, express_window.import_run_id)
+                        final_window.callback(renewal_trace.finish)
+                    revalidate_express(express_window.check_unresolved, check_start, renewal_trace=renewal_trace)
                 else:
                     express_window.check_unresolved()
             except WindowUnavailable as exc:
@@ -4169,6 +4182,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     # missing response must leave this exact request pending.
                     part_issuance.checkpointed(number, express_part_request_ids[number])
                     checkpointed.add(number)
+                    if renewal_trace is not None:
+                        renewal_trace.checkpoint(evidence["size"])
 
             def report(*values):
                 if _transfer_timing_settings.enabled:
@@ -4229,12 +4244,16 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                             raiju_multipart.run([n for n in missing if n not in checkpointed],
                                 part_size, _raiju_host_capacity, check_pause, copy_part, checkpoint,
                                 None if completed_bytes or resumed_window else full_digest, report,
-                                admit_batch=admit_batch, **timing_options)
+                                admit_batch=admit_batch, executor=pool, **timing_options)
                         except ExpressMultipartWindowClosed:
                             resumed_window = True
                             raise
                     try:
-                        revalidate_express(run_remaining, check_pause, progress=lambda: len(checkpointed))
+                        # Keep thread-local OCI clients, not permits or outstanding
+                        # writes, across settled revalidations of this one file.
+                        with raiju_multipart.part_pool() as pool:
+                            revalidate_express(run_remaining, check_pause, progress=lambda: len(checkpointed),
+                                               renewal_trace=renewal_trace)
                     except WindowUnavailable as exc:
                         raise ExpressMultipartWindowClosed(str(exc)) from exc
                 elif express_window is not None:
@@ -4276,7 +4295,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 # Only retry entry, never a prepared intent or an OCI call.
                 def enter_commit():
                     return final_window.enter_context(admit_window(()))
-                commit_allowed = revalidate_express(enter_commit, check_pause) if imported else enter_commit()
+                commit_allowed = revalidate_express(enter_commit, check_pause, renewal_trace=renewal_trace) if imported else enter_commit()
                 if type(commit_allowed) is not int or commit_allowed != 1:
                     raise ExpressMultipartWindowClosed("Express window no longer admits the final commit")
             if hasattr(express_window, "prepare_commit"):

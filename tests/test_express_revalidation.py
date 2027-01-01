@@ -75,6 +75,51 @@ def test_refresh_rechecks_without_replaying_a_hard_veto(monkeypatch):
         assert operation.call_count == 1
 
 
+def test_renewal_reuses_executor_without_holding_part_slots(monkeypatch):
+    from app import raiju_multipart as mp
+    import threading
+    threads = []
+    saved = []
+    def copy(number):
+        threads.append(threading.current_thread())
+        if len(threads) == 1:
+            raise WindowUnavailable('MEASUREMENT_WINDOW_SHORT')
+        return b'x', number, {}
+
+    def check_wait(seconds):
+        assert mp.snapshot()['occupied'] == mp.snapshot()['participants'] == 0
+
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', check_wait)
+    capacity = SimpleNamespace(memory_available_bytes=8 << 30, memory_total_bytes=12 << 30,
+                               effective_cap=4, factor=1)
+    with mp.part_pool() as executor:
+        def run():
+            mp.run([1], 1, lambda _: capacity, Mock(), copy, lambda n, _: saved.append(n),
+                   None, Mock(), executor=executor)
+        worker.revalidate_express(run, Mock(), progress=lambda: len(saved))
+    assert saved == [1] and threads[0] is threads[1]
+
+
+def test_dispatch_renews_on_recovery_but_stops_on_risk(monkeypatch):
+    from app import transfer_timing
+    emitted = []
+    monkeypatch.setattr(transfer_timing, '_emit_console', lambda data, **kw: emitted.append(data))
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', Mock())
+    trace = transfer_timing.ExpressTiming(7, 8, 9)
+    trace.checkpoint(64)
+    calls = Mock(side_effect=[WindowUnavailable(code) for code in
+                             ('RECOVERING', 'MEASUREMENT_WINDOW_SHORT', 'INSUFFICIENT_SLACK')])
+    with pytest.raises(WindowUnavailable, match='INSUFFICIENT_SLACK'):
+        worker.revalidate_express(calls, Mock(), progress=lambda: 1, renewal_trace=trace)
+    trace.interrupted('private message')
+    trace.finish()
+    point = emitted[-1]['express_transfer']
+    assert point['checkpoint_bytes'] == 64 and point['final'] and point['object_id'] == 7
+    assert point['interruptions'] == dict(RECOVERING=1, MEASUREMENT_WINDOW_SHORT=1,
+                                          INSUFFICIENT_SLACK=1, OTHER=1)
+    assert 'private message' not in str(emitted)
+
+
 def test_refresh_exhaustion_schedules_durable_retry(monkeypatch):
     wait = Mock()
     monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)

@@ -40,6 +40,29 @@ def claim(db, item, now, sizes=(2_000_000,) * 4, *, extra=0, reason='OBSERVED'):
                            clock=lambda: now, checkpoint_guard_seconds=4)
 
 
+def test_import_renews_before_read_and_never_renews_real_risk(session, monkeypatch):
+    now, (item, _) = prepare(session)
+    at = now + timedelta(seconds=22)
+    point = set_slack(budget(now), None)
+    authority = now + timedelta(minutes=1)
+    monkeypatch.setattr(windows, 'locked_import_deadline', lambda *_: authority)
+
+    def attempt():
+        return windows.reserve(session, *item, (1_000_000,), observe=lambda _: (point, 0, None),
+                               clock=lambda: at, checkpoint_guard_seconds=5, import_run_id=76)
+
+    assert attempt().reason == 'MEASUREMENT_WINDOW_SHORT'
+    assert not session.scalar(select(windows.reservation.c.id))
+    point = set_slack(budget(at), None)
+    grant = attempt()
+    assert grant.reason == 'RESERVED'
+    assert windows.settle(session, *item, grant.token)
+    authority = at + timedelta(seconds=5)
+    assert attempt().reason == 'AUTHORITY_WINDOW_SHORT'
+    point = set_slack(budget(at), 5)
+    assert attempt().reason == 'INSUFFICIENT_SLACK'
+
+
 def test_new_upload_shadow_agrees_with_durable_reservation(session):
     """Compare the first batch with identical deadlines and no later leases."""
     from app import express_shadow, raiju_multipart

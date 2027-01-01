@@ -194,6 +194,16 @@ def covered_standard_bytes(busy, row):
     return remaining if type(remaining) is int and 0 < remaining <= min(total, row.size_bytes) else 0
 
 
+def checkpoint_hold(budget, charged, covered, now, until, guard):
+    """Explain a denied checkpoint; never authorize a write from this result."""
+    margin = restore_slack.remaining_file_slack(budget, charged - covered, now)
+    if margin is not None and margin <= guard:
+        return 'INSUFFICIENT_SLACK'
+    if until < restore_slack.timestamp(budget['valid_until']):
+        return 'AUTHORITY_WINDOW_SHORT'
+    return 'MEASUREMENT_WINDOW_SHORT'
+
+
 def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_guard_seconds,
             import_run_id=None):
     """Reserve a batch (or an empty commit) inside the caller's transaction.
@@ -264,12 +274,26 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
             overlap = min(size, covered)
             reason = restore_slack.simulate(budget, charged - overlap, now)
             if reason == 'INSUFFICIENT_SLACK' and count:
+                if import_run_id is not None and count == 1:
+                    return Grant(reason)
                 continue
             if reason != 'WOULD_FIT':
                 return Grant(reason)
             issue_before = restore_slack.checkpoint_deadline(
                 budget, charged, until, checkpoint_guard_seconds, covered_bytes=overlap)
             if issue_before is None or now >= issue_before:
+                if import_run_id is not None and count <= 1:
+                    return Grant(checkpoint_hold(budget, charged, overlap, now, until, checkpoint_guard_seconds))
+                continue
+            # Leave time for the source read and SDK preflight. Try a shorter
+            # prefix before waiting; never extend a grant or a lease in place.
+            if (import_run_id is not None and count and until == restore_slack.timestamp(budget['valid_until'])
+                    and (issue_before - now).total_seconds() < 3
+                    and (issue_before - observed).total_seconds() >= 3
+                    and checkpoint_hold(budget, charged, overlap, issue_before, until,
+                                        checkpoint_guard_seconds) == 'MEASUREMENT_WINDOW_SHORT'):
+                if count == 1:
+                    return Grant('MEASUREMENT_WINDOW_SHORT')
                 continue
             token = uuid4().hex
             session.execute(insert(reservation).values(id=1, token=token, item_id=item_id,
@@ -786,13 +810,21 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                     admitted_budget, first_size + max(extra, admitted_extra), now, until,
                     DISPATCH_CHECKPOINT_GUARD_SECONDS,
                     covered_bytes=min(first_size, admitted_budget['creation_coverage'])):
+                if imported:
+                    return checkpoint_hold(admitted_budget, first_size + max(extra, admitted_extra),
+                        min(first_size, admitted_budget['creation_coverage']), now, until,
+                        DISPATCH_CHECKPOINT_GUARD_SECONDS)
                 return 'INSUFFICIENT_SLACK'
             return None
         # Reprice the entire batch, not just this part. A departing peer
         # never extends the original cutoff enforced by the issuance fence.
+        now = restore_slack.timestamp(clock())
         if extra > admitted_extra and not restore_slack.checkpoint_fits(
-                admitted_budget, grant.reserved_bytes + extra, clock(), grant.valid_until,
+                admitted_budget, grant.reserved_bytes + extra, now, grant.valid_until,
                 DISPATCH_CHECKPOINT_GUARD_SECONDS, covered_bytes=grant.covered_bytes):
+            if imported:
+                return checkpoint_hold(admitted_budget, grant.reserved_bytes + extra, grant.covered_bytes,
+                                       now, grant.valid_until, DISPATCH_CHECKPOINT_GUARD_SECONDS)
             return 'INSUFFICIENT_SLACK'
         return None
 

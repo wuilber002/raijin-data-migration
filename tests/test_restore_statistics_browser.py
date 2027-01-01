@@ -672,10 +672,11 @@ def test_retry_drilldown_filters_paginated_current_files_without_polling(browser
         const rows=n=>Array.from({length:n},(_,i)=>({id:i+1,object_key:'<file '+i+'>',source_name:'source',wave_id:18,size_bytes:100}));
         return {as_of:'2026-12-24T12:00:00Z',groups:[
           {reason:'TIMEOUT',bytes:1100,files:rows(11)},
+          {reason:'MEASUREMENT_WINDOW_SHORT',bytes:100,files:rows(1)},
           {reason:'LEASE_EXPIRED',bytes:100,files:rows(1)}
         ]};
       };
-      renderTransferQueue({waves:[],continuous_lane:{retry_items:12,retry_bytes:1200}});
+      renderTransferQueue({waves:[],continuous_lane:{retry_items:13,retry_bytes:1300}});
     }""", catalogs)
     assert page.evaluate('retryCalls.length') == 0
     page.get_by_role('button', name='Ver motivos').click()
@@ -692,9 +693,11 @@ def test_retry_drilldown_filters_paginated_current_files_without_polling(browser
     modal.locator('select').select_option('LEASE_EXPIRED')
     assert modal.locator('tbody tr').count() == 1
     assert 'Reserva do worker expirou' in modal.locator('tbody').inner_text()
+    assert 'Aguardando nova medição de capacidade' in modal.locator('select').text_content()
     assert page.evaluate('retryCalls.map(call=>call.path)') == ['/api/transfer-queue/retries']
     page.evaluate("retryLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'));window.failRetry=true")
     assert 'Worker lease expired' in modal.locator('tbody').inner_text()
+    assert 'Waiting for a fresh capacity measurement' in modal.locator('select').text_content()
     modal.get_by_role('button', name='Refresh').click()
     assert modal.get_by_text('Could not refresh.', exact=False).is_visible()
     assert modal.locator('tbody tr').count() == 1

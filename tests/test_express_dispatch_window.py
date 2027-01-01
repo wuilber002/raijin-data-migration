@@ -291,7 +291,7 @@ def test_import_reprices_older_standard_batch(archive_dispatch, dispatch):
     budget = point['payload']
     budget.update(occupancy=busy, conservative_mbps=8)
     set_slack(budget, 6)
-    with pytest.raises(windows.WindowUnavailable, match='NO_PART_FITS'):
+    with pytest.raises(windows.WindowUnavailable, match='INSUFFICIENT_SLACK'):
         with gate.admit((16 * 1024**2,)):
             pytest.fail('An older batch must not cover the cost of this part')
     set_slack(budget, 60)

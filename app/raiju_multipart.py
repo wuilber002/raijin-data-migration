@@ -1,6 +1,6 @@
 """Bounded multipart I/O. Only the calling Raiju touches ORM state."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import threading
 import time
 from collections import Counter, deque
@@ -230,11 +230,16 @@ def turn():
                 _changed.notify_all()
 
 
-def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None, report_incomplete=None):
+def part_pool():
+    return ThreadPoolExecutor(max_workers=MAX_PARTS_IN_FLIGHT, thread_name_prefix="raiju-part")
+
+
+def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None,
+        report_incomplete=None, executor=None):
     """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
     policy = Parallelism()
     offset = 0
-    with participant(), ThreadPoolExecutor(max_workers=MAX_PARTS_IN_FLIGHT, thread_name_prefix="raiju-part") as pool:
+    with participant(), (part_pool() if executor is None else nullcontext(executor)) as pool:
         while offset < len(numbers):
             check()
             with turn() as ticket:

@@ -158,6 +158,45 @@ class _ClaimTrace:
                       key=('slow-claim', self.source))
 
 
+class ExpressTiming:
+    """Cumulative per-dispatch evidence without provider keys or exception text."""
+    def __init__(self, object_id, item_id, run_id):
+        self.start = self.last = time.monotonic()
+        self.point = dict(object_id=object_id, queue_item_id=item_id, run_id=run_id,
+                          checkpoint_bytes=0, parts=0, wait_ms=0, interruptions={})
+
+    def interrupted(self, reason):
+        from app.transfer_retry_report import EXPRESS_HOLDS
+        code = reason if reason in EXPRESS_HOLDS or reason in {
+            'EXPRESS_OUTCOME_UNCONFIRMED', 'WINDOW_ALREADY_RESERVED', 'MAINTENANCE_ACTIVE',
+            'ROUTE_UNAVAILABLE', 'DRAINING', 'SCOPE_CHANGED', 'BANDWIDTH_LIMIT_CHANGED'
+        } else 'OTHER'
+        counts = self.point['interruptions']
+        counts[code] = counts.get(code, 0) + 1
+
+    def waited(self, seconds):
+        self.point['wait_ms'] += round(seconds * 1000)
+        self._publish(False)
+
+    def checkpoint(self, size):
+        self.point['parts'] += 1
+        self.point['checkpoint_bytes'] += size
+        self._publish(False)
+
+    def finish(self):
+        self._publish(True)
+
+    @_best_effort
+    def _publish(self, final):
+        now = time.monotonic()
+        if not final and now - self.last < 60:
+            return
+        self.last = now
+        point = dict(self.point, final=final, elapsed_ms=round((now-self.start)*1000),
+                     interruptions=dict(self.point['interruptions']))
+        _emit_console(dict(protocol=1, express_transfer=point), key=('express', self.start, final))
+
+
 @_best_effort
 def emit_multipart_timing(source_id, count, size, elapsed, stats, *, outcome='success', express=False):
     _emit_console(dict(protocol=1, source_id=source_id, multipart={
