@@ -6040,6 +6040,26 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
 
     reconcile_completed_continuous_task_anchors(session, source)
 
+class ExpressOpportunity:
+    """One short retry budget for a released slot; never a lease or permission."""
+    def __init__(self):
+        self.key = None
+        self.until = self.cooldown = 0.0
+
+    def retry(self, key, now, *, released, steady, reason, measurement):
+        if (reason not in ('UNAVAILABLE', 'STALE_BUDGET', 'STALE_SAMPLES', 'RECOVERING')
+                or measurement in ('AT_RISK', 'PENDING_RESTORE_UNCERTAIN', 'OCCUPANCY_UNCERTAIN')):
+            return 0
+        if self.key == key and now < self.until:
+            return self.until - now
+        if not released or now < self.cooldown:
+            return 0
+        self.key = key
+        self.until = now + (15 if steady else 5)
+        self.cooldown = now + 60
+        return self.until - now
+
+
 class DispatchWatchdog:
     """Track idle dispatchers, never the elapsed duration of an active copy."""
     def __init__(self):
@@ -6334,7 +6354,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     express_watch = DispatchWatchdog()
     next_capacity_request = 0.0
     opportunity_until = 0.0
-    next_opportunity = 0.0
+    opportunity = ExpressOpportunity()
     next_express_probe = time.monotonic() + ORDINARY_SOURCE_QUANTUM_SECONDS
     yielding_to_other_source = False
     region_held = False
@@ -6936,7 +6956,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         """One protected offer, even with a long-running owner and guest."""
         from app.express_admission_trace import trace
         nonlocal next_capacity_request
-        nonlocal opportunity_until, next_opportunity
+        nonlocal opportunity_until
         details = {}
         nonlocal express_task, express_client, express_key
         from app import express_import as p, express_import_authority as auth
@@ -6993,6 +7013,15 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         if lane is None and not session.scalar(eligible.with_only_columns(Task.id).limit(1)):
             audit('NO_READY_TASK')
             return
+
+        def urgent_restore():
+            competing = set(session.scalars(select(Wave.source_id).join(Task, Task.wave_id == Wave.id)
+                .where(Task.kind == 'TRANSFER_CONTINUOUS', Wave.status != 'PAUSED',
+                       or_(Task.state == TaskState.RUNNING,
+                           and_(Task.state == TaskState.READY, Task.available_at <= now))).distinct()))
+            return select_global_transfer_lane_candidate(session, competing | {sid, source.id}, now,
+                record_decision=False, restored_only=True, urgent_only=True) is not None
+
         holds = []
         # candidate includes the global restore risk veto (including leases).
         with trace(details):
@@ -7006,25 +7035,22 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 next_capacity_request = stamp + 10
             # Leave one opportunity unclaimed across a short refresh. Never
             # sleep in a transaction or withhold a critical handoff.
-            if (released and refresh and len(slots) == 1 and futures and not reserved
-                    and stamp >= next_opportunity and len(futures) + 1 == target
-                    and reason in ('UNAVAILABLE', 'STALE_BUDGET', 'STALE_SAMPLES')
-                    and details.get('measurement') not in ('AT_RISK', 'PENDING_RESTORE_UNCERTAIN')
-                    and select_global_transfer_lane_candidate(session, {source.id, sid}, now,
-                        record_decision=False, restored_only=True, urgent_only=True) is None):
-                opportunity_until, next_opportunity = stamp + 5, stamp + 60
-                details['opportunity_ms'] = 5000
+            if (holds and len(slots) == 1 and futures and not reserved and not running
+                    and len(futures) + 1 == target and not continuous_transfer_drain_requested(session, source.id)
+                    and (released or stamp < opportunity.until)):
+                steady = stamp - cycle_started_at >= ORDINARY_SOURCE_QUANTUM_SECONDS
+                delay = opportunity.retry((active.id, holds[0][1]), stamp,
+                    released=released and (steady or refresh), steady=steady, reason=reason,
+                    measurement=details.get('measurement'))
+                if delay and not urgent_restore():
+                    opportunity_until = opportunity.until
+                    details['opportunity_ms'] = int(delay * 1000)
             audit(reason, holds[0][1] if holds else None, refresh=refresh)
             return
         item_id = item.id
         # The window veto and the lane scheduler use different bounds.
         # Respect either veto, including sources already sharing this lane.
-        competing = set(session.scalars(select(Wave.source_id).join(Task, Task.wave_id == Wave.id)
-            .where(Task.kind == 'TRANSFER_CONTINUOUS', Wave.status != 'PAUSED',
-                   or_(Task.state == TaskState.RUNNING,
-                       and_(Task.state == TaskState.READY, Task.available_at <= now))).distinct()))
-        if select_global_transfer_lane_candidate(session, competing | {sid, source.id}, now,
-                record_decision=False, restored_only=True, urgent_only=True) is not None:
+        if urgent_restore():
             audit('RESTORE_RISK', item_id)
             return
         if continuous_transfer_drain_requested(session, source.id):
@@ -7303,6 +7329,12 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         done = [future for future in futures if future.done()]
         if any(futures[future][0] in pending_handoffs for future in done):
             return False
+        if done and express_priority.ui_build():
+            from app import express_import as p
+            # A completion racing ordinary refill must pass through the same
+            # global handoff and Express election as FIRST_COMPLETED.
+            if session.scalar(select(p.active.c.wave_id).where(p.active.c.slot == 1)):
+                return False
         for future in done:
             item_id, wave_id, _slot, _rate = futures.pop(future)
             (guest_timing if item_id in guest_items else timing).completed(future, _slot)
@@ -7406,8 +7438,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # critical work must be able to reserve a safe future slot and
             # spare Raiju capacity must be filled without waiting for an
             # unrelated transfer to finish.
-            remaining_wait = opportunity_until - time.monotonic()
-            done, _ = wait(tuple(futures), timeout=min(5, remaining_wait) if remaining_wait > 0 else 5,
+            if opportunity_until:
+                session.commit()
+            remaining_wait = max(0, opportunity_until - time.monotonic()) if opportunity_until else 5
+            done, _ = wait(tuple(futures), timeout=min(5, remaining_wait),
                            return_when=FIRST_COMPLETED)
             opportunity_until = 0.0
             if not done:
@@ -7450,6 +7484,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 free_slots = [slot for slot in range(1, desired_workers + 1)
                               if slot not in occupied_slots][:max(0, desired_workers - len(futures))]
                 offer_express(executor, allocation, desired_workers, free_slots)
+                if opportunity_until:
+                    renew_lane_leases()
+                    session.commit()
+                    continue
                 occupied_slots = {entry[2] for entry in futures.values()}
                 free_slots = [slot for slot in free_slots if slot not in occupied_slots]
                 # Finish already admitted work at safe boundaries. A

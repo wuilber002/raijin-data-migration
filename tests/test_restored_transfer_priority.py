@@ -540,7 +540,8 @@ def test_refill_starts_bounded_cohort_when_copies_finish_immediately(session, mo
         assert task.state == main.TaskState.SUCCEEDED
 
 
-def test_refill_settles_finished_copy_before_claiming_another_slot(session, monkeypatch):
+@pytest.mark.parametrize('express_waiting', [False, True])
+def test_refill_settles_finished_copy_before_claiming_another_slot(session, monkeypatch, express_waiting):
     reports = []
     timing_class = worker.TransferTiming
     monkeypatch.setattr(worker, 'TransferTiming', lambda source_id, **kwargs: timing_class(source_id, emit=reports.append, enabled=True))
@@ -579,6 +580,12 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
         claims.append(1)
         if len(claims) == 2:
             complete(next(iter(pending)))
+            if express_waiting:
+                from app import express_import as p, express_import_authority as auth
+                p.active.create(session.connection(), checkfirst=True)
+                session.execute(insert(p.active).values(slot=1, run_id=76, wave_id=anchor.id))
+                monkeypatch.setattr(worker.express_priority, 'ui_build', lambda: True)
+                monkeypatch.setattr(auth, 'candidate', lambda *a, **kw: None)
         if len(claims) == 3:
             session.expire_all()
             assert session.get(main.TransferQueueItem, first_item.id).state == main.TransferQueueState.TRANSFERRED
@@ -589,7 +596,8 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
         if len(wait_calls) == 1:
             return set(), set(futures)
         if len(wait_calls) == 2:
-            assert len(futures) == 3  # also replaced the copy that ended during refill
+            # The completed slot must re-enter global election before reuse.
+            assert len(futures) == (2 if express_waiting else 3)
         done = {future for future in futures if future.done()}
         if not done:
             future = next(iter(futures)); complete(future); done = {future}
@@ -1180,9 +1188,30 @@ def test_region_change_returns_reserved_multipart_handoff(session, monkeypatch):
         main.Event.kind == 'CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_EXECUTED'))
 
 
+def test_steady_express_retry_is_bounded_and_never_overrides_risk():
+    gate = worker.ExpressOpportunity()
+    def delay(now, released=False, measurement='OBSERVED', key=(154, 42), steady=True):
+        return gate.retry(key, now, released=released, steady=steady,
+                          reason='UNAVAILABLE', measurement=measurement)
+    assert delay(200) == 0
+    assert delay(201, True, 'AT_RISK') == 0
+    assert delay(202, True) == 15
+    assert delay(207) == 10
+    assert delay(208, key=(154, 43)) == 0
+    assert delay(209, measurement='AT_RISK') == 0
+    assert delay(212) == 5
+    assert delay(217, True) == 0
+    assert delay(262, True, steady=False) == 5
+
+
 def test_express_wins_next_released_slot(session, monkeypatch):
     test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         session, monkeypatch, 3, 2, 'express')
+
+
+def test_express_rechecks_released_slot_after_refresh(session, monkeypatch):
+    test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
+        session, monkeypatch, 3, 2, 'express-refresh')
 
 
 @pytest.mark.parametrize("initial_objects", [1, 3])
@@ -1219,12 +1248,15 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     def add_competitor():
         temporary = lane_case in ("ordinary-to-restored", "restored-to-earlier-restore", "ordinary-to-safe-restore")
         restored_source, restored_wave, _, item = queued(session, "competitor", restored=temporary, expires=temporary)
-        if lane_case == 'express':
+        if lane_case in ('express', 'express-refresh'):
             from app import express_import as p, express_import_authority as auth
             p.active.create(session.connection(), checkfirst=True)
             session.execute(insert(p.active).values(slot=1, run_id=76, wave_id=restored_wave.id))
             monkeypatch.setattr(worker.express_priority, 'ui_build', lambda: True)
             def eligible(db, ids, now, **kw):
+                if lane_case == 'express-refresh' and 'holds' in kw and len(waits) in (2, 3):
+                    kw['holds'].append((restored_wave.id, item.id, 'STALE_SAMPLES', now))
+                    return None
                 return item if item.source_id in ids and item.state == 'READY' else None
             monkeypatch.setattr(auth, 'candidate', eligible)
             monkeypatch.setattr(worker.express_priority, 'candidate', eligible)
@@ -1264,6 +1296,9 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
             return set(), set(futures)
         if competitor_after == 2 and len(waits) == 2:
             add_competitor()
+        if lane_case == 'express-refresh' and len(waits) in (3, 4):
+            assert len(pending) == 2
+            return set(), set(futures)
         future = next(iter(futures))
         obj = session.get(main.ObjectRecord, pending.pop(future))
         obj.state = main.ObjectState.TRANSFERRED
@@ -1319,7 +1354,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         assert not handoff
         assert len(started) == len(set(started)) == 13
         assert max(waits) == 3  # initial slots were filled before yielding
-        if lane_case == 'express':
+        if lane_case in ('express', 'express-refresh'):
             from app.diagnostic_evidence import express_slots
             assert any(row['reason'] == 'RESERVED' and row['item_id'] == winner.id
                        for row in express_slots(session)['rows'])
