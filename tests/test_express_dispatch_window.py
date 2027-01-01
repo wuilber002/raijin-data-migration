@@ -362,6 +362,14 @@ def test_import_finalization_without_capacity_pin(archive_dispatch, monkeypatch,
     s3.get_object.assert_not_called()
 
 
+def test_import_creation_preflight_does_not_pin_console(archive_dispatch, monkeypatch):
+    _, _, _, gate, _, _, _ = archive_dispatch
+    publish = Mock(wraps=priority.published)
+    monkeypatch.setattr(priority, 'published', publish)
+    gate.check_unresolved()
+    assert publish.call_args.kwargs == {'claim': False}
+
+
 def test_import_rechecks_archive_member_before_each_part(archive_dispatch):
     from app import express_import as p
     sessions, _, _, gate, _, _, at = archive_dispatch

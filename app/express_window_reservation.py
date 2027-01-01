@@ -1003,7 +1003,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         from app.express_admission_trace import trace
         details = {}
         with trace(details):
-            if parts and obj.multipart_upload_id:
+            if imported and parts and not obj.multipart_upload_id:
+                # Preflight has no issuance rights. Creation rechecks the
+                # publication identity immediately before the provider call.
+                point = priority.published(session, claim=False)
+            elif parts and obj.multipart_upload_id:
                 point = priority.published(session, claim=True, inflight_parts=True)
             else:
                 point = priority.published(session, claim=True)
