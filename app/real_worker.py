@@ -4336,6 +4336,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     part_num=number, etag=evidence["etag"]))
             if progress_bytes != size or any(len(d) != 32 for d in part_digests):
                 raise RuntimeError("Multipart upload has incomplete part evidence")
+            if renewal_trace is not None:
+                renewal_trace.finalization('parts_verified', reused_bytes=completed_bytes)
             delivery_algorithm = "SHA256_MULTIPART"
             delivery_checksum = base64.b64encode(hashlib.sha256(b"".join(part_digests)).digest()).decode("ascii")
             commit_options = {}
@@ -4388,6 +4390,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             if commit_started is not None:
                 call_started = time.monotonic()
             verify_owner()
+            if renewal_trace is not None:
+                renewal_trace.finalization('commit_requested')
             oci_client.commit_multipart_upload(
                 namespace, destination_bucket, destination_key, upload_id,
                 commit_details,
@@ -4395,6 +4399,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             )
             if commit_started is not None:
                 provider_seconds = time.monotonic() - call_started
+            if renewal_trace is not None:
+                renewal_trace.finalization('oci_accepted')
             checkpoint_guard.limit(worker_session)
             if hasattr(express_window, "stage_delivery"):
                 express_window.stage_delivery(worker_session, object_id=object_id, checksum=delivery_checksum)
@@ -4429,6 +4435,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             if not direct and hasattr(express_window, "stage_delivery"):
                 raise ExpressReceiptUnconfirmed(receipt, delivery_checksum) from exc
             raise
+        if renewal_trace is not None and not direct:
+            renewal_trace.finalization('receipt_persisted')
         if direct:
             sampler.accepted(sample_key, receipt.size)
         if not direct and commit_started is not None:

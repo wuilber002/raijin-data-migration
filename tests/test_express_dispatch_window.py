@@ -342,6 +342,7 @@ def test_import_finalization_without_capacity_pin(archive_dispatch, monkeypatch,
         return deadline
 
     monkeypatch.setattr(gate, 'prepare_commit', prepare)
+    monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(enabled=True))
     monkeypatch.setattr(priority, 'published', Mock(side_effect=AssertionError('capacity pin')))
     monkeypatch.setattr(gate, 'observe', Mock(side_effect=AssertionError('capacity pin')))
 
@@ -352,12 +353,16 @@ def test_import_finalization_without_capacity_pin(archive_dispatch, monkeypatch,
     if change == 'busy':
         transfer()
         dest.commit_multipart_upload.assert_called_once()
+        assert gate.timing.point['reused_bytes'] == 5
+        assert list(gate.timing.point['finalization_ms']) == [
+            'parts_verified', 'commit_requested', 'oci_accepted', 'receipt_persisted']
         with sessions() as db:
             assert db.get(main.ObjectRecord, item.object_id).delivery_integrity_status == 'OCI_ACCEPTED'
     else:
         with pytest.raises((windows.CommitNotStarted, worker.ExpressMultipartWindowClosed),
                            match='DISPATCH_PAUSED|LEASE_LOST'):
             transfer()
+        assert gate.timing.point['last_stage'] == 'parts_verified'
         dest.commit_multipart_upload.assert_not_called()
     dest.upload_part.assert_not_called()
     s3.get_object.assert_not_called()

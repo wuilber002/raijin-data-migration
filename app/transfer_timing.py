@@ -203,6 +203,15 @@ class ExpressTiming:
         self.point['wait_ms'] += round(seconds * 1000)
         self._publish(False)
 
+    @_best_effort
+    def finalization(self, stage, *, reused_bytes=None):
+        """Record only fixed stage names and counters, never provider data."""
+        elapsed = round((time.monotonic() - self.start) * 1000)
+        self.point.setdefault('finalization_ms', {})[stage] = elapsed
+        if reused_bytes is not None:
+            self.point['reused_bytes'] = reused_bytes
+        self.point['last_stage'] = stage
+
     def checkpoint(self, size):
         self.point['parts'] += 1
         self.point['checkpoint_bytes'] += size
