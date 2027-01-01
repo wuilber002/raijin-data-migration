@@ -6102,6 +6102,18 @@ class ExpressOpportunity:
     def __init__(self):
         self.key = None
         self.until = self.cooldown = 0.0
+        self.last_rejected = None
+
+    def claim_delays(self, key):
+        # One bounded allowance per offer, shared across changes of cause.
+        # A repeatedly displaced file gets two more chances on the next slot.
+        return (.1, .25, .5, .75, 1.) if key == self.last_rejected else (.1, .25, .5)
+
+    @staticmethod
+    def retryable_claim(details):
+        return (details.get('measurement') in (None, 'OBSERVED')
+                and details.get('cause') in ('PUBLICATION_LOCK_BUSY', 'PUBLICATION_CHANGED',
+                                             'NEW_INPUT', 'SAMPLE_BASIS_CHANGED'))
 
     def retry(self, key, now, *, released, steady, reason, measurement):
         if (reason not in ('UNAVAILABLE', 'STALE_BUDGET', 'STALE_SAMPLES', 'RECOVERING')
@@ -7147,25 +7159,61 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 audit('SETUP_HELD', item_id)
                 return
             express_task, express_client, express_key = lane, client, item_id
-        session.refresh(lane)
-        if (worker_pause_requested() or lane.state != TaskState.RUNNING or lane.worker_id != WORKER_ID
-                or not lane.lease_expires_at or _utc_timestamp(lane.lease_expires_at) <= utcnow()
-                or lane.wave.status == 'PAUSED' or lane.wave.source_id != sid):
-            audit('DISPATCH_PAUSED', item_id)
-            finish_express()
-            return
-        try:
-            with trace(details):
-                claimed = guest_claim.bounded(session, lambda: claim_continuous_transfer_batch(
-                    session, lane.wave.source, settings, lane, max_items=1, express_item_id=item_id))
-        except guest_claim.GuestClaimTimeout:
-            audit('CLAIM_TIMEOUT', item_id)
-            finish_express(empty=True)
-            return
-        if not claimed:
-            audit('CLAIM_REJECTED', item_id)
-            finish_express(empty=True)
-            return
+        key = (active.id, item_id)
+        delays = opportunity.claim_delays(key)
+        retry_until = None
+        for attempt in range(len(delays) + 1):
+            session.refresh(lane)
+            if (worker_pause_requested() or lane.state != TaskState.RUNNING or lane.worker_id != WORKER_ID
+                    or not lane.lease_expires_at or _utc_timestamp(lane.lease_expires_at) <= utcnow()
+                    or lane.wave.status == 'PAUSED' or lane.wave.source_id != sid):
+                audit('DISPATCH_PAUSED', item_id)
+                finish_express(empty=True)
+                return
+            if attempt:
+                details = dict(claim_retry=attempt)
+                now = utcnow()
+                if urgent_restore():
+                    audit('RESTORE_RISK', item_id)
+                    finish_express(empty=True)
+                    return
+                if (time.monotonic() >= retry_until or continuous_transfer_drain_requested(session, source.id)
+                        or pending_handoffs or region_held):
+                    audit('CLAIM_RETRY_STOPPED', item_id)
+                    finish_express(empty=True)
+                    return
+            try:
+                with trace(details):
+                    claimed = guest_claim.bounded(session, lambda: claim_continuous_transfer_batch(
+                        session, lane.wave.source, settings, lane, max_items=1, express_item_id=item_id))
+            except guest_claim.GuestClaimTimeout:
+                audit('CLAIM_TIMEOUT', item_id)
+                finish_express(empty=True)
+                return
+            if claimed:
+                opportunity.last_rejected = None
+                break
+            transient = opportunity.retryable_claim(details)
+            if transient:
+                opportunity.last_rejected = key
+            stamp = time.monotonic()
+            if retry_until is None:
+                retry_until = stamp + (5 if len(delays) > 3 else 3)
+            now = utcnow()
+            if (not transient or attempt == len(delays) or stamp + delays[attempt] >= retry_until
+                    or reserved or worker_pause_requested() or pending_handoffs
+                    or continuous_transfer_drain_requested(session, source.id) or urgent_restore()):
+                audit('CLAIM_REJECTED', item_id)
+                finish_express(empty=True)
+                return
+            delay = delays[attempt]
+            details['opportunity_ms'] = round(delay * 1000)
+            audit('CLAIM_RETRY', item_id, slots[0], slots[:1])
+            # Keep the borrower, never locks or a provisional object grant.
+            session.commit()
+            if _worker_shutdown_requested.wait(delay):
+                finish_express(empty=True)
+                return
         protected = claimed[0]
         record_allocation(session.get(TransferDispatchBatch, protected.dispatch_batch_id), allocation)
         rate = _continuous_new_stream_rate(total_rate, target, [v[3] for v in futures.values()])

@@ -1212,6 +1212,23 @@ def test_steady_express_retry_is_bounded_and_never_overrides_risk():
     assert delay(262, True, steady=False) == 5
 
 
+def test_claim_retry_budget_only_escalates_for_same_wave_and_file():
+    gate = worker.ExpressOpportunity()
+    assert gate.retryable_claim(dict(cause='PUBLICATION_LOCK_BUSY', measurement='OBSERVED'))
+    assert not gate.retryable_claim(dict(cause='PUBLICATION_CHANGED', measurement='AT_RISK'))
+    for cause in ('RESTORE_RISK', 'PUBLICATION_INVALIDATED', 'AUTH_BLOCKED', 'DRAINING', None):
+        assert not gate.retryable_claim(dict(cause=cause, measurement='OBSERVED'))
+    gate.last_rejected = (154, 42)
+    assert sum(gate.claim_delays((154, 42))) == pytest.approx(2.6)
+    assert sum(gate.claim_delays((154, 43))) == pytest.approx(.85)
+    assert sum(gate.claim_delays((155, 42))) == pytest.approx(.85)
+
+
+def test_express_retries_final_claim_before_ordinary_refill(session, monkeypatch):
+    test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
+        session, monkeypatch, 3, 2, 'express-claim')
+
+
 def test_express_wins_next_released_slot(session, monkeypatch):
     test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         session, monkeypatch, 3, 2, 'express')
@@ -1256,12 +1273,24 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     def add_competitor():
         temporary = lane_case in ("ordinary-to-restored", "restored-to-earlier-restore", "ordinary-to-safe-restore")
         restored_source, restored_wave, _, item = queued(session, "competitor", restored=temporary, expires=temporary)
-        if lane_case in ('express', 'express-refresh'):
+        if lane_case in ('express', 'express-refresh', 'express-claim'):
             from app import express_import as p, express_import_authority as auth
             p.active.create(session.connection(), checkfirst=True)
             session.execute(insert(p.active).values(slot=1, run_id=76, wave_id=restored_wave.id))
             monkeypatch.setattr(worker.express_priority, 'ui_build', lambda: True)
+            if lane_case == 'express-claim':
+                def retry_wait(delay):
+                    assert not session.in_transaction()
+                    assert len(pending) == 2
+                    assert delay in (.1, .25)
+                    return False
+                monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', retry_wait)
+            failures = ['PUBLICATION_LOCK_BUSY', 'PUBLICATION_CHANGED']
             def eligible(db, ids, now, **kw):
+                if lane_case == 'express-claim' and kw.get('claim') and item.source_id in ids and failures:
+                    from app.express_admission_trace import note
+                    note(cause=failures.pop(0))
+                    return None
                 if lane_case == 'express-refresh' and 'holds' in kw and len(waits) in (2, 3):
                     kw['holds'].append((restored_wave.id, item.id, 'STALE_SAMPLES', now))
                     return None
@@ -1363,8 +1392,14 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         assert not handoff
         assert len(started) == len(set(started)) == 13
         assert max(waits) == 3  # initial slots were filled before yielding
-        if lane_case in ('express', 'express-refresh'):
+        if lane_case in ('express', 'express-refresh', 'express-claim'):
             from app.diagnostic_evidence import express_slots
+            if lane_case == 'express-claim':
+                rows = list(reversed(express_slots(session)['rows']))
+                retries = [r for r in rows if r['reason'] == 'CLAIM_RETRY']
+                assert [r['opportunity_ms'] for r in retries] == [100, 250]
+                assert [r['cause'] for r in retries] == ['PUBLICATION_LOCK_BUSY', 'PUBLICATION_CHANGED']
+                assert any(r['reason'] == 'RESERVED' and r['claim_retry'] == 2 for r in rows)
             assert any(row['reason'] == 'RESERVED' and row['item_id'] == winner.id
                        for row in express_slots(session)['rows'])
         else:
