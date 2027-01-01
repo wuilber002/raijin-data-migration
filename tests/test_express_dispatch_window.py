@@ -264,6 +264,59 @@ def test_import_claim_with_ordinary_peer_and_without_pilot(archive_dispatch, mon
         assert worker.express_dispatch_options(db, q, src)['express_window'].import_run_id
 
 
+def test_import_reprices_older_standard_batch(archive_dispatch, dispatch):
+    from app import express_import as p
+    sessions, source, item, gate, _, _, at = archive_dispatch
+    point = dispatch[-1]
+    with sessions.begin() as db:
+        q = db.get(main.TransferQueueItem, item.id)
+        obj = db.get(main.ObjectRecord, q.object_id)
+        obj.storage_class = 'STANDARD'
+        obj.restore_expires_at = q.restore_expires_at = None
+        obj.size_bytes = q.size_bytes = 20 * 1024**2
+        db.execute(p.members.update().values(identity=p.identity(source, obj),
+                                             expires_at=at + timedelta(hours=1)))
+        previous = q.dispatch_batch_id
+        replacement = main.TransferDispatchBatch(source_id=q.source_id, wave_id=q.wave_id)
+        db.add(replacement)
+        db.flush()
+        q.dispatch_batch_id = replacement.id
+        db.flush()
+        gate = worker.express_dispatch_options(db, q, source)['express_window']
+        charge = dict(batch_id=previous, object_id=q.object_id, source_id=q.source_id,
+                      wave_id=q.wave_id, size_bytes=q.size_bytes, remaining_bytes=q.size_bytes)
+        key = str(q.id)
+        busy = dict(leased_objects=1, batches={key: previous}, additional_bytes=q.size_bytes,
+                    standard_charges={key: charge})
+    budget = point['payload']
+    budget.update(occupancy=busy, conservative_mbps=8)
+    set_slack(budget, 6)
+    with pytest.raises(windows.WindowUnavailable, match='NO_PART_FITS'):
+        with gate.admit((16 * 1024**2,)):
+            pytest.fail('An older batch must not cover the cost of this part')
+    set_slack(budget, 60)
+    with gate.admit((1024,)) as count:
+        assert count == 1
+    busy['batches'][key] = previous + 1000
+    with pytest.raises(windows.WindowUnavailable, match='OCCUPANCY_UNCERTAIN'):
+        gate.check_unresolved()
+
+
+def test_import_skipped_approval_never_grants_until_relocked(archive_dispatch, monkeypatch):
+    from app import express_import_authority as auth
+    sessions, _, _, gate, _, _, _ = archive_dispatch
+    original = auth.dispatch
+    def skip_locked(*args, lock=False):
+        return None if lock else original(*args)
+    with monkeypatch.context() as patch:
+        patch.setattr(auth, 'dispatch', skip_locked)
+        with pytest.raises(windows.WindowUnavailable, match='APPROVAL_BUSY'):
+            with gate.admit((1024,)):
+                pytest.fail('unlocked authorization')
+    with gate.admit((1024,)) as count:
+        assert count == 1
+
+
 def test_import_rechecks_archive_member_before_each_part(archive_dispatch):
     from app import express_import as p
     sessions, _, _, gate, _, _, at = archive_dispatch

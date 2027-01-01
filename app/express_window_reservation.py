@@ -164,6 +164,16 @@ def _lock_lane(session):
         .with_for_update(skip_locked=True)) == 1
 
 
+def locked_import_deadline(session, item_id, token, run_id, now):
+    """A skipped approval row is not proof of revocation or permission."""
+    from app.express_import_authority import dispatch
+    deadline = dispatch(session, item_id, token, run_id, now, lock=True)
+    if deadline is None and dispatch(session, item_id, token, run_id, now) is not None:
+        # Never use the unlocked result to issue work. Retry in a new transaction.
+        raise WindowUnavailable('APPROVAL_BUSY')
+    return deadline
+
+
 def covered_standard_bytes(busy, row):
     """Only the same STANDARD dispatch can reuse its published occupancy."""
     if not isinstance(busy, dict):
@@ -223,8 +233,10 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
         return Grant('UNSUPPORTED_OBJECT')
     deadline = None
     if import_run_id is not None:
-        from app.express_import_authority import dispatch
-        deadline = dispatch(session, item_id, lease_token, import_run_id, clock(), lock=True)
+        try:
+            deadline = locked_import_deadline(session, item_id, lease_token, import_run_id, clock())
+        except WindowUnavailable as exc:
+            return Grant(str(exc))
         if not deadline:
             return Grant('DISPATCH_PAUSED')
     budget, extra, hold = observe(session)
@@ -544,7 +556,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     def revision(session, *, lock=False):
         if imported:
-            return dispatch(session, item_id, lease_token, import_run_id, clock(), lock=lock)
+            if lock:
+                return locked_import_deadline(session, item_id, lease_token, import_run_id, clock())
+            return dispatch(session, item_id, lease_token, import_run_id, clock())
         return priority.dispatch_revision(session, lock=True) if lock else priority.dispatch_revision(session, bounded=True)
 
     pinned_object = None
@@ -593,6 +607,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     def barrier(session):
         nonlocal dispatch_revision
+        if pause_requested():
+            raise WindowUnavailable('DISPATCH_PAUSED')
         current_revision = revision(session, lock=True)
         if (current_revision is None or pause_requested()
                 or (dispatch_revision is not None and current_revision != dispatch_revision)):
@@ -858,9 +874,19 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         busy = budget.get('occupancy') or {}
         accounted = busy.get('batches')
         if (not isinstance(accounted, dict) or len(accounted) > restore_slack.MAX_ACTIVE
-                or busy.get('leased_objects') != len(accounted)
-                or (str(item.id) in accounted and item.dispatch_batch_id != accounted[str(item.id)])):
+                or busy.get('leased_objects') != len(accounted)):
             return hold('OCCUPANCY_UNCERTAIN')
+        if str(item.id) in accounted:
+            previous = accounted[str(item.id)]
+            if type(previous) is not int or previous <= 0:
+                return hold('OCCUPANCY_UNCERTAIN')
+            if previous != item.dispatch_batch_id:
+                # Only our token-fenced STANDARD lease can replace an older
+                # batch here. Retain the old charge and price the new work
+                # in full (covered_standard_bytes rejects the old batch).
+                if (not imported or obj.storage_class != 'STANDARD'
+                        or type(item.dispatch_batch_id) is not int or item.dispatch_batch_id <= previous):
+                    return hold('OCCUPANCY_UNCERTAIN')
         extra = competing_bytes(session, accounted, stamp)
         if extra is None:
             return hold('OCCUPANCY_UNCERTAIN')

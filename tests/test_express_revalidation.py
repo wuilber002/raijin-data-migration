@@ -31,6 +31,35 @@ def test_skipped_lease_never_grants_window(monkeypatch, match, expected):
     observe.assert_not_called()
 
 
+def test_inflight_allowance_resets_only_on_durable_progress(monkeypatch):
+    wait = Mock()
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)
+    receipts = []
+
+    def transfer():
+        if len(receipts) == 24:
+            return 'done'
+        receipts.append(len(receipts) + 1)
+        raise worker.ExpressMultipartWindowClosed('NEW_INPUT')
+
+    assert worker.revalidate_express(transfer, Mock(), progress=lambda: len(receipts)) == 'done'
+    assert wait.call_count == 24
+
+
+def test_occupancy_refresh_bounded_and_revocation_final(monkeypatch):
+    wait = Mock()
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)
+    operation = Mock(side_effect=WindowUnavailable('OCCUPANCY_UNCERTAIN'))
+    with pytest.raises(WindowUnavailable, match='OCCUPANCY_UNCERTAIN'):
+        worker.revalidate_express(operation, Mock(), progress=lambda: 3)
+    assert 1 <= wait.call_count <= 15
+    operation = Mock(side_effect=[WindowUnavailable('APPROVAL_BUSY'),
+                                  WindowUnavailable('DISPATCH_PAUSED'), 'unsafe'])
+    with pytest.raises(WindowUnavailable, match='DISPATCH_PAUSED'):
+        worker.revalidate_express(operation, Mock(), progress=lambda: 3)
+    assert operation.call_count == 2
+
+
 def test_refresh_rechecks_without_replaying_a_hard_veto(monkeypatch):
     wait = Mock()
     monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)

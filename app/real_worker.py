@@ -492,19 +492,37 @@ def release_express_window_at_checkpoint(item, obj, reason=None):
         remember_resume(item, reason if reason in EXPRESS_HOLDS else "EXPRESS_WINDOW_CLOSED")
 
 
-def revalidate_express(operation, check):
+def revalidate_express(operation, check, *, progress=None):
     """Retry only at a settled boundary, never inside a grant or an SDK call."""
     from app.transfer_retry_report import EXPRESS_REFRESH
     from app.express_window_reservation import WindowUnavailable
-    for attempt in range(5):
+    # A long upload spans many capacity publications. Only consecutive
+    # holds without a durable receipt consume its renewal allowance.
+    previous = progress() if progress else None
+    retries = 0
+    deadline = None
+    while True:
         try:
             return operation()
         except (ExpressMultipartWindowClosed, WindowUnavailable) as exc:
-            if str(exc) not in EXPRESS_REFRESH or attempt == 4:
+            if str(exc) not in EXPRESS_REFRESH:
                 raise
+            if progress:
+                current = progress()
+                if current > previous:
+                    retries, deadline, previous = 0, None, current
+                if deadline is None:
+                    deadline = time.monotonic() + 30
+                if retries >= 15 or time.monotonic() + 2 > deadline:
+                    raise
+            elif retries >= 4:
+                raise
+            retries += 1
             check()
             _worker_shutdown_requested.wait(2)
             check()
+            if deadline is not None and time.monotonic() > deadline:
+                raise
 
 
 def request_worker_shutdown(_signal_number=None, _frame=None) -> None:
@@ -4211,7 +4229,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                             resumed_window = True
                             raise
                     try:
-                        revalidate_express(run_remaining, check_pause)
+                        revalidate_express(run_remaining, check_pause, progress=lambda: len(checkpointed))
                     except WindowUnavailable as exc:
                         raise ExpressMultipartWindowClosed(str(exc)) from exc
                 elif express_window is not None:
