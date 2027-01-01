@@ -1,5 +1,6 @@
 """Exercise the actual scheduler with tiny in-memory provider stand-ins."""
 from collections import Counter
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from threading import Barrier, Event, Lock
@@ -16,7 +17,7 @@ def capacity(size):
                            effective_cap=16, factor=1, load_ratio=.2)
 
 
-@pytest.mark.parametrize("workers", [5, 6, 8, 16])
+@pytest.mark.parametrize("workers", [5, 6, 7, 8, 16])
 def test_concurrent_files_progress_and_checkpoint_exactly_once(monkeypatch, workers):
     monkeypatch.setattr(mp, "_budget", mp.Budget())
     monkeypatch.setattr(mp, "_metrics", Counter())
@@ -50,7 +51,10 @@ def test_concurrent_files_progress_and_checkpoint_exactly_once(monkeypatch, work
             with guard:
                 receipts[worker, number] += 1
 
-        mp.run(parts, 64 * mp.MIB, capacity, check, copy, save, digest, lambda *_: None)
+        options = {}
+        if workers == 7 and worker == 0:
+            options = dict(policy=mp.Parallelism(4), admit_batch=lambda batch: nullcontext(len(batch)))
+        mp.run(parts, 64 * mp.MIB, capacity, check, copy, save, digest, lambda *_: None, **options)
         assert digest.digest() == sha256(b"".join(bytes([worker, n]) for n in parts)).digest()
 
     with ThreadPoolExecutor(workers) as pool:

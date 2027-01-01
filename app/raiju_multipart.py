@@ -124,7 +124,7 @@ class RecentRate:
 
 
 @contextmanager
-def window(requested, size, capacity, ticket=None, *, recycle=False):
+def window(requested, size, capacity, ticket=None, *, recycle=False, evidence=None):
     """Budget both read chunks and joined payloads across all objects in this process."""
     global _reserved, _slots
     cost = 2 * size + 32 * MIB
@@ -146,6 +146,7 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
             _metrics['pressure_factor'] = int(capacity.factor < 1)
             _metrics["load_pct"] = round(capacity.load_ratio * 100)
             _metrics["available_mib"] = capacity.memory_available_bytes // MIB
+        demand = requested
         if ticket is not None and _active > 1:
             # Share the lane, but lend idle slots if no other file is waiting.
             # Divide the remainder across the queue instead of giving all
@@ -172,6 +173,19 @@ def window(requested, size, capacity, ticket=None, *, recycle=False):
         elif count > 0 and ticket is not None:
             _waiting.popleft()
             _changed.notify_all()
+        if count and evidence is not None:
+            limits = []
+            if requested < demand:
+                limits.append('FAIR_SHARE')
+            if limit - _slots < requested:
+                limits.append('SLOTS')
+            if (budget - _reserved) // cost < requested:
+                limits.append('MEMORY')
+            if capacity.factor < 1:
+                limits.append('HOST_PRESSURE')
+            evidence.update(requested=demand, fair_cap=requested, host_grant=count,
+                            global_limit=limit, occupied_before=_slots, participants=_active,
+                            limits=limits, budget_reason=_budget.reason)
         _reserved += count * cost
         _slots += count
         if recycle:
@@ -257,7 +271,7 @@ def _collect_peer_slot(ticket, requested, queued):
 
 
 def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None,
-        report_incomplete=None, executor=None, policy=None):
+        report_incomplete=None, executor=None, policy=None, evidence=None):
     """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
     express = policy is not None and admit_batch is not None
     policy = policy or Parallelism()
@@ -278,7 +292,7 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                             continue
                     if first:
                         admission = window(requested, part_size,
-                                           capacity(part_size), ticket, recycle=True)
+                                           capacity(part_size), ticket, recycle=True, evidence=evidence)
                         with admission as (count, release):
                             if count:
                                 with _lock:
@@ -286,6 +300,13 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                                     _metrics["wait_ms"] += delay
                                     _metrics["max_wait_ms"] = max(_metrics["max_wait_ms"], delay)
                                 batch = numbers[offset:offset + count]
+                                if evidence is not None:
+                                    evidence.update(width=policy.width, ceiling=policy.ceiling,
+                                                    remaining=len(numbers)-offset, wait_ms=delay)
+                                    if policy.width < policy.ceiling:
+                                        evidence['limits'].append('ADAPTIVE_WIDTH')
+                                    if requested < policy.width:
+                                        evidence['limits'].append('FILE_TAIL')
                                 if admit_batch is None:
                                     speed = process_window(pool, batch, copy, save, digest, report, report_incomplete, release)
                                 else:
@@ -293,6 +314,8 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                                         if type(admitted) is not int or not 1 <= admitted <= count:
                                             raise ValueError("Invalid multipart batch admission")
                                         release(count - admitted)
+                                        if evidence is not None and admitted < count:
+                                            evidence['limits'].append('EXPRESS_WINDOW')
                                         count = admitted
                                         speed = process_window(pool, batch[:count], copy, save, digest, report, report_incomplete, release)
                                 break

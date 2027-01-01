@@ -224,12 +224,14 @@ class ExpressTiming:
 
 
 @_best_effort
-def emit_multipart_timing(source_id, count, size, elapsed, stats, *, outcome='success', express=False):
+def emit_multipart_timing(source_id, count, size, elapsed, stats, *, outcome='success', express=False,
+                          object_id=None, concurrency=None):
     _emit_console(dict(protocol=1, source_id=source_id, multipart={
         "express": express,
+        "object_id": object_id, "concurrency": dict(concurrency or {}),
         "parallel_parts": count, "bytes": size, "window_ms": round(elapsed * 1000, 2), "outcome": outcome,
         "phase_total_ms": {k: round(v * 1000, 2) for k, v in stats.items()},
-    }), key=("multipart", outcome, express, source_id))
+    }), key=("multipart", outcome, express, source_id, object_id))
 
 
 @_best_effort

@@ -4232,15 +4232,19 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     if renewal_trace is not None:
                         renewal_trace.checkpoint(evidence["size"])
 
+            slot_evidence = {}
+
             def report(*values):
                 if imported:
                     express_window.observe_part_reads(values[0], values[3])
                 if _transfer_timing_settings.enabled:
-                    emit_multipart_timing(source_id, *values, express=express_window is not None)
+                    emit_multipart_timing(source_id, *values, express=express_window is not None,
+                                          object_id=object_id, concurrency=slot_evidence)
 
             def report_incomplete(*values):
                 if _transfer_timing_settings.enabled:
-                    emit_multipart_timing(source_id, *values, outcome='incomplete', express=express_window is not None)
+                    emit_multipart_timing(source_id, *values, outcome='incomplete', express=express_window is not None,
+                                          object_id=object_id, concurrency=slot_evidence)
 
             @contextmanager
             def admit_window(sizes, **evidence):
@@ -4280,7 +4284,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
 
             resumed_window = False
             with DirectCopyClients() as clients:
-                timing_options = {"report_incomplete": report_incomplete} if _transfer_timing_settings.enabled else {}
+                timing_options = {"report_incomplete": report_incomplete, "evidence": slot_evidence} if _transfer_timing_settings.enabled else {}
                 if imported:
                     # Release host slots and settle all issued requests before waiting.
                     # On re-entry the full lease, scope, risk and capacity gates run again.

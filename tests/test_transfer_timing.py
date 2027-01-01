@@ -236,6 +236,30 @@ def test_replan_log_has_independent_bounded_rate_limit(monkeypatch):
     assert transfer_timing._outbox.get_nowait().startswith('RAIJIN_REPLAN_TIMING ')
 
 
+def test_per_file_multipart_limit_sampling(monkeypatch):
+    from app import raiju_multipart as mp
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    messages = []
+    monkeypatch.setattr(transfer_timing, '_emit_console', lambda payload, key: messages.append((payload, key)))
+    cap = SimpleNamespace(memory_available_bytes=8 << 30, memory_total_bytes=12 << 30,
+                          effective_cap=2, factor=1)
+    evidence = {}
+    for oid in (71, 72):
+        def report(*args):
+            transfer_timing.emit_multipart_timing(31, *args, express=True, object_id=oid, concurrency=evidence)
+        mp.run(range(4), 64 << 20, lambda _: cap, lambda: None,
+               lambda n: (b'x', {}, {}), lambda *_: None, None, report, evidence=evidence,
+               policy=mp.Parallelism(4), admit_batch=lambda batch: nullcontext(1))
+    assert len({key for _, key in messages}) == 2
+    first = messages[0][0]['multipart']
+    assert first['object_id'] == 71 and first['parallel_parts'] == 1
+    detail = first['concurrency']
+    assert detail['limits'] == ['SLOTS', 'EXPRESS_WINDOW']
+    assert detail['requested'] == 4 and detail['host_grant'] == 2
+    assert messages[-1][0]['multipart']['concurrency']['limits'] == ['FILE_TAIL']
+
+
 def test_multipart_lanes_and_outcomes_have_independent_sampling(monkeypatch):
     messages = []
     monkeypatch.setattr(transfer_timing, '_emit_console', lambda payload, key: messages.append((payload, key)))
