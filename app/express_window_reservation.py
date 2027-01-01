@@ -216,7 +216,7 @@ def checkpoint_hold(budget, charged, covered, now, until, guard):
 
 
 def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_guard_seconds,
-            import_run_id=None):
+            import_run_id=None, read_guard_seconds=3):
     """Reserve a batch (or an empty commit) inside the caller's transaction.
 
     Observe runs inside the lock and returns (budget, additional bytes, hold).
@@ -301,7 +301,9 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
             # Leave time for the source read and SDK preflight. Try a shorter
             # prefix before waiting; never extend a grant or a lease in place.
             if (import_run_id is not None and count and until == restore_slack.timestamp(budget['valid_until'])
-                    and (issue_before - now).total_seconds() < 3
+                    # Never demand more lead time than even a fresh point can offer.
+                    and (issue_before - now).total_seconds() < min(
+                        read_guard_seconds, max(3, (issue_before - observed).total_seconds() / 2))
                     and (issue_before - observed).total_seconds() >= 3
                     and checkpoint_hold(budget, charged, overlap, issue_before, until,
                                         checkpoint_guard_seconds) == 'MEASUREMENT_WINDOW_SHORT'):
@@ -389,6 +391,7 @@ class DurableWindow:
         self.lease_token = lease_token
         self.observe = observe
         self.observe_parts = observe_parts
+        self.read_guard_seconds = 3
         self.clock = clock
         self.guard = checkpoint_guard_seconds
         self.barrier = barrier
@@ -403,6 +406,13 @@ class DurableWindow:
         if self._active_grant is None:
             return 'STALE_BUDGET'
         return self._issue_hold(upload, self._active_grant, self._intent)
+
+    def observe_part_reads(self, count, stats):
+        # Estimate next preflight from settled parts, independent of telemetry.
+        # Only shrink/defer requests; never extend any deadline. Decay slow reads.
+        if self.import_run_id and count:
+            seconds = sum(stats.get(k, 0) for k in ('download', 'checksum', 'client', 'express_guard')) / count
+            self.read_guard_seconds = min(8, max(3, self.read_guard_seconds * .8, seconds * 1.2))
 
     def before_part_call(self, issuance, upload, number, request_id):
         issuance.begin(self.clock, number, request_id, veto=self.issue_hold(upload))
@@ -472,6 +482,7 @@ class DurableWindow:
             grant = reserve(session, self.item_id, self.lease_token, sizes,
                 observe=measured_observe if self.timing is not None else observer,
                 clock=self.clock, checkpoint_guard_seconds=self.guard,
+                read_guard_seconds=self.read_guard_seconds,
                 import_run_id=self.import_run_id)
             if grant.token and request_ids is not None:
                 from app.main import ObjectRecord, TransferQueueItem

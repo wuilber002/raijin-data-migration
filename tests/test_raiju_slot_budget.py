@@ -50,6 +50,23 @@ def test_express_coalescing_is_bounded_and_never_delays_a_queued_peer(monkeypatc
     assert change.wait.call_count == 1
 
 
+def test_refresh_veto_does_not_cut_host_network_budget():
+    import pytest
+    from app.express_window_reservation import WindowUnavailable
+    def fail(error):
+        def copy(_):
+            raise error
+        with pytest.raises(type(error)):
+            mp.run([1], 64 << 20, host, lambda: None, copy, None, None, None)
+    start = mp.snapshot()
+    fail(WindowUnavailable('NEW_INPUT'))
+    fail(ConnectionError('network'))
+    end = mp.snapshot()
+    assert end['errors'] == start.get('errors', 0) + 1
+    assert end['renewal_vetoes'] == start.get('renewal_vetoes', 0) + 1
+    assert not end['occupied']
+
+
 def test_receipts_and_occupancy():
     start = mp.snapshot()
     def save(*_):

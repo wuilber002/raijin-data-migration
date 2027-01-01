@@ -40,6 +40,28 @@ def claim(db, item, now, sizes=(2_000_000,) * 4, *, extra=0, reason='OBSERVED'):
                            clock=lambda: now, checkpoint_guard_seconds=4)
 
 
+def test_read_guard_uses_settled_latency_and_waits_before_downloading(session, monkeypatch):
+    now, (item, _) = prepare(session)
+    point = set_slack(budget(now), None)
+    gate = windows.DurableWindow(None, *item, observe=None, clock=None,
+                                 checkpoint_guard_seconds=5, import_run_id=76)
+    gate.observe_part_reads(2, dict(download=10, upload=90))
+    assert gate.read_guard_seconds == 6
+    monkeypatch.setattr(windows, 'locked_import_deadline', lambda *_: now + timedelta(minutes=1))
+    def attempt(age):
+        return windows.reserve(session, *item, (1_000_000,), observe=lambda _: (point, 0, None),
+                               clock=lambda: now + timedelta(seconds=age), checkpoint_guard_seconds=5,
+                               import_run_id=76, read_guard_seconds=gate.read_guard_seconds)
+    assert attempt(19).reason == 'MEASUREMENT_WINDOW_SHORT'
+    assert not session.scalar(select(windows.reservation.c.id))
+    assert attempt(0).reason == 'RESERVED'
+    gate.observe_part_reads(1, dict(download=60))
+    assert gate.read_guard_seconds == 8
+    for _ in range(6):
+        gate.observe_part_reads(1, dict(download=1))
+    assert gate.read_guard_seconds == 3
+
+
 def test_import_renews_before_read_and_never_renews_real_risk(session, monkeypatch):
     now, (item, _) = prepare(session)
     at = now + timedelta(seconds=22)

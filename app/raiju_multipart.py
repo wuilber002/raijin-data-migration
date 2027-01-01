@@ -20,7 +20,7 @@ _budget = Budget()
 COUNTERS = frozenset("""
     occupied reserved_bytes waiting participants budget measured_mbps effective_limit pressure
     peak_slots windows wait_ms max_wait_ms parts bytes download_ms upload_ms checkpoint_ms
-    errors retries paced_reads load_pct available_mib cooldown_ms probe_baseline_mbps
+    errors retries renewal_vetoes paced_reads load_pct available_mib cooldown_ms probe_baseline_mbps
     busy observation_ms host_cap host_factor pressure_cpu pressure_memory pressure_factor
 """.split())
 DECISIONS = frozenset("bootstrap pressure retry latency paced probe_reverted low_demand probe hold".split())
@@ -310,8 +310,10 @@ def process_window(pool, batch, copy, save, digest, report, report_incomplete=No
     total = 0
     checkpoint_failed = False
     for future in as_completed(pending):
+        reading_result = True
         try:
             payload, evidence, times = future.result()
+            reading_result = False
             if checkpoint_failed:
                 continue
             before = time.monotonic()
@@ -330,8 +332,13 @@ def process_window(pool, batch, copy, save, digest, report, report_incomplete=No
             for key, value in times.items():
                 stats[key] = stats.get(key, 0) + value
         except Exception as exc:
+            # A pre-OCI freshness veto is not a transport failure. Still drain
+            # siblings and propagate it for full revalidation at settlement.
+            from app.express_window_reservation import WindowUnavailable
+            refresh = reading_result and isinstance(exc, WindowUnavailable) and str(exc) in (
+                'NEW_INPUT', 'STALE_BUDGET', 'MEASUREMENT_WINDOW_SHORT')
             with _lock:
-                _metrics["errors"] += 1
+                _metrics["renewal_vetoes" if refresh else "errors"] += 1
             if error is None:
                 error = exc
         finally:

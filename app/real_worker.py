@@ -4233,6 +4233,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         renewal_trace.checkpoint(evidence["size"])
 
             def report(*values):
+                if imported:
+                    express_window.observe_part_reads(values[0], values[3])
                 if _transfer_timing_settings.enabled:
                     emit_multipart_timing(source_id, *values, express=express_window is not None)
 
