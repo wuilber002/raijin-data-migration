@@ -703,14 +703,20 @@ def observed_submissions(view):
         # remaining work. The published, older byte count is conservative.
         expiry = timestamp(row['restore_expires_at'])
         progress = previous.get('p')
-        progressing = row['state'] == 'TRANSFERRING' and row['transferred_at'] is None
+        # Releasing a lease can return a checkpoint to RESTORED without
+        # changing the restore liability. STANDARD siblings with no restore
+        # history cannot add an expiry window. Never subtract live progress.
+        progressing = row['state'] in ('RESTORED', 'TRANSFERRING') and row['transferred_at'] is None
+        same_window = (expiry is not None and previous.get('forecast_expires_at') == expiry.isoformat())
+        standard = (row['storage_class'] == 'STANDARD' and not row['archive_status']
+                    and expiry is None and previous.get('forecast_expires_at') is None
+                    and row['restore_requested_at'] is None and previous.get('q') is None)
         delivered = (row['state'] in ('TRANSFERRED', 'VERIFIED') and row['transferred_at'] is not None
                      and row['transfer_progress_bytes'] == row['size_bytes']
                      and row['delivery_integrity_status'] == 'OCI_ACCEPTED'
                      and row['delivery_integrity_verified_at'] is not None)
         if ((progressing or delivered) and previous.get('t') in ('RESTORED', 'TRANSFERRING')
-                and row['is_current_revision'] and expiry and previous.get('x') is None
-                and previous.get('forecast_expires_at') == expiry.isoformat()
+                and row['is_current_revision'] and (same_window or standard) and previous.get('x') is None
                 and type(progress) is int and row['transfer_progress_bytes'] is not None
                 and 0 <= progress <= row['transfer_progress_bytes'] <= row['size_bytes']
                 and all(previous.get(models.OBJECT_FIELDS[k]) == row[k] for k in fields)

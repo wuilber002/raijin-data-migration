@@ -249,6 +249,10 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
         other = wave(session, source, name='other')
         unrelated = main.ObjectRecord(source_id=source, wave_id=other.id,
             object_key='unrelated', storage_class='STANDARD', size_bytes=99, state='RESTORED')
+        sibling = main.ObjectRecord(source_id=source, wave_id=active.id,
+            object_key='sibling', storage_class='STANDARD', size_bytes=99, state='RESTORED',
+            transfer_progress_bytes=0)
+        session.add(sibling)
         session.add(unrelated)
         submission = main.Task(wave_id=active.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED')
         session.add(submission)
@@ -264,6 +268,16 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
             return rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
     initial = budget()
     assert initial['observed_submissions'] == [submission.id]
+    with engine.connect() as c, c.begin() as transaction:
+        tenant = rm.state(c)['tenant_id']
+        update_sibling = main.ObjectRecord.__table__.update().where(main.ObjectRecord.id == sibling.id)
+        c.execute(update_sibling.values(state='TRANSFERRING', transfer_progress_bytes=12))
+        with rm.panels.building(c, tenant) as view:
+            assert restore_slack.observed_submissions(view) == [submission.id]
+        c.execute(update_sibling.values(storage_class='DEEP_ARCHIVE'))
+        with rm.panels.building(c, tenant) as view:
+            assert restore_slack.observed_submissions(view) == []
+        transaction.rollback()
     with engine.connect() as c, c.begin() as transaction:
         tenant = rm.state(c)['tenant_id']
         c.execute(rm.membership.pending.insert().values(tenant_id=tenant, entity_id=99999,
@@ -336,6 +350,9 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
         change = main.ObjectRecord.__table__.update().where(main.ObjectRecord.id == identity)
         for values, expected in [
                 (dict(transfer_progress_bytes=40), [submission.id]),
+                (dict(state='RESTORED', transfer_progress_bytes=40), [submission.id]),
+                (dict(state='RESTORED', transfer_progress_bytes=10), []),
+                (dict(state='TRANSFERRING', transfer_progress_bytes=40), [submission.id]),
                 (dict(transfer_progress_bytes=10), []),
                 (dict(transfer_progress_bytes=50, restore_expires_at=at+timedelta(hours=40)), [])]:
             c.execute(change.values(**values))
