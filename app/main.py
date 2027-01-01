@@ -7689,6 +7689,37 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
         snapshot['blocking_sessions_coverage'] = dict(limit=100, more=len(graph)>100,
             note='Live non-atomic view. PID identity includes backend_start; SQL and parameters excluded.')
         snapshot['queries']['blocking_sessions'] = graph[:100]
+    # SKIP LOCKED produces no waiting backend. A relation lock alone does
+    # not prove tuple ownership; match the singleton's xmax to a live XID
+    # lock separately. MultiXacts and already-ended transactions may not match.
+    lane_locks = collect("raiju_lock_candidates", """
+        WITH activity AS MATERIALIZED (
+            SELECT pid, backend_start, xact_start, state, wait_event_type, wait_event,
+                   """ + database_activity.projection() + """
+            FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
+        )
+        SELECT a.*, c.relname AS relation_name, l.mode, l.granted,
+               pg_blocking_pids(a.pid) AS blocked_by,
+               EXTRACT(EPOCH FROM (clock_timestamp()-a.xact_start)) AS transaction_age_seconds
+        FROM pg_locks l JOIN activity a ON a.pid=l.pid JOIN pg_class c ON c.oid=l.relation
+        WHERE l.locktype='relation' AND l.mode<>'AccessShareLock'
+          AND l.relation IN (to_regclass('runtime_lane_control_states'),
+              to_regclass('transfer_queue_items'), to_regclass('express_multipart_window_reservations'))
+        ORDER BY l.granted, a.xact_start NULLS LAST, a.pid, c.relname LIMIT 101
+    """)
+    if lane_locks is not None:
+        snapshot['queries']['raiju_lock_candidates'] = lane_locks[:100]
+        snapshot['raiju_lock_coverage'] = dict(limit=100, more=len(lane_locks)>100,
+            note='Relation candidates only. A live xmax match is additional evidence, not proof of blocking.')
+        if any(row.get('relation_name') == 'runtime_lane_control_states' for row in lane_locks):
+            collect("raiju_controller_xid_matches", """
+                SELECT a.pid, a.backend_start, a.xact_start, a.state, clock_timestamp() AS observed_at
+                FROM runtime_lane_control_states lane
+                JOIN pg_locks l ON l.locktype='transactionid' AND l.transactionid=lane.xmax
+                    AND l.mode='ExclusiveLock' AND l.granted
+                JOIN pg_stat_activity a ON a.pid=l.pid AND a.datname=current_database()
+                WHERE lane.id=1 AND a.pid<>pg_backend_pid() LIMIT 4
+            """)
     collect("largest_tables", """
         SELECT relname AS table_name, n_live_tup, n_dead_tup,
                seq_scan, idx_scan, n_mod_since_analyze, last_autovacuum,

@@ -133,6 +133,16 @@ def test_query_fingerprints_use_discovered_schema_and_supported_columns(legacy):
     assert not snapshot["errors"]
 
 
+def test_lane_lock_evidence_is_bounded_without_sql_or_row_lock():
+    session = FakePostgresSession()
+    snapshot = main.postgres_diagnostic_snapshot(session)
+    assert snapshot['raiju_lock_coverage']['limit'] == 100
+    assert snapshot['queries']['raiju_lock_candidates'] == []
+    query = next(q for q in session.statements if "to_regclass('runtime_lane_control_states')" in q)
+    assert 'LIMIT 101' in query and 'pg_blocking_pids' in query
+    assert 'FOR UPDATE' not in query and 'query_start' not in query
+
+
 def test_absent_extension_is_explicit_and_not_a_programming_error():
     session = FakePostgresSession(installed=False)
     snapshot = main.postgres_diagnostic_snapshot(session)
