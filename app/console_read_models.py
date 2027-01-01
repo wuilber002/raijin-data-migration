@@ -1117,6 +1117,12 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
     old = (batch["previous"].get((entity_type, identity)) if batch is not None else
            connection.execute(select(ledger.c.payload_json).where(predicate)).scalar_one_or_none())
     previous = json.loads(old) if old is not None else None
+    if (batch is not None and entity_type == 'tasks' and payload
+            and payload.get('kind') == 'SUBMIT_BATCH_RESTORE' and payload.get('t') == 'SUCCEEDED'
+            and (not previous or previous.get('t') != 'SUCCEEDED')):
+        # Request one private publication per capture batch, never per object.
+        # This schedules recomputation; it does not certify the task's coverage.
+        batch['restore_completed'] = True
     if (batch is not None and entity_type == "objects" and previous and payload
             and previous.get("k") != payload.get("k") and payload.get("w")):
         batch.setdefault("tier_changes", set()).add((payload["w"], identity))
@@ -2514,7 +2520,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         panels.publish(connection, current, general_touched, version)
         # A physical lane sample has no source owner. Refresh the private
         # capacity budget even if no transfer object changed during this tick.
-        refresh_requested = panels.capacity_requested(batch['ledger'], now())
+        refresh_requested = (bool(batch.get('restore_completed')) or
+                             panels.capacity_requested(batch['ledger'], now()))
         private_turn = False
         if refresh_requested or any(kind == flight_capacity_inputs.RUNTIME for kind, _ in batch['ledger']):
             panels.publish(connection, current, {('global', 0)}, version, families={'observability'})

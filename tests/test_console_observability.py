@@ -55,6 +55,29 @@ def compare(engine, factory, at):
     return actual
 
 
+def test_completed_submission_requests_private_turn_once(fixture, monkeypatch):
+    from app import express_operational
+    engine, factory, _, source = fixture
+    turns = []
+    monkeypatch.setattr(express_operational, 'publish',
+                        lambda c, control, version, stamp: turns.append(version) or False)
+    with factory.begin() as db:
+        task = main.Task(wave_id=wave(db, source).id, kind='SUBMIT_BATCH_RESTORE', state='RUNNING')
+        db.add(task)
+        db.flush()
+        identity = task.id
+    settle(engine)
+    assert not turns
+    with factory.begin() as db:
+        db.get(main.Task, identity).state = 'SUCCEEDED'
+    settle(engine)
+    assert len(turns) == 1
+    with factory.begin() as db:
+        db.get(main.Task, identity).attempts = 2
+    settle(engine)
+    assert len(turns) == 1
+
+
 def test_operational_publication_without_ui(fixture, monkeypatch):
     from app import express_operational, express_priority, restore_slack
     engine, *_ = fixture
