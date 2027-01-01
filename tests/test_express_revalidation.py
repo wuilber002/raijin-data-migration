@@ -100,6 +100,23 @@ def test_renewal_reuses_executor_without_holding_part_slots(monkeypatch):
     assert saved == [1] and threads[0] is threads[1]
 
 
+def test_wait_breakdown_sums_actual_backoff_without_exposing_errors(monkeypatch):
+    from app import transfer_timing
+    emitted = []
+    monkeypatch.setattr(transfer_timing, '_emit_console', lambda data, **kw: emitted.append(data))
+    trace = transfer_timing.ExpressTiming(7, 8, 9)
+    for reason, delay in [('RESTORE_CAPTURE_PENDING', 2), ('NEW_INPUT', .25),
+                          ('RESTORE_CAPTURE_PENDING', 1.5), ('private detail', .01)]:
+        trace.interrupted(reason)
+        trace.waited(delay)
+    trace.interrupted('LEASE_LOST')
+    trace.finish()
+    point = emitted[-1]['express_transfer']
+    assert point['wait_ms_by_reason'] == {'RESTORE_CAPTURE_PENDING': 3500, 'NEW_INPUT': 250, 'OTHER': 10}
+    assert sum(point['wait_ms_by_reason'].values()) == point['wait_ms'] == 3760
+    assert 'private detail' not in str(point)
+
+
 def test_dispatch_renews_on_recovery_but_stops_on_risk(monkeypatch):
     from app import transfer_timing
     emitted = []

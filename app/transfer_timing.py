@@ -200,7 +200,15 @@ class ExpressTiming:
         del history[:-6]
 
     def waited(self, seconds):
-        self.point['wait_ms'] += round(seconds * 1000)
+        # Only backoff actually slept; vetoes with no retry cost no wait.
+        elapsed = round(seconds * 1000)
+        self.point['wait_ms'] += elapsed
+        holds = self.point.get('recent_holds')
+        reason = holds[-1]['reason'] if holds else 'OTHER'
+        breakdown = self.point.setdefault('wait_ms_by_reason', {})
+        breakdown[reason] = breakdown.get(reason, 0) + elapsed
+        if holds:
+            holds[-1]['wait_ms'] = elapsed
         self._publish(False)
 
     @_best_effort
@@ -228,7 +236,8 @@ class ExpressTiming:
         self.last = now
         point = dict(self.point, final=final, elapsed_ms=round((now-self.start)*1000),
                      interruptions=dict(self.point['interruptions']),
-                     recent_holds=list(self.point.get('recent_holds', [])))
+                     wait_ms_by_reason=dict(self.point.get('wait_ms_by_reason', {})),
+                     recent_holds=[dict(row) for row in self.point.get('recent_holds', [])])
         _emit_console(dict(protocol=1, express_transfer=point), key=('express', self.start, final))
 
 
