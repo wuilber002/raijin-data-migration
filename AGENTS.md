@@ -62,6 +62,10 @@
 
 ## UI assíncrona primeiro (UI-async first)
 
+- A coleta, consolidação e apresentação de estatísticas não devem bloquear
+  transferências, renovação de reservas ou execução de tarefas. Em contenção,
+  adie a consolidação sem descartar mudanças nem ocultar dados defasados.
+
 Aplica-se a toda a interface, tanto em novas funcionalidades quanto em correções.
 
 - Antes de implementar, verifique os modelos de leitura, contratos e fluxos de

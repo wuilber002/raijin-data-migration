@@ -1818,6 +1818,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         if connection.dialect.name == "postgresql":
             connection.execute(text("SET LOCAL statement_timeout = '3000ms'"))
             connection.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            # Pin the publication row BEFORE taking any inbox locks. Never
+            # wait for an operational writer while holding its outbox row.
+            if connection.scalar(select(control.c.id).where(
+                    control.c.id == generation_context.slot()).with_for_update(
+                        key_share=True, skip_locked=True)) is None:
+                return {"state": "BUSY", "processed": 0}
         if not _scheduled and generation_context.slot() == 1:
             preparation_timing.phase('scheduling')
             scheduled = generation_rebuild.consume_lanes(connection, current, batch_size, budget_seconds, started,

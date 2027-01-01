@@ -181,6 +181,17 @@ def test_old_repeatable_read_snapshot_keeps_its_stable_inbox_after_initializatio
             held['writer'].close()
 
 
+def test_busy_publication_yields_before_consuming_inbox(postgres):
+    initial(postgres)
+    with postgres.begin() as writer:
+        writer.execute(text("UPDATE objects SET size_bytes=5000 WHERE id=1"))
+    with postgres.begin() as holder:
+        holder.execute(select(rm.control.c.id).where(rm.control.c.id == 1).with_for_update())
+        assert rm.consume(postgres)['state'] == 'BUSY'
+        assert holder.scalar(select(rm.changes.c.entity_id).where(rm.changes.c.entity_type == 'objects')) == 1
+    assert rm.consume(postgres)['processed'] >= 1
+
+
 def test_blocked_producer_requeues_canonical_identity_after_replacement_consumer_ack(postgres, monkeypatch):
     canonical, physical = replace_for_test(postgres)
     with postgres.begin() as connection:
