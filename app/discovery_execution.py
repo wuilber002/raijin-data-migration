@@ -57,29 +57,19 @@ def run_once(role: str = ROLE) -> None:
         if not discovery_job:
             return
         source = session.get(Source, discovery_job.source_id)
-        if discovery_job.mode == 'INCREMENTAL_PREFIX':
-            from app import incremental_pipeline
-            incremental_pipeline.run(session, source, settings, discovery_job)
-            return
-        if discovery_job.mode == 'IMPORT_MISSING_KEYS':
-            from app.import_discovery import run
-            run(session,source,settings,discovery_job)
+        from app import discovery_dispatch
+        if discovery_dispatch.run_scoped(session, settings, source, discovery_job):
             return
         is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
         if (not source or source.archived_at is not None or
                 (not is_tiering_enrichment and source.status != "DISCOVERY_QUEUED")):
-            discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, "Source is no longer eligible for remote discovery", None, utcnow()
+            discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, discovery_dispatch.INELIGIBLE, None, utcnow()
             session.commit()
             return
         try:
-            if discovery_job.mode == "REMOTE_LIST":
-                discover(session, source, settings, discovery_job)
-            elif discovery_job.mode == "S3_INVENTORY_MANIFEST":
-                import_s3_inventory_manifest(session, source, settings, discovery_job)
-            elif is_tiering_enrichment:
-                enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
-            else:
-                raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
+            discovery_dispatch.run_inventory(session, source, settings, discovery_job,
+                listing=discover, manifest=import_s3_inventory_manifest,
+                tiering=enrich_intelligent_tiering_archive_status)
         except (DiscoveryMaintenancePause, DiscoveryJobCancelled):
             session.rollback()
             return

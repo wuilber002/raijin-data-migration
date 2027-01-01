@@ -108,13 +108,52 @@ def authorized(db, source, schedule):
     return run, prefixes, ext
 
 
+def recover_misrouted(db, now):
+    """Retry only a never-started cycle rejected by the old Kō dispatcher."""
+    from app import main as m, express_revisions
+    from app.discovery_dispatch import INELIGIBLE
+    s, c, j = schedules.c, cycles.c, m.DiscoveryJob
+    candidate = (select(schedules).join(cycles, (c.job_id == s.job_id) & (c.run_id == s.run_id))
+        .join(j, (j.id == s.job_id) & (j.source_id == s.source_id))
+        .where(s.enabled, s.next_at > now, j.mode == MODE, j.state == 'FAILED',
+               j.error == INELIGIBLE, j.attempts == 1, j.completed_at.is_not(None),
+               j.lease_expires_at.is_(None), j.is_rediscovery, c.position == 0, c.cursor.is_(None),
+               j.checkpoint_pages_completed == 0, j.checkpoint_objects_observed == 0,
+               j.checkpoint_bytes_observed == 0, j.checkpoint_recorded_at.is_(None),
+               j.objects_new == 0, j.objects_changed == 0, j.objects_updated == 0))
+    for row in db.execute(candidate.order_by(s.job_id).limit(8)).all():
+        try:
+            with db.begin_nested():
+                source = m.wave_configurations.lock_source(db, row.source_id)
+                rule = db.execute(candidate.where(s.job_id == row.job_id, s.run_id == row.run_id)
+                                  .with_for_update()).first()
+                if not rule or express_revisions.pending(db, row.run_id):
+                    continue
+                m.lock_inventory_writer(db, source)
+                run, prefixes, _ = authorized(db, source, rule)
+                Schedule.model_validate_json(rule.policy)
+                job = db.get(j, rule.job_id, populate_existing=True)
+                if job.checkpoint_prefix != prefixes[0]:
+                    continue
+                # Keep the job ID, attempts and cron. Start the six-hour
+                # interval at the real claim, not the rejected dispatch.
+                job.state, job.available_at = 'READY', now
+                job.worker_id = job.processing_started_at = job.completed_at = job.error = None
+                m.record_event(db, 'P0_DISCOVERY_RECOVERED',
+                    f'P0 #{run.id}: retry discovery #{job.id} after incorrect full-scan eligibility check',
+                    source_id=source.id)
+                return
+        except (m.HTTPException, RuntimeError, ValueError):
+            continue
+
+
 def tick(db, now):
     from app import main as m
     s = schedules.c
     due = db.execute(select(schedules).where(s.enabled, s.next_at <= now)
                      .order_by(s.next_at, s.run_id).limit(1)).first()
     if not due:
-        return
+        return recover_misrouted(db, now)
     source = m.wave_configurations.lock_source(db, due.source_id)
     rule = db.execute(select(schedules).where(s.run_id == due.run_id, s.enabled,
         s.next_at <= now).with_for_update()).first()

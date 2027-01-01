@@ -153,6 +153,78 @@ def test_cycle(inventory, monkeypatch, invalidate):
     assert db.query(m.DiscoveryJob).count() == 1
 
 
+@pytest.mark.parametrize('case', ['normal', 'recovery', 'partial', 'other_error', 'disabled',
+                                  'busy', 'revoked', 'changed', 'cancelled'])
+def test_cron_to_dedicated_worker(inventory, monkeypatch, case):
+    from sqlalchemy.orm import sessionmaker
+    from app import discovery_execution, discovery_worker, aws_permission_jobs
+    db, source, _ = inventory
+    source.status = 'DISCOVERED'
+    aws_permission_jobs.install(db.connection())
+    db.commit()
+    start = m.utcnow()
+    monkeypatch.setattr(m, 'utcnow', lambda: start)
+    payload = m.DynamicWaveCreate(restore_days=3, restore_tier='BULK', pipeline_priority=0,
+        extensions=['*.bam'], express_scope='SOURCE', approved_destination='target',
+        discovery_schedule=dict(cron='0 */12 * * *', authorize_future_restores=True))
+    admin = SimpleNamespace(state=SimpleNamespace(console_principal=dict(id=1, role='ADMIN')))
+    run_id = m.create_dynamic_waves(source.id, payload, db, admin)['pipeline_run_id']
+    now = start + timedelta(days=1)
+    monkeypatch.setattr(m, 'utcnow', lambda: now)
+    monkeypatch.setattr(w, 'utcnow', lambda: now)
+    d.tick(db, now)
+    db.commit()
+    job = db.query(m.DiscoveryJob).one()
+    assert job.mode == 'P0_RECURRING'
+    next_at = d.summaries(db)[run_id]['next_at']
+    if case != 'normal':
+        job.state, job.attempts, job.completed_at = 'FAILED', 1, now
+        job.processing_started_at = now
+        job.error = 'Source is no longer eligible for remote discovery'
+        if case == 'partial':
+            job.checkpoint_pages_completed = 1
+        if case == 'other_error':
+            job.error = 'AccessDenied'
+        if case == 'disabled':
+            db.execute(d.schedules.update().values(enabled=False))
+        if case == 'revoked':
+            db.execute(m.express_import.approvals.update().values(revoked_at=now))
+        if case == 'changed':
+            source.discovery_generation += 1
+        if case == 'cancelled':
+            job.state = 'CANCELLED'
+        if case == 'busy':
+            db.add(m.DiscoveryJob(source_id=source.id))
+        db.commit()
+        d.tick(db, now)
+        db.commit()
+        if case != 'recovery':
+            assert job.state == ('CANCELLED' if case == 'cancelled' else 'FAILED')
+            return
+        assert job.state == 'READY' and job.processing_started_at is None
+        d.tick(db, now)
+        db.commit()
+    calls = []
+    def listing(**request):
+        calls.append(request)
+        return dict(KeyCount=2, IsTruncated=False, Contents=[
+            dict(Key=key, Size=1, StorageClass='STANDARD', ETag='"abc"', LastModified=now)
+            for key in ('new.BAM', 'ignored.txt')])
+    monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (SimpleNamespace(list_objects_v2=listing), None, None))
+    monkeypatch.setattr(w, 'discovery_resource_reason', lambda *_: None)
+    monkeypatch.setattr(discovery_execution, 'SessionLocal', sessionmaker(bind=db.bind))
+    discovery_worker.run_once('raikou-ko')
+    db.expire_all()
+    assert job.state == 'SUCCEEDED', job.error
+    assert job.attempts == (2 if case == 'recovery' else 1)
+    assert job.objects_new == 1 and job.checkpoint_pages_completed == 1
+    assert len(calls) == 1 and calls[0]['Prefix'] == ''
+    assert db.query(m.Event).filter_by(kind='P0_DISCOVERY_RECOVERED').count() == int(case == 'recovery')
+    assert source.status == 'DISCOVERED' and source.discovery_generation == 7
+    assert db.query(m.DiscoveryJob).count() == 1 and not d.incomplete(db, run_id)
+    assert d.summaries(db)[run_id]['next_at'] == next_at
+
+
 def test_delayed_claim_preserves_six_hour_floor(inventory, monkeypatch):
     db, source, records = inventory
     monkeypatch.setattr(m, 'utcnow', lambda: NOW)

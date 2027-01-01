@@ -8093,17 +8093,8 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
         discovery_job = claim_discovery_job(session, settings.task_lease_seconds) if role in RAIKOU_DISCOVERY_ROLES else None
         if discovery_job:
             source = session.get(Source, discovery_job.source_id)
-            if discovery_job.mode == 'P0_RECURRING':
-                from app import express_discovery
-                express_discovery.process(session, settings, discovery_job)
-                return
-            if discovery_job.mode == 'INCREMENTAL_PREFIX':
-                from app import incremental_pipeline
-                incremental_pipeline.run(session, source, settings, discovery_job)
-                return
-            if discovery_job.mode == 'IMPORT_MISSING_KEYS':
-                from app.import_discovery import run
-                run(session,source,settings,discovery_job)
+            from app import discovery_dispatch
+            if discovery_dispatch.run_scoped(session, settings, source, discovery_job):
                 return
             is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
             if source and aws_auth_blocker.is_blocked(session, source):
@@ -8118,18 +8109,13 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
                     ensure_discovery_job_active(session, discovery_job, lock=True)
                 except DiscoveryJobCancelled:
                     return
-                discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, "Source is no longer eligible for remote discovery", None, utcnow()
+                discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, discovery_dispatch.INELIGIBLE, None, utcnow()
                 session.commit()
                 return
             try:
-                if discovery_job.mode == "REMOTE_LIST":
-                    discover(session, source, settings, discovery_job)
-                elif discovery_job.mode == "S3_INVENTORY_MANIFEST":
-                    import_s3_inventory_manifest(session, source, settings, discovery_job)
-                elif discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE":
-                    enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
-                else:
-                    raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
+                discovery_dispatch.run_inventory(session, source, settings, discovery_job,
+                    listing=discover, manifest=import_s3_inventory_manifest,
+                    tiering=enrich_intelligent_tiering_archive_status)
             except DiscoveryMaintenancePause:
                 session.rollback()
                 return
