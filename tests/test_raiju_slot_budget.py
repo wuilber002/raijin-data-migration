@@ -8,6 +8,48 @@ def host(_size=0):
                            effective_cap=16, factor=1)
 
 
+def test_express_history_survives_settled_runs_and_respects_ceiling():
+    from contextlib import nullcontext
+    policy = mp.Parallelism(ceiling=4)
+    for _ in range(2):
+        mp.run(range(8), 64 << 20, host, lambda: None,
+               lambda n: (b'x', {}, {}), lambda *_: None, None, lambda *_: None,
+               admit_batch=lambda batch: nullcontext(len(batch)), policy=policy)
+    assert len(policy.speeds) == 4 and policy.width == 4
+    assert not mp.Parallelism().speeds
+    for stamp in range(5):
+        policy.observe(4, 0, stamp)
+    assert policy.width == 2
+    assert not mp._reserved and not mp._slots
+
+
+def test_express_coalescing_is_bounded_and_never_delays_a_queued_peer(monkeypatch):
+    import time
+    from unittest.mock import Mock
+    from threading import Condition
+    change = Condition(mp._lock)
+    change.wait = Mock()
+    monkeypatch.setattr(mp, '_changed', change)
+    monkeypatch.setattr(mp, '_active', 7)
+    monkeypatch.setattr(mp, '_budget', mp.Budget())
+    monkeypatch.setattr(mp, '_slots', 15)
+    with mp.turn() as ticket:
+        now = time.monotonic()
+        assert mp._collect_peer_slot(ticket, 4, now)
+        assert 0 < change.wait.call_args.args[0] <= .150
+        assert not mp._collect_peer_slot(ticket, 4, now - .2)
+        assert not mp._collect_peer_slot(ticket, 1, now)
+        with mp.turn():
+            assert not mp._collect_peer_slot(ticket, 4, now)
+        monkeypatch.setattr(mp, '_slots', 14)
+        assert not mp._collect_peer_slot(ticket, 4, now)
+        cap = host()
+        cap.load_ratio = .2
+        with mp.window(4, 64 << 20, cap, ticket, recycle=True) as (count, _):
+            assert count == 2
+    assert change.wait.call_count == 1
+
+
 def test_receipts_and_occupancy():
     start = mp.snapshot()
     def save(*_):

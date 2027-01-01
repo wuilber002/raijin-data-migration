@@ -4283,6 +4283,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     # Release host slots and settle all issued requests before waiting.
                     # On re-entry the full lease, scope, risk and capacity gates run again.
                     worker_session.commit()
+                    from app.express_sample_contract import MAX_BATCH_PARTS
+                    # Retain performance history for this file only, never an old permit.
+                    policy = raiju_multipart.Parallelism(ceiling=MAX_BATCH_PARTS)
                     def run_remaining():
                         nonlocal resumed_window
                         if resumed_window:
@@ -4291,7 +4294,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                             raiju_multipart.run([n for n in missing if n not in checkpointed],
                                 part_size, _raiju_host_capacity, check_pause, copy_part, checkpoint,
                                 None if completed_bytes or resumed_window else full_digest, report,
-                                admit_batch=admit_batch, executor=pool, **timing_options)
+                                admit_batch=admit_batch, executor=pool, policy=policy, **timing_options)
                         except ExpressMultipartWindowClosed:
                             resumed_window = True
                             raise

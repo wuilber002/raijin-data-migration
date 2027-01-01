@@ -65,8 +65,9 @@ def effective_multipart_part_size(total_size: int, configured_size: int) -> int:
 
 class Parallelism:
     """Compare only full windows at the requested width, never unlike batches."""
-    def __init__(self):
-        self.width = 4
+    def __init__(self, ceiling=MAX_PARTS_IN_FLIGHT):
+        self.ceiling = ceiling
+        self.width = min(4, ceiling)
         self.speeds = deque(maxlen=5)
         self.low = 0
         self.healthy = 0
@@ -77,8 +78,8 @@ class Parallelism:
             # Host pressure, other transfers or a short tail break the streak.
             self.low = self.healthy = 0
             return
-        if self.width == 4 and self.last_cut == float("-inf"):
-            self.width = MAX_PARTS_IN_FLIGHT
+        if self.width == 4 and self.width < self.ceiling and self.last_cut == float("-inf"):
+            self.width = self.ceiling
             return
         if len(self.speeds) < self.speeds.maxlen:
             self.speeds.append(speed)
@@ -99,9 +100,9 @@ class Parallelism:
             self.speeds.append(speed)
             self.healthy += 1
             # Probe again after a stable period, even on a flat link.
-            if (self.width < MAX_PARTS_IN_FLIGHT and now - self.last_cut >= 60
+            if (self.width < self.ceiling and now - self.last_cut >= 60
                     and (speed > reference * 1.1 or self.healthy >= 3)):
-                self.width *= 2
+                self.width = min(self.ceiling, self.width * 2)
                 self.speeds.clear()
                 self.healthy = 0
         self.low = 0
@@ -231,6 +232,7 @@ def turn():
     ticket = object()
     with _lock:
         _waiting.append(ticket)
+        _changed.notify_all()
     try:
         yield ticket
     finally:
@@ -244,24 +246,38 @@ def part_pool():
     return ThreadPoolExecutor(max_workers=MAX_PARTS_IN_FLIGHT, thread_name_prefix="raiju-part")
 
 
+def _collect_peer_slot(ticket, requested, queued):
+    """Briefly coalesce recycled slots for a lone Express waiter. Called under _changed."""
+    remaining = .150 - (time.monotonic() - queued)
+    if (remaining > 0 and requested >= 2 and len(_waiting) == 1 and _waiting[0] is ticket
+            and _active > 1 and _budget.limit >= 2 * _active and _slots == _budget.limit - 1):
+        _changed.wait(remaining)
+        return True
+    return False
+
+
 def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None,
-        report_incomplete=None, executor=None):
+        report_incomplete=None, executor=None, policy=None):
     """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
-    policy = Parallelism()
+    express = policy is not None and admit_batch is not None
+    policy = policy or Parallelism()
     offset = 0
     with participant(), (part_pool() if executor is None else nullcontext(executor)) as pool:
         while offset < len(numbers):
             check()
             with turn() as ticket:
                 queued = time.monotonic()
+                requested = min(policy.width, len(numbers) - offset)
                 while True:
                     check()
                     with _lock:
                         if not _waiting:
                             raise RuntimeError("Multipart admission lost waiting ticket")
                         first = _waiting[0] is ticket and _slots < _budget.limit
+                        if first and express and _collect_peer_slot(ticket, requested, queued):
+                            continue
                     if first:
-                        admission = window(min(policy.width, len(numbers) - offset), part_size,
+                        admission = window(requested, part_size,
                                            capacity(part_size), ticket, recycle=True)
                         with admission as (count, release):
                             if count:
