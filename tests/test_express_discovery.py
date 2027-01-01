@@ -167,7 +167,8 @@ def test_cycle(inventory, monkeypatch, invalidate, limit):
     assert db.query(m.DiscoveryJob).count() == 1
 
 
-@pytest.mark.parametrize('case', ['normal', 'recovery', 'partial', 'other_error', 'disabled',
+@pytest.mark.parametrize('case', ['normal', 'recovery', 'checkpoint', 'missing_cursor', 'lock_retry',
+                                  'lock_defer', 'partial', 'other_error', 'disabled',
                                   'busy', 'revoked', 'changed', 'cancelled'])
 def test_cron_to_dedicated_worker(inventory, monkeypatch, case):
     from sqlalchemy.orm import sessionmaker
@@ -191,10 +192,18 @@ def test_cron_to_dedicated_worker(inventory, monkeypatch, case):
     job = db.query(m.DiscoveryJob).one()
     assert job.mode == 'P0_RECURRING'
     next_at = d.summaries(db)[run_id]['next_at']
-    if case != 'normal':
+    if case not in ('normal', 'lock_retry', 'lock_defer'):
         job.state, job.attempts, job.completed_at = 'FAILED', 1, now
         job.processing_started_at = now
         job.error = 'Source is no longer eligible for remote discovery'
+        if case in ('checkpoint', 'missing_cursor'):
+            job.error = 'OperationalError (e3q8)'
+            job.checkpoint_recorded_at = now
+            job.checkpoint_pages_completed, job.checkpoint_objects_observed = 289, 289000
+            db.add(m.Event(kind='P0_DISCOVERY_TIMING', source_id=source.id, created_at=now,
+                           message=d.json.dumps(dict(job_id=job.id, page=289, attempt=1))))
+            if case == 'checkpoint':
+                db.execute(d.cycles.update().values(cursor='continue'))
         if case == 'partial':
             job.checkpoint_pages_completed = 1
         if case == 'other_error':
@@ -212,10 +221,10 @@ def test_cron_to_dedicated_worker(inventory, monkeypatch, case):
         db.commit()
         d.tick(db, now)
         db.commit()
-        if case != 'recovery':
+        if case not in ('recovery', 'checkpoint'):
             assert job.state == ('CANCELLED' if case == 'cancelled' else 'FAILED')
             return
-        assert job.state == 'READY' and job.processing_started_at is None
+        assert job.state == 'READY' and (job.processing_started_at is None) == (case == 'recovery')
         d.tick(db, now)
         db.commit()
     calls = []
@@ -227,13 +236,31 @@ def test_cron_to_dedicated_worker(inventory, monkeypatch, case):
     monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (SimpleNamespace(list_objects_v2=listing), None, None))
     monkeypatch.setattr(w, 'discovery_resource_reason', lambda *_: None)
     monkeypatch.setattr(discovery_execution, 'SessionLocal', sessionmaker(bind=db.bind))
+    if case.startswith('lock_'):
+        from sqlalchemy.exc import OperationalError
+        merge = m.merge_discovery_rows
+        failures = [1] * (4 if case == 'lock_defer' else 1)
+        def contend(*args):
+            merge(*args)
+            if failures:
+                failures.pop()
+                raise OperationalError('checkpoint', {}, SimpleNamespace(sqlstate='55P03'))
+        monkeypatch.setattr(m, 'merge_discovery_rows', contend)
+        monkeypatch.setattr(d.time, 'sleep', lambda _: None)
     discovery_worker.run_once('raikou-ko')
     db.expire_all()
+    if case == 'lock_defer':
+        assert job.state == 'READY' and not job.checkpoint_pages_completed and not job.objects_new
+        assert not job.error and len(calls) == 1
+        return
     assert job.state == 'SUCCEEDED', job.error
-    assert job.attempts == (2 if case == 'recovery' else 1)
-    assert job.objects_new == 1 and job.checkpoint_pages_completed == 1
+    recovered = case in ('recovery', 'checkpoint')
+    assert job.attempts == (2 if recovered else 1)
+    assert job.objects_new == 1 and job.checkpoint_pages_completed == (290 if case == 'checkpoint' else 1)
+    if case == 'checkpoint':
+        assert calls[0]['ContinuationToken'] == 'continue'
     assert len(calls) == 1 and calls[0]['Prefix'] == ''
-    assert db.query(m.Event).filter_by(kind='P0_DISCOVERY_RECOVERED').count() == int(case == 'recovery')
+    assert db.query(m.Event).filter_by(kind='P0_DISCOVERY_RECOVERED').count() == int(recovered)
     assert source.status == 'DISCOVERED' and source.discovery_generation == 7
     assert db.query(m.DiscoveryJob).count() == 1 and not d.incomplete(db, run_id)
     assert d.summaries(db)[run_id]['next_at'] == next_at

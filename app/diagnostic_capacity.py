@@ -46,6 +46,10 @@ def capacity(session):
     data = point.get('payload')
     if not isinstance(data, dict):
         return result
+    from app.express_admission import awaiting_capture
+    capture = {}
+    capture['pending'] = awaiting_capture(session, data, evidence=capture)
+    result['restore_capture'] = capture
     for key in ('reason', 'pending_uncertainty', 'occupancy_uncertainty'):
         code = data.get(key)
         if isinstance(code, str) and re.fullmatch('[A-Z][A-Z0-9_]{0,63}', code):

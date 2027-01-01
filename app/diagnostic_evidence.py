@@ -382,7 +382,7 @@ def active_leases(session):
 def discovery_timings(session):
     from app.main import Event
     fields = ('job_id', 'attempt', 'page', 'objects', 'selected', 'client_builds',
-              'client_ms', 'list_ms', 'precommit_ms')
+              'client_ms', 'list_ms', 'precommit_ms', 'lock_retries')
     result = []
     records = session.execute(select(Event.source_id, Event.created_at, Event.message)
         .where(Event.kind == 'P0_DISCOVERY_TIMING').order_by(Event.id.desc()).limit(5001)).all()

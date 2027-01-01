@@ -126,6 +126,19 @@ def test_dispatch_renews_on_recovery_but_stops_on_risk(monkeypatch):
     assert point['recent_holds'][0]['last_admission']['competing_bytes'] == 42
 
 
+def test_capture_can_bridge_two_publications_without_extending_grants(monkeypatch):
+    wait = Mock()
+    monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)
+    calls = Mock(side_effect=[WindowUnavailable('RESTORE_CAPTURE_PENDING')] * 16 +
+                 [WindowUnavailable('RECOVERING'), 'fresh'])
+    assert worker.revalidate_express(calls, Mock(), progress=lambda: 1) == 'fresh'
+    assert wait.call_count == 17
+    calls = Mock(side_effect=WindowUnavailable('RESTORE_CAPTURE_PENDING'))
+    with pytest.raises(WindowUnavailable):
+        worker.revalidate_express(calls, Mock(), progress=lambda: 1)
+    assert calls.call_count == 34
+
+
 def test_refresh_exhaustion_schedules_durable_retry(monkeypatch):
     wait = Mock()
     monkeypatch.setattr(worker._worker_shutdown_requested, 'wait', wait)

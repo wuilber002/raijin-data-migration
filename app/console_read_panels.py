@@ -1249,7 +1249,7 @@ def _next_due_panel(connection, tenant, version, now):
     # Only applies to available turns after reserved work. Never
     # accelerate retries or change the original queue position on invalidation.
     slot = version % 10
-    if slot in (1, 3, 6, 8):
+    if slot in (1, 3, 5, 6, 8, 9):
         # The physical sample clock starts before the panel is queued. Waiting
         # ten seconds here can consume the overlap with the preceding budget.
         capacity = connection.execute(due.where(

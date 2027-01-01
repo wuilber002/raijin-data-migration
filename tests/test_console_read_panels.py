@@ -169,6 +169,7 @@ def test_capacity_turn_only_expedites_new_live_measurements():
         assert pick() == 'transfer-queue'
         db.execute(lane.insert().values(observed_at=now-timedelta(seconds=2)))
         assert pick() == 'observability'
+        assert pick(5) == pick(9) == 'observability'
         assert pick(4) == pick(7) == 'transfer-queue'
         job = jobs.update().where(jobs.c.family == 'observability')
         db.execute(job.values(attempts=1))

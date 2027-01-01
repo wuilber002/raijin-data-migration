@@ -4,6 +4,7 @@ from typing import Literal
 import json
 import re
 import time
+from sqlalchemy.exc import DBAPIError
 from app.schedule_engine import DiscoverySchedule
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -111,6 +112,54 @@ def authorized(db, source, schedule):
     return run, prefixes, ext
 
 
+def recover_checkpoint(db, now):
+    """One legacy retry only for the current, partially committed S3 cycle."""
+    from app import main as m
+    s, c, j = schedules.c, cycles.c, m.DiscoveryJob
+    candidate = (select(schedules).join(cycles, (c.job_id == s.job_id) & (c.run_id == s.run_id))
+        .join(j, (j.id == s.job_id) & (j.source_id == s.source_id))
+        .where(s.enabled, j.mode == MODE, j.state == 'FAILED', j.is_rediscovery,
+               j.error == 'OperationalError (e3q8)', j.lease_expires_at.is_(None),
+               j.completed_at.is_not(None), j.checkpoint_pages_completed > 0,
+               j.checkpoint_recorded_at <= j.completed_at, c.position >= 0,
+               c.cursor.is_not(None), c.cursor != ''))
+    for row in db.execute(candidate.order_by(s.job_id).limit(8)).all():
+        try:
+            with db.begin_nested():
+                source = m.wave_configurations.lock_source(db, row.source_id)
+                rule = db.execute(candidate.where(s.job_id == row.job_id, s.run_id == row.run_id)
+                                  .with_for_update()).first()
+                if not rule:
+                    continue
+                m.lock_inventory_writer(db, source)
+                run, prefixes, _ = authorized(db, source, rule)
+                Schedule.model_validate_json(rule.policy)
+                job = db.get(j, rule.job_id, populate_existing=True)
+                position = db.scalar(select(c.position).where(c.job_id == job.id))
+                if position >= len(prefixes) or prefixes[position] != job.checkpoint_prefix:
+                    continue
+                # Generic e3q8 is not proof of a lock timeout. Require the
+                # audited last page of this attempt and no later writer.
+                if db.scalar(select(j.id).where(j.source_id == source.id, j.id > job.id).limit(1)):
+                    continue
+                raw = db.scalar(select(m.Event.message).where(m.Event.source_id == source.id,
+                    m.Event.kind == 'P0_DISCOVERY_TIMING', m.Event.created_at <= job.completed_at)
+                    .order_by(m.Event.id.desc()).limit(1))
+                evidence = json.loads(raw or '{}')
+                if not isinstance(evidence, dict) or (evidence.get('job_id'), evidence.get('attempt'),
+                        evidence.get('page')) != (job.id, job.attempts, job.checkpoint_pages_completed):
+                    continue
+                job.state, job.available_at = 'READY', now
+                job.worker_id = job.completed_at = job.error = None
+                m.record_event(db, 'P0_DISCOVERY_RECOVERED',
+                    f'Discovery #{job.id} resumed after page {job.checkpoint_pages_completed}',
+                    source_id=source.id)
+                return True
+        except (m.HTTPException, RuntimeError, ValueError):
+            continue
+    return False
+
+
 def recover_misrouted(db, now):
     """Retry only a never-started cycle rejected by the old Kō dispatcher."""
     from app import main as m, express_revisions
@@ -152,6 +201,8 @@ def recover_misrouted(db, now):
 
 def tick(db, now):
     from app import main as m
+    if recover_checkpoint(db, now):
+        return
     s = schedules.c
     due = db.execute(select(schedules).where(s.enabled, s.next_at <= now)
                      .order_by(s.next_at, s.run_id).limit(1)).first()
@@ -287,6 +338,22 @@ def _profile(source):
             aws_auth_blocker.configuration_fingerprint(source) if source.aws_connection else None)
 
 
+def _contention(error):
+    code = getattr(error.orig, 'sqlstate', None) or getattr(error.orig, 'pgcode', None)
+    return code in ('55P03', '40001', '40P01')
+
+
+def _defer_checkpoint(db, identity, source_id):
+    from app import main as m
+    _, job, *_ = _snapshot(db, identity, source_id)
+    job.state, job.available_at = 'READY', m.utcnow() + timedelta(seconds=10)
+    job.worker_id = job.lease_expires_at = None
+    m.record_event(db, 'P0_DISCOVERY_CHECKPOINT_DEFERRED',
+        f'Discovery #{job.id}: lock contention after page {job.checkpoint_pages_completed}',
+        source_id=source_id)
+    db.commit()
+
+
 def process(db, settings, job):
     from app import main as m, real_worker as w, incremental_pipeline
     identity = job._incremental_claim
@@ -311,56 +378,72 @@ def process(db, settings, job):
             listing = time.monotonic()
             page = s3.list_objects_v2(**request)
             list_ms = round((time.monotonic() - listing) * 1000)
-            rows, token = incremental_pipeline._page(page, identity[0], request['Prefix'], cycle.cursor)
-            source, job, current, run, prefixes, ext = _snapshot(db, identity, source_id)
-            if profile != _profile(source):
-                raise ValueError('P0_SELECTION_CHANGED')
-            if current != cycle:
-                raise w.DiscoveryJobCancelled()
-            selected = []
-            for row in rows:
-                key = row['object_key']
-                if row['state'] == 'FOLDER_MARKER' or (ext and not (
-                        key if ext.sensitive else key.lower()).endswith(ext.patterns)):
-                    continue
-                row.pop('job_id')
-                row.update(source_id=source_id, state=m.ObjectState.DISCOVERED)
-                selected.append(row)
-            isolated = is_isolated(cycle, job)
-            if selected:
-                m.merge_discovery_rows(db, source, selected, job)
-            now = m.utcnow()
-            job.checkpoint_pages_completed += 1
-            job.checkpoint_objects_observed += len(rows)
-            job.checkpoint_bytes_observed += sum(r['size_bytes'] for r in rows)
-            job.checkpoint_recorded_at = now
-            pos = cycle.position + int(not token)
-            db.execute(cycles.update().where(cycles.c.job_id == job.id).values(
-                position=pos, cursor=token, isolated=isolated))
-            done = pos == len(prefixes)
-            release = done or index + 1 >= PAGE_LIMIT or time.monotonic() - started >= TURN_SECONDS
-            if release:
-                job.worker_id = job.lease_expires_at = job.error = None
-            if done:
-                job.state, job.completed_at = 'SUCCEEDED', now
-                from app import wave_configuration_totals
-                wave_configuration_totals.invalidate_open_normal_selections(db, source_id)
-                m.record_event(db, 'P0_DISCOVERY_COMPLETED', f'P0 #{run.id}: discovery #{job.id}', source_id=source_id)
-            else:
-                job.checkpoint_prefix = prefixes[pos]
-                if release:
-                    job.state, job.available_at = 'READY', now
-            timing = dict(job_id=job.id, attempt=identity[1], page=job.checkpoint_pages_completed,
-                          objects=len(rows), selected=len(selected), client_builds=int(auth_ms is not None),
-                          client_ms=auth_ms, list_ms=list_ms, precommit_ms=round((time.monotonic()-begin)*1000))
-            m.record_event(db, 'P0_DISCOVERY_TIMING', json.dumps(timing), source_id=source_id)
-            db.commit()
-            if release:
-                return
+            for retry in range(4):
+                try:
+                    rows, token = incremental_pipeline._page(page, identity[0], request['Prefix'], cycle.cursor)
+                    source, job, current, run, prefixes, ext = _snapshot(db, identity, source_id)
+                    if profile != _profile(source):
+                        raise ValueError('P0_SELECTION_CHANGED')
+                    if current != cycle:
+                        raise w.DiscoveryJobCancelled()
+                    selected = []
+                    for row in rows:
+                        key = row['object_key']
+                        if row['state'] == 'FOLDER_MARKER' or (ext and not (
+                                key if ext.sensitive else key.lower()).endswith(ext.patterns)):
+                            continue
+                        row.pop('job_id')
+                        row.update(source_id=source_id, state=m.ObjectState.DISCOVERED)
+                        selected.append(row)
+                    isolated = is_isolated(cycle, job)
+                    if selected:
+                        m.merge_discovery_rows(db, source, selected, job)
+                    now = m.utcnow()
+                    job.checkpoint_pages_completed += 1
+                    job.checkpoint_objects_observed += len(rows)
+                    job.checkpoint_bytes_observed += sum(r['size_bytes'] for r in rows)
+                    job.checkpoint_recorded_at = now
+                    pos = cycle.position + int(not token)
+                    db.execute(cycles.update().where(cycles.c.job_id == job.id).values(
+                        position=pos, cursor=token, isolated=isolated))
+                    done = pos == len(prefixes)
+                    release = done or index + 1 >= PAGE_LIMIT or time.monotonic() - started >= TURN_SECONDS
+                    if release:
+                        job.worker_id = job.lease_expires_at = job.error = None
+                    if done:
+                        job.state, job.completed_at = 'SUCCEEDED', now
+                        from app import wave_configuration_totals
+                        wave_configuration_totals.invalidate_open_normal_selections(db, source_id)
+                        m.record_event(db, 'P0_DISCOVERY_COMPLETED', f'P0 #{run.id}: discovery #{job.id}', source_id=source_id)
+                    else:
+                        job.checkpoint_prefix = prefixes[pos]
+                        if release:
+                            job.state, job.available_at = 'READY', now
+                    timing = dict(job_id=job.id, attempt=identity[1], page=job.checkpoint_pages_completed,
+                                  lock_retries=retry, objects=len(rows), selected=len(selected), client_builds=int(auth_ms is not None),
+                                  client_ms=auth_ms, list_ms=list_ms, precommit_ms=round((time.monotonic()-begin)*1000))
+                    m.record_event(db, 'P0_DISCOVERY_TIMING', json.dumps(timing), source_id=source_id)
+                    db.commit()
+                    if release:
+                        return
+                    break
+                except DBAPIError as error:
+                    db.rollback()
+                    if not _contention(error):
+                        raise
+                    if retry == 3:
+                        # Never advance the cursor on a failed commit. Yield
+                        # the lease, keeping the previous checkpoint intact.
+                        _defer_checkpoint(db, identity, source_id)
+                        return
+                    time.sleep((0.15, 0.45, 1.2)[retry])
     except (w.DiscoveryMaintenancePause, w.DiscoveryJobCancelled):
         db.rollback()
     except Exception as exc:
         db.rollback()
+        if isinstance(exc, DBAPIError) and _contention(exc):
+            # Even the yield can contend. The expired claim is recoverable.
+            return
         try:
             source = m.wave_configurations.lock_source(db, source_id)
             job = _owned(db, identity)
@@ -370,6 +453,8 @@ def process(db, settings, job):
         m.aws_auth_blocker.record_failure(db, source, exc)
         job.state, job.completed_at, job.lease_expires_at = 'FAILED', m.utcnow(), None
         job.error = w.safe_worker_error_summary(exc)
+        if job.error == 'OperationalError (e3q8)':
+            job.error = 'Discovery database error: ' + job.error
         m.record_event(db, 'P0_DISCOVERY_FAILED', job.error, source_id=source_id)
         db.commit()
 

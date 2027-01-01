@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from math import ceil, isfinite
 
-from sqlalchemy import BigInteger, case, func, or_, select
+from sqlalchemy import BigInteger, case, func, literal, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import restore_slack
@@ -158,13 +158,15 @@ def _queued_demand(session, queue, queued, future_bytes, started, deadline):
     return ready, deferred
 
 
-def awaiting_capture(session, budget, *, issuing_task_id=None):
+def awaiting_capture(session, budget, *, issuing_task_id=None, evidence=None):
     """The durable task fences both dispatch and the next restore across restarts."""
     from app import main
     tasks, waves = main.Task, main.Wave
     observed = budget.get('observed_submissions', [])
     if (not isinstance(observed, list) or len(observed) > restore_slack.MAX_GROUPS
             or any(type(identity) is not int for identity in observed)):
+        if evidence is not None:
+            evidence.update(reason='INVALID_SUBMISSION_EVIDENCE')
         return True
     # A proven unissued capacity hold cannot block the P0 progress needed
     # to clear it. Other retries may have sent an AWS request already.
@@ -186,11 +188,24 @@ def awaiting_capture(session, budget, *, issuing_task_id=None):
     # Check both kinds of evidence at one database instant. A task may
     # be cancelled mid-CreateJob, before Sei can persist the returned ID.
     interrupted = restore_slack.interrupted_submissions().subquery()
-    live = select(pending.exists().label('blocked')).subquery()
-    rows = session.execute(select(live.c.blocked, interrupted).select_from(
-        live.outerjoin(interrupted, live.c.blocked.is_(False)))).all()
-    return rows[0].blocked or (rows[0].wave_id is not None
-                               and restore_slack.interrupted_restore_uncertain(rows))
+    live = pending.with_only_columns(tasks.id.label('task_id'), tasks.wave_id.label('pending_wave'),
+        tasks.state.label('task_state'), waves.source_id).limit(1).subquery()
+    anchor = select(literal(1).label('one')).subquery()
+    rows = session.execute(select(live, interrupted).select_from(
+        anchor.outerjoin(live, anchor.c.one == 1).outerjoin(interrupted, live.c.task_id.is_(None)))).all()
+    row = rows[0]
+    if row.task_id is not None:
+        if evidence is not None:
+            evidence.update(task_id=row.task_id, wave_id=row.pending_wave, source_id=row.source_id,
+                task_state=row.task_state, reason='AWAITING_PUBLICATION' if row.task_state == 'SUCCEEDED'
+                else 'SUBMISSION_IN_PROGRESS' if row.task_state == 'RUNNING' else 'SUBMISSION_QUEUED')
+        return True
+    if row.wave_id is not None and restore_slack.interrupted_restore_uncertain(rows):
+        if evidence is not None:
+            evidence.update(reason='INTERRUPTED_SUBMISSION', wave_ids=sorted({r.wave_id for r in rows
+                if restore_slack.interrupted_restore_uncertain([r])})[:restore_slack.MAX_INTERRUPTED])
+        return True
+    return False
 
 
 def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, issuing_task_id=None):

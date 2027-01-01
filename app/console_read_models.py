@@ -2519,13 +2519,21 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 version = int(current['version'])+1
         preparation_timing.phase('panel_work')
         panel_processed = 0
+        # A captured job row is locked through commit. On selected
+        # PostgreSQL turns leave expensive panel rendering to the next
+        # transaction, after releasing the producer's checkpoint inbox.
+        # Keep the normal scheduling path on other turns to bound deferral.
+        release_checkpoint = (connection.dialect.name == 'postgresql'
+            and version > int(current['version']) and int(current['version']) % 3 == 0
+            and any(kind == 'discovery_jobs' for kind, _ in consumed))
         if shared_turn and remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
             seeded = panels.seed(connection, current, int(current["version"]) + 1, remaining)
             inventory_processed += seeded
             remaining -= seeded
             if seeded:
                 version = int(current["version"]) + 1
-        if shared_turn and remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
+        if (not release_checkpoint and shared_turn and remaining > 0 and next_state == "SHADOW"
+                and time.monotonic() - started < budget_seconds):
             panel_processed = (panels.tick(connection, current, int(current['version'])+1, preferred_family='wave-cost', max_units=remaining)
                 if int(current['version']) % 4 == 3 and cost_publications.panel_due(connection, current, now())
                 else panels.tick(connection, current, int(current["version"]) + 1, max_units=remaining))

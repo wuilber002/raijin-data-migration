@@ -501,6 +501,8 @@ def revalidate_express(operation, check, *, progress=None, renewal_trace=None):
     previous = progress() if progress else None
     retries = 0
     deadline = None
+    started_wait = None
+    capture_wait = False
     while True:
         try:
             return operation()
@@ -513,9 +515,15 @@ def revalidate_express(operation, check, *, progress=None, renewal_trace=None):
                 current = progress()
                 if current > previous:
                     retries, deadline, previous = 0, None, current
-                if deadline is None:
-                    deadline = time.monotonic() + 30
-                if retries >= 15 or time.monotonic() >= deadline:
+                    started_wait, capture_wait = None, False
+                if started_wait is None:
+                    started_wait = time.monotonic()
+                # A capture barrier can require two distinct healthy samples.
+                # Keep the settled session, never the expired capacity grant.
+                # Changing reasons cannot restart the clock.
+                capture_wait |= str(exc) in ('RESTORE_CAPTURE_PENDING', 'RECOVERING', 'UNAVAILABLE')
+                deadline = started_wait + (65 if capture_wait else 30)
+                if retries >= (33 if capture_wait else 15) or time.monotonic() >= deadline:
                     raise
             elif retries >= 4:
                 raise

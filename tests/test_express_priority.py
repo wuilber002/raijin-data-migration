@@ -933,6 +933,11 @@ def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monk
     pending.state, wave.status = 'SUCCEEDED', after_poll
     wave.batch_job_id = 'issued-before-capture'
     session.commit()
+    from app import express_admission
+    evidence = {}
+    assert express_admission.awaiting_capture(session, {}, evidence=evidence)
+    assert evidence == dict(task_id=pending.id, wave_id=wave.id, source_id=wave.source_id,
+                            task_state='SUCCEEDED', reason='AWAITING_PUBLICATION')
     assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
     point['payload']['observed_submissions'] = [pending.id]
     assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]

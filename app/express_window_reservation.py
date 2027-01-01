@@ -655,6 +655,15 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     def hold(reason):
         return None, 0, reason
 
+    def capture_pending(session, budget):
+        if window.timing is None:
+            return awaiting_capture(session, budget)
+        evidence = {}
+        pending = awaiting_capture(session, budget, evidence=evidence)
+        if pending:
+            window.timing.point['last_restore_capture'] = dict(evidence, at=clock().isoformat())
+        return pending
+
     def competing_bytes(session, accounted, stamp):
         queue = main.TransferQueueItem
         leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
@@ -772,7 +781,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 samples_changed = (len(samples) != restore_slack.SAMPLES
                                    or restore_slack.sample_basis(samples) != admitted_sample_basis)
             if row and not samples_changed:
-                if awaiting_capture(session, {'observed_submissions': admitted_submissions}):
+                if capture_pending(session, {'observed_submissions': admitted_submissions}):
                     return 'RESTORE_CAPTURE_PENDING'
                 if priority.risk_pending(session, row, clock()):
                     return 'RESTORE_RISK'
@@ -909,7 +918,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return hold('UNKNOWN_VERSION')
         if restore_slack.bandwidth_limit_changed(budget, settings.max_throughput_mbps):
             return hold('BANDWIDTH_LIMIT_CHANGED')
-        if awaiting_capture(session, budget):
+        if capture_pending(session, budget):
             return hold('RESTORE_CAPTURE_PENDING')
         stamp = clock()
         if priority.risk_pending(session, settings, stamp):
@@ -946,9 +955,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)
         return budget, extra, None
 
-    return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
+    window = DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
                          checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier,
                          issue_hold=issue_hold, delivery_guard=delivery_guard, import_run_id=import_run_id)
+    return window
 
 
 def recover_orphan(session, item_id, lease_token, token, *, evidence):
