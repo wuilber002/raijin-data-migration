@@ -342,6 +342,7 @@ def test_import_finalization_without_capacity_pin(archive_dispatch, monkeypatch,
         return deadline
 
     monkeypatch.setattr(gate, 'prepare_commit', prepare)
+    monkeypatch.setattr(priority, 'published', Mock(side_effect=AssertionError('capacity pin')))
     monkeypatch.setattr(gate, 'observe', Mock(side_effect=AssertionError('capacity pin')))
 
     def transfer():

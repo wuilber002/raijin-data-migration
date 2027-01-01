@@ -458,6 +458,22 @@ class DurableWindow:
                 raise WindowUnavailable(busy_reason)
             if self.barrier:
                 # Read-only preflight; never issues a grant.
+                if self.observe_commit:
+                    from app.main import ObjectRecord, TransferQueueItem
+                    # A full checkpoint permits inspection, not a remote write.
+                    # Missing or mismatched OCI parts still require fresh grants.
+                    complete = session.scalar(select(ObjectRecord.id)
+                        .join(TransferQueueItem, TransferQueueItem.object_id == ObjectRecord.id)
+                        .where(TransferQueueItem.id == self.item_id,
+                               ObjectRecord.size_bytes > 0,
+                               ObjectRecord.transfer_progress_bytes == ObjectRecord.size_bytes,
+                               ObjectRecord.multipart_upload_id.is_not(None),
+                               ObjectRecord.multipart_upload_marker.is_not(None)))
+                    if complete is not None:
+                        _, _, hold = self.observe_commit(session)
+                        if hold:
+                            raise WindowUnavailable(hold)
+                        return
                 budget, extra, hold = (self.observe_parts or self.observe)(session)
                 reason = hold or restore_slack.simulate(budget, extra, self.clock())
                 if reason != 'WOULD_FIT':

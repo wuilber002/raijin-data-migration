@@ -73,7 +73,14 @@ def candidate(session, source_ids, now, *, claim, holds):
                s.continuous_transfer_drain_requested.is_(False),
                project.continuous_transfer_drain_requested.is_(False),
                m.source_region_aligned_condition(), ~select(reservation.c.id).exists())
-        .order_by(q.restore_expires_at.asc().nulls_last(), q.available_at, q.id).limit(1))
+        # Only a scheduling hint. The executor must match every OCI receipt
+        # before committing; a progress counter is not delivery evidence.
+        .order_by(q.restore_expires_at.asc().nulls_last(),
+                  ((q.state == 'MULTIPART_RESUME') & (o.size_bytes > 0)
+                   & (o.transfer_progress_bytes == o.size_bytes)
+                   & o.multipart_upload_id.is_not(None)
+                   & o.multipart_upload_marker.is_not(None)).desc(),
+                  q.available_at, q.id).limit(1))
     if claim:
         query = query.with_for_update(of=(q, w, o, s, project), skip_locked=True)
     row = session.execute(query.execution_options(populate_existing=True)).first()
