@@ -29,6 +29,7 @@ class Sampler:
         self.started = clock()
         self.lock = Lock()
         self.active = set()
+        self.parts = {}
         self.progress = {}
         self.events = deque()
         self.multipart_until = 0
@@ -43,6 +44,25 @@ class Sampler:
         with self.lock:
             self.active.discard(key)
             self.progress.pop(key, None)
+            self.parts.pop(key, None)
+
+    def multipart(self, key, part_size):
+        with self.lock:
+            self.parts[key] = dict(part_bytes=part_size, active=0, inflight_bytes=0)
+
+    @contextmanager
+    def copying_part(self, key, size):
+        # Count an internal retry once, and never retain failed requests.
+        with self.lock:
+            gauge = self.parts[key]
+            gauge['active'] += 1
+            gauge['inflight_bytes'] += size
+        try:
+            yield
+        finally:
+            with self.lock:
+                gauge['active'] -= 1
+                gauge['inflight_bytes'] -= size
 
     def _expire(self, now):
         while self.events and self.events[0][0] <= now - MULTIPART_WINDOW:
@@ -79,6 +99,8 @@ class Sampler:
                     sizes[key] += size
             self.dirty = bool(self.events)
             rates = {k: round(sizes[k] * 8 / window / 1e6, 2) for k in self.active}
+            if self.parts:
+                rates['_parts'] = {k: dict(v) for k, v in self.parts.items() if k in self.active}
             if window != WINDOW:
                 rates["_window"] = window
             stalled = sum(now - at >= 120 for at in self.progress.values())
@@ -135,8 +157,8 @@ def publishing(sessions):
                 if row:
                     from app.raiju_multipart import snapshot
                     lane = snapshot()
-                    if lane.get("windows") or lane["participants"]:
-                        rates = json.loads(row["rates"])
+                    rates = json.loads(row["rates"])
+                    if lane.get("windows") or lane["participants"] or "_parts" in rates:
                         rates["_multipart"] = lane
                         row["rates"] = json.dumps(rates)
                     with sessions() as session:

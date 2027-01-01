@@ -24,6 +24,34 @@ def test_bundle_separates_slot_evidence_and_rejects_unknown_keys(session):
     assert not rows[1]["valid"] and "not-exported" not in str(rows)
 
 
+def test_multipart_meter_tracks_partial_tail_and_failure(session):
+    from app.raiju_multipart import snapshot
+    clock = [0]
+    sampler = m.raiju_throughput.Sampler(lambda: clock[0])
+    sampler.begin("1:2")
+    sampler.begin("2:3")
+    sampler.multipart("1:2", 64)
+    clock[0] = 30
+    with sampler.copying_part("1:2", 64):
+        with pytest.raises(RuntimeError):
+            with sampler.copying_part("1:2", 7):
+                row = sampler.sample()
+                raise RuntimeError("upload failed")
+        assert json.loads(sampler.sample()["rates"])["_parts"]["1:2"]["active"] == 1
+    assert json.loads(sampler.sample()["rates"])["_parts"]["1:2"]["inflight_bytes"] == 0
+    sampler.finish("1:2")
+    assert "_parts" not in json.loads(sampler.sample()["rates"])
+    row["rates"] = json.dumps(dict(json.loads(row["rates"]), _multipart=snapshot()))
+    m.raiju_throughput.persist(session, row)
+    now = row["observed_at"]
+    frame = m.current_lane_rate(session, now)
+    gauge = dict(active=2, part_bytes=64, inflight_bytes=71)
+    assert frame["transfer_multipart"]["workers"] == {"1:2": gauge}
+    assert set(frame["transfer_worker_rates"]) == {"1:2", "2:3"}
+    assert not m.current_lane_rate(session, now + timedelta(seconds=16))["transfer_multipart"]
+    assert diagnostic_evidence.display_frames(session, now)["rows"][0]["valid"]
+
+
 def test_stall_is_per_attempt_and_expires(session):
     clock = [0]
     sampler = m.raiju_throughput.Sampler(lambda: clock[0])

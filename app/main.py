@@ -12568,11 +12568,17 @@ def current_lane_rate(session, now):
         valid = now < until and _valid_lane_rate(row.mbps)
         rates = json.loads(row.rates) if valid else {}
         health = rates.pop("_health", {})
-        rates.pop("_multipart", None)
+        lane = rates.pop("_multipart", None)
+        parts = rates.pop("_parts", {})
+        multipart = None
+        if parts and isinstance(lane, dict):
+            from app.raiju_multipart import MAX_PARTS_IN_FLIGHT
+            multipart = dict(workers=parts, maximum=MAX_PARTS_IN_FLIGHT,
+                             occupied=lane.get('occupied'), limit=lane.get('effective_limit', lane.get('budget')))
         return dict(transfer_live_mbps=row.mbps if valid else None,
                     transfer_live_window_seconds=rates.pop("_window", raiju_throughput.WINDOW),
                     transfer_sample_at=at if valid else None, transfer_sample_valid_until=until,
-                    transfer_health=health, transfer_worker_rates=rates)
+                    transfer_health=health, transfer_worker_rates=rates, transfer_multipart=multipart)
     gap = timedelta(seconds=transfer_planning_rate.MAX_GAP_SECONDS)
     for at, rate in session.execute(_lane_samples(now - gap, now, 8)):
         at = utc_timestamp(at)

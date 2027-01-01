@@ -114,7 +114,15 @@ def display_frames(session, now):
         result.append(frame)
         try:
             rates = json.loads(raw) if len(raw) <= CELL_LIMIT else None
+            parts = {}
             if isinstance(rates, dict):
+                parts = rates.pop('_parts', {})
+                if not isinstance(parts, dict) or any(
+                        key not in rates or not isinstance(gauge, dict)
+                        or set(gauge) != {'active', 'part_bytes', 'inflight_bytes'}
+                        or any(type(value) is not int or value < 0 for value in gauge.values())
+                        for key, gauge in parts.items()):
+                    raise ValueError
                 window = rates.pop("_window", WINDOW)
                 if type(window) is not int or not WINDOW <= window <= MULTIPART_WINDOW:
                     raise ValueError
@@ -142,7 +150,8 @@ def display_frames(session, now):
         except (ValueError, TypeError, OverflowError, RecursionError):
             invalid += 1
             continue
-        workers = [{'attempt': aliases.setdefault(key, len(aliases)+1), 'mbps': value}
+        workers = [{'attempt': aliases.setdefault(key, len(aliases)+1), 'mbps': value,
+                    **({'multipart': parts[key]} if key in parts else {})}
                    for key,value in rates.items()]
         active = round(sum(rates.values()), 2)
         delta = round(total-active, 2)

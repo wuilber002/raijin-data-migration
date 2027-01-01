@@ -8260,6 +8260,14 @@ async function saveAwsConnectionRegion(event){
   .raiju-card{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:.32rem;padding:.5rem .32rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
   .raiju-card b,.raiju-stat{display:flex;gap:.4rem;align-items:center}
   .raiju-stat{gap:.25rem;font-size:.69rem;white-space:nowrap}
+  .raiju-stat:has(.raiju-meter){gap:.16rem;min-width:0}
+  .raiju-stat:has(.raiju-meter).wide-volume{font-size:.60rem;letter-spacing:-.025em}
+  .raiju-meter{margin-inline-start:auto;display:flex;align-items:center;gap:.16rem;
+    flex:0 1 2.65rem;min-width:1.65rem;color:#55e2aa;font-size:.62rem;font-weight:700;
+    letter-spacing:normal;cursor:help;border-radius:3px}
+  .raiju-meter:focus-visible{outline:1px solid currentColor;outline-offset:2px}
+  .raiju-card .raiju-meter svg{flex:1;min-width:0;width:2rem;height:.63rem;stroke:none;fill:#415471}
+  .raiju-meter rect.active{fill:#42df98}
   .raiju-stat.long-rate{font-size:.6rem;letter-spacing:-.025em}
   .raiju-card b{height:1rem;font-size:.72rem;letter-spacing:-.02em;margin-bottom:.12rem;gap:.14rem;white-space:nowrap}
   .raiju-wave-id{margin-inline-start:auto;padding:.08rem .14rem;border-radius:.25rem;background:#263c59;color:#bae6fd;font-size:.625rem;font-weight:650;min-width:0;text-overflow:ellipsis;overflow:hidden}

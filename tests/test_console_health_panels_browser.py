@@ -49,6 +49,27 @@ def test_transfer_health_alerts(health):
     assert 'without confirmed progress' not in health.inner_text('#alerts')
 
 
+def test_multipart_meter_is_per_attempt(health):
+    health.evaluate("""async()=>{
+      document.querySelector('#view-queue').insertAdjacentHTML('beforeend',
+        '<div class="raiju-card copying" data-sample-key="1:2"><span class="raiju-stat"><svg class="raiju-copiedBytes"></svg>37.19 GB</span></div>');
+      window.raijinLocale=()=> 'en-US';
+      Object.assign(ops.activity,{transfer_sample_at:new Date().toISOString(),
+        transfer_sample_valid_until:new Date(Date.now()+15000).toISOString(),
+        transfer_worker_rates:{'1:2':81},transfer_multipart:{maximum:8,occupied:20,limit:24,
+          workers:{'1:2':{active:4,part_bytes:65536,inflight_bytes:262144}}}});
+      await RaijinHealthPanels.refreshCore();
+    }""")
+    meter = health.locator('.raiju-meter')
+    assert meter.locator('rect').count() == 8
+    assert meter.locator('rect.active').count() == 4
+    assert '20 / 24' in meter.get_attribute('data-popup-text')
+    health.evaluate("()=>{window.raijinLocale=()=> 'pt-BR';RaijinHealthPanels.syncRates()}")
+    assert 'Partes ativas: 4 / 8' in meter.get_attribute('aria-label')
+    health.evaluate("()=>{document.querySelector('.raiju-card').dataset.sampleKey='1:3';RaijinHealthPanels.syncRates()}")
+    assert not meter.count()
+
+
 def test_frame_updates_worker_and_total_together(health):
     health.evaluate("""async()=>{
       document.querySelector('#view-queue').insertAdjacentHTML('beforeend',

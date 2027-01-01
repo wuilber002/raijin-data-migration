@@ -2850,6 +2850,7 @@
   "transferLane.raijuRole": "Raiju copies files to the destination.",
   "transferLane.sourceSummary": "Active sources",
   "transferLane.waveId": "Wave #{{id}}",
+  "transferLane.multipartMeter": "Multipart concurrency\nActive parts: {{active}} / {{max}}\nPart size: {{size}}\nIn-flight data: {{volume}}\nGlobal slots in use: {{used}} / {{limit}}",
   "transferLane.raijuInfo": "Source: {{source}}\nWave #{{id}}: {{wave}}\nFile: {{file}}",
   "transferLane.copiedBytes": "Transferred",
   "transferLane.fileSize": "File size",

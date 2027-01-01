@@ -66,11 +66,45 @@
     });
   };
   const metricObserver = new ResizeObserver(fitMetrics);
+  const syncMultipart = (card, lane) => {
+    const row = card.querySelector('.raiju-copiedBytes')?.parentElement;
+    if (!row) return;
+    const gauge = lane?.workers?.[card.dataset.sampleKey];
+    let meter = row.querySelector('.raiju-meter');
+    if (!gauge || !Number.isInteger(gauge.active) || !Number.isInteger(lane.maximum) ||
+        lane.maximum < 1 || lane.maximum > 32 || gauge.active < 0 || gauge.active > lane.maximum ||
+        ![gauge.part_bytes, gauge.inflight_bytes, lane.occupied, lane.limit].every(n=>Number.isSafeInteger(n)&&n>=0)) {
+      meter?.remove();
+      row.classList.remove('wide-volume');
+      return;
+    }
+    if (!meter) {
+      meter = document.createElement('span');
+      meter.className = 'raiju-meter';
+      meter.tabIndex = 0;
+      meter.setAttribute('role', 'img');
+      row.classList.toggle('wide-volume', row.textContent.trim().length > 8);
+      row.append(meter);
+    }
+    const label = window.t('transferLane.multipartMeter', {
+      active:gauge.active, max:lane.maximum, size:bytes(gauge.part_bytes),
+      volume:bytes(gauge.inflight_bytes), used:lane.occupied, limit:lane.limit
+    });
+    meter.dataset.popupText = label;
+    meter.setAttribute('aria-label', label);
+    const state = gauge.active + '/' + lane.maximum;
+    if (meter.dataset.state === state) return;
+    meter.dataset.state = state;
+    const bars = Array.from({length:lane.maximum}, (_,i) =>
+      `<rect class="${i<gauge.active?'active':''}" x="${4*i}" width="2.8" height="10" rx=".8"/>`).join('');
+    meter.innerHTML = `<svg viewBox="0 0 ${lane.maximum*4} 10" preserveAspectRatio="none" aria-hidden="true">${bars}</svg>${gauge.active}`;
+  };
   const syncRates = () => {
     const data = globalOperations?.activity;
-    if (!data?.transfer_worker_rates) return;
-    const fresh = Date.parse(data.transfer_sample_valid_until) > Date.now();
+    const fresh = Date.parse(data?.transfer_sample_valid_until) > Date.now();
     for (const card of document.querySelectorAll('.raiju-card.copying[data-sample-key]')) {
+      syncMultipart(card, fresh ? data.transfer_multipart : null);
+      if (!data?.transfer_worker_rates) continue;
       const line = card.querySelector('.raiju-speed')?.parentElement;
       if (!line) continue;
       const rate = fresh ? data.transfer_worker_rates[card.dataset.sampleKey] : null;
@@ -313,7 +347,8 @@
     }, render: acceptHost, after: () => recovered('host'), onError: () => failed('host')});
   const queueVisible = () => Boolean(document.querySelector('#view-queue.active'));
   const frameFields = data => Object.fromEntries(['transfer_live_mbps','transfer_live_window_seconds',
-    'transfer_sample_at','transfer_sample_valid_until','transfer_worker_rates','transfer_health'].map(key=>[key,data[key]]));
+    'transfer_sample_at','transfer_sample_valid_until','transfer_worker_rates','transfer_health',
+    'transfer_multipart'].map(key=>[key,data[key]]));
   // Refresh only the indexed frame, not the inventory or the complete Queue.
   let readingFrame = false;
   const liveQueue = () => queueVisible() && !document.hidden &&

@@ -4054,6 +4054,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 worker_session.commit()
 
             part_size = int(obj.multipart_part_size or effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size))
+            sampler.multipart(sample_key, part_size)
             upload_identity = (upload_id, obj.multipart_upload_marker, obj.multipart_part_size)
             total_parts = (obj.size_bytes + part_size - 1) // part_size
             size, source_id = obj.size_bytes, obj.source_id
@@ -4100,6 +4101,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
 
             def copy_part(number):
                 expected = expected_part_size(size, number, part_size)
+                with sampler.copying_part(sample_key, expected):
+                    return transfer_part(number, expected)
+
+            def transfer_part(number, expected):
                 start = (number - 1) * part_size
                 times = dict(download=0., upload=0., checksum=0.)
                 for attempt in range(2):
