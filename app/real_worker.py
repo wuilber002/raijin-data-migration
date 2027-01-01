@@ -3570,6 +3570,8 @@ def multipart_parts_on_oci(client, namespace: str, bucket: str, key: str, upload
         kwargs = {"limit": 1000}
         if page:
             kwargs["page"] = page
+        from app.raiju_ownership import fence
+        fence()()
         response = client.list_multipart_upload_parts(namespace, bucket, key, upload_id, **kwargs)
         # OCI's SDK commonly returns a bare list,
         # JSON endpoint is decoded by the SDK as ``{"parts": [...]}``.  Both
@@ -3719,6 +3721,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     """
     with SessionLocal() as worker_session, ExitStack() as final_window:
         from app import checkpoint_guard
+        from app.raiju_ownership import fence
+        verify_owner = fence()
+        verify_owner()
         renewal_trace = None
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
@@ -3810,6 +3815,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 raise RuntimeError("Incremental object lacks current discovery evidence")
             read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
+        verify_owner()
         response = s3.get_object(**read_args) if direct and not empty_import else s3.head_object(**read_args)
         wrong_class = (incremental or express_window is not None) and not _standard_source_read(response)
         if imported:
@@ -3830,6 +3836,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         if not direct and (response.get("ContentLength", obj.size_bytes) != obj.size_bytes or
                            (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
             raise RuntimeError("S3 object changed since discovery; refusing multipart copy")
+        if preserve_s3_tags:
+            verify_owner()
         tags = s3.get_object_tagging(**args).get("TagSet", []) if preserve_s3_tags else []
         body = response["Body"] if direct and not empty_import else None
         # OCI metadata is preserved where supported. S3 object tags have no
@@ -3946,6 +3954,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             if direct_clients is not None:
                 oci_client = direct_clients.acquire()
             try:
+                verify_owner()
                 oci_client.put_object(
                     namespace, destination_bucket, destination_key, payload,
                     content_length=obj.size_bytes, content_type=response.get("ContentType"), opc_meta=metadata,
@@ -4069,6 +4078,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         worker_session.commit()
                         raise ExpressMultipartWindowClosed(str(exc)) from exc
                 try:
+                    verify_owner()
                     create = oci_client.create_multipart_upload(
                         namespace, destination_bucket, details, opc_checksum_algorithm="SHA256", **create_options)
                     upload_id = create.data.upload_id
@@ -4155,6 +4165,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     check_pause()
                     try:
                         before = time.monotonic()
+                        verify_owner()
                         part = s3.get_object(**ranges, Range=f"bytes={start}-{start + expected - 1}")
                         try:
                             if incremental or express_window is not None:
@@ -4183,6 +4194,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                                                             request_options["opc_client_request_id"])
                             times["express_guard"] = time.monotonic() - before
                             before = time.monotonic()
+                        verify_owner()
                         uploaded = client.upload_part(
                             namespace, destination_bucket, destination_key, upload_id, number, payload,
                             content_length=expected, opc_checksum_algorithm="SHA256", opc_content_sha256=digest,
@@ -4362,6 +4374,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 express_window.before_commit_call(commit_deadline, upload_identity)
             if commit_started is not None:
                 call_started = time.monotonic()
+            verify_owner()
             oci_client.commit_multipart_upload(
                 namespace, destination_bucket, destination_key, upload_id,
                 commit_details,
@@ -6679,10 +6692,12 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             item.object_id, rate, settings.preserve_s3_tags, multipart_part_size,
             bandwidth_plan.rate_for,
             direct_clients)
-        if dispatch_options:
+        if dispatch_options or independent:
             # The gate's own session must see the lease, and never wait on
             # this dispatcher for its first checkpoint.
             session.commit()
+        claim = heartbeat.track(item, sponsor if borrowed else task)
+        transfer_fn = heartbeat.bind(claim, transfer_fn)
         future = executor.submit(transfer_fn, *transfer_args, **dispatch_options)
         watchdog.since.pop(item.source_id, None)
         if borrowed and not dedicated:
@@ -6716,12 +6731,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         unconfirmed = isinstance(error, ExpressReceiptUnconfirmed)
         source_mismatch = isinstance(error, IncrementalSourceMismatch) or (
             express and restored_object_is_unavailable(error))
-        fenced = express or unconfirmed or source_mismatch
+        fenced = bool(token) or express or unconfirmed or source_mismatch
         item = session.get(TransferQueueItem, item_id, with_for_update=fenced)
         if fenced:
             # Neither a lost receipt nor a late S3 error belongs to a replacement lease.
             if (not item or not token or item.state != TransferQueueState.LEASED
-                    or item.lease_token != token or item.object_id != object_id):
+                    or item.lease_token != token or item.object_id != object_id
+                    or item.lease_owner != WORKER_ID):
                 bandwidth_plan.unregister(object_id)
                 return
         if unconfirmed:
@@ -6773,7 +6789,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 reason if re.fullmatch(r"[A-Z_]{1,48}", reason) else "WINDOW_CLOSED", utcnow())
             if segment:
                 segment.exit_reason = item.decision_reason
-        elif isinstance(error, GracefulWorkerShutdown):
+        elif isinstance(error, (GracefulWorkerShutdown, LostLease)):
             release_transfer_at_checkpoint(item, obj)
             if segment:
                 segment.exit_reason = "Cooperative hold at a durable object/part checkpoint"
@@ -6853,6 +6869,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         except Exception as caught:
             delivery, error = None, caught
         token, object_id, started, express = reservations.pop(item_id)
+        heartbeat.forget(item_id)
         size = active_sizes.pop(item_id)
         object_rate.completed(size if isinstance(delivery, Delivery) and delivery.size == size else None)
         if isinstance(delivery, Delivery) and delivery.object_id != object_id:
@@ -6889,6 +6906,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
 
     def renew_lane_leases() -> None:
         """Keep active and reserved handoff items recoverable, not stale."""
+        if independent:
+            maintenance.worker_pulse(session)
+            return
         expiry = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
         protected = [(key, reservations[key][0]) for key, _, _, _ in futures.values()]
         protected.extend((key, handoff_tokens[key]) for key, _slot in pending_handoffs.values())
@@ -7345,6 +7365,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         pending_handoffs[target.id] = (critical_item.id, slot)
         handoff_tokens.clear()
         handoff_tokens[critical_item.id] = critical_item.lease_token
+        heartbeat.track(critical_item, task)
         batch = session.get(TransferDispatchBatch, critical_item.dispatch_batch_id)
         if batch:
             batch.preempted_batch_id = target.dispatch_batch_id
@@ -7434,7 +7455,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     print('RAIJU_EXPRESS_SETTLEMENT_DEFERRED', key, flush=True)
             raise
 
-    with (timing, LaneFinalizer(engine, timing) as finalizer, DirectCopyClients() as direct_clients,
+    from app.raiju_ownership import Heartbeat, LostLease
+    from contextlib import nullcontext
+    heartbeat = Heartbeat(SessionLocal, WORKER_ID, int(settings.task_lease_seconds))
+    heartbeat.anchor = (task.id, task.attempts)
+    independent = session.get_bind().dialect.name == 'postgresql'
+    with (timing, heartbeat if independent else nullcontext(),
+          LaneFinalizer(engine, timing) as finalizer, DirectCopyClients() as direct_clients,
           ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor,
           settle_on_error(), dispatch_boundary(session)):
         if worker_pause_requested():

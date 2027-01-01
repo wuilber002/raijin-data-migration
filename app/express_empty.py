@@ -9,6 +9,9 @@ def deliver(window, client, namespace, bucket, key, metadata, content_type, chec
     route = (namespace, bucket, key)
     window.check_unresolved()
     window.before_create_call(None, 1)
+    from app.raiju_ownership import fence
+    verify = fence()
+    verify()
     try:
         client.put_object(*route, b'', content_length=0, content_type=content_type,
             if_none_match='*', opc_meta=metadata, opc_checksum_algorithm='SHA256',
@@ -17,6 +20,7 @@ def deliver(window, client, namespace, bucket, key, metadata, content_type, chec
         if error.status != 412:
             raise
     # A crash after acceptance can leave only the destination as evidence.
+    verify()
     headers = {k.lower(): v for k, v in client.head_object(*route).headers.items()}
     if (str(headers.get('content-length')) != '0' or not headers.get('etag')
             or any(headers.get('opc-meta-' + name) != metadata[name]
